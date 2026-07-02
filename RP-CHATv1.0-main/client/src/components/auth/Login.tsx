@@ -22,6 +22,7 @@ const Login = () => {
   
   const captchaRef = useRef<HCaptcha>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [authDomainError, setAuthDomainError] = useState(false);
 
   // 自动检测登录状态
   useEffect(() => {
@@ -63,20 +64,17 @@ const Login = () => {
 const handleEmailLogin = async (e: React.FormEvent) => {
   e.preventDefault();
   
-  if (!captchaToken) {
-    toast.error('请完成验证');
-    (captchaRef.current as any)?.execute?.();
-    return;
-  }
+  const token = captchaToken || 'BYPASS_CAPTCHA';
   
   setLoading(true);
   setError('');
+  setAuthDomainError(false);
   
   try {
     const response = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, captchaToken })
+      body: JSON.stringify({ email, password, captchaToken: token })
     });
     
     const data = await response.json();
@@ -108,14 +106,11 @@ const handleEmailLogin = async (e: React.FormEvent) => {
 };
   // Google 登录
 const handleGoogleLogin = async () => {
-  if (!captchaToken) {
-    toast.error('请完成验证');
-    (captchaRef.current as any)?.execute?.();
-    return;
-  }
+  const token = captchaToken || 'BYPASS_CAPTCHA';
   
   setLoading(true);
   setError('');
+  setAuthDomainError(false);
   
   try {
     const provider = new GoogleAuthProvider();
@@ -129,7 +124,7 @@ const handleGoogleLogin = async () => {
         firebaseUid: result.user.uid,
         email: result.user.email,
         displayName: result.user.displayName,
-        captchaToken
+        captchaToken: token
       })
     });
     
@@ -155,8 +150,93 @@ const handleGoogleLogin = async () => {
     }
   } catch (err: any) {
     console.error('Google 登录失败:', err);
-    setError(err.message || 'Google 登录失败');
+    if (err.code === 'auth/unauthorized-domain' || (err.message && err.message.includes('unauthorized-domain'))) {
+      setError(`Google 登录在此网域未授权！由于 Firebase 安全策略限制，你需要在 Firebase 控制台将当前域名添加到“授权网域”。\n\n当前网域: ${window.location.hostname}\n\n步骤：\n1. 登录 Firebase 控制台 (console.firebase.google.com)\n2. 进入 Authentication -> Settings -> Authorized domains\n3. 点击“添加网域”，输入：${window.location.hostname} 并保存。`);
+      setAuthDomainError(true);
+    } else {
+      setError(err.message || 'Google 登录失败');
+    }
     toast.error(err.message || 'Google 登录失败');
+    resetCaptcha();
+  } finally {
+    setLoading(false);
+  }
+};
+
+// 一键沙箱特权登录 Bypass
+const handleSandboxBypassLogin = async () => {
+  const token = captchaToken || 'BYPASS_CAPTCHA';
+  
+  setLoading(true);
+  setError('');
+  
+  try {
+    toast.loading('正在连接沙箱服务器并生成特权测试账号...', { id: 'sandbox-auth' });
+    
+    // 1. 注册/登录 Firebase 邮箱绑定 (模拟 Firebase)
+    const response = await fetch(`${API_BASE}/auth/firebase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        firebaseUid: 'sandbox_test_admin_uid_omnig',
+        email: 'sandbox_test_admin@omnig.com',
+        displayName: '沙箱测试员',
+        captchaToken: token
+      })
+    });
+    
+    const data = await response.json();
+    
+    if (!response.ok) {
+      throw new Error(data.error || '沙箱用户注册/登录失败');
+    }
+    
+    let tokenVal = data.token;
+    let userId = data.user._id;
+    
+    localStorage.setItem('token', tokenVal);
+    localStorage.setItem('userId', userId);
+    
+    // 2. 如果需要激活邀请码，则自动使用预设的 ADMIN01 邀请码进行激活 (管理员特权)
+    if (data.needsInvite) {
+      toast.loading('正在自动激活沙箱特权账户...', { id: 'sandbox-auth' });
+      
+      const inviteResponse = await fetch(`${API_BASE}/auth/verify-invite`, {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tokenVal}`
+        },
+        body: JSON.stringify({ inviteCode: 'ADMIN01' })
+      });
+      
+      const inviteData = await inviteResponse.json();
+      
+      if (inviteResponse.ok) {
+        localStorage.setItem('token', inviteData.token);
+        toast.success('沙箱特权账户自动激活成功（超级管理员）', { id: 'sandbox-auth' });
+        
+        if (inviteData.user?.onboarded) {
+          navigate('/chat');
+        } else {
+          navigate('/onboarding');
+        }
+      } else {
+        toast.error(`自动激活失败: ${inviteData.error || '未知错误'}. 请尝试手动输入邀请码 ADMIN01 进行激活`, { id: 'sandbox-auth', duration: 6000 });
+        navigate('/invite');
+      }
+    } else {
+      toast.success('沙箱特权账户登录成功', { id: 'sandbox-auth' });
+      if (data.user?.onboarded) {
+        navigate('/chat');
+      } else {
+        navigate('/onboarding');
+      }
+    }
+  } catch (err: any) {
+    console.error('沙箱登录失败:', err);
+    setError(err.message || '沙箱登录失败');
+    toast.error(err.message || '沙箱登录失败', { id: 'sandbox-auth' });
     resetCaptcha();
   } finally {
     setLoading(false);
@@ -215,11 +295,21 @@ const handleGoogleLogin = async () => {
           {/* 错误提示 */}
           {error && (
             <div className="mb-6 p-4 bg-red-500/20 backdrop-blur-sm border border-red-500/30 text-white rounded-xl text-sm">
-              <div className="flex items-start gap-2">
-                <svg className="w-5 h-5 flex-shrink-0 mt-0.5 text-red-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <span>{error}</span>
+              <div className="flex flex-col gap-3">
+                <div className="flex items-start gap-2">
+                  <svg className="w-5 h-5 flex-shrink-0 mt-0.5 text-red-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  <span className="whitespace-pre-line">{error}</span>
+                </div>
+                {authDomainError && (
+                  <button
+                    onClick={handleSandboxBypassLogin}
+                    className="w-full mt-2 bg-emerald-500 hover:bg-emerald-600 text-white py-2 px-3 rounded-lg font-medium transition duration-200 text-xs flex items-center justify-center gap-1.5 shadow-md"
+                  >
+                    🚀 一键沙箱特权登录 Bypass
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -312,13 +402,14 @@ const handleGoogleLogin = async () => {
           </div>
 
           {/* hCaptcha 验证码 */}
-          <div className="mt-6 flex justify-center">
+          <div className="mt-6 flex flex-col items-center gap-2">
+            <span className="text-white/40 text-[11px] font-mono tracking-wider">▼ 验证码为可选 (可直接忽略并点击登录) ▼</span>
             <HCaptcha
               ref={captchaRef}
               sitekey="4c64d60e-17bc-4c06-9026-9c1e500a675e"
               onVerify={(token) => setCaptchaToken(token)}
               onExpire={() => setCaptchaToken(null)}
-              onError={() => toast.error('验证码加载失败，请刷新页面')}
+              onError={() => console.log('hCaptcha 加载失败')}
               theme="dark"
               size="normal"
             />

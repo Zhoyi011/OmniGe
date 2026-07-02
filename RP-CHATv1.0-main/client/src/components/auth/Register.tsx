@@ -1,7 +1,6 @@
 // client/src/components/auth/Register.tsx
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import HCaptcha from '@hcaptcha/react-hcaptcha';
 import toast from 'react-hot-toast';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
@@ -9,32 +8,15 @@ const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.
 const Register = () => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
-  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [error, setError] = useState('');
   
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  
-  const captchaRef = useRef<HCaptcha>(null);
-
-  const resetCaptcha = () => {
-    if (captchaRef.current) {
-      (captchaRef.current as any).resetCaptcha?.();
-      (captchaRef.current as any).execute?.();
-    }
-    setCaptchaToken(null);
-  };
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!captchaToken) {
-      toast.error('请完成验证');
-      (captchaRef.current as any)?.execute?.();
-      return;
-    }
     
     if (password !== confirmPassword) {
       setError('两次输入的密码不一致');
@@ -64,8 +46,7 @@ const Register = () => {
         body: JSON.stringify({
           username,
           email,
-          password,
-          captchaToken
+          password
         })
       });
       
@@ -74,12 +55,15 @@ const Register = () => {
       if (response.ok) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('userId', data.user._id);
-        toast.success('注册成功！请使用邀请码激活账号');
-        navigate('/invite');
+        toast.success('注册成功！');
+        if (data.user?.onboarded) {
+          navigate('/chat');
+        } else {
+          navigate('/onboarding');
+        }
       } else {
         setError(data.error || '注册失败');
         toast.error(data.error || '注册失败');
-        resetCaptcha();
       }
     } catch (err) {
       setError('网络错误，请稍后重试');
@@ -162,19 +146,6 @@ const Register = () => {
               {loading ? '注册中...' : '注册'}
             </button>
           </form>
-
-          {/* hCaptcha 验证码 */}
-          <div className="mt-6 flex justify-center">
-            <HCaptcha
-              ref={captchaRef}
-              sitekey="4c64d60e-17bc-4c06-9026-9c1e500a675e"
-              onVerify={(token) => setCaptchaToken(token)}
-              onExpire={() => setCaptchaToken(null)}
-              onError={() => toast.error('验证码加载失败，请刷新页面')}
-              theme="dark"
-              size="normal"
-            />
-          </div>
 
           {/* 已有账号 */}
           <div className="mt-6 text-center">

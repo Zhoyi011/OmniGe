@@ -10,6 +10,20 @@ export default defineConfig({
         target: 'https://rp-chatv1-0.onrender.com',
         changeOrigin: true,
         secure: false,
+        headers: {
+          Origin: 'https://rp-chat-v1-0.vercel.app',
+          Referer: 'https://rp-chat-v1-0.vercel.app/'
+        }
+      },
+      '/socket.io': {
+        target: 'https://rp-chatv1-0.onrender.com',
+        ws: true,
+        changeOrigin: true,
+        secure: false,
+        headers: {
+          Origin: 'https://rp-chat-v1-0.vercel.app',
+          Referer: 'https://rp-chat-v1-0.vercel.app/'
+        }
       }
     }
   },

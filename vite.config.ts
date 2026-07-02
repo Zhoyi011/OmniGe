@@ -31,5 +31,5 @@ export default defineConfig({
     }
   },
   // 确保 public 目录下的文件可以被正确访问
-  publicDir: 'public',
+  publicDir: 'RP-CHATv1.0-main/client/public',
 });

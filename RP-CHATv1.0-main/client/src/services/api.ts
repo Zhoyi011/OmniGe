@@ -2,11 +2,11 @@
 // API 基础配置
 import toast from 'react-hot-toast';
 
-// 可靠的环境检测：根据 hostname 判断
-const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_BASE = isDev ? 'https://rp-chatv1-0.onrender.com/api' : '/api';
+// 统一使用本地代理以支持开发和沙箱环境的 CORS 穿透
+const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname.includes('run.app');
+const API_BASE = '/api';
 
-console.log('🔧 [API] 环境:', isDev ? '开发环境' : '生产环境', 'API_BASE:', API_BASE);
+console.log('🔧 [API] 环境:', isDev ? '开发/沙箱环境' : '生产环境', 'API_BASE:', API_BASE);
 
 // ========== 全局变量 ==========
 let isRefreshing = false;

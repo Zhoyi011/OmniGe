@@ -9,7 +9,10 @@ class SocketService {
   connect(token: string, userId?: string) {
     console.log('🔌 [SocketService] Connecting socket...');
     
-    this.socket = io('https://rp-chatv1-0.onrender.com', {
+    const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname.includes('run.app');
+    const socketUrl = isDev ? window.location.origin : 'https://rp-chatv1-0.onrender.com';
+    
+    this.socket = io(socketUrl, {
       auth: { 
         token,
         userId,

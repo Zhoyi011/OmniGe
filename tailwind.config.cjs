@@ -2,7 +2,7 @@
 module.exports = {
   content: [
     "./index.html",
-    "./src/**/*.{js,ts,jsx,tsx}",
+    "./RP-CHATv1.0-main/client/src/**/*.{js,ts,jsx,tsx}",
   ],
   darkMode: 'class',
   theme: {
