@@ -1,0 +1,6 @@
+{
+  "name": "万物阁",
+  "description": "群聊/私聊角色扮演平台，具有AI对戏、墨香阁小说和天仪阁3D宇宙观测等丰富功能。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
