@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { auth } from '../../firebase/config';
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 interface Persona {
   _id: string;
   name: string;
@@ -32,14 +34,14 @@ const JoinRoom = () => {
       const token = localStorage.getItem('token');
       
       // 获取房间信息
-      const roomRes = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}`, {
+      const roomRes = await fetch(`${API_BASE}/room/${roomId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const roomData = await roomRes.json();
       setRoom(roomData);
       
       // 获取房间成员
-      const membersRes = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/members`, {
+      const membersRes = await fetch(`${API_BASE}/room/${roomId}/members`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const membersData = await membersRes.json();
@@ -47,7 +49,7 @@ const JoinRoom = () => {
       setRoomPersonas(existingPersonaIds);
       
       // 获取我的角色
-      const personasRes = await fetch(`https://rp-chatv1-0.onrender.com/api/persona/my`, {
+      const personasRes = await fetch(`${API_BASE}/persona/my`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const personasData = await personasRes.json();
@@ -88,7 +90,7 @@ const JoinRoom = () => {
     setSubmitting(true);
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/join-request`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/join-request`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

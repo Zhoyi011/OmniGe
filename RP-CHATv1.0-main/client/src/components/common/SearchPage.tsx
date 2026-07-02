@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '../../hooks/useDebounce';
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 interface SearchResult {
   type: 'persona' | 'room';
   _id: string;
@@ -41,9 +43,9 @@ const SearchPage = () => {
       const token = localStorage.getItem('token');
       let url = '';
       if (activeTab === 'persona') {
-        url = `https://rp-chatv1-0.onrender.com/api/search/personas?q=${encodeURIComponent(debouncedSearch)}`;
+        url = `${API_BASE}/search/personas?q=${encodeURIComponent(debouncedSearch)}`;
       } else {
-        url = `https://rp-chatv1-0.onrender.com/api/search/rooms?q=${encodeURIComponent(debouncedSearch)}`;
+        url = `${API_BASE}/search/rooms?q=${encodeURIComponent(debouncedSearch)}`;
       }
       
       const res = await fetch(url, {

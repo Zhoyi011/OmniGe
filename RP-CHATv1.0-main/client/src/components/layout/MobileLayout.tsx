@@ -49,6 +49,8 @@ const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
   return null;
 };
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 // ========== 动画变体 ==========
 const containerVariants: Variants = {
   hidden: { opacity: 0 },
@@ -136,7 +138,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
       const token = localStorage.getItem('token');
       if (!token) return;
       try {
-        const response = await fetch('https://rp-chatv1-0.onrender.com/api/persona/my', {
+        const response = await fetch(`${API_BASE}/persona/my`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (response.ok) {
@@ -156,7 +158,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
       const token = localStorage.getItem('token');
       if (!token) return;
       try {
-        const response = await fetch('https://rp-chatv1-0.onrender.com/api/persona/my', {
+        const response = await fetch(`${API_BASE}/persona/my`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (response.ok) {
@@ -217,13 +219,13 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     const token = localStorage.getItem('token');
     if (!token) return;
     try {
-      const response = await fetch('https://rp-chatv1-0.onrender.com/api/room/active-persona', {
+      const response = await fetch(`${API_BASE}/room/active-persona`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await response.json();
       if (data.activePersona) {
         const personaId = data.activePersona.personaId?._id || data.activePersona._id;
-        const personaRes = await fetch(`https://rp-chatv1-0.onrender.com/api/persona/${personaId}`, {
+        const personaRes = await fetch(`${API_BASE}/persona/${personaId}`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (personaRes.ok) {

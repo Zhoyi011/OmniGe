@@ -5,6 +5,8 @@ import { authApi, type User, type Persona } from '../../services/api';
 import DiamondBalance from '../diamond/DiamondBalance';
 import DailyDiamond from '../diamond/DailyDiamond';
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 const MobileHome: React.FC = () => {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
@@ -19,7 +21,7 @@ const MobileHome: React.FC = () => {
       const token = localStorage.getItem('token');
       const [userData, personaRes] = await Promise.all([
         authApi.getCurrentUser(),
-        fetch('https://rp-chatv1-0.onrender.com/api/room/active-persona', {
+        fetch(`${API_BASE}/room/active-persona`, {
           headers: { 'Authorization': `Bearer ${token}` }
         }).then(r => r.json())
       ]);

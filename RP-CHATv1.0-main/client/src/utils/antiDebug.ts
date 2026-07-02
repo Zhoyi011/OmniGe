@@ -62,7 +62,8 @@ export class AntiDebug {
   async sendGentleAlert() {
     try {
       const token = localStorage.getItem('token');
-      await fetch('https://rp-chatv1-0.onrender.com/api/security/gentle-alert', {
+      const apiBase = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+      await fetch(`${apiBase}/security/gentle-alert`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

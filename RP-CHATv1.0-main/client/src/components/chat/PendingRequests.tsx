@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useResponsive } from '../../hooks/useResponsive';
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 interface PendingMember {
   _id: string;
   userId: { 
@@ -40,13 +42,13 @@ const PendingRequests = () => {
       setLoading(true);
       const token = localStorage.getItem('token');
       
-      const roomRes = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}`, {
+      const roomRes = await fetch(`${API_BASE}/room/${roomId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const roomData = await roomRes.json();
       setRoomName(roomData.name);
       
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/pending`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/pending`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await res.json();
@@ -66,7 +68,7 @@ const PendingRequests = () => {
     
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/approve-request`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/approve-request`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

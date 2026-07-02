@@ -14,7 +14,7 @@ import PersonaEquipments from './PersonaEquipments';
 import AIChat from '../chat/AIChat';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com';
+const API_BASE = import.meta.env.VITE_API_BASE ? import.meta.env.VITE_API_BASE.replace(/\/api$/, '') : 'https://rp-chatv1-0.onrender.com';
 
 // 辅助函数：从 URL 中提取头像框文件名
 const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
