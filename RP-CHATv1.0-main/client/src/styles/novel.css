@@ -1532,11 +1532,11 @@ blockquote footer {
 }
 
 .author-avatar img {
-  width: 80px;
-  height: 80px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   object-fit: cover;
-  border: 3px solid var(--primary-color);
+  border: 2px solid var(--primary-color);
 }
 
 .author-details h2 {
@@ -2409,11 +2409,11 @@ blockquote footer {
 }
 
 .profile-avatar img {
-  width: 120px;
-  height: 120px;
+  width: 72px;
+  height: 72px;
   border-radius: 50%;
   object-fit: cover;
-  border: 3px solid var(--primary-color);
+  border: 2px solid var(--primary-color);
 }
 
 .profile-info {

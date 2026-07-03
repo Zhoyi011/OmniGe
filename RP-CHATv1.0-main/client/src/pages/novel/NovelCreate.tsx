@@ -28,7 +28,7 @@ const NovelCreate: React.FC = () => {
   useEffect(() => {
     if (currentPersona && !currentPersona.isAuthor) {
       toast.error('您还不是作者，请先申请');
-      navigate('/novel');
+      navigate('/moxiangge');
     }
   }, [currentPersona, navigate]);
 

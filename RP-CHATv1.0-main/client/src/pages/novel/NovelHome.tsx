@@ -11,7 +11,8 @@ import PersonaSwitchPanel from '../../components/common/PersonaSwitchPanel';
 import { auth } from '../../firebase/config';
 import toast from 'react-hot-toast';
 import { setGlobalAFKDisabled } from '../../contexts/AFKContext';
-import { ArrowLeft, BookOpen, Search, X, Sparkles, TrendingUp, Clock, Heart } from 'lucide-react';
+import { ArrowLeft, BookOpen, Search, X, Sparkles, TrendingUp, Clock, Heart, MessageSquare, ThumbsUp, Send, Filter, Plus, BarChart2 } from 'lucide-react';
+import { ANTICIPATION_TAG_CATEGORIES, ALL_ANTICIPATION_TAGS } from '../../constants/novelTags';
 import '../../styles/novel.css';
 
 const NovelHome: React.FC = () => {
@@ -67,6 +68,30 @@ const NovelHome: React.FC = () => {
   
   // ========== 导航高亮 ==========
   const [activeNav, setActiveNav] = useState('home');
+
+  // ========== 小说评论状态 ==========
+  const [detailTab, setDetailTab] = useState<'info' | 'comments'>('info');
+  const [comments, setComments] = useState<any[]>([]);
+  const [newCommentText, setNewCommentText] = useState('');
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [loadingComments, setLoadingComments] = useState(false);
+
+  // ========== 阅读器进度记录 ==========
+  const [savedProgress, setSavedProgress] = useState<{ chapterId: string; chapterTitle: string; chapterNumber: number; scrollTop: number } | null>(null);
+  const readerBodyRef = useRef<HTMLDivElement>(null);
+
+  // ========== 读者期待表状态 ==========
+  const [anticipations, setAnticipations] = useState<any[]>([]);
+  const [loadingAnticipations, setLoadingAnticipations] = useState(false);
+  const [showCreateAnticipation, setShowCreateAnticipation] = useState(false);
+  const [newAnticipationTitle, setNewAnticipationTitle] = useState('');
+  const [newAnticipationDesc, setNewAnticipationDesc] = useState('');
+  const [newAnticipationTags, setNewAnticipationTags] = useState<string[]>([]);
+  const [submittingAnticipation, setSubmittingAnticipation] = useState(false);
+  const [anticipationSearch, setAnticipationSearch] = useState('');
+  const [anticipationSelectedTags, setAnticipationSelectedTags] = useState<string[]>([]);
+  const [showTagDropdown, setShowTagDropdown] = useState(false);
+  const tagDropdownRef = useRef<HTMLDivElement>(null);
 
   // 🔥 使用 usePersona 返回的登录状态
   const isLoggedIn = personaLoggedIn;
@@ -275,6 +300,9 @@ const NovelHome: React.FC = () => {
       if (personaPanelRef.current && !personaPanelRef.current.contains(e.target as Node)) {
         setShowPersonaSwitch(false);
       }
+      if (tagDropdownRef.current && !tagDropdownRef.current.contains(e.target as Node)) {
+        setShowTagDropdown(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -312,7 +340,31 @@ const NovelHome: React.FC = () => {
       const res = await novelApi.getNovelDetail(novelId);
       setSelectedNovel(res.novel);
       setChapters(res.chapters);
+      setDetailTab('info'); // Reset tab to Info
       setShowModal(true);
+      
+      // Load saved reading progress
+      const saved = localStorage.getItem(`moxiangge_progress_${novelId}`);
+      if (saved) {
+        try {
+          setSavedProgress(JSON.parse(saved));
+        } catch (e) {
+          setSavedProgress(null);
+        }
+      } else {
+        setSavedProgress(null);
+      }
+
+      // Load comments
+      setLoadingComments(true);
+      try {
+        const commentsRes = await novelApi.getComments(novelId);
+        setComments(commentsRes.comments);
+      } catch (err) {
+        console.error('加载评论失败:', err);
+      } finally {
+        setLoadingComments(false);
+      }
       
       if (isLoggedIn && currentPersona) {
         try {
@@ -367,6 +419,63 @@ const NovelHome: React.FC = () => {
     }
   }, [checkAuth, currentPersona, selectedNovel, getAuthorId, loadUserStats]);
 
+  // ========== 小说评论发表与点赞 ==========
+  const handleAddComment = useCallback(async () => {
+    if (!checkAuth()) return;
+    if (!selectedNovel) return;
+    if (!newCommentText.trim()) {
+      toast.error('评论内容不能为空');
+      return;
+    }
+    setSubmittingComment(true);
+    try {
+      const res = await novelApi.addComment(selectedNovel._id, newCommentText.trim());
+      if (res.success) {
+        toast.success('发表评论成功！');
+        setNewCommentText('');
+        // 重新加载评论
+        const commentsRes = await novelApi.getComments(selectedNovel._id);
+        setComments(commentsRes.comments);
+      }
+    } catch (error: any) {
+      toast.error(error.message || '发表评论失败');
+    } finally {
+      setSubmittingComment(false);
+    }
+  }, [checkAuth, selectedNovel, newCommentText]);
+
+  const handleLikeComment = useCallback(async (commentId: string) => {
+    if (!checkAuth()) return;
+    try {
+      const res = await novelApi.likeComment(commentId);
+      
+      // 本地状态实时修改更新
+      setComments(prev => prev.map(c => {
+        if (c._id === commentId) {
+          // 判断用户是否已赞
+          const currentUserId = user?._id || '';
+          let updatedLikedBy = [...(c.likedBy || [])];
+          if (res.hasLiked) {
+            if (!updatedLikedBy.includes(currentUserId)) {
+              updatedLikedBy.push(currentUserId);
+            }
+          } else {
+            updatedLikedBy = updatedLikedBy.filter(id => id !== currentUserId);
+          }
+          return {
+            ...c,
+            likes: res.likes,
+            likedBy: updatedLikedBy
+          };
+        }
+        return c;
+      }));
+      toast.success(res.hasLiked ? '点赞成功 👍' : '已取消点赞');
+    } catch (error: any) {
+      toast.error('操作失败');
+    }
+  }, [checkAuth, user]);
+
   // ========== 开始阅读（公开，不需要登录） ==========
   const handleStartReading = useCallback(async () => {
     if (!selectedNovel || chapters.length === 0) {
@@ -386,7 +495,7 @@ const NovelHome: React.FC = () => {
   }, [selectedNovel, chapters, currentPersona]);
 
   // ========== 加载章节内容 ==========
-  const loadChapterContent = useCallback(async (chapterId: string) => {
+  const loadChapterContent = useCallback(async (chapterId: string, restoreScrollTop: number = 0) => {
     if (!selectedNovel) return;
     try {
       const res = await novelApi.getChapter(selectedNovel._id, chapterId);
@@ -396,11 +505,44 @@ const NovelHome: React.FC = () => {
         title: res.chapter.title,
         number: res.chapter.chapterNumber
       });
+
+      // 保存最新阅读进度
+      localStorage.setItem(`moxiangge_progress_${selectedNovel._id}`, JSON.stringify({
+        chapterId: res.chapter._id,
+        chapterTitle: res.chapter.title,
+        chapterNumber: res.chapter.chapterNumber,
+        scrollTop: restoreScrollTop,
+        timestamp: Date.now()
+      }));
+
+      // 如果有历史位置，延迟恢复滚动
+      if (restoreScrollTop > 0) {
+        setTimeout(() => {
+          if (readerBodyRef.current) {
+            readerBodyRef.current.scrollTop = restoreScrollTop;
+          }
+        }, 120);
+      }
     } catch (error) {
       console.error('加载章节失败:', error);
       toast.error('加载章节失败');
     }
   }, [selectedNovel]);
+
+  // 处理阅读器滚动事件以实时保存进度
+  const handleReaderScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const target = e.currentTarget;
+    if (!selectedNovel || !currentChapter) return;
+    
+    // 防抖/节流：可以用比较简易的时间间隔，或者直接存，localStorage写入开销极小
+    localStorage.setItem(`moxiangge_progress_${selectedNovel._id}`, JSON.stringify({
+      chapterId: currentChapter.id,
+      chapterTitle: currentChapter.title,
+      chapterNumber: currentChapter.number,
+      scrollTop: target.scrollTop,
+      timestamp: Date.now()
+    }));
+  }, [selectedNovel, currentChapter]);
 
   // ========== 章节切换 ==========
   const changeChapter = useCallback(async (chapterId: string) => {
@@ -468,6 +610,86 @@ const NovelHome: React.FC = () => {
     }
   }, [checkAuth, currentPersona]);
 
+  // ========== 读者期待表 (求书墙) 逻辑 ==========
+  const loadAnticipations = useCallback(async () => {
+    setLoadingAnticipations(true);
+    try {
+      const res = await novelApi.getAnticipations();
+      setAnticipations(res.list || []);
+    } catch (error) {
+      console.error('加载求书期待表失败:', error);
+    } finally {
+      setLoadingAnticipations(false);
+    }
+  }, []);
+
+  const handleCreateAnticipation = useCallback(async () => {
+    if (!checkAuth()) return;
+    if (!newAnticipationTitle.trim()) {
+      toast.error('期待书名或主题不能为空');
+      return;
+    }
+    if (!newAnticipationDesc.trim()) {
+      toast.error('期待的详细要求与剧情描述不能为空');
+      return;
+    }
+    setSubmittingAnticipation(true);
+    try {
+      const res = await novelApi.createAnticipation({
+        title: newAnticipationTitle.trim(),
+        description: newAnticipationDesc.trim(),
+        tags: newAnticipationTags
+      });
+      if (res.success) {
+        toast.success('发布求书期待成功！墨香阁写手已感知到您的召唤');
+        setNewAnticipationTitle('');
+        setNewAnticipationDesc('');
+        setNewAnticipationTags([]);
+        setShowCreateAnticipation(false);
+        await loadAnticipations();
+      }
+    } catch (error: any) {
+      toast.error(error.message || '发布求书期待失败');
+    } finally {
+      setSubmittingAnticipation(false);
+    }
+  }, [checkAuth, newAnticipationTitle, newAnticipationDesc, newAnticipationTags, loadAnticipations]);
+
+  const handleVoteAnticipation = useCallback(async (id: string) => {
+    if (!checkAuth()) return;
+    try {
+      const res = await novelApi.voteAnticipation(id);
+      setAnticipations(prev => prev.map(item => {
+        if (item._id === id) {
+          const currentUserId = user?._id || '';
+          let updatedVotedBy = [...(item.votedBy || [])];
+          if (res.hasVoted) {
+            if (!updatedVotedBy.includes(currentUserId)) {
+              updatedVotedBy.push(currentUserId);
+            }
+          } else {
+            updatedVotedBy = updatedVotedBy.filter(uid => uid !== currentUserId);
+          }
+          return {
+            ...item,
+            votes: res.votes,
+            votedBy: updatedVotedBy
+          };
+        }
+        return item;
+      }));
+      toast.success(res.hasVoted ? '已投票支持该创意 👍' : '已取消投票');
+    } catch (error: any) {
+      toast.error('投票操作失败');
+    }
+  }, [checkAuth, user]);
+
+  useEffect(() => {
+    if (activeNav === 'anticipation') {
+      loadAnticipations();
+    }
+  }, [activeNav, loadAnticipations]);
+
   // ========== 检查申请状态（有 token 才加载） ==========
   useEffect(() => {
     const checkStatus = async () => {
@@ -523,8 +745,8 @@ const NovelHome: React.FC = () => {
           <ul className="nav-links">
             <li><a href="#" className={activeNav === 'home' ? 'active' : ''} onClick={(e) => { e.preventDefault(); scrollToSection('hero', 'home'); }}>首页</a></li>
             <li><a href="#novels" className={activeNav === 'library' ? 'active' : ''} onClick={(e) => { e.preventDefault(); scrollToSection('novels', 'library'); }}>书库</a></li>
+            <li><a href="#" className={activeNav === 'anticipation' ? 'active' : ''} onClick={(e) => { e.preventDefault(); setActiveNav('anticipation'); }}>期待墙</a></li>
             <li><a href="#about" className={activeNav === 'about' ? 'active' : ''} onClick={(e) => { e.preventDefault(); scrollToSection('about', 'about'); }}>关于</a></li>
-            <li><a href="#contact" className={activeNav === 'contact' ? 'active' : ''} onClick={(e) => { e.preventDefault(); scrollToSection('contact', 'contact'); }}>联系</a></li>
           </ul>
           
           {/* 右侧用户菜单 */}
@@ -728,126 +950,358 @@ const NovelHome: React.FC = () => {
 
       {/* 主内容 - 完整保持不变 */}
       <main className="container">
-        <section className="hero" id="hero">
-          <div className="hero-content">
-            <div className="hero-badge">
-              <Sparkles size={14} />
-              <span>书香致远 · 墨韵流长</span>
-            </div>
-            <h2>墨香阁</h2>
-            <p>收录各类优质文学作品，让您在繁忙的生活中寻得一片宁静的阅读天地。<br/>静心阅读，品味文字之美。</p>
-            <a href="#novels" className="btn" onClick={(e) => { e.preventDefault(); scrollToSection('novels', 'library'); }}>
-              <BookOpen size={16} />
-              开始阅读
-            </a>
-          </div>
-          <div className="hero-decoration">
-            <div className="ink-splash"></div>
-            <div className="chinese-ornament">書</div>
-          </div>
-        </section>
-
-        <section className="novel-section" id="novels">
-          <div className="section-header">
-            <h2><i className="fas fa-book"></i> 藏书阁</h2>
-            <p>精选优质文学作品，持续更新中</p>
-          </div>
-
-          <div className="filters">
-            <div className="category-tabs">
-              {categories.map(cat => (
+        {activeNav === 'anticipation' ? (
+          <section className="anticipation-section animate-fade-in" style={{ padding: '20px 0' }}>
+            {/* Header / Intro */}
+            <div className="section-header" style={{ marginBottom: '30px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+                <div>
+                  <h2 style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '10px' }}><i className="fas fa-bullhorn" style={{ color: 'var(--primary-color)' }}></i> 读者期待墙</h2>
+                  <p style={{ marginTop: '8px', color: 'var(--light-text)' }}>在这里，您可以发表您的求书构想与期待，或对心仪创意投票，助力写手开坑！</p>
+                </div>
                 <button 
-                  key={cat} 
-                  className={`category-tab ${selectedCategory === cat ? 'active' : ''}`} 
-                  onClick={() => setSelectedCategory(cat)}
+                  className="btn" 
+                  onClick={() => {
+                    if (checkAuth()) {
+                      setShowCreateAnticipation(true);
+                    }
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', borderRadius: '20px', padding: '10px 24px' }}
                 >
-                  {cat}
+                  <Plus size={16} /> 发布求书期待
                 </button>
-              ))}
-            </div>
-            <div className="sort-select">
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value as any)}>
-                {sortOptions.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="novel-grid">
-            {loading && novels.length === 0 ? (
-              <div className="loading-placeholder">
-                <div className="loading-spinner"></div>
-                <span>加载中...</span>
               </div>
-            ) : novels.length === 0 ? (
-              <div className="no-results">
-                <Search size={48} />
-                <h3>未找到相关作品</h3>
-                <p>尝试使用其他关键词搜索</p>
+            </div>
+
+            {/* Search and Filters */}
+            <div className="filters anticipation-filters" style={{ background: 'var(--card-bg)', padding: '24px', borderRadius: '16px', border: '1px solid var(--border-color)', marginBottom: '30px', display: 'flex', flexDirection: 'column', gap: '18px', boxShadow: 'var(--shadow)' }}>
+              {/* Search text box */}
+              <div style={{ display: 'flex', gap: '10px' }}>
+                <div className="search-box" style={{ flex: 1, border: '1px solid var(--border-color)', borderRadius: '24px', padding: '0 16px', background: 'var(--bg-color)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Search size={16} style={{ color: 'var(--light-text)' }} />
+                  <input 
+                    type="text" 
+                    placeholder="按关键词搜索期待标题或描述..." 
+                    value={anticipationSearch}
+                    onChange={(e) => setAntipationSearch(e.target.value)}
+                    style={{ background: 'transparent', border: 'none', outline: 'none', padding: '10px 0', width: '100%', color: 'var(--text-color)', fontSize: '14px' }}
+                  />
+                  {anticipationSearch && (
+                    <button className="clear-search" onClick={() => setAntipationSearch('')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}>
+                      <X size={14} style={{ color: 'var(--light-text)' }} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Tag Categories filter chips */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: '500', color: 'var(--text-color)' }}>
+                  <Filter size={14} /> 按类型标签筛选 (可多选):
+                </div>
+                {Object.entries(ANTICIPATION_TAG_CATEGORIES).map(([catKey, cat]) => (
+                  <div key={catKey} style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-start', borderBottom: '1px dashed var(--border-color)', paddingBottom: '12px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: '600', color: 'var(--primary-color)', minWidth: '100px', marginTop: '6px' }}>{cat.label}:</span>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', flex: 1 }}>
+                      {cat.tags.map(tag => {
+                        const isSelected = anticipationSelectedTags.includes(tag);
+                        return (
+                          <button
+                            key={tag}
+                            className={`tag-filter-chip ${isSelected ? 'active' : ''}`}
+                            onClick={() => {
+                              if (isSelected) {
+                                setAntipationSelectedTags(prev => prev.filter(t => t !== tag));
+                              } else {
+                                setAntipationSelectedTags(prev => [...prev, tag]);
+                              }
+                            }}
+                            style={{
+                              padding: '4px 12px',
+                              borderRadius: '14px',
+                              fontSize: '12px',
+                              border: '1px solid',
+                              borderColor: isSelected ? 'var(--primary-color)' : 'var(--border-color)',
+                              background: isSelected ? 'rgba(212, 165, 116, 0.15)' : 'var(--bg-color)',
+                              color: isSelected ? 'var(--primary-color)' : 'var(--light-text)',
+                              cursor: 'pointer',
+                              transition: 'all 0.2s',
+                              fontWeight: isSelected ? '500' : 'normal'
+                            }}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {anticipationSelectedTags.length > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '6px' }}>
+                    <span style={{ fontSize: '12px', color: 'var(--light-text)' }}>
+                      已选 <strong>{anticipationSelectedTags.length}</strong> 个筛选标签
+                    </span>
+                    <button 
+                      onClick={() => setAntipationSelectedTags([])}
+                      style={{ background: 'none', border: 'none', color: '#ff4d4f', fontSize: '12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
+                    >
+                      <X size={12} /> 清除全部已选标签
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Anticipation Cards list */}
+            {loadingAnticipations ? (
+              <div className="loading-placeholder" style={{ padding: '80px' }}>
+                <div className="loading-spinner"></div>
+                <span>加载创意期待中...</span>
               </div>
             ) : (
-              novels.map((novel, index) => (
-                <div 
-                  key={novel._id} 
-                  className="novel-card" 
-                  onClick={() => handleOpenNovel(novel._id)}
-                  style={{ animationDelay: `${index * 0.05}s` }}
-                >
-                  <div className="novel-cover">
-                    <i className="fas fa-book"></i>
-                    <div className="word-count-badge">{formatWordCount(novel.wordCount)}字</div>
-                    {isRecentUpdate(novel.updatedAt) && <div className="update-badge">近期更新</div>}
+              (() => {
+                const filtered = anticipations.filter(item => {
+                  const matchesSearch = !anticipationSearch || 
+                    item.title.toLowerCase().includes(anticipationSearch.toLowerCase()) ||
+                    item.description.toLowerCase().includes(anticipationSearch.toLowerCase());
+                  
+                  const matchesTags = anticipationSelectedTags.length === 0 || 
+                    anticipationSelectedTags.some(selectedTag => item.tags && item.tags.includes(selectedTag));
+                  
+                  return matchesSearch && matchesTags;
+                });
+
+                if (filtered.length === 0) {
+                  return (
+                    <div className="no-results" style={{ padding: '80px', background: 'var(--card-bg)', borderRadius: '16px', border: '1px solid var(--border-color)', textAlign: 'center' }}>
+                      <Search size={48} style={{ margin: '0 auto 16px', color: 'var(--light-text)' }} />
+                      <h3 style={{ fontSize: '1.2rem', color: 'var(--text-color)', marginBottom: '8px' }}>暂无匹配的求书创意期待</h3>
+                      <p style={{ color: 'var(--light-text)' }}>您可以尝试更换搜索条件，或点击右上角发布您的专属期待！</p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="anticipation-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '24px' }}>
+                    {filtered.map(item => {
+                      const hasVoted = item.votedBy && user && item.votedBy.includes(user._id);
+                      return (
+                        <div 
+                          key={item._id} 
+                          className="anticipation-card"
+                          style={{
+                            background: 'var(--card-bg)',
+                            borderRadius: '16px',
+                            border: '1px solid var(--border-color)',
+                            padding: '24px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            gap: '15px',
+                            transition: 'all 0.3s ease',
+                            boxShadow: 'var(--shadow)',
+                            cursor: 'default'
+                          }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.transform = 'translateY(-4px)';
+                            e.currentTarget.style.boxShadow = '0 8px 24px rgba(139, 69, 19, 0.08)';
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.transform = 'translateY(0)';
+                            e.currentTarget.style.boxShadow = 'var(--shadow)';
+                          }}
+                        >
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
+                              <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--text-color)', fontWeight: '600', lineHeight: '1.4' }}>{item.title}</h3>
+                              <span style={{ fontSize: '12px', color: 'var(--light-text)', whiteSpace: 'nowrap', marginLeft: '10px' }}>
+                                {new Date(item.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                            <p style={{ fontSize: '14px', color: 'var(--light-text)', lineHeight: '1.6', marginBottom: '16px', whiteSpace: 'pre-line' }}>
+                              {item.description}
+                            </p>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                              {item.tags && item.tags.map(tag => (
+                                <span 
+                                  key={tag} 
+                                  className="tag"
+                                  style={{
+                                    fontSize: '11px',
+                                    background: 'var(--bg-color)',
+                                    color: 'var(--primary-color)',
+                                    padding: '2px 8px',
+                                    borderRadius: '8px',
+                                    border: '1px solid var(--border-color)'
+                                  }}
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '16px', marginTop: 'auto' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span style={{ fontSize: '13px', color: 'var(--light-text)' }}>推荐人:</span>
+                              <span style={{ fontSize: '13px', fontWeight: '500', color: 'var(--text-color)' }}>{item.authorName || '神秘读者'}</span>
+                            </div>
+                            <button
+                              className={`btn-vote ${hasVoted ? 'voted' : ''}`}
+                              onClick={() => handleVoteAnticipation(item._id)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '6px 14px',
+                                borderRadius: '20px',
+                                border: '1px solid',
+                                borderColor: 'var(--primary-color)',
+                                background: hasVoted ? 'var(--primary-color)' : 'transparent',
+                                color: hasVoted ? '#fff' : 'var(--primary-color)',
+                                cursor: 'pointer',
+                                fontSize: '13px',
+                                fontWeight: '500',
+                                transition: 'all 0.2s'
+                              }}
+                            >
+                              <ThumbsUp size={13} />
+                              <span>{hasVoted ? '已支持' : '支持创意'}</span>
+                              <span style={{ opacity: 0.9, marginLeft: '2px' }}>({item.votes || 0})</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="novel-info">
-                    <h3>{novel.title}</h3>
-                    <div className="novel-meta">
-                      <span><i className="fas fa-user-pen"></i> {novel.authorName}</span>
-                      <span><i className="fas fa-calendar-alt"></i> {new Date(novel.updatedAt).toLocaleDateString()}</span>
-                      <span><i className="fas fa-file-word"></i> {formatWordCount(novel.wordCount)}</span>
+                );
+              })()
+            )}
+          </section>
+        ) : (
+          <>
+            <section className="hero" id="hero">
+              <div className="hero-content">
+                <div className="hero-badge">
+                  <Sparkles size={14} />
+                  <span>书香致远 · 墨韵流长</span>
+                </div>
+                <h2>墨香阁</h2>
+                <p>收录各类优质文学作品，让您在繁忙的生活中寻得一片宁静的阅读天地。<br/>静心阅读，品味文字之美。</p>
+                <a href="#novels" className="btn" onClick={(e) => { e.preventDefault(); scrollToSection('novels', 'library'); }}>
+                  <BookOpen size={16} />
+                  开始阅读
+                </a>
+              </div>
+              <div className="hero-decoration">
+                <div className="ink-splash"></div>
+                <div className="chinese-ornament">書</div>
+              </div>
+            </section>
+
+            <section className="novel-section" id="novels">
+              <div className="section-header">
+                <h2><i className="fas fa-book"></i> 藏书阁</h2>
+                <p>精选优质文学作品，持续更新中</p>
+              </div>
+
+              <div className="filters">
+                <div className="category-tabs">
+                  {categories.map(cat => (
+                    <button 
+                      key={cat} 
+                      className={`category-tab ${selectedCategory === cat ? 'active' : ''}`} 
+                      onClick={() => setSelectedCategory(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+                <div className="sort-select">
+                  <select value={sortBy} onChange={(e) => setSortBy(e.target.value as any)}>
+                    {sortOptions.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="novel-grid">
+                {loading && novels.length === 0 ? (
+                  <div className="loading-placeholder">
+                    <div className="loading-spinner"></div>
+                    <span>加载中...</span>
+                  </div>
+                ) : novels.length === 0 ? (
+                  <div className="no-results">
+                    <Search size={48} />
+                    <h3>未找到相关作品</h3>
+                    <p>尝试使用其他关键词搜索</p>
+                  </div>
+                ) : (
+                  novels.map((novel, index) => (
+                    <div 
+                      key={novel._id} 
+                      className="novel-card" 
+                      onClick={() => handleOpenNovel(novel._id)}
+                      style={{ animationDelay: `${index * 0.05}s` }}
+                    >
+                      <div className="novel-cover">
+                        <i className="fas fa-book"></i>
+                        <div className="word-count-badge">{formatWordCount(novel.wordCount)}字</div>
+                        {isRecentUpdate(novel.updatedAt) && <div className="update-badge">近期更新</div>}
+                      </div>
+                      <div className="novel-info">
+                        <h3>{novel.title}</h3>
+                        <div className="novel-meta">
+                          <span><i className="fas fa-user-pen"></i> {novel.authorName}</span>
+                          <span><i className="fas fa-calendar-alt"></i> {new Date(novel.updatedAt).toLocaleDateString()}</span>
+                          <span><i className="fas fa-file-word"></i> {formatWordCount(novel.wordCount)}</span>
+                        </div>
+                        <p className="novel-description">{novel.description}</p>
+                        <div className="novel-tags">
+                          {novel.tags.slice(0, 3).map(tag => <span key={tag} className="tag">{tag}</span>)}
+                        </div>
+                        <button className="btn-outline read-btn">查看详情</button>
+                      </div>
                     </div>
-                    <p className="novel-description">{novel.description}</p>
-                    <div className="novel-tags">
-                      {novel.tags.slice(0, 3).map(tag => <span key={tag} className="tag">{tag}</span>)}
-                    </div>
-                    <button className="btn-outline read-btn">查看详情</button>
+                  ))
+                )}
+                {loading && novels.length > 0 && <div className="loading-more">加载更多...</div>}
+              </div>
+            </section>
+
+            <section className="about-section" id="about">
+              <div className="section-header">
+                <h2><i className="fas fa-info-circle"></i> 关于墨香阁</h2>
+              </div>
+              <div className="about-content">
+                <div className="about-text">
+                  <p>墨香阁创建于2025年12月21日，是一个专注于文学作品分享与阅读的静态网站。我们致力于提供优雅、舒适的阅读体验，让读者在数字时代依然能够感受到纸质书籍的质感与温度。</p>
+                  <p>本站收录的文学作品均为原创或已获得授权，我们尊重每一位作者的创作成果，也欢迎更多作者加入我们，共同打造一个纯净的文学阅读空间。</p>
+                  <blockquote>
+                    <p>书卷多情似故人，晨昏忧乐每相亲。</p>
+                    <footer>—— 于谦《观书》</footer>
+                  </blockquote>
+                </div>
+                <div className="about-stats">
+                  <div className="stat-item">
+                    <h3>藏书数量</h3>
+                    <p>{novels.length}</p>
+                  </div>
+                  <div className="stat-item">
+                    <h3>累计字数</h3>
+                    <p>{formatWordCount(totalWords)}</p>
+                  </div>
+                  <div className="stat-item">
+                    <h3>作品分类</h3>
+                    <p>6+</p>
                   </div>
                 </div>
-              ))
-            )}
-            {loading && novels.length > 0 && <div className="loading-more">加载更多...</div>}
-          </div>
-        </section>
-
-        <section className="about-section" id="about">
-          <div className="section-header">
-            <h2><i className="fas fa-info-circle"></i> 关于墨香阁</h2>
-          </div>
-          <div className="about-content">
-            <div className="about-text">
-              <p>墨香阁创建于2025年12月21日，是一个专注于文学作品分享与阅读的静态网站。我们致力于提供优雅、舒适的阅读体验，让读者在数字时代依然能够感受到纸质书籍的质感与温度。</p>
-              <p>本站收录的文学作品均为原创或已获得授权，我们尊重每一位作者的创作成果，也欢迎更多作者加入我们，共同打造一个纯净的文学阅读空间。</p>
-              <blockquote>
-                <p>书卷多情似故人，晨昏忧乐每相亲。</p>
-                <footer>—— 于谦《观书》</footer>
-              </blockquote>
-            </div>
-            <div className="about-stats">
-              <div className="stat-item">
-                <h3>藏书数量</h3>
-                <p>{novels.length}</p>
               </div>
-              <div className="stat-item">
-                <h3>累计字数</h3>
-                <p>{formatWordCount(totalWords)}</p>
-              </div>
-              <div className="stat-item">
-                <h3>作品分类</h3>
-                <p>6+</p>
-              </div>
-            </div>
-          </div>
-        </section>
+            </section>
+          </>
+        )}
       </main>
 
       {/* 页脚 */}
@@ -944,31 +1398,233 @@ const NovelHome: React.FC = () => {
                   </div>
                 </div>
 
-                <p>{selectedNovel.description}</p>
-                
-                {chapters.length > 0 && (
-                  <div className="chapter-list">
-                    <h4>章节列表</h4>
-                    <div className="chapters">
-                      {chapters.slice(0, 10).map((ch, idx) => (
-                        <button key={ch._id} className="chapter-item" onClick={() => { setShowModal(false); loadChapterContent(ch._id); setShowReader(true); }}>
-                          第{idx + 1}章 {ch.title}
+                {/* 详情页选项卡 */}
+                <div className="detail-tabs" style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', marginBottom: '20px', gap: '20px' }}>
+                  <button 
+                    className={`detail-tab ${detailTab === 'info' ? 'active' : ''}`} 
+                    onClick={() => setDetailTab('info')}
+                    style={{
+                      padding: '10px 0',
+                      borderBottom: detailTab === 'info' ? '2px solid var(--primary-color)' : '2px solid transparent',
+                      background: 'none',
+                      borderTop: 'none',
+                      borderLeft: 'none',
+                      borderRight: 'none',
+                      color: detailTab === 'info' ? 'var(--primary-color)' : 'var(--light-text)',
+                      fontWeight: detailTab === 'info' ? '600' : 'normal',
+                      cursor: 'pointer',
+                      fontSize: '15px'
+                    }}
+                  >
+                    信息详情
+                  </button>
+                  <button 
+                    className={`detail-tab ${detailTab === 'comments' ? 'active' : ''}`} 
+                    onClick={() => setDetailTab('comments')}
+                    style={{
+                      padding: '10px 0',
+                      borderBottom: detailTab === 'comments' ? '2px solid var(--primary-color)' : '2px solid transparent',
+                      background: 'none',
+                      borderTop: 'none',
+                      borderLeft: 'none',
+                      borderRight: 'none',
+                      color: detailTab === 'comments' ? 'var(--primary-color)' : 'var(--light-text)',
+                      fontWeight: detailTab === 'comments' ? '600' : 'normal',
+                      cursor: 'pointer',
+                      fontSize: '15px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    读者观后感 ({comments.length})
+                  </button>
+                </div>
+
+                {detailTab === 'info' ? (
+                  <>
+                    {/* 上次阅读进度恢复 */}
+                    {savedProgress && (
+                      <div className="resume-reading-banner" style={{
+                        background: 'rgba(212, 165, 116, 0.12)',
+                        border: '1px solid var(--primary-color)',
+                        borderRadius: '12px',
+                        padding: '12px 16px',
+                        marginBottom: '20px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '12px'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <Clock size={16} style={{ color: 'var(--primary-color)' }} />
+                          <span style={{ fontSize: '13px', color: 'var(--text-color)' }}>
+                            您上次读到：<strong>第{savedProgress.chapterNumber}章 {savedProgress.chapterTitle}</strong>
+                          </span>
+                        </div>
+                        <button 
+                          className="btn" 
+                          onClick={() => {
+                            setShowModal(false);
+                            loadChapterContent(savedProgress.chapterId, savedProgress.scrollTop);
+                            setShowReader(true);
+                          }}
+                          style={{
+                            padding: '6px 14px',
+                            fontSize: '12px',
+                            borderRadius: '16px'
+                          }}
+                        >
+                          继续阅读
                         </button>
-                      ))}
-                      {chapters.length > 10 && <span className="more-chapters">共{chapters.length}章，阅读更多请打开阅读器</span>}
+                      </div>
+                    )}
+
+                    <p style={{ lineHeight: '1.7', color: 'var(--text-color)' }}>{selectedNovel.description}</p>
+                    
+                    {chapters.length > 0 && (
+                      <div className="chapter-list" style={{ marginTop: '24px' }}>
+                        <h4 style={{ fontSize: '16px', fontWeight: '600', marginBottom: '12px', color: 'var(--text-color)' }}>章节目录</h4>
+                        <div className="chapters">
+                          {chapters.slice(0, 10).map((ch, idx) => (
+                            <button key={ch._id} className="chapter-item" onClick={() => { setShowModal(false); loadChapterContent(ch._id); setShowReader(true); }}>
+                              第{idx + 1}章 {ch.title}
+                            </button>
+                          ))}
+                          {chapters.length > 10 && <span className="more-chapters">共{chapters.length}章，阅读更多请打开阅读器</span>}
+                        </div>
+                      </div>
+                    )}
+                    
+                    <div className="modal-actions" style={{ marginTop: '24px' }}>
+                      <button className="btn" onClick={handleStartReading}><i className="fas fa-book-reader"></i> 开始阅读</button>
+                      {isLoggedIn && currentPersona && (
+                        <button className={`btn-outline ${isFavorited ? 'favorited' : ''}`} onClick={handleToggleFavorite}>
+                          <i className="fas fa-bookmark"></i>
+                          {isFavorited ? '已收藏' : '加入书签'}
+                        </button>
+                      )}
                     </div>
+                  </>
+                ) : (
+                  <div className="comments-section" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                    {/* 观后感评论发表表单 */}
+                    <div className="add-comment-box" style={{ background: 'var(--bg-color)', padding: '16px', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
+                      <textarea
+                        placeholder={isLoggedIn ? "看完本书了？快来写写您的观后感与书评吧，限2000字内..." : "请先登录并选择角色后发表评论"}
+                        value={newCommentText}
+                        onChange={(e) => setNewCommentText(e.target.value)}
+                        disabled={!isLoggedIn || submittingComment}
+                        style={{
+                          width: '100%',
+                          minHeight: '80px',
+                          border: 'none',
+                          outline: 'none',
+                          background: 'transparent',
+                          resize: 'vertical',
+                          color: 'var(--text-color)',
+                          fontSize: '14px'
+                        }}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px', borderTop: '1px solid var(--border-color)', paddingTop: '10px' }}>
+                        <button
+                          className="btn"
+                          disabled={!isLoggedIn || submittingComment || !newCommentText.trim()}
+                          onClick={handleAddComment}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '6px 16px',
+                            fontSize: '13px',
+                            borderRadius: '16px'
+                          }}
+                        >
+                          <Send size={12} />
+                          <span>{submittingComment ? '发表中...' : '提交观后感'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 评论展示列表 */}
+                    {loadingComments ? (
+                      <div className="text-center" style={{ padding: '30px 0' }}>
+                        <div className="loading-spinner mx-auto" style={{ width: '24px', height: '24px' }}></div>
+                        <p style={{ fontSize: '13px', color: 'var(--light-text)', marginTop: '8px' }}>加载书评中...</p>
+                      </div>
+                    ) : comments.length === 0 ? (
+                      <div className="text-center" style={{ padding: '40px 0', color: 'var(--light-text)' }}>
+                        <MessageSquare size={32} style={{ margin: '0 auto 12px', opacity: 0.5 }} />
+                        <p style={{ fontSize: '14px' }}>暂无书评观后感，快来抢沙发吧！</p>
+                      </div>
+                    ) : (
+                      <div className="comments-list" style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: '400px', overflowY: 'auto', paddingRight: '4px' }}>
+                        {comments.map((comment) => {
+                          const hasLiked = comment.likedBy && user && comment.likedBy.includes(user._id);
+                          return (
+                            <div 
+                              key={comment._id} 
+                              className="comment-item"
+                              style={{
+                                background: 'var(--bg-color)',
+                                border: '1px solid var(--border-color)',
+                                borderRadius: '12px',
+                                padding: '16px',
+                                display: 'flex',
+                                gap: '12px'
+                              }}
+                            >
+                              <img 
+                                src={comment.authorAvatar || '/default-avatar.png'} 
+                                alt="" 
+                                style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid var(--border-color)' }}
+                              />
+                              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                  <span style={{ fontWeight: '600', fontSize: '13px', color: 'var(--text-color)' }}>
+                                    {comment.authorDisplayName || comment.authorName || '读者'}
+                                  </span>
+                                  <span style={{ fontSize: '11px', color: 'var(--light-text)' }}>
+                                    {new Date(comment.createdAt).toLocaleString()}
+                                  </span>
+                                </div>
+                                <p style={{ fontSize: '13px', color: 'var(--text-color)', lineHeight: '1.6', whiteSpace: 'pre-line' }}>
+                                  {comment.content}
+                                </p>
+                                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+                                  <button
+                                    onClick={() => handleLikeComment(comment._id)}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      background: 'none',
+                                      border: 'none',
+                                      color: hasLiked ? 'var(--primary-color)' : 'var(--light-text)',
+                                      fontSize: '12px',
+                                      cursor: 'pointer',
+                                      transition: 'color 0.2s',
+                                      padding: '4px 8px',
+                                      borderRadius: '4px'
+                                    }}
+                                    onMouseEnter={(e) => e.currentTarget.style.color = 'var(--primary-color)'}
+                                    onMouseLeave={(e) => {
+                                      if (!hasLiked) e.currentTarget.style.color = 'var(--light-text)';
+                                    }}
+                                  >
+                                    <ThumbsUp size={12} />
+                                    <span>点赞</span>
+                                    <span>({comment.likes || 0})</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
-                
-                <div className="modal-actions">
-                  <button className="btn" onClick={handleStartReading}><i className="fas fa-book-reader"></i> 开始阅读</button>
-                  {isLoggedIn && currentPersona && (
-                    <button className={`btn-outline ${isFavorited ? 'favorited' : ''}`} onClick={handleToggleFavorite}>
-                      <i className="fas fa-bookmark"></i>
-                      {isFavorited ? '已收藏' : '加入书签'}
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
           </div>
@@ -1006,7 +1662,7 @@ const NovelHome: React.FC = () => {
                 下一章 <i className="fas fa-arrow-right"></i>
               </button>
             </div>
-            <div className="reader-body">
+            <div className="reader-body" ref={readerBodyRef} onScroll={handleReaderScroll}>
               <div className="chapter-content" style={{ fontSize: `${fontSize}px` }}>
                 <div className="chapter-header">
                   <h3>{currentChapter.title}</h3>
@@ -1109,6 +1765,204 @@ const NovelHome: React.FC = () => {
               <div className="modal-actions" style={{ marginTop: '30px' }}>
                 <button className="btn-outline" onClick={() => setShowDonateModal(false)}>取消</button>
                 <button className="btn" onClick={handleDonate}>确认赞赏 {donateAmount}💎</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCreateAnticipation && (
+        <div className="modal" style={{ display: 'flex', zIndex: 1100 }} onClick={() => setShowCreateAnticipation(false)}>
+          <div className="modal-content" style={{ maxWidth: '650px', width: '90%' }} onClick={(e) => e.stopPropagation()}>
+            <span className="close-modal" onClick={() => setShowCreateAnticipation(false)}>&times;</span>
+            <div style={{ padding: '30px' }}>
+              <h2 style={{ color: 'var(--primary-color)', marginBottom: '20px', fontSize: '1.5rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Plus size={20} /> 发布求书期待构想
+              </h2>
+              <p style={{ color: 'var(--light-text)', fontSize: '14px', marginBottom: '20px' }}>
+                将您的奇思妙想、特殊背景、剧情癖好录入到墨香阁期待表，作者们在写新书时会参考高票期待哦！
+              </p>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* Title */}
+                <div>
+                  <label style={{ display: 'block', fontSize: '14px', fontWeight: '600', color: 'var(--text-color)', marginBottom: '6px' }}>
+                    求书期待标题 / 核心梗 <span style={{ color: '#ff4d4f' }}>*</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="例：想看无限流背景下的废土基建，主角是冷酷科学家"
+                    value={newAnticipationTitle}
+                    onChange={(e) => setNewAnticipationTitle(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '10px 14px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color)',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)',
+                      fontSize: '14px',
+                      outline: 'none'
+                    }}
+                  />
+                </div>
+
+                {/* Description */}
+                <div>
+                  <label style={{ display: 'block', fontSize: '14px', fontWeight: '600', color: 'var(--text-color)', marginBottom: '6px' }}>
+                    期待的详细描述 / 情感线 / 剧情关系诉求 <span style={{ color: '#ff4d4f' }}>*</span>
+                  </label>
+                  <textarea
+                    placeholder="详细描述您期待的剧情、设定、虐甜程度或男女主张力...越详细越能吸引读者投票和作者眼球哦！"
+                    value={newAnticipationDesc}
+                    onChange={(e) => setNewAnticipationDesc(e.target.value)}
+                    rows={5}
+                    style={{
+                      width: '100%',
+                      padding: '12px 14px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color)',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)',
+                      fontSize: '14px',
+                      outline: 'none',
+                      resize: 'vertical'
+                    }}
+                  />
+                </div>
+
+                {/* Tags multi-select dropdown */}
+                <div style={{ position: 'relative' }}>
+                  <label style={{ display: 'block', fontSize: '14px', fontWeight: '600', color: 'var(--text-color)', marginBottom: '6px' }}>
+                    关联细分标签 (支持多选，精细匹配)
+                  </label>
+                  
+                  {/* Select Trigger */}
+                  <div 
+                    onClick={() => setShowTagDropdown(prev => !prev)}
+                    style={{
+                      minHeight: '42px',
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color)',
+                      background: 'var(--bg-color)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '6px',
+                      alignItems: 'center',
+                      justifyContent: 'space-between'
+                    }}
+                  >
+                    {newAnticipationTags.length === 0 ? (
+                      <span style={{ color: 'var(--light-text)', fontSize: '14px' }}>点击展开 70+ 细分高定标签库选择标签...</span>
+                    ) : (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                        {newAnticipationTags.map(tag => (
+                          <span 
+                            key={tag} 
+                            style={{
+                              fontSize: '11px',
+                              background: 'var(--primary-color)',
+                              color: '#fff',
+                              padding: '2px 8px',
+                              borderRadius: '6px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setNewAnticipationTags(prev => prev.filter(t => t !== tag));
+                            }}
+                          >
+                            {tag} <X size={10} />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <span style={{ fontSize: '12px', color: 'var(--light-text)' }}>▼</span>
+                  </div>
+
+                  {/* Dropdown content */}
+                  {showTagDropdown && (
+                    <div 
+                      ref={tagDropdownRef}
+                      style={{
+                        position: 'absolute',
+                        top: '100%',
+                        left: 0,
+                        right: 0,
+                        marginTop: '6px',
+                        background: 'var(--card-bg)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '12px',
+                        maxHeight: '250px',
+                        overflowY: 'auto',
+                        zIndex: 10,
+                        boxShadow: '0 10px 25px rgba(0,0,0,0.15)',
+                        padding: '16px'
+                      }}
+                    >
+                      {Object.entries(ANTICIPATION_TAG_CATEGORIES).map(([catKey, cat]) => (
+                        <div key={catKey} style={{ marginBottom: '14px' }}>
+                          <h4 style={{ fontSize: '13px', fontWeight: '600', color: 'var(--primary-color)', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px', marginBottom: '8px' }}>
+                            {cat.label}
+                          </h4>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: '6px' }}>
+                            {cat.tags.map(tag => {
+                              const isChecked = newAnticipationTags.includes(tag);
+                              return (
+                                <label 
+                                  key={tag} 
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    fontSize: '12px',
+                                    color: 'var(--text-color)',
+                                    cursor: 'pointer',
+                                    padding: '4px',
+                                    borderRadius: '4px',
+                                    background: isChecked ? 'rgba(212, 165, 116, 0.1)' : 'transparent',
+                                    transition: 'background 0.2s'
+                                  }}
+                                >
+                                  <input 
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => {
+                                      if (isChecked) {
+                                        setNewAnticipationTags(prev => prev.filter(t => t !== tag));
+                                      } else {
+                                        setNewAnticipationTags(prev => [...prev, tag]);
+                                      }
+                                    }}
+                                    style={{ accentColor: 'var(--primary-color)' }}
+                                  />
+                                  <span>{tag}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="modal-actions" style={{ marginTop: '30px', display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
+                <button className="btn-outline" onClick={() => setShowCreateAnticipation(false)} style={{ borderRadius: '20px', padding: '8px 20px' }}>取消</button>
+                <button 
+                  className="btn" 
+                  disabled={submittingAnticipation || !newAnticipationTitle.trim() || !newAnticipationDesc.trim()}
+                  onClick={handleCreateAnticipation}
+                  style={{ borderRadius: '20px', padding: '8px 24px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <Send size={14} />
+                  <span>{submittingAnticipation ? '发布中...' : '发布期待'}</span>
+                </button>
               </div>
             </div>
           </div>
