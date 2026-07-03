@@ -84,10 +84,10 @@ const ChapterManage: React.FC = () => {
 
           {/* 操作栏 */}
           <div className="chapter-actions-bar">
-            <button className="btn" onClick={() => navigate(`/novel/chapter/create/${novelId}`)}>
+            <button className="btn" onClick={() => navigate(`/moxiangge/chapter/create/${novelId}`)}>
               <i className="fas fa-plus"></i> 创建新章节
             </button>
-            <button className="btn-outline" onClick={() => navigate(`/novel/edit/${novelId}`)}>
+            <button className="btn-outline" onClick={() => navigate(`/moxiangge/edit/${novelId}`)}>
               <i className="fas fa-edit"></i> 编辑小说信息
             </button>
           </div>
@@ -116,7 +116,7 @@ const ChapterManage: React.FC = () => {
                     <div className="chapter-actions">
                       <button 
                         className="btn-icon-small" 
-                        onClick={() => navigate(`/novel/chapter/edit/${chapter._id}`)}
+                        onClick={() => navigate(`/moxiangge/chapter/edit/${chapter._id}`)}
                         title="编辑"
                       >
                         <i className="fas fa-edit"></i>

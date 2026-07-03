@@ -778,7 +778,7 @@ const ChatHome = () => {
   const { isMobile, isTablet, isDesktop } = useResponsive();
   
   // 🔥 从全局获取数据（自动轮询）
-  const { rooms, unreadTotal } = useAppData();
+  const { rooms, unreadTotal, switchPersona } = useAppData();
   
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<any>(null);
@@ -913,29 +913,33 @@ const ChatHome = () => {
     }
     
     try {
-      await roomApi.setActivePersona(persona._id);
-      setSelectedPersona(persona);
-      saveLastUsedPersona(persona._id);
-      
-      const token = localStorage.getItem('token');
-      const roomsRes = await fetch(`${API_BASE}/room/my-rooms`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await roomsRes.json();
-      // 🔥 不再 setRooms，使用全局数据会自动更新
-      if (data.currentPersona) setCurrentPersona(data.currentPersona);
-      
-      if (selectedRoom && user) {
-        socketService.switchPersona(user.uid, persona._id);
+      const success = await switchPersona(persona);
+      if (success) {
+        setSelectedPersona(persona);
+        saveLastUsedPersona(persona._id);
+        
+        const token = localStorage.getItem('token');
+        const roomsRes = await fetch(`${API_BASE}/room/my-rooms`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        const data = await roomsRes.json();
+        // 🔥 不再 setRooms，使用全局数据会自动更新
+        if (data.currentPersona) setCurrentPersona(data.currentPersona);
+        
+        if (selectedRoom && user) {
+          socketService.switchPersona(user.uid, persona._id);
+        }
+        
+        toast.success(`已切换至 ${persona.displayName || persona.name}`, { icon: '🎭', duration: 2000 });
+        setShowPersonaQuickSwitch(false);
+        setPersonaSearchTerm('');
+      } else {
+        toast.error('切换失败');
       }
-      
-      toast.success(`已切换至 ${persona.displayName || persona.name}`, { icon: '🎭', duration: 2000 });
-      setShowPersonaQuickSwitch(false);
-      setPersonaSearchTerm('');
     } catch (err: any) {
       toast.error(err.message || '切换失败');
     }
-  }, [selectedRoom, selectedPersona, user, saveLastUsedPersona]);
+  }, [selectedRoom, selectedPersona, user, saveLastUsedPersona, switchPersona]);
 
   const { personaCount } = useQuickSwitchPersona({
     enabled: selectedRoom !== null && availablePersonas.length > 1,
@@ -1512,7 +1516,7 @@ const ChatHome = () => {
         persona = personas.find(p => p._id === lastUsedId);
         if (persona) {
           try {
-            await roomApi.setActivePersona(persona._id);
+            await switchPersona(persona);
             setSelectedPersona(persona);
           } catch (e) {
             console.error('恢复角色失败:', e);

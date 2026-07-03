@@ -298,6 +298,7 @@ const NovelHome: React.FC = () => {
       await roomApi.setActivePersona(persona._id);
       localStorage.setItem('lastUsedPersonaId', persona._id);
       await refreshPersona();
+      window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
       setShowPersonaSwitch(false);
       toast.success(`已切换至 ${persona.displayName || persona.name}`);
     } catch (error) {
@@ -514,7 +515,7 @@ const NovelHome: React.FC = () => {
       {/* 导航栏 - 完整保持不变 */}
       <nav className="navbar">
         <div className="container">
-          <div className="logo" onClick={() => window.location.href = '/novel'}>
+          <div className="logo" onClick={() => window.location.href = '/moxiangge'}>
             <i className="fas fa-book-open"></i>
             <h1>墨香阁</h1>
           </div>
@@ -612,12 +613,12 @@ const NovelHome: React.FC = () => {
                         <div className="menu-section-header">
                           <i className="fas fa-user-circle"></i> 个人中心
                         </div>
-                        <button className="menu-item" onClick={() => { navigate('/novel/favorites'); setShowUserMenu(false); }}>
+                        <button className="menu-item" onClick={() => { navigate('/moxiangge/favorites'); setShowUserMenu(false); }}>
                           <i className="fas fa-bookmark"></i>
                           <span>我的收藏</span>
                           {favoritesCount > 0 && <span className="badge">{favoritesCount}</span>}
                         </button>
-                        <button className="menu-item" onClick={() => { navigate('/novel/follows'); setShowUserMenu(false); }}>
+                        <button className="menu-item" onClick={() => { navigate('/moxiangge/follows'); setShowUserMenu(false); }}>
                           <i className="fas fa-users"></i>
                           <span>我的关注</span>
                           {followsCount > 0 && <span className="badge">{followsCount}</span>}
@@ -641,7 +642,7 @@ const NovelHome: React.FC = () => {
                               <i className="fas fa-tachometer-alt"></i>
                               <span>作者控制台</span>
                             </button>
-                            <button className="menu-item author-item" onClick={() => { navigate('/novel/create'); setShowUserMenu(false); }}>
+                            <button className="menu-item author-item" onClick={() => { navigate('/moxiangge/create'); setShowUserMenu(false); }}>
                               <i className="fas fa-plus-circle"></i>
                               <span>创建新小说</span>
                             </button>

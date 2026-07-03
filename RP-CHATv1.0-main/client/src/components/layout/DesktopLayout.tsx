@@ -70,13 +70,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const { enterAFKManually } = useAFK();
   const { unreadCount: friendUnreadCount } = useFriend();
   
-  // 🔥 从全局获取未读总数（自动轮询）
-  const { unreadTotal } = useAppData();
+  // 🔥 从全局获取状态与接口
+  const { unreadTotal, currentPersona, switchPersona, personas: personasList } = useAppData();
+  const myPersonas = personasList; // 统一使用全局角色列表
   
   const [userData, setUserData] = useState<User | null>(null);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
-  const [personasList, setPersonasList] = useState<Persona[]>([]);
-  const [myPersonas, setMyPersonas] = useState<Persona[]>([]);
   const [collapsed, setCollapsed] = useState(false);
   const [showPersonaMenu, setShowPersonaMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -92,26 +90,6 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const userMenuRef = useRef<HTMLDivElement>(null);
   const user = auth.currentUser;
 
-  // 获取用户所有角色
-  useEffect(() => {
-    const fetchMyPersonas = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      try {
-        const response = await fetch(`${API_BASE}/persona/my`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setMyPersonas(data.filter((p: Persona) => p.status === 'approved'));
-        }
-      } catch (error) {
-        console.error('获取角色列表失败:', error);
-      }
-    };
-    fetchMyPersonas();
-  }, []);
-
   // 页面标题映射（使用 useMemo 缓存）
   const pageTitle = useMemo(() => {
     const path = location.pathname;
@@ -125,7 +103,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/settings') return '账号设置';
     if (path === '/changelog') return '更新日志';
     if (path === '/wallet') return '我的钱包';
-    if (path === '/novel') return '墨香阁';
+    if (path === '/moxiangge') return '墨香阁';
     if (path === '/author/dashboard') return '作者控制台';
     return '万物阁';
   }, [location.pathname]);
@@ -140,7 +118,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/shop') return '装扮你的角色';
     if (path === '/search') return '搜索角色、群聊或用户';
     if (path === '/wallet') return '充值钻石，查看记录';
-    if (path === '/novel') return '阅读、创作、分享你的故事';
+    if (path === '/moxiangge') return '阅读、创作、分享你的故事';
     if (path === '/author/dashboard') return '管理你的作品';
     return '✨ 享受角色扮演的乐趣';
   }, [location.pathname]);
@@ -158,7 +136,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/settings') return '⚙️';
     if (path === '/changelog') return '📋';
     if (path === '/wallet') return '💎';
-    if (path === '/novel') return '📚';
+    if (path === '/moxiangge') return '📚';
     if (path === '/author/dashboard') return '✍️';
     return '✨';
   }, [location.pathname]);
@@ -213,7 +191,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     },
     {
       name: '墨香阁',
-      path: '/novel',
+      path: '/moxiangge',
       icon: <BookOpen className="w-5 h-5" />,
     },
     {
@@ -259,73 +237,16 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     loadUserData();
   }, [user]);
 
-  // 刷新当前角色
-  const refreshCurrentPersona = useCallback(async () => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-    try {
-      const response = await fetch(`${API_BASE}/room/active-persona`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await response.json();
-      if (data.activePersona) {
-        const personaId = data.activePersona.personaId?._id || data.activePersona._id;
-        const personaRes = await fetch(`${API_BASE}/persona/${personaId}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (personaRes.ok) {
-          const fullPersona = await personaRes.json();
-          setCurrentPersona(fullPersona);
-        } else {
-          setCurrentPersona(data.activePersona.personaId || data.activePersona);
-        }
-      }
-    } catch (error) {
-      console.error('刷新角色失败:', error);
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshCurrentPersona();
-    const handlePersonaChanged = () => refreshCurrentPersona();
-    window.addEventListener('personaChanged', handlePersonaChanged);
-    return () => window.removeEventListener('personaChanged', handlePersonaChanged);
-  }, [refreshCurrentPersona]);
-
-  // 获取角色列表
-  useEffect(() => {
-    const fetchPersonas = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      try {
-        const response = await fetch(`${API_BASE}/persona/my`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setPersonasList(data.filter((p: Persona) => p.status === 'approved'));
-        }
-      } catch (error) {
-        console.error('获取角色列表失败:', error);
-      }
-    };
-    fetchPersonas();
-  }, []);
-
   // 切换角色
   const handleSwitchPersona = useCallback(async (persona: Persona) => {
-    try {
-      await roomApi.setActivePersona(persona._id);
-      setCurrentPersona(persona);
-      localStorage.setItem('lastUsedPersonaId', persona._id);
+    const success = await switchPersona(persona);
+    if (success) {
       toast.success(`已切换至 ${persona.displayName || persona.name}`);
-      window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
-      refreshCurrentPersona();
       setShowPersonaMenu(false);
-    } catch (error) {
+    } else {
       toast.error('切换失败');
     }
-  }, [refreshCurrentPersona]);
+  }, [switchPersona]);
 
   // 点击外部关闭面板
   useEffect(() => {

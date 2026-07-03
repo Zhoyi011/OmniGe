@@ -108,6 +108,18 @@ export const usePersona = (options: UsePersonaOptions = {}) => {
     loadPersona();
   }, [loadPersona]);
 
+  // 🆕 监听角色切换事件，保持状态实时同步
+  useEffect(() => {
+    const handlePersonaChanged = (e: Event) => {
+      const customEvent = e as CustomEvent;
+      if (customEvent.detail) {
+        setCurrentPersona(customEvent.detail);
+      }
+    };
+    window.addEventListener('personaChanged', handlePersonaChanged);
+    return () => window.removeEventListener('personaChanged', handlePersonaChanged);
+  }, []);
+
   const refresh = useCallback(async () => {
     loadAttemptedRef.current = false;
     setLoading(true);

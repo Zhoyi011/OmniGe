@@ -80,6 +80,29 @@ router.post('/chat-with-persona', authMiddleware, async (req, res) => {
   }
 });
 
+// ========== 🧠 角色扮演初次开场白生成 ==========
+router.post('/init-chat', authMiddleware, async (req, res) => {
+  try {
+    const { aiPersonaId, userPersona } = req.body;
+    if (!aiPersonaId) return res.status(400).json({ error: '缺少参数' });
+
+    const aiPersona = await AIPersona.findById(aiPersonaId);
+    if (!aiPersona) return res.status(404).json({ error: 'AI 角色不存在' });
+
+    // 获取用户自己的角色（如果前端没有传）
+    let userPersonaData = userPersona;
+    if (!userPersonaData) {
+      userPersonaData = await UserPersonaForAI.findOne({ userId: req.userId });
+    }
+
+    const reply = await aiService.generateInitialGreeting(aiPersona, userPersonaData);
+    res.json({ reply });
+  } catch (error) {
+    console.error('生成开场白失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
 // ========== 🧠 AI 建议对话功能 ==========
 // 根据群聊最近消息生成回复建议
 router.post('/suggest', authMiddleware, async (req, res) => {

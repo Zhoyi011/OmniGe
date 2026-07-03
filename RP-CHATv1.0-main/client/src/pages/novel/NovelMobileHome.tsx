@@ -512,7 +512,7 @@ const NovelMobileHome: React.FC = () => {
           >
             <ArrowLeft size={20} />
           </button>
-          <div className="logo" onClick={() => window.location.href = '/novel'}>
+          <div className="logo" onClick={() => window.location.href = '/moxiangge'}>
             <BookOpen size={18} />
             <span>墨香阁</span>
           </div>
@@ -581,12 +581,12 @@ const NovelMobileHome: React.FC = () => {
                 
                 <div className="menu-divider"></div>
                 
-                <button className="menu-item" onClick={() => { navigate('/novel/favorites'); setShowMenu(false); }}>
+                <button className="menu-item" onClick={() => { navigate('/moxiangge/favorites'); setShowMenu(false); }}>
                   <Bookmark size={18} />
                   <span>我的收藏</span>
                   {favoritesCount > 0 && <span className="badge">{favoritesCount}</span>}
                 </button>
-                <button className="menu-item" onClick={() => { navigate('/novel/follows'); setShowMenu(false); }}>
+                <button className="menu-item" onClick={() => { navigate('/moxiangge/follows'); setShowMenu(false); }}>
                   <Users size={18} />
                   <span>我的关注</span>
                   {followsCount > 0 && <span className="badge">{followsCount}</span>}
@@ -605,7 +605,7 @@ const NovelMobileHome: React.FC = () => {
                       <Star size={18} />
                       <span>作者控制台</span>
                     </button>
-                    <button className="menu-item" onClick={() => { navigate('/novel/create'); setShowMenu(false); }}>
+                    <button className="menu-item" onClick={() => { navigate('/moxiangge/create'); setShowMenu(false); }}>
                       <PlusCircle size={18} />
                       <span>创建新小说</span>
                     </button>
@@ -864,7 +864,7 @@ const NovelMobileHome: React.FC = () => {
 
       {/* 底部 Tab 栏 */}
       <div className="mobile-bottom-tab">
-        <button className="tab-item active" onClick={() => window.location.href = '/novel'}>
+        <button className="tab-item active" onClick={() => window.location.href = '/moxiangge'}>
           <BookOpen size={18} />
           <span>书库</span>
         </button>

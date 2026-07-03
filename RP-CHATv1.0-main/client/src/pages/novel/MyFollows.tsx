@@ -58,7 +58,7 @@ const MyFollows: React.FC = () => {
             <i className="fas fa-book-open"></i>
             <h1>墨香阁 - 我的关注</h1>
           </div>
-          <button className="btn-outline" onClick={() => navigate('/novel')}>
+          <button className="btn-outline" onClick={() => navigate('/moxiangge')}>
             <i className="fas fa-arrow-left"></i> 返回书库
           </button>
         </div>
@@ -72,7 +72,7 @@ const MyFollows: React.FC = () => {
             <div className="no-follows">
               <i className="fas fa-user-plus"></i>
               <p>还没有关注任何作者，去发现喜欢的作者吧~</p>
-              <button className="btn" onClick={() => navigate('/novel')}>
+              <button className="btn" onClick={() => navigate('/moxiangge')}>
                 去书库逛逛
               </button>
             </div>

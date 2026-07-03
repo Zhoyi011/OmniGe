@@ -35,12 +35,12 @@ const AdminApplications: React.FC = () => {
         setUser(userData);
         if (userData.role !== 'admin' && userData.role !== 'super_admin' && userData.role !== 'owner') {
           toast.error('无权限访问');
-          window.location.href = '/novel';
+          window.location.href = '/moxiangge';
         }
       } catch (error) {
         console.error('获取用户信息失败:', error);
         toast.error('验证权限失败');
-        window.location.href = '/novel';
+        window.location.href = '/moxiangge';
       }
     };
     checkAdmin();
@@ -99,7 +99,7 @@ const AdminApplications: React.FC = () => {
             <i className="fas fa-book-open"></i>
             <h1>墨香阁 - 管理员审核</h1>
           </div>
-          <button className="btn-outline" onClick={() => window.location.href = '/novel'}>
+          <button className="btn-outline" onClick={() => window.location.href = '/moxiangge'}>
             <i className="fas fa-arrow-left"></i> 返回书库
           </button>
         </div>

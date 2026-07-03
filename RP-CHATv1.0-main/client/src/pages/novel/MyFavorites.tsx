@@ -58,7 +58,7 @@ const MyFavorites: React.FC = () => {
             <i className="fas fa-book-open"></i>
             <h1>墨香阁 - 我的收藏</h1>
           </div>
-          <button className="btn-outline" onClick={() => navigate('/novel')}>
+          <button className="btn-outline" onClick={() => navigate('/moxiangge')}>
             <i className="fas fa-arrow-left"></i> 返回书库
           </button>
         </div>
@@ -72,7 +72,7 @@ const MyFavorites: React.FC = () => {
             <div className="no-favorites">
               <i className="fas fa-bookmark"></i>
               <p>暂无收藏，去书库找找感兴趣的小说吧~</p>
-              <button className="btn" onClick={() => navigate('/novel')}>
+              <button className="btn" onClick={() => navigate('/moxiangge')}>
                 去书库逛逛
               </button>
             </div>
@@ -87,7 +87,7 @@ const MyFavorites: React.FC = () => {
                 
                 return (
                   <div key={fav._id} className="favorite-card">
-                    <div className="favorite-info" onClick={() => navigate(`/novel/${novelId}`)}>
+                    <div className="favorite-info" onClick={() => navigate(`/moxiangge/${novelId}`)}>
                       <div className="favorite-cover">
                         <i className="fas fa-book"></i>
                       </div>

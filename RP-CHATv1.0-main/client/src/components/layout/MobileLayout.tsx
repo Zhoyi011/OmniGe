@@ -99,9 +99,8 @@ const badgeVariants: Variants = {
 const MobileLayoutContent: React.FC<Props> = ({ children }) => {
   const [activeTab, setActiveTab] = useState('chat');
   const [userData, setUserData] = useState<User | null>(null);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
-  const [personasList, setPersonasList] = useState<Persona[]>([]);
-  const [myPersonas, setMyPersonas] = useState<Persona[]>([]);
+  const { unreadTotal, currentPersona, switchPersona, personas: personasList } = useAppData();
+  const myPersonas = personasList; // 统一使用全局角色列表
   const [showSwitchPanel, setShowSwitchPanel] = useState(false);
   const [showSideMenu, setShowSideMenu] = useState(false);
   const switchPanelRef = useRef<HTMLDivElement>(null);
@@ -112,9 +111,6 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
   const { isKeyboardOpen } = useKeyboardHeight();
   const { enterAFKManually, requestIOSPlayback } = useAFK();
   const { unreadCount: friendUnreadCount } = useFriend();
-  
-  // 🔥 从全局获取未读总数（自动轮询）
-  const { unreadTotal } = useAppData();
 
   // 好友相关状态
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
@@ -131,46 +127,6 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
       }, 500);
     }
   }, [enterAFKManually, requestIOSPlayback]);
-
-  // 获取用户所有角色
-  useEffect(() => {
-    const fetchMyPersonas = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      try {
-        const response = await fetch(`${API_BASE}/persona/my`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setMyPersonas(data.filter((p: Persona) => p.status === 'approved'));
-        }
-      } catch (error) {
-        console.error('获取角色列表失败:', error);
-      }
-    };
-    fetchMyPersonas();
-  }, []);
-
-  // 获取所有已批准角色
-  useEffect(() => {
-    const fetchPersonas = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      try {
-        const response = await fetch(`${API_BASE}/persona/my`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setPersonasList(data.filter((p: Persona) => p.status === 'approved'));
-        }
-      } catch (error) {
-        console.error('获取角色列表失败:', error);
-      }
-    };
-    fetchPersonas();
-  }, []);
 
   // 底部 Tab 配置（使用 useMemo 缓存）
   const tabs: TabItem[] = useMemo(() => [
@@ -240,27 +196,16 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     }
   }, []);
 
-  useEffect(() => {
-    refreshCurrentPersona();
-    const handlePersonaChanged = () => refreshCurrentPersona();
-    window.addEventListener('personaChanged', handlePersonaChanged);
-    return () => window.removeEventListener('personaChanged', handlePersonaChanged);
-  }, [refreshCurrentPersona]);
-
   // 切换角色
   const handleSwitchPersona = useCallback(async (persona: Persona) => {
-    try {
-      await roomApi.setActivePersona(persona._id);
-      setCurrentPersona(persona);
-      localStorage.setItem('lastUsedPersonaId', persona._id);
+    const success = await switchPersona(persona);
+    if (success) {
       toast.success(`已切换至 ${persona.displayName || persona.name}`);
-      window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
-      refreshCurrentPersona();
       setShowSwitchPanel(false);
-    } catch (error) {
+    } else {
       toast.error('切换失败');
     }
-  }, [refreshCurrentPersona]);
+  }, [switchPersona]);
 
   // 点击外部关闭面板
   useEffect(() => {
@@ -285,8 +230,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
       setActiveTab('feed');
     } else if (path === '/home') {
       setActiveTab('home');
-    } else if (path === '/novel' || path.startsWith('/novel/')) {
-      setActiveTab('novel');
+    } else if (path === '/moxiangge' || path.startsWith('/moxiangge/')) {
+      setActiveTab('moxiangge');
     }
   }, [location.pathname]);
 
@@ -358,7 +303,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         navigate('/persona');
         break;
       case 'novel':
-        navigate('/novel');
+        navigate('/moxiangge');
         break;
       case 'tianyige':
         navigate('/tianyige');

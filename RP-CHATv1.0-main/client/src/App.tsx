@@ -366,7 +366,7 @@ function AppContent() {
         {/* ==========================================================
         ✅ 墨香阁小说 - 公开访问（不需要登录）
         ========================================================== */}
-        <Route path="/novel" element={isMobile ? <NovelMobileHome /> : <NovelHome />} />
+        <Route path="/moxiangge" element={isMobile ? <NovelMobileHome /> : <NovelHome />} />
         
         {/* ==========================================================
         ✅ 天仪阁 - 公开访问（不需要登录）
@@ -386,49 +386,49 @@ function AppContent() {
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/create" element={
+        <Route path="/moxiangge/create" element={
           <ProtectedRoute>
             <NovelCreate />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/edit/:novelId" element={
+        <Route path="/moxiangge/edit/:novelId" element={
           <ProtectedRoute>
             <NovelEdit />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/:novelId/chapters" element={
+        <Route path="/moxiangge/:novelId/chapters" element={
           <ProtectedRoute>
             <ChapterManage />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/chapter/create/:novelId" element={
+        <Route path="/moxiangge/chapter/create/:novelId" element={
           <ProtectedRoute>
             <ChapterEdit />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/chapter/edit/:chapterId" element={
+        <Route path="/moxiangge/chapter/edit/:chapterId" element={
           <ProtectedRoute>
             <ChapterEdit />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/favorites" element={
+        <Route path="/moxiangge/favorites" element={
           <ProtectedRoute>
             <MyFavorites />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/follows" element={
+        <Route path="/moxiangge/follows" element={
           <ProtectedRoute>
             <MyFollows />
           </ProtectedRoute>
         } />
         
-        <Route path="/novel/author/:personaId" element={
+        <Route path="/moxiangge/author/:personaId" element={
           <ProtectedRoute>
             <UserProfile />
           </ProtectedRoute>

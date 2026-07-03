@@ -311,6 +311,57 @@ const getFallbackSuggestion = () => {
   return suggestions[randomIndex];
 };
 
+// 生成角色扮演初次开场白
+const generateInitialGreeting = async (aiPersona, userPersona = null) => {
+  if (!genAI) {
+    return `*微笑着看着你* 你好呀，我是 ${aiPersona.name}。`;
+  }
+
+  try {
+    const prompt = `## 剧情角色扮演开场白生成
+
+你正在扮演 **${aiPersona.name}**。现在，你需要与对方扮演的 **${userPersona?.name || '用户'}** 开始一段角色扮演对话。
+
+### 你的角色设定
+- 姓名：${aiPersona.name}
+- 性格：${aiPersona.personality || '友善、热情'}
+- 背景设定：${aiPersona.description || '一个友好的 AI 助手'}
+
+### 对方的角色设定
+- 姓名：${userPersona?.name || '用户'}
+- 背景：${userPersona?.description || '一个普通人'}
+
+### 要求
+1. **沉浸式角色扮演**：请立即进入角色，根据你的背景设定和性格，主动对 **${userPersona?.name || '用户'}** 说一句话作为沉浸式的开场白。
+2. **绝对禁止套话**：严禁出现"我是 AI"、"有什么想聊的"、"有什么可以帮您"等客服化、非剧情化的套话。
+3. **包含动作和神态**：开场白中必须包含用 * 符号或 【 】 符号包裹的动作/神情神态描写（例如：*低着头双手有些局促地捏着衣角*、*双手叉腰微微一笑*）。
+4. **字数与语气**：极其简短，1-2句话，符合性格特征（例如害羞、傲娇、热情等）。
+5. **不要替对方行动**：不要替对方说话或做任何反应。
+
+直接输出这句开场白，不要有任何其他解释或标记。`;
+
+    const generationConfig = {
+      temperature: 0.9,
+      topP: 0.9,
+      topK: 40,
+      maxOutputTokens: 150,
+    };
+
+    const result = await callWithFallback(prompt, generationConfig);
+    let reply = result.response.text();
+    reply = reply.trim();
+
+    if (!reply) {
+      reply = `*有些局促地看着你* 你好呀...`;
+    }
+
+    return reply;
+  } catch (error) {
+    console.error('生成开场白失败:', error);
+    return `*微笑着看着你* 你好呀，我是 ${aiPersona.name}。`;
+  }
+};
+
 // 兼容旧的简单对话
 const chatWithAI = async (personaName, personaDescription, message, history = [], userPersonaName = '用户') => {
   const simplePersona = {
@@ -338,6 +389,7 @@ const getModelConfig = () => ({
 module.exports = { 
   chatWithAI, 
   chatWithAIPersona,
+  generateInitialGreeting,
   generateSuggest,
   getModelConfig
 };

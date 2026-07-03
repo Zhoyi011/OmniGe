@@ -20,8 +20,24 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
   const [showMySettings, setShowMySettings] = useState(false);
   const [aiList, setAiList] = useState<AIPersona[]>([]);
   const [showAISelector, setShowAISelector] = useState(false);
+  const [cooldownTime, setCooldownTime] = useState<number>(0);
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // 冷却计时器
+  useEffect(() => {
+    if (cooldownTime <= 0) return;
+    const timer = setInterval(() => {
+      setCooldownTime(prev => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownTime]);
 
   // 加载数据
   useEffect(() => {
@@ -31,6 +47,42 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  // 动态加载剧情开场白
+  const loadInitialGreeting = async (ai: AIPersona, userP: UserPersonaForAI | null) => {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_BASE}/ai/init-chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          aiPersonaId: ai._id,
+          userPersona: userP
+        })
+      });
+      const data = await res.json();
+      const initMsg: AIMessage = {
+        role: 'ai',
+        content: data.reply || `*微笑着看着你* 你好！我是 ${ai.name}。`,
+        timestamp: new Date()
+      };
+      setMessages([initMsg]);
+      localStorage.setItem(`ai_chat_${ai._id}`, JSON.stringify([initMsg]));
+    } catch (e) {
+      console.error('加载开场白失败:', e);
+      setMessages([{
+        role: 'ai',
+        content: `*微笑着看着你* 你好！我是 ${ai.name}。`,
+        timestamp: new Date()
+      }]);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const loadData = async () => {
     const token = localStorage.getItem('token');
@@ -61,12 +113,7 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
       if (savedMessages) {
         setMessages(JSON.parse(savedMessages));
       } else {
-        // 欢迎消息
-        setMessages([{
-          role: 'ai',
-          content: `你好！我是 ${defaultAI.name}，${defaultAI.description || '很高兴认识你！'} 有什么想聊的吗？`,
-          timestamp: new Date()
-        }]);
+        await loadInitialGreeting(defaultAI, myData);
       }
     } catch (error) {
       console.error('加载 AI 数据失败:', error);
@@ -81,7 +128,7 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
   }, [currentAI]);
 
   const handleSend = async () => {
-    if (!inputValue.trim() || loading || !currentAI) return;
+    if (!inputValue.trim() || loading || cooldownTime > 0 || !currentAI) return;
 
     const userMsg: AIMessage = { role: 'user', content: inputValue, timestamp: new Date() };
     const newMessages = [...messages, userMsg];
@@ -133,6 +180,7 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
       saveMessages(finalMessages);
     } finally {
       setLoading(false);
+      setCooldownTime(8); // 设置 8 秒冷却
     }
   };
 
@@ -153,11 +201,7 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
     if (savedMessages) {
       setMessages(JSON.parse(savedMessages));
     } else {
-      setMessages([{
-        role: 'ai',
-        content: `你好！我是 ${ai.name}，${ai.description || '很高兴认识你！'} 有什么想聊的吗？`,
-        timestamp: new Date()
-      }]);
+      await loadInitialGreeting(ai, myPersona);
     }
   };
 
@@ -337,16 +381,16 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') handleSend(); }}
-              placeholder={`和 ${currentAI?.name || 'AI'} 聊天...`}
+              placeholder={cooldownTime > 0 ? `冷却中 (${cooldownTime}s)...` : `和 ${currentAI?.name || 'AI'} 聊天...`}
               className="w-full rounded-2xl px-4 py-2.5 text-sm bg-gray-100 dark:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-400 transition"
-              disabled={loading}
+              disabled={loading || cooldownTime > 0}
             />
           </div>
           <button
             onClick={handleSend}
-            disabled={!inputValue.trim() || loading}
+            disabled={!inputValue.trim() || loading || cooldownTime > 0}
             className={`px-5 py-2.5 rounded-2xl text-sm font-medium transition flex items-center gap-1.5 ${
-              inputValue.trim() && !loading
+              inputValue.trim() && !loading && cooldownTime === 0
                 ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-md hover:shadow-lg'
                 : 'bg-gray-200 dark:bg-gray-700 text-gray-400 dark:text-gray-500 cursor-not-allowed'
             }`}
@@ -354,7 +398,9 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
             </svg>
-            <span className="hidden sm:inline">发送</span>
+            <span className="hidden sm:inline">
+              {cooldownTime > 0 ? `${cooldownTime}s` : '发送'}
+            </span>
           </button>
         </div>
         <p className="text-[10px] text-gray-400 mt-2 text-center">

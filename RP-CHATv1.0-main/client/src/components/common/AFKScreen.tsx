@@ -608,13 +608,15 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
             className="fixed inset-0"
             style={{ zIndex: Z_INDEX.WALLPAPER }}
           >
-            {/* 视频元素 - 添加 playsInline 和 webkit-playsinline 确保 iPhone 兼容 */}
+            {/* 视频元素 - 优化以确保在 Android、iOS 和 PC 上的完美运行，低能耗及本地缓存 */}
             <video
               ref={videoASrc}
               muted
               playsInline
+              webkitPlaysInline
               autoPlay
-              webkit-playsinline="true"
+              preload="auto"
+              controls={false}
               loop={false}
               className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
               style={{ opacity: 0 }}
@@ -624,8 +626,10 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
               ref={videoBSrc}
               muted
               playsInline
+              webkitPlaysInline
               autoPlay
-              webkit-playsinline="true"
+              preload="auto"
+              controls={false}
               loop={false}
               className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
               style={{ opacity: 0 }}

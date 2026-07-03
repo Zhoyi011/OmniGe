@@ -97,6 +97,7 @@ export interface AppDataContextType extends AppData {
   refreshWallet: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
   refreshUserInfo: () => Promise<void>;
+  switchPersona: (persona: Persona) => Promise<boolean>;
   setRooms: React.Dispatch<React.SetStateAction<Room[]>>;
   setUnreadTotal: React.Dispatch<React.SetStateAction<number>>;
   setFriendRequests: React.Dispatch<React.SetStateAction<FriendRequest[]>>;
@@ -691,6 +692,61 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     await loadUserStats();
   }, [loadUserInfo, loadUserStats]);
 
+  // ----- 统一全局角色切换方法 -----
+  const switchPersona = useCallback(async (persona: Persona) => {
+    try {
+      const token = getToken();
+      if (!token) return false;
+      await roomApi.setActivePersona(persona._id);
+      setCurrentPersona(persona);
+      setActivePersonaId(persona._id);
+      localStorage.setItem('lastUsedPersonaId', persona._id);
+      
+      // 触发级联更新，确保切换角色后所有关联数据瞬间刷新
+      await Promise.all([
+        loadRooms(),
+        loadUnreadTotal(),
+        loadFriends(),
+        loadFriendRequests(),
+        loadMyNovels(),
+        loadWalletStats()
+      ]);
+
+      // 派发事件让非 React 实例或部分监听此事件的特定页面/组件瞬间同步
+      window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
+      return true;
+    } catch (error) {
+      console.error('🎭 [AppDataContext] 切换角色失败:', error);
+      return false;
+    }
+  }, [getToken, loadRooms, loadUnreadTotal, loadFriends, loadFriendRequests, loadMyNovels, loadWalletStats]);
+
+  // 监听角色切换事件，用于应对其他没有通过 switchPersona 触发的外部切换，达到终极同步
+  useEffect(() => {
+    const handlePersonaChanged = async (e: Event) => {
+      const customEvent = e as CustomEvent;
+      const targetPersona = customEvent.detail;
+      if (targetPersona && targetPersona._id !== activePersonaId) {
+        console.log('🎭 [AppDataContext] 检测到外部角色切换事件:', targetPersona.name);
+        setCurrentPersona(targetPersona);
+        setActivePersonaId(targetPersona._id);
+        await Promise.all([
+          loadRooms(),
+          loadUnreadTotal(),
+          loadFriends(),
+          loadFriendRequests(),
+          loadMyNovels(),
+          loadWalletStats()
+        ]);
+      }
+    };
+
+    window.addEventListener('personaChanged', handlePersonaChanged);
+    return () => {
+      window.removeEventListener('personaChanged', handlePersonaChanged);
+    };
+  }, [activePersonaId, loadRooms, loadUnreadTotal, loadFriends, loadFriendRequests, loadMyNovels, loadWalletStats]);
+
   // ============================================================
   // 8. 通知操作方法
   // ============================================================
@@ -806,6 +862,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     refreshWallet,
     refreshNotifications,
     refreshUserInfo,
+    switchPersona,
 
     setRooms,
     setUnreadTotal,

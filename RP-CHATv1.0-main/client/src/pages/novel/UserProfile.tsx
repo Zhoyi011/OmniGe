@@ -90,7 +90,7 @@ const UserProfile: React.FC = () => {
             <i className="fas fa-book-open"></i>
             <h1>墨香阁 - 作者主页</h1>
           </div>
-          <button className="btn-outline" onClick={() => navigate('/novel')}>
+          <button className="btn-outline" onClick={() => navigate('/moxiangge')}>
             <i className="fas fa-arrow-left"></i> 返回书库
           </button>
         </div>
@@ -143,7 +143,7 @@ const UserProfile: React.FC = () => {
           ) : (
             <div className="novels-grid">
               {novels.map(novel => (
-                <div key={novel._id} className="novel-card" onClick={() => navigate(`/novel/${novel._id}`)}>
+                <div key={novel._id} className="novel-card" onClick={() => navigate(`/moxiangge/${novel._id}`)}>
                   <div className="novel-cover">
                     <i className="fas fa-book"></i>
                     <div className="word-count-badge">{formatWordCount(novel.wordCount)}字</div>

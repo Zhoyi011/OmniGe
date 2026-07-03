@@ -31,7 +31,7 @@ const isPublicPage = (): boolean => {
   if (typeof window === 'undefined') return false;
   const path = window.location.pathname;
   // 墨香阁小说页面
-  if (path.startsWith('/novel')) return true;
+  if (path.startsWith('/moxiangge')) return true;
   // 天仪阁 3D 宇宙
   if (path.startsWith('/tianyige')) return true;
   return false;

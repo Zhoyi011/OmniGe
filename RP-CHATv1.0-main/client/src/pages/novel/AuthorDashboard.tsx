@@ -24,7 +24,7 @@ const AuthorDashboard: React.FC = () => {
   useEffect(() => {
     if (currentPersona && !currentPersona.isAuthor) {
       toast.error('您还不是作者，请先申请');
-      navigate('/novel');
+      navigate('/moxiangge');
     }
   }, [currentPersona, navigate]);
 
@@ -93,7 +93,7 @@ const AuthorDashboard: React.FC = () => {
             <i className="fas fa-book-open"></i>
             <h1>墨香阁 - 作者中心</h1>
           </div>
-          <button className="btn-outline" onClick={() => navigate('/novel')}>
+          <button className="btn-outline" onClick={() => navigate('/moxiangge')}>
             <i className="fas fa-arrow-left"></i> 返回书库
           </button>
         </div>
@@ -147,7 +147,7 @@ const AuthorDashboard: React.FC = () => {
         </div>
 
         <div className="dashboard-actions">
-          <button className="btn" onClick={() => navigate('/novel/create')}>
+          <button className="btn" onClick={() => navigate('/moxiangge/create')}>
             <i className="fas fa-plus"></i> 创建新小说
           </button>
         </div>
@@ -177,10 +177,10 @@ const AuthorDashboard: React.FC = () => {
                     </div>
                   </div>
                   <div className="novel-manage-actions">
-                    <button className="btn-small" onClick={() => navigate(`/novel/edit/${novel._id}`)}>
+                    <button className="btn-small" onClick={() => navigate(`/moxiangge/edit/${novel._id}`)}>
                       <i className="fas fa-edit"></i> 编辑
                     </button>
-                    <button className="btn-small" onClick={() => navigate(`/novel/${novel._id}/chapters`)}>
+                    <button className="btn-small" onClick={() => navigate(`/moxiangge/${novel._id}/chapters`)}>
                       <i className="fas fa-list"></i> 管理章节
                     </button>
                     <button className="btn-small danger" onClick={() => handleDeleteNovel(novel._id)}>
