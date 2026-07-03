@@ -160,10 +160,7 @@ router.post('/change-password', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: '新密码至少需要6个字符' });
     }
     
-    // 加密新密码
-    const saltRounds = 10;
-    const hashedPassword = await bcrypt.hash(newPassword, saltRounds);
-    user.password = hashedPassword;
+    user.password = newPassword;
     await user.save();
     
     await logAction(req, 'CHANGE_PASSWORD', { userId: user._id });

@@ -5,6 +5,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'r
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AFKProvider } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';
+import { AIChatProvider } from './contexts/AIChatContext';
 import { AFKScreen } from './components/common/AFKScreen';
 import toast, { Toaster } from 'react-hot-toast';
 import { AppDataProvider } from './contexts/AppDataContext';
@@ -567,9 +568,11 @@ function App() {
       <AFKProvider>
         <AppDataProvider>     
           <FriendProvider>    
-            <Router>
-              <AppContent />
-            </Router>
+            <AIChatProvider>
+              <Router>
+                <AppContent />
+              </Router>
+            </AIChatProvider>
           </FriendProvider>
         </AppDataProvider>
       </AFKProvider>

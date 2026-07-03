@@ -83,23 +83,22 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: '密码至少需要6个字符' });
     }
     
+    const normalizedEmail = email.trim().toLowerCase();
+    
     const existingUsername = await User.findOne({ username });
     if (existingUsername) {
       return res.status(400).json({ error: '用户名已存在' });
     }
     
-    const existingEmail = await User.findOne({ email });
+    const existingEmail = await User.findOne({ email: normalizedEmail });
     if (existingEmail) {
       return res.status(400).json({ error: '邮箱已被注册' });
     }
     
-    const saltRounds = 10;
-    const hashedPassword = await bcrypt.hash(password, saltRounds);
-    
     const user = new User({
       username,
-      email,
-      password: hashedPassword,
+      email: normalizedEmail,
+      password,
       displayName: username,
       hasAccess: true,
       registrationSource: 'direct',
@@ -154,8 +153,10 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: '请输入邮箱和密码' });
     }
     
+    const normalizedEmail = email.trim().toLowerCase();
+    
     const user = await User.findOne({ 
-      $or: [{ email: email.toLowerCase() }, { username: email }] 
+      $or: [{ email: normalizedEmail }, { username: email.trim() }] 
     });
     
     if (!user) {

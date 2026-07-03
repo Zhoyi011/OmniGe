@@ -613,7 +613,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
               ref={videoASrc}
               muted
               playsInline
-              webkitPlaysInline
+              webkitplaysinline="true"
               autoPlay
               preload="auto"
               controls={false}
@@ -626,7 +626,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
               ref={videoBSrc}
               muted
               playsInline
-              webkitPlaysInline
+              webkitplaysinline="true"
               autoPlay
               preload="auto"
               controls={false}

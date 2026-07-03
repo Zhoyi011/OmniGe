@@ -85,6 +85,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
   const x = useMotionValue(0);
   const y = useMotionValue(0);
   const [initialized, setInitialized] = useState(false);
+  const [positionState, setPositionState] = useState({ x: 0, y: 100 });
   
   const buttonSize = size === 'sm' ? 32 : size === 'md' ? 36 : 40;
 
@@ -114,6 +115,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     
     x.set(startX);
     y.set(startY);
+    setPositionState({ x: startX, y: startY });
     setInitialized(true);
   }, [buttonSize, x, y]);
 
@@ -122,6 +124,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     const clampedX = Math.min(Math.max(newX, bounds.left), bounds.right);
     const clampedY = Math.min(Math.max(newY, bounds.top), bounds.bottom);
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ x: clampedX, y: clampedY }));
+    setPositionState({ x: clampedX, y: clampedY });
   };
 
   useEffect(() => {
@@ -150,8 +153,11 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
       const bounds = getBounds();
       const currentX = x.get();
       const currentY = y.get();
-      x.set(Math.min(Math.max(currentX, bounds.left), bounds.right));
-      y.set(Math.min(Math.max(currentY, bounds.top), bounds.bottom));
+      const newX = Math.min(Math.max(currentX, bounds.left), bounds.right);
+      const newY = Math.min(Math.max(currentY, bounds.top), bounds.bottom);
+      x.set(newX);
+      y.set(newY);
+      setPositionState({ x: newX, y: newY });
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
@@ -293,6 +299,39 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     bottom: window.innerHeight - buttonSize - 8,
   };
 
+  const getMenuStyles = (): React.CSSProperties => {
+    const menuWidth = 160; // w-40 is 160px
+    const menuHeight = 220; // approximate height
+    
+    const isTopHalf = positionState.y < menuHeight + 40;
+    const isLeftHalf = positionState.x < menuWidth / 2 + 16;
+    const isRightHalf = positionState.x > window.innerWidth - (menuWidth / 2) - buttonSize - 16;
+
+    let style: React.CSSProperties = {
+      position: 'absolute',
+      width: `${menuWidth}px`,
+      zIndex: 100000,
+      pointerEvents: 'auto',
+    };
+
+    if (isTopHalf) {
+      style.top = '115%'; // Open below the button
+    } else {
+      style.bottom = '115%'; // Open above the button
+    }
+
+    if (isLeftHalf) {
+      style.left = '0px';
+    } else if (isRightHalf) {
+      style.right = '0px';
+    } else {
+      style.left = '50%';
+      style.transform = 'translateX(-50%)';
+    }
+
+    return style;
+  };
+
   return (
     <div 
       className="draggable-afk-container" 
@@ -367,7 +406,8 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-40 bg-black/40 backdrop-blur-xl rounded-xl overflow-hidden shadow-xl border border-white/20 z-[100000] pointer-events-auto"
+              style={getMenuStyles()}
+              className="bg-black/40 backdrop-blur-xl rounded-xl overflow-hidden shadow-xl border border-white/20 pointer-events-auto"
               onMouseEnter={cancelMenuHideTimer}
               onMouseLeave={startMenuHideTimer}
             >

@@ -1,209 +1,49 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { type AIPersona,type UserPersonaForAI,type AIMessage } from '../../types/ai';
+import { type AIPersona } from '../../types/ai';
+import { useAIChat } from '../../contexts/AIChatContext';
 import AISettings from './AISettings';
 import UserPersonaSettings from './UserPersonaSettings';
-
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
 
 interface Props {
   onClose?: () => void;  // 手机端返回用
 }
 
 const AIChatRoom: React.FC<Props> = ({ onClose }) => {
-  const [messages, setMessages] = useState<AIMessage[]>([]);
-  const [inputValue, setInputValue] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [currentAI, setCurrentAI] = useState<AIPersona | null>(null);
-  const [myPersona, setMyPersona] = useState<UserPersonaForAI | null>(null);
-  const [showAISettings, setShowAISettings] = useState(false);
-  const [showMySettings, setShowMySettings] = useState(false);
-  const [aiList, setAiList] = useState<AIPersona[]>([]);
-  const [showAISelector, setShowAISelector] = useState(false);
-  const [cooldownTime, setCooldownTime] = useState<number>(0);
-  
+  const {
+    currentAI,
+    messages,
+    inputValue,
+    loading,
+    myPersona,
+    showAISettings,
+    showMySettings,
+    aiList,
+    showAISelector,
+    cooldownTime,
+    setInputValue,
+    setCurrentAI,
+    setMyPersona,
+    setShowAISelector,
+    setShowAISettings,
+    setShowMySettings,
+    handleSwitchAI,
+    loadData,
+    handleSend,
+    handleClearHistory
+  } = useAIChat();
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // 冷却计时器
-  useEffect(() => {
-    if (cooldownTime <= 0) return;
-    const timer = setInterval(() => {
-      setCooldownTime(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [cooldownTime]);
-
-  // 加载数据
+  // 初始化加载数据
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
+  // 滚动至最新消息
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
-
-  // 动态加载剧情开场白
-  const loadInitialGreeting = async (ai: AIPersona, userP: UserPersonaForAI | null) => {
-    setLoading(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/ai/init-chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          aiPersonaId: ai._id,
-          userPersona: userP
-        })
-      });
-      const data = await res.json();
-      const initMsg: AIMessage = {
-        role: 'ai',
-        content: data.reply || `*微笑着看着你* 你好！我是 ${ai.name}。`,
-        timestamp: new Date()
-      };
-      setMessages([initMsg]);
-      localStorage.setItem(`ai_chat_${ai._id}`, JSON.stringify([initMsg]));
-    } catch (e) {
-      console.error('加载开场白失败:', e);
-      setMessages([{
-        role: 'ai',
-        content: `*微笑着看着你* 你好！我是 ${ai.name}。`,
-        timestamp: new Date()
-      }]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadData = async () => {
-    const token = localStorage.getItem('token');
-    try {
-      // 加载默认 AI
-      const defaultRes = await fetch(`${API_BASE}/ai-persona/default`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const defaultAI = await defaultRes.json();
-      setCurrentAI(defaultAI);
-
-      // 加载 AI 列表
-      const listRes = await fetch(`${API_BASE}/ai-persona/list`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const list = await listRes.json();
-      setAiList(list);
-
-      // 加载用户自己的角色
-      const myRes = await fetch(`${API_BASE}/ai-persona/my-persona`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const myData = await myRes.json();
-      setMyPersona(myData);
-
-      // 加载历史消息（可选，从 localStorage 读取）
-      const savedMessages = localStorage.getItem(`ai_chat_${defaultAI._id}`);
-      if (savedMessages) {
-        setMessages(JSON.parse(savedMessages));
-      } else {
-        await loadInitialGreeting(defaultAI, myData);
-      }
-    } catch (error) {
-      console.error('加载 AI 数据失败:', error);
-    }
-  };
-
-  // 保存消息到 localStorage
-  const saveMessages = useCallback((newMessages: AIMessage[]) => {
-    if (currentAI) {
-      localStorage.setItem(`ai_chat_${currentAI._id}`, JSON.stringify(newMessages));
-    }
-  }, [currentAI]);
-
-  const handleSend = async () => {
-    if (!inputValue.trim() || loading || cooldownTime > 0 || !currentAI) return;
-
-    const userMsg: AIMessage = { role: 'user', content: inputValue, timestamp: new Date() };
-    const newMessages = [...messages, userMsg];
-    setMessages(newMessages);
-    saveMessages(newMessages);
-    setInputValue('');
-    setLoading(true);
-
-    try {
-      const token = localStorage.getItem('token');
-      const history = messages.slice(-10).map(m => ({
-        role: m.role === 'user' ? 'user' : 'assistant',
-        content: m.content
-      }));
-
-      const res = await fetch(`${API_BASE}/ai/chat-with-persona`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          aiPersonaId: currentAI._id,
-          message: inputValue,
-          history,
-          userPersona: myPersona
-        })
-      });
-
-      const data = await res.json();
-      
-      const aiMsg: AIMessage = {
-        role: 'ai',
-        content: data.reply || '(AI 暂时无法回应)',
-        timestamp: new Date()
-      };
-      const finalMessages = [...newMessages, aiMsg];
-      setMessages(finalMessages);
-      saveMessages(finalMessages);
-    } catch (error) {
-      console.error('发送失败:', error);
-      const errorMsg: AIMessage = {
-        role: 'ai',
-        content: '(网络错误，请稍后再试)',
-        timestamp: new Date()
-      };
-      const finalMessages = [...newMessages, errorMsg];
-      setMessages(finalMessages);
-      saveMessages(finalMessages);
-    } finally {
-      setLoading(false);
-      setCooldownTime(8); // 设置 8 秒冷却
-    }
-  };
-
-  const handleClearHistory = () => {
-    if (confirm('确定要清空聊天记录吗？')) {
-      setMessages([]);
-      if (currentAI) {
-        localStorage.removeItem(`ai_chat_${currentAI._id}`);
-      }
-    }
-  };
-
-  const handleSwitchAI = async (ai: AIPersona) => {
-    setCurrentAI(ai);
-    setShowAISelector(false);
-    // 加载该 AI 的历史消息
-    const savedMessages = localStorage.getItem(`ai_chat_${ai._id}`);
-    if (savedMessages) {
-      setMessages(JSON.parse(savedMessages));
-    } else {
-      await loadInitialGreeting(ai, myPersona);
-    }
-  };
 
   const getReplyStyleLabel = (style: string) => {
     switch (style) {
