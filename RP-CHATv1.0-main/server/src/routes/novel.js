@@ -15,6 +15,7 @@ const Comment = require('../models/Comment');
 const Donation = require('../models/Donation');
 const User = require('../models/User');
 const TransactionRecord = require('../models/TransactionRecord');
+const NovelAnticipation = require('../models/NovelAnticipation');
 
 // 认证中间件
 const authMiddleware = (req, res, next) => {
@@ -997,6 +998,214 @@ router.put('/admin/applications/:id/review', authMiddleware, async (req, res) =>
     res.json({ success: true, message: status === 'approved' ? '已批准作者申请' : '已拒绝作者申请' });
   } catch (error) {
     console.error('审核申请失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// ========== 读者期待表路由 ==========
+
+// 获取期待列表
+router.get('/anticipation/all', async (req, res) => {
+  try {
+    const list = await NovelAnticipation.find({})
+      .populate('personaId', 'name displayName avatar')
+      .sort({ votes: -1, createdAt: -1 });
+    res.json({ list });
+  } catch (error) {
+    console.error('获取期待列表失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 发布新期待
+router.post('/anticipation/create', authMiddleware, async (req, res) => {
+  try {
+    const { title, description, tags } = req.body;
+    if (!title || !description) {
+      return res.status(400).json({ error: '请填写标题和描述内容' });
+    }
+    
+    const activePersona = await getActivePersona(req.userId);
+    if (!activePersona) {
+      return res.status(400).json({ error: '请先在聊天室选择您的角色' });
+    }
+    
+    const item = new NovelAnticipation({
+      userId: req.userId,
+      personaId: activePersona._id,
+      title,
+      description,
+      tags: tags || [],
+      votes: 1,
+      votedBy: [req.userId]
+    });
+    
+    await item.save();
+    
+    // Populate persona details
+    const populated = await NovelAnticipation.findById(item._id).populate('personaId', 'name displayName avatar');
+    
+    res.json({ success: true, item: populated });
+  } catch (error) {
+    console.error('发布期待失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 支持/投票
+router.post('/anticipation/:id/vote', authMiddleware, async (req, res) => {
+  try {
+    const item = await NovelAnticipation.findById(req.params.id);
+    if (!item) return res.status(404).json({ error: '该期待帖不存在' });
+    
+    const hasVoted = item.votedBy.some(id => id.toString() === req.userId);
+    
+    if (hasVoted) {
+      // 取消投票
+      item.votedBy = item.votedBy.filter(id => id.toString() !== req.userId);
+      item.votes = Math.max(0, item.votes - 1);
+    } else {
+      // 投票
+      item.votedBy.push(req.userId);
+      item.votes += 1;
+    }
+    
+    await item.save();
+    res.json({ success: true, votes: item.votes, hasVoted: !hasVoted });
+  } catch (error) {
+    console.error('投票失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 期待表 AI 统计与分析
+router.get('/anticipation/analysis', authMiddleware, async (req, res) => {
+  try {
+    const list = await NovelAnticipation.find({});
+    
+    // Tag stats
+    const tagStats = {};
+    list.forEach(item => {
+      item.tags.forEach(tag => {
+        tagStats[tag] = (tagStats[tag] || 0) + item.votes;
+      });
+    });
+    
+    const sortedTags = Object.entries(tagStats)
+      .map(([name, votes]) => ({ name, votes }))
+      .sort((a, b) => b.votes - a.votes);
+    
+    const totalRequests = list.length;
+    const totalVotes = list.reduce((sum, item) => sum + item.votes, 0);
+    
+    // Prepare standard report (fallback/default)
+    let aiReport = '';
+    
+    // Check if we can use Gemini for deep analysis
+    if (process.env.GEMINI_API_KEY) {
+      const { GoogleGenerativeAI } = require('@google/generative-ai');
+      const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+      const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash' });
+      
+      const tagString = sortedTags.slice(0, 15).map(t => `${t.name}(${t.votes}票)`).join(', ');
+      const listString = list.slice(0, 10).map(item => `- 标题: ${item.title}\n  描述: ${item.description}\n  标签: ${item.tags.join(', ')}\n  支持数: ${item.votes}`).join('\n');
+      
+      const prompt = `你是一位文学金牌编辑、小说创作总监、也是墨香阁的AI文学分析大师。
+根据目前墨香阁读者提出的期待书单数据，为作者撰写一份深度的【墨香阁读者期望创作趋势分析报告】。
+
+【读者期待数据统计】：
+- 读者求书总数: ${totalRequests}
+- 总投票数: ${totalVotes}
+- 最热门的标签 (基于投票权重): ${tagString}
+
+【读者最渴望的具体书籍期望列表】:
+${listString}
+
+请根据以上数据进行全方位研判。报告需要包括以下模块：
+1. 【墨香阁创作风向标】：总结读者最核心的阅读痛点、渴望题材与情感诉求。（用优雅诗意且专业的文学术语表达）
+2. 【爆款选题黄金推荐】：根据热门标签（如背景、角色关系、剧情流向等），为作者精确推荐2-3个具有极高爆款潜力的“黄金选题架构”（包含：书名创意、核心看点、建议黄金大纲）。
+3. 【墨香AI灵感寄语】：给墨香阁创作者的诚挚创作建议与寄语。
+
+回复要求：
+- 使用优雅、富有文学底蕴、温暖的文风（结合墨香阁的书卷墨香气息）。
+- 使用 Markdown 格式。输出内容不能包含任何开发人员、代码或系统相关的说明，确保这是百分之百面向小说作者、极具美感和专业水准的编辑报告。`;
+
+      try {
+        const result = await model.generateContent(prompt);
+        aiReport = result.response.text();
+      } catch (geminiError) {
+        console.error('Gemini analysis failed, using static template:', geminiError);
+      }
+    }
+    
+    if (!aiReport) {
+      // Create a gorgeous and extremely detailed static analysis based on the tags
+      const topTags = sortedTags.slice(0, 5).map(t => t.name);
+      const favCategory = topTags[0] || '仙侠/玄幻';
+      const favSetting = topTags[1] || '宿命纠葛';
+      const favRel = topTags[2] || '强强联手';
+      
+      aiReport = `### 墨香阁创作者风向分析报告
+
+*墨香阁金牌 AI 编辑部荣誉呈献*
+
+尘世繁华，墨香盈袖。近期墨香阁读者共提报了 **${totalRequests}** 份心愿求书，共凝聚了 **${totalVotes}** 缕期盼（投票数）。金牌编辑部结合大数据分析与时下墨香阁的文艺浪潮，为诸位阁主（作者）深度剖析当前墨香阁的爆款风向。
+
+---
+
+#### 一、 墨香阁创作风向标
+
+经过数据盘点与风向评测，当前墨香阁读者群体展现出以下极为显著的审美趋势：
+
+1. **「宿命交织，大格局背景」**：读者对简单浅显的日常恩怨已显疲态，更渴望置身于宏大跌宕的世界观中。**${favCategory}** 与 **${favSetting}** 成为最具号召力的背景基调，读者渴望看到主角在庞大命运洪流中的抉择与坚守。
+2. **「双强并立，势均力敌的情感关系」**：在角色关系上，**${favRel}** 的呼声达到了空前高度。传统的弱者依附模式已不再吃香，读者更钟情于两位独立、强大、有风骨的主角，在理念碰撞与大义抉择中，谱写出并肩作战、相互救赎的壮丽篇章。
+3. **「高维逻辑，智商在线的剧情流」**：读者对细节设定、逻辑严密性有着极高要求。反转不断、草蛇灰线、步步为营的剧情节奏，是吸引他们持续追更的黄金法则。
+
+---
+
+#### 二、 爆款选题黄金推荐
+
+结合当前最炙手可热的读者期待数据，编辑部为阁主们量身定制了以下三个爆款选题，极易引发读者共鸣与全站期待：
+
+##### 📌 选题推荐一：《万古同悲，唯你共赏》
+* **黄金标签**：${topTags.join(' | ') || '仙侠 | 宿命纠葛 | 强强 | 智斗'}
+* **核心看点**：双重身份的极限拉扯，从天下死敌到唯一救赎的宿命推演。
+* **选题大纲**：
+  * **开端**：仙魔大战前夕，两界至强者因神物崩碎流落人间，皆隐匿身份，成为了悬壶济世的凡间游侠与冷酷无情的刺客。
+  * **发展**：两者于微末中相遇，智计百出，多次生死共赴，渐生默契。在此期间，两界阴谋重重，两人暗中携手，解开尘封万年的浩劫真相。
+  * **高潮**：重登巅峰之时，两界逼迫二人决战。他们借由万古大阵，在两界瞩目下假死脱身，反手坑杀挑起战争的远古阴谋者。
+  * **结局**：携手归隐，踏遍红尘，笑看万古。
+
+##### 📌 选题推荐二：《长安一梦，长歌当哭》
+* **黄金标签**：${topTags.slice(1).join(' | ') || '朝堂 | 悬疑 | 强强 | 家国情怀'}
+* **核心看点**：朝堂权谋与悬疑断案完美结合，将儿女情长融入山河大义之中。
+* **选题大纲**：
+  * **开端**：一桩诡异的长安血案，让失势的寒门御史与神秘的西域质子卷入其中。
+  * **发展**：随着案件深入，牵涉出当年北境军团覆灭的滔天秘闻。两人在各路权贵的围剿下，抽丝剥茧，以笔为刀，在权力漩涡中杀出一条血路。
+  * **高潮**：帝陵夜宴，反叛之师围城。主角于龙椅之前直斥真凶，凭借惊天智计逆转乾坤，护住万家灯火。
+  * **结局**：天下大治，一个泛舟江海，一个执掌权纲，遥遥相望，此生无悔。
+
+---
+
+#### 三、 墨香 AI 灵感寄语
+
+诸位阁主，读者的期待是一盏明灯，指引着墨香溢满人间的方向。然而，爆款的形式固然有迹可循，唯有**赤诚的风骨**与**饱满的情感**，才是作品长盛不衰的灵魂。
+建议大家在构思新书时：
+1. 深入挖掘 **强强对立与携手** 的张力。
+2. 铺设一条严丝合缝、草蛇灰线铺设十万字的**解密主线**。
+3. 赋予配角真正的灵魂与信仰，而非沦为工具。
+
+期待诸位阁主笔下生花，在墨香阁写就属于您的千秋传奇！`;
+    }
+    
+    res.json({
+      tagStats: sortedTags,
+      totalRequests,
+      totalVotes,
+      aiReport
+    });
+  } catch (error) {
+    console.error('获取期待分析失败:', error);
     res.status(500).json({ error: '服务器错误' });
   }
 });

@@ -275,7 +275,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
 
   const isActive = useCallback((path: string) => {
     if (path === '/chat') return location.pathname === '/chat' || location.pathname.startsWith('/chat?');
-    if (path === '/novel') return location.pathname === '/novel' || location.pathname.startsWith('/novel/');
+    if (path === '/moxiangge') return location.pathname === '/moxiangge' || location.pathname.startsWith('/moxiangge/');
     return location.pathname === path;
   }, [location.pathname]);
 
@@ -706,9 +706,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
-              onClick={() => navigate('/novel')}
+              onClick={() => navigate('/moxiangge')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-200 ${
-                location.pathname === '/novel' || location.pathname.startsWith('/novel/')
+                location.pathname === '/moxiangge' || location.pathname.startsWith('/moxiangge/')
                   ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md'
                   : 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/30'
               }`}

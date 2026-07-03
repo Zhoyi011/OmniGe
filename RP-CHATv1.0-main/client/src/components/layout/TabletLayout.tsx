@@ -213,7 +213,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
 
   const isActive = useCallback((path: string) => {
     if (path === '/chat') return location.pathname === '/chat' || location.pathname.startsWith('/chat?');
-    if (path === '/novel') return location.pathname === '/novel' || location.pathname.startsWith('/novel/');
+    if (path === '/moxiangge') return location.pathname === '/moxiangge' || location.pathname.startsWith('/moxiangge/');
     if (path === '/tianyige') return location.pathname === '/tianyige';
     return location.pathname === path;
   }, [location.pathname]);
@@ -234,7 +234,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/settings') return '账号设置';
     if (path === '/changelog') return '更新日志';
     if (path === '/wallet') return '我的钱包';
-    if (path === '/novel') return '墨香阁';
+    if (path === '/moxiangge') return '墨香阁';
     if (path === '/author/dashboard') return '作者控制台';
     return '万物阁';
   }, [location.pathname]);
@@ -265,9 +265,9 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         <div className="flex items-center gap-2">
           <motion.button
             whileTap={{ scale: 0.95 }}
-            onClick={() => navigate('/novel')}
+            onClick={() => navigate('/moxiangge')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-200 ${
-              location.pathname === '/novel' || location.pathname.startsWith('/novel/')
+              location.pathname === '/moxiangge' || location.pathname.startsWith('/moxiangge/')
                 ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md'
                 : 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/30'
             }`}

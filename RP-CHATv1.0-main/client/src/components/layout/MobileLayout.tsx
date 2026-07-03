@@ -150,7 +150,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     },
     {
       name: '小说',
-      path: '/novel',
+      path: '/moxiangge',
       icon: <BookOpen className="w-5 h-5" />,
       activeIcon: <BookOpen className="w-5 h-5 fill-current" />,
     },

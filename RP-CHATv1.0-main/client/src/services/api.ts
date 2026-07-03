@@ -1113,6 +1113,23 @@ export const novelApi = {
       body: JSON.stringify({ diamondAmount, message }),
     }),
   
+  getAnticipations: () =>
+    request<{ list: any[] }>('/novel/anticipation/all'),
+  
+  createAnticipation: (data: { title: string; description: string; tags: string[] }) =>
+    request<{ success: boolean; item: any }>('/novel/anticipation/create', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  
+  voteAnticipation: (id: string) =>
+    request<{ success: boolean; votes: number; hasVoted: boolean }>(`/novel/anticipation/${id}/vote`, {
+      method: 'POST',
+    }),
+  
+  getAnticipationAnalysis: () =>
+    request<{ tagStats: any[]; totalRequests: number; totalVotes: number; aiReport: string }>('/novel/anticipation/analysis'),
+  
   // ========== 作者接口 ==========
   getMyNovels: (personaId: string) =>
     request<{ novels: Novel[]; novelSlots: number; createdNovelCount: number; remainingSlots: number }>(

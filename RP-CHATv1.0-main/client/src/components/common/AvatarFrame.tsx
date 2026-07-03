@@ -14,7 +14,7 @@ interface Props {
 }
 
 const sizeMap = {
-  sm: 48,
+  sm: 36,
   md: 64,
   lg: 96,
   xl: 128,
@@ -33,8 +33,8 @@ const frameAdjustments: Record<string, Record<string, { frameSize: number; avata
     'default': { frameSize: 65, avatarSize: 40, offsetX: 0, offsetY: 0 },
   },
   'sidebar': {
-    'cat': { frameSize: 70, avatarSize: 42, offsetX: 0, offsetY: 0 },
-    'default': { frameSize: 65, avatarSize: 40, offsetX: 0, offsetY: 0 },
+    'cat': { frameSize: 54, avatarSize: 32, offsetX: 0, offsetY: 0 },
+    'default': { frameSize: 50, avatarSize: 30, offsetX: 0, offsetY: 0 },
   },
   'persona-detail': {
     'cat': { frameSize: 140, avatarSize: 90, offsetX: 0, offsetY: 0 },
