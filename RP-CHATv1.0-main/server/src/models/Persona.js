@@ -153,6 +153,18 @@ const personaSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
+  signature: {
+    type: String,
+    default: ''
+  },
+  lastUsedAt: {
+    type: Date,
+    default: Date.now
+  },
+  friendCode: {
+    type: String,
+    default: ''
+  },
     // ========== 🆕 等级/经验/头衔缓存 ==========
   level: {
     type: Number,
@@ -173,9 +185,25 @@ const personaSchema = new mongoose.Schema({
   },
 });
 
-// 更新 updatedAt
-personaSchema.pre('save', function(next) {
+// 更新 updatedAt & 自动生成唯一6位好友码
+personaSchema.pre('save', async function(next) {
   this.updatedAt = new Date();
+  
+  if (!this.friendCode) {
+    let exists = true;
+    let code = '';
+    let attempts = 0;
+    while (exists && attempts < 50) {
+      code = Math.floor(100000 + Math.random() * 900000).toString();
+      const existing = await mongoose.model('Persona').findOne({ friendCode: code });
+      if (!existing) {
+        exists = false;
+      }
+      attempts++;
+    }
+    this.friendCode = code;
+  }
+  
   next();
 });
 
@@ -272,6 +300,9 @@ personaSchema.methods.toSafeObject = function() {
     level: this.level || 1,
     exp: this.exp || 0,
     title: this.title || '🌱 初入万物',
+    signature: this.signature || '',
+    lastUsedAt: this.lastUsedAt || this.createdAt || new Date(),
+    friendCode: this.friendCode || '',
   };
 };
 

@@ -35,7 +35,7 @@ import { RedPacketModal } from '../redpacket/RedPacketModal';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { useAppData } from '../../contexts/AppDataContext';
 
-console.log('🔧 [ChatHome] 组件模块加载');
+// [ChatHome] 组件模块加载
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
 
@@ -771,7 +771,7 @@ MessageList.displayName = 'MessageList';
 
 // ========== 主组件 ==========
 const ChatHome = () => {
-  console.log('🎨 [ChatHome] 主组件渲染');
+  // [ChatHome] 主组件渲染
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
