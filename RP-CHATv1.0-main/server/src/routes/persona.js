@@ -35,10 +35,8 @@ router.post('/request', authMiddleware, async (req, res) => {
     if (!description || description.trim().length < 10) {
       return res.status(400).json({ error: '角色描述至少需要10个字符' });
     }
-    // 🔥 头像必填
-    if (!avatar || avatar.trim().length === 0) {
-      return res.status(400).json({ error: '请上传角色头像' });
-    }
+    // 🔥 头像选填，默认使用默认头像
+    const finalAvatar = avatar && avatar.trim().length > 0 ? avatar : '/default-avatar.png';
     
     // 验证标签（最多5个，每个最多15字符）
     let validTags = [];
@@ -81,7 +79,7 @@ router.post('/request', authMiddleware, async (req, res) => {
       displayName: name.trim(),
       description: description.trim(),
       tags: validTags,
-      avatar: avatar,  // 头像必填
+      avatar: finalAvatar,  // 头像选填
       userId: req.userId,  // 直接绑定用户
       createdBy: req.userId,
       status: 'pending',

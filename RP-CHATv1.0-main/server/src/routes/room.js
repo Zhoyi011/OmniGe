@@ -317,7 +317,7 @@ router.get('/active-persona', authMiddleware, async (req, res) => {
         _id: active._id,
         name: active.name,
         displayName: active.displayName,
-        avatar: active.avatar,
+        avatar: active.avatar || '/default-avatar.png',
         level: active.level || 1,
         title: active.title || '🌱 初入万物',
       } : null 

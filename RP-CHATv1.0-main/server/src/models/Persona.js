@@ -19,8 +19,8 @@ const personaSchema = new mongoose.Schema({
   },
   avatar: {
     type: String,
-    required: true,
-    default: ''
+    required: false,
+    default: '/default-avatar.png'
   },
   tags: [{
     type: String,
