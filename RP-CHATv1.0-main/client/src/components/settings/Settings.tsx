@@ -540,43 +540,55 @@ const Settings: React.FC = () => {
       className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800"
     >
       {/* 头部 */}
-      <div className="bg-gradient-to-r from-blue-500 to-cyan-600 text-white sticky top-0 z-10 shadow-md">
-        <div className="px-4 py-3 flex items-center">
-          <button onClick={() => navigate(-1)} className="mr-3 p-1 hover:bg-white/20 rounded-full transition">
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
-          <h1 className="text-xl font-bold flex-1">设置</h1>
-        </div>
-        
-        <div className="flex px-4 gap-2 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('account')}
-            className={`px-4 py-2 text-sm font-medium transition rounded-t-lg whitespace-nowrap ${
-              activeTab === 'account' ? 'bg-white text-blue-600' : 'text-white hover:bg-white/10'
-            }`}
-          >
-            账号设置
-          </button>
-          <button
-            onClick={() => setActiveTab('preferences')}
-            className={`px-4 py-2 text-sm font-medium transition rounded-t-lg whitespace-nowrap ${
-              activeTab === 'preferences' ? 'bg-white text-blue-600' : 'text-white hover:bg-white/10'
-            }`}
-          >
-            偏好设置
-          </button>
-          {(isAdmin || isOwner) && (
+      <div className="bg-white/90 dark:bg-gray-900/90 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 sticky top-0 z-30 transition-all">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button 
+              onClick={() => navigate(-1)} 
+              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl text-gray-600 dark:text-gray-300 transition-all active:scale-95"
+              title="返回"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
+            <h1 className="text-lg font-bold text-gray-900 dark:text-white">设置</h1>
+          </div>
+          
+          <div className="flex gap-1 bg-gray-100/80 dark:bg-gray-800/80 p-1 rounded-xl">
             <button
-              onClick={() => setActiveTab('admin')}
-              className={`px-4 py-2 text-sm font-medium transition rounded-t-lg whitespace-nowrap ${
-                activeTab === 'admin' ? 'bg-white text-blue-600' : 'text-white hover:bg-white/10'
+              onClick={() => setActiveTab('account')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 ${
+                activeTab === 'account' 
+                  ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
-              👑 管理面板
+              账号设置
             </button>
-          )}
+            <button
+              onClick={() => setActiveTab('preferences')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 ${
+                activeTab === 'preferences' 
+                  ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+              }`}
+            >
+              偏好设置
+            </button>
+            {(isAdmin || isOwner) && (
+              <button
+                onClick={() => setActiveTab('admin')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 ${
+                  activeTab === 'admin' 
+                    ? 'bg-white dark:bg-gray-700 text-purple-600 dark:text-purple-400 shadow-sm' 
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                👑 管理
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -882,6 +894,44 @@ const Settings: React.FC = () => {
                     </div>
                   )}
 
+                  {/* ✨ 新手引导设置 */}
+                  <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
+                    <div>
+                      <span className="text-gray-700 dark:text-gray-300">✨ 新手引导 (Onboarding)</span>
+                      <p className="text-xs text-gray-400">重置新手状态，可重新配置您的用户名与选择初始角色</p>
+                    </div>
+                    <button
+                      onClick={async () => {
+                        if (confirm('确定要重置新手引导吗？这将会使您重新进入初始引导页面，重新配置基础信息与角色。')) {
+                          try {
+                            const token = localStorage.getItem('token');
+                            const response = await fetch(`${API_BASE}/user/profile`, {
+                              method: 'PUT',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': `Bearer ${token}`
+                              },
+                              body: JSON.stringify({ onboarded: false })
+                            });
+                            if (response.ok) {
+                              toast.success('重置成功！即将为您跳转到新手引导...');
+                              setTimeout(() => {
+                                navigate('/onboarding');
+                              }, 1500);
+                            } else {
+                              toast.error('重置失败');
+                            }
+                          } catch (error) {
+                            toast.error('请求错误');
+                          }
+                        }
+                      }}
+                      className="px-3 py-1.5 text-xs bg-gradient-to-r from-purple-500 to-pink-500 text-white font-medium rounded-xl hover:opacity-90 active:scale-95 transition-all shadow"
+                    >
+                      🔄 重置引导
+                    </button>
+                  </div>
+
                   {/* 当前 AFK 状态显示 */}
                   {isAFK && (
                     <div className="mt-2 p-2 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
@@ -915,6 +965,26 @@ const Settings: React.FC = () => {
               variants={cardVariants}
               className="flex flex-col lg:flex-row gap-6"
             >
+              {/* 移动端/平板端快速导航 */}
+              <div className="block lg:hidden w-full overflow-x-auto pb-2 scrollbar-none sticky top-16 bg-gradient-to-b from-gray-50 to-transparent dark:from-gray-900 z-10 py-1">
+                <div className="flex gap-2 px-1">
+                  {adminNavItems.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => scrollToSection(item.id)}
+                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shadow-sm transition-all duration-200 ${
+                        activeSection === item.id
+                          ? `bg-gradient-to-r ${item.color} text-white`
+                          : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-700 hover:bg-gray-50'
+                      }`}
+                    >
+                      <span>{item.icon}</span>
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* 左侧目录导航 */}
               <div className="hidden lg:block w-64 flex-shrink-0 sticky top-24 h-fit">
                 <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-4 border border-gray-100 dark:border-gray-700">

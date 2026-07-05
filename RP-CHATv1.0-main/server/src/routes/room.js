@@ -323,7 +323,8 @@ router.get('/active-persona', authMiddleware, async (req, res) => {
       } : null 
     });
   } catch (error) {
-    res.status(500).json({ error: '服务器错误' });
+    console.error('获取激活角色失败:', error);
+    res.status(500).json({ error: '服务器错误: ' + error.message });
   }
 });
 
@@ -348,7 +349,8 @@ router.post('/active-persona', authMiddleware, async (req, res) => {
     
     res.json({ message: `已切换到 ${persona.displayName}`, activePersona: active });
   } catch (error) {
-    res.status(500).json({ error: '服务器错误' });
+    console.error('切换激活角色失败:', error);
+    res.status(500).json({ error: '服务器错误: ' + error.message });
   }
 });
 

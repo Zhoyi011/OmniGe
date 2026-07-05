@@ -7,7 +7,7 @@ import { AFKProvider } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';
 import { AIChatProvider } from './contexts/AIChatContext';
 import { AFKScreen } from './components/common/AFKScreen';
-import toast, { Toaster } from 'react-hot-toast';
+import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider } from './contexts/AppDataContext';
 
 // ============================================================
@@ -330,28 +330,46 @@ function AppContent() {
         reverseOrder={false}
         gutter={8}
         toastOptions={{
-          duration: 3000,
-          success: {
-            duration: 2000,
-            icon: '✅',
-            style: { background: '#10b981', color: '#fff' },
-          },
-          error: {
-            duration: 3000,
-            icon: '❌',
-            style: { background: '#ef4444', color: '#fff' },
-          },
-          loading: { duration: Infinity, icon: '⏳' },
-          style: {
-            background: '#363636',
-            color: '#fff',
-            borderRadius: '12px',
-            padding: '12px 20px',
-            fontSize: '14px',
-            fontWeight: '500',
-          },
+          duration: 3500,
         }}
-      />
+      >
+        {(t) => (
+          <div 
+            className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl shadow-xl border backdrop-blur-md transition-all duration-300 max-w-sm sm:max-w-md ${
+              t.visible ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-95 -translate-y-2'
+            } ${
+              t.type === 'success' 
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/95 text-emerald-800 dark:text-emerald-200 border-emerald-200/50 dark:border-emerald-800/50' 
+                : t.type === 'error'
+                ? 'bg-rose-50/95 dark:bg-rose-950/95 text-rose-800 dark:text-rose-200 border-rose-200/50 dark:border-rose-800/50'
+                : t.type === 'loading'
+                ? 'bg-blue-50/95 dark:bg-blue-950/95 text-blue-800 dark:text-blue-200 border-blue-200/50 dark:border-blue-800/50'
+                : 'bg-white/95 dark:bg-gray-850/95 text-gray-800 dark:text-gray-200 border-gray-200/50 dark:border-gray-700/50'
+            }`}
+          >
+            <span className="text-base flex-shrink-0 flex items-center justify-center">
+              {t.type === 'success' ? '✅' : t.type === 'error' ? '❌' : t.type === 'loading' ? '⏳' : ''}
+            </span>
+            <div className="text-xs sm:text-sm font-medium pr-1 select-none break-all leading-snug">
+              {resolveValue(t.message, t)}
+            </div>
+            {t.type !== 'loading' && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toast.dismiss(t.id);
+                }}
+                className="ml-2 p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-200 transition-all flex-shrink-0"
+                aria-label="Close"
+              >
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
+      </Toaster>
       
       <Routes>
         {/* ==========================================================

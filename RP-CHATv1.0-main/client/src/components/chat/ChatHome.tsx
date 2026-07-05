@@ -15,7 +15,7 @@ import FriendList from '../friends/FriendList';
 import ChatInput from './ChatInput';
 import AIChatRoom from './AIChatRoom';
 import LinkPreviewContainer from './LinkPreviewContainer';
-import toast, { Toaster } from 'react-hot-toast';
+import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
 import { socketService } from '../../services/socket';
@@ -1940,17 +1940,6 @@ const ChatHome = () => {
 
   return (
     <div className="h-full w-full bg-inherit">
-      <Toaster 
-        position="top-right" 
-        toastOptions={{ 
-          duration: 3000,
-          className: '!bg-gray-800 !text-white dark:!bg-gray-800 dark:!text-white !rounded-xl !shadow-lg',
-          style: { background: '#1f2937', color: '#ffffff', borderRadius: '12px', padding: '12px 16px', fontSize: '14px', fontWeight: '500' },
-          success: { className: '!bg-green-600 !text-white', style: { background: '#10b981', color: '#ffffff' } },
-          error: { className: '!bg-red-600 !text-white', style: { background: '#ef4444', color: '#ffffff' } },
-          loading: { className: '!bg-blue-600 !text-white', style: { background: '#3b82f6', color: '#ffffff' } },
-        }} 
-      />
       {isDesktop && (
         <DesktopLayout>
           <div className="h-full flex">

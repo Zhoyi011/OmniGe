@@ -127,23 +127,40 @@ export const Planet: React.FC<PlanetProps> = ({
   const materialsRef = useRef<THREE.Material[]>([]);
   const geometriesRef = useRef<THREE.BufferGeometry[]>([]);
 
-  const loadTexture = (url: string | undefined): THREE.Texture | null => {
-    if (!url) return null;
-    try {
-      const texture = useLoader(THREE.TextureLoader, url);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texturesRef.current.push(texture);
-      return texture;
-    } catch {
-      return null;
-    }
-  };
+  // 1x1 base64 transparent GIF as dummy fallback texture to keep useLoader calls unconditional
+  const dummyUrl = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
-  const colorMap = loadTexture(data.textureUrl);
-  const nightMap = loadTexture(data.nightTextureUrl);
-  const atmosphereMap = loadTexture(data.atmosphereUrl);
-  const ringMap = loadTexture(data.ringTextureUrl);
-  const sunTexture = data.id === "sun" ? loadTexture(data.textureUrl) : null;
+  // Unconditional hook calls at the top level of the component
+  const loadedColorMap = useLoader(THREE.TextureLoader, data.textureUrl || dummyUrl);
+  const loadedNightMap = useLoader(THREE.TextureLoader, data.nightTextureUrl || dummyUrl);
+  const loadedAtmosphereMap = useLoader(THREE.TextureLoader, data.atmosphereUrl || dummyUrl);
+  const loadedRingMap = useLoader(THREE.TextureLoader, data.ringTextureUrl || dummyUrl);
+
+  const colorMap = data.textureUrl ? loadedColorMap : null;
+  const nightMap = data.nightTextureUrl ? loadedNightMap : null;
+  const atmosphereMap = data.atmosphereUrl ? loadedAtmosphereMap : null;
+  const ringMap = data.ringTextureUrl ? loadedRingMap : null;
+  const sunTexture = data.id === "sun" && data.textureUrl ? loadedColorMap : null;
+
+  useEffect(() => {
+    texturesRef.current = [];
+    if (data.textureUrl && loadedColorMap) {
+      loadedColorMap.colorSpace = THREE.SRGBColorSpace;
+      texturesRef.current.push(loadedColorMap);
+    }
+    if (data.nightTextureUrl && loadedNightMap) {
+      loadedNightMap.colorSpace = THREE.SRGBColorSpace;
+      texturesRef.current.push(loadedNightMap);
+    }
+    if (data.atmosphereUrl && loadedAtmosphereMap) {
+      loadedAtmosphereMap.colorSpace = THREE.SRGBColorSpace;
+      texturesRef.current.push(loadedAtmosphereMap);
+    }
+    if (data.ringTextureUrl && loadedRingMap) {
+      loadedRingMap.colorSpace = THREE.SRGBColorSpace;
+      texturesRef.current.push(loadedRingMap);
+    }
+  }, [data.textureUrl, data.nightTextureUrl, data.atmosphereUrl, data.ringTextureUrl, loadedColorMap, loadedNightMap, loadedAtmosphereMap, loadedRingMap]);
 
   const glowTexture = useMemo(() => createGlowTexture(), []);
 
