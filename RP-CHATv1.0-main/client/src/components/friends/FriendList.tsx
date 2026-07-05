@@ -70,10 +70,26 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
                   )}
                 >
                   <AvatarFrame avatarUrl={friend.friend.avatar || ''} frameName={null} size="md" />
-                  <div>
-                    <div className="font-medium">{displayName}</div>
-                    {friend.friend.sameNameNumber && (
-                      <div className="text-xs text-gray-400">#{friend.friend.sameNameNumber}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-medium text-gray-800 dark:text-gray-200 truncate">{displayName}</span>
+                      {friend.friend.friendCode && (
+                        <span className="text-[9px] px-1 rounded bg-gray-100 dark:bg-gray-800 text-gray-500 font-mono flex-shrink-0">
+                          码: {friend.friend.friendCode}
+                        </span>
+                      )}
+                      {friend.friend.sameNameNumber && (
+                        <span className="text-xs text-gray-400 flex-shrink-0">#{friend.friend.sameNameNumber}</span>
+                      )}
+                    </div>
+                    {friend.friend.signature ? (
+                      <p className="text-xs text-gray-400 dark:text-gray-500 truncate mt-0.5" title={friend.friend.signature}>
+                        {friend.friend.signature}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-gray-300 dark:text-gray-600 italic mt-0.5">
+                        暂无个性签名
+                      </p>
                     )}
                   </div>
                 </div>

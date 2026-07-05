@@ -10,6 +10,10 @@ export interface FriendPersona {
   displayName?: string;
   avatar?: string;
   sameNameNumber?: number;
+  signature?: string;
+  friendCode?: string;
+  lastUsedAt?: string;
+  createdAt?: string;
 }
 
 // 好友关系
@@ -26,6 +30,8 @@ export interface RequestPersona {
   displayName?: string;
   avatar?: string;
   sameNameNumber?: number;
+  signature?: string;
+  friendCode?: string;
 }
 
 // 好友申请
@@ -43,6 +49,10 @@ export interface SearchPersonaResult {
   displayName?: string;
   avatar?: string;
   sameNameNumber?: number;
+  signature?: string;
+  friendCode?: string;
+  lastUsedAt?: string;
+  createdAt?: string;
   isFriend: boolean;
   requestStatus: 'sent' | 'received' | null;
 }

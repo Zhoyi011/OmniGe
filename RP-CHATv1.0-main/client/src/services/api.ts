@@ -483,6 +483,9 @@ export interface Persona {
   viewCount?: number;
   likeCount?: number;
   postsCount?: number;
+  signature?: string;
+  friendCode?: string;
+  lastUsedAt?: string;
   createdBy: {
     _id: string;
     username: string;
@@ -673,6 +676,12 @@ export const personaApi = {
   likePost: (personaId: string, postId: string) =>
     request<{ message: string; isLiked: boolean; likeCount: number }>(`/persona/${personaId}/posts/${postId}/like`, {
       method: 'POST',
+    }),
+
+  updateSettings: (personaId: string, data: { avatar?: string; signature?: string; displayName?: string }) =>
+    request<{ success: boolean; message: string; persona: Persona }>(`/persona/${personaId}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
     }),
 };
 

@@ -42,6 +42,55 @@ const PersonaDetail = () => {
   const [editBio, setEditBio] = useState('');
   const [savingBio, setSavingBio] = useState(false);
 
+  // 角色设置相关状态
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editSignature, setEditSignature] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const handleSaveSettings = async () => {
+    if (!persona) return;
+    setSavingSettings(true);
+    try {
+      const res = await personaApi.updateSettings(persona._id, {
+        displayName: editDisplayName,
+        signature: editSignature
+      });
+      if (res.success || (res as any).persona) {
+        setPersona(prev => prev ? { 
+          ...prev, 
+          displayName: editDisplayName, 
+          signature: editSignature 
+        } : null);
+        setShowSettingsModal(false);
+        toast.success('角色设置更新成功');
+      } else {
+        toast.error(res.message || '更新失败');
+      }
+    } catch (error) {
+      console.error('更新角色设置失败:', error);
+      toast.error('保存失败');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleCopyFriendCode = (code: string) => {
+    if (!navigator.clipboard) {
+      // 备用方案
+      const textArea = document.createElement("textarea");
+      textArea.value = code;
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textArea);
+      toast.success('好友码已复制');
+      return;
+    }
+    navigator.clipboard.writeText(code);
+    toast.success('好友码已复制到剪贴板');
+  };
+
   useEffect(() => {
     if (personaId) loadPersona();
     loadAvailablePersonas();
@@ -180,16 +229,32 @@ const PersonaDetail = () => {
           
           <div className="flex items-center gap-1">
             {isCurrentUserPersona && (
-              <button 
-                onClick={() => setShowAvatarUpload(true)} 
-                className="p-1.5 hover:bg-white/20 rounded-full transition" 
-                title="更换头像"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              </button>
+              <>
+                <button 
+                  onClick={() => {
+                    setEditDisplayName(persona.displayName || persona.name);
+                    setEditSignature(persona.signature || '');
+                    setShowSettingsModal(true);
+                  }} 
+                  className="p-1.5 hover:bg-white/20 rounded-full transition" 
+                  title="角色设置"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                </button>
+                <button 
+                  onClick={() => setShowAvatarUpload(true)} 
+                  className="p-1.5 hover:bg-white/20 rounded-full transition" 
+                  title="更换头像"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                </button>
+              </>
             )}
             
             <button onClick={() => setShowAIChat(true)} className="p-1.5 hover:bg-white/20 rounded-full transition" title="AI 对话">
@@ -221,6 +286,24 @@ const PersonaDetail = () => {
                 <h2 className="text-2xl font-bold">{persona.displayName || persona.name}</h2>
                 {persona.sameNameNumber && <span className="text-sm bg-white/20 px-2 py-0.5 rounded-full">同名 #{persona.sameNameNumber}</span>}
                 
+                {isCurrentUserPersona && (
+                  <button
+                    onClick={() => {
+                      setEditDisplayName(persona.displayName || persona.name);
+                      setEditSignature(persona.signature || '');
+                      setShowSettingsModal(true);
+                    }}
+                    className="text-xs bg-white/20 hover:bg-white/30 px-2 py-1 rounded-full transition flex items-center gap-1"
+                    title="设置角色主页"
+                  >
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    <span>设置</span>
+                  </button>
+                )}
+
                 {isCurrentUserPersona && availablePersonas.length > 1 && (
                   <div className="relative" ref={switchPanelRef}>
                     <button
@@ -247,10 +330,29 @@ const PersonaDetail = () => {
                   </div>
                 )}
               </div>
-              <div className="flex flex-wrap gap-1 mt-2">
+
+              {/* Signature quote banner */}
+              <p className="text-sm text-white/90 italic mt-1.5 line-clamp-1 opacity-90 font-medium">
+                {persona.signature ? `“ ${persona.signature} ”` : '这家伙很懒，还没有设置个性签名...'}
+              </p>
+
+              <div className="flex flex-wrap gap-1 items-center mt-2.5">
                 {persona.tags?.slice(0, 5).map((tag, i) => (
-                  <span key={i} className="text-xs bg-white/20 px-2 py-0.5 rounded-full">#{tag}</span>
+                  <span key={i} className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full">#{tag}</span>
                 ))}
+                
+                {persona.friendCode && (
+                  <div 
+                    onClick={() => handleCopyFriendCode(persona.friendCode!)}
+                    className="flex items-center gap-1 text-[10px] bg-white/20 hover:bg-white/30 px-2 py-0.5 rounded-full cursor-pointer select-none transition ml-1"
+                    title="点击复制好友码"
+                  >
+                    <span>🆔 {persona.friendCode}</span>
+                    <svg className="w-2.5 h-2.5 opacity-80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+                    </svg>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -339,9 +441,36 @@ const PersonaDetail = () => {
                 <span>📊</span> 角色信息
               </h3>
               <div className="space-y-3 text-sm">
+                {persona.friendCode && (
+                  <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
+                    <span className="text-gray-500 dark:text-gray-400">好友码</span>
+                    <span 
+                      onClick={() => handleCopyFriendCode(persona.friendCode!)}
+                      className="text-gray-700 dark:text-gray-300 font-mono font-semibold bg-gray-100 dark:bg-gray-700/50 px-2 py-0.5 rounded cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center gap-1 transition"
+                      title="点击复制好友码"
+                    >
+                      {persona.friendCode}
+                      <svg className="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+                      </svg>
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
+                  <span className="text-gray-500 dark:text-gray-400">个性签名</span>
+                  <span className="text-gray-700 dark:text-gray-300 text-right max-w-[70%] truncate font-medium" title={persona.signature || '暂无签名'}>
+                    {persona.signature || '暂无个性签名'}
+                  </span>
+                </div>
                 <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
                   <span className="text-gray-500 dark:text-gray-400">创建时间</span>
-                  <span className="text-gray-700 dark:text-gray-300">{new Date(persona.createdAt).toLocaleDateString()}</span>
+                  <span className="text-gray-700 dark:text-gray-300">{new Date(persona.createdAt).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
+                  <span className="text-gray-500 dark:text-gray-400">最后活跃时间</span>
+                  <span className="text-gray-700 dark:text-gray-300">
+                    {persona.lastUsedAt ? new Date(persona.lastUsedAt).toLocaleString() : new Date(persona.createdAt).toLocaleString()}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
                   <span className="text-gray-500 dark:text-gray-400">浏览次数</span>
@@ -463,6 +592,122 @@ const PersonaDetail = () => {
       <AnimatePresence>
         {showAIChat && (
           <AIChat persona={persona} onClose={() => setShowAIChat(false)} />
+        )}
+      </AnimatePresence>
+
+      {/* 角色主页设置弹窗 */}
+      <AnimatePresence>
+        {showSettingsModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+            onClick={() => setShowSettingsModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.9, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.9, y: 20 }}
+              className="bg-white dark:bg-gray-800 rounded-2xl overflow-hidden shadow-2xl max-w-md w-full"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-4 border-b dark:border-gray-700">
+                <h3 className="font-semibold text-gray-800 dark:text-gray-200 text-lg flex items-center gap-2">
+                  <span>⚙️</span> 角色主页设置
+                </h3>
+                <button onClick={() => setShowSettingsModal(false)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">✕</button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                {/* 头像与头像框设置入口 */}
+                <div className="flex flex-col items-center pb-4 border-b border-gray-100 dark:border-gray-700">
+                  <AvatarFrame
+                    avatarUrl={persona.avatar || `https://ui-avatars.com/api/?name=${persona.name}&background=3b82f6&color=fff&size=128`}
+                    frameName={frameName}
+                    size="lg"
+                  />
+                  <button
+                    onClick={() => {
+                      setShowSettingsModal(false);
+                      setShowAvatarUpload(true);
+                    }}
+                    className="mt-3 text-xs text-blue-500 hover:text-blue-600 font-medium flex items-center gap-1 bg-blue-50 dark:bg-blue-900/20 px-3 py-1.5 rounded-full transition"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    <span>更换头像 / 更换头像框</span>
+                  </button>
+                </div>
+
+                {/* 角色昵称 */}
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">角色昵称</label>
+                  <input
+                    type="text"
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
+                    placeholder="输入角色昵称"
+                    maxLength={30}
+                  />
+                </div>
+
+                {/* 个性签名 */}
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">个性签名</label>
+                  <textarea
+                    value={editSignature}
+                    onChange={(e) => setEditSignature(e.target.value)}
+                    rows={3}
+                    className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-white resize-none"
+                    placeholder="设置独特的个性签名吧..."
+                    maxLength={100}
+                  />
+                  <div className="flex justify-between items-center mt-1 text-[10px] text-gray-400">
+                    <span>显示在角色主页与好友搜索列表中</span>
+                    <span>{editSignature.length}/100</span>
+                  </div>
+                </div>
+
+                {/* 系统数据展示 */}
+                <div className="bg-gray-50 dark:bg-gray-900/30 rounded-xl p-3 space-y-1.5 text-xs text-gray-500 dark:text-gray-400 border border-gray-100 dark:border-gray-800">
+                  <div className="flex justify-between">
+                    <span>🆔 我的好友码</span>
+                    <span className="font-mono font-bold text-gray-700 dark:text-gray-300">{persona.friendCode || '暂无'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>📅 角色创建时间</span>
+                    <span className="text-gray-700 dark:text-gray-300">{new Date(persona.createdAt).toLocaleString()}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>⏱️ 最近活跃时间</span>
+                    <span className="text-gray-700 dark:text-gray-300">
+                      {persona.lastUsedAt ? new Date(persona.lastUsedAt).toLocaleString() : new Date(persona.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-gray-50 dark:bg-gray-900/80 border-t dark:border-gray-700 flex gap-2">
+                <button
+                  onClick={() => setShowSettingsModal(false)}
+                  className="flex-1 py-2 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 transition text-gray-700 dark:text-gray-300 text-sm font-medium"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={handleSaveSettings}
+                  disabled={savingSettings || !editDisplayName.trim()}
+                  className="flex-1 py-2 bg-gradient-to-r from-blue-500 to-cyan-600 text-white rounded-xl text-center font-medium hover:shadow-lg transition disabled:opacity-50 text-sm"
+                >
+                  {savingSettings ? '保存中...' : '保存设置'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

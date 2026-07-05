@@ -335,6 +335,10 @@ router.post('/active-persona', authMiddleware, async (req, res) => {
     const persona = await Persona.findOne({ _id: personaId, userId: req.userId, status: 'approved' });
     if (!persona) return res.status(404).json({ error: '角色不存在或未审核' });
     
+    // 更新最后使用时间
+    persona.lastUsedAt = new Date();
+    await persona.save();
+    
     const ActivePersona = require('../models/ActivePersona');
     const active = await ActivePersona.findOneAndUpdate(
       { userId: req.userId },

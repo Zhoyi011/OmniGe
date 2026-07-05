@@ -635,17 +635,30 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                   </div>
 
                   {currentPersona && (
-                    <motion.button
-                      whileHover={{ backgroundColor: "rgba(0,0,0,0.05)" }}
-                      onClick={() => { 
-                        navigate(`/persona/${currentPersona._id}`);
-                        setShowUserMenu(false);
-                      }}
-                      className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition"
-                    >
-                      <UserIcon className="w-4 h-4 text-gray-400" />
-                      皮主页
-                    </motion.button>
+                    <>
+                      <motion.button
+                        whileHover={{ backgroundColor: "rgba(0,0,0,0.05)" }}
+                        onClick={() => { 
+                          navigate(`/persona/${currentPersona._id}`);
+                          setShowUserMenu(false);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition"
+                      >
+                        <UserIcon className="w-4 h-4 text-gray-400" />
+                        皮主页
+                      </motion.button>
+                      <motion.button
+                        whileHover={{ backgroundColor: "rgba(0,0,0,0.05)" }}
+                        onClick={() => { 
+                          navigate(`/persona/${currentPersona._id}`);
+                          setShowUserMenu(false);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition font-medium"
+                      >
+                        <Settings className="w-4 h-4 text-blue-500" />
+                        角色设置
+                      </motion.button>
+                    </>
                   )}
 
                   <motion.button

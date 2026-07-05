@@ -46,19 +46,23 @@ router.get('/list', requirePersona, async (req, res) => {
     const personaId = req.persona._id;
     
     const friends = await Friend.find({ personaId })
-      .populate('friendPersonaId', 'name displayName avatar sameNameNumber');
+      .populate('friendPersonaId', 'name displayName avatar sameNameNumber signature friendCode lastUsedAt createdAt');
     
     const list = friends.map(f => ({
       id: f._id,
-      friend: {
+      friend: f.friendPersonaId ? {
         id: f.friendPersonaId._id,
         name: f.friendPersonaId.name,
         displayName: f.friendPersonaId.displayName,
         avatar: f.friendPersonaId.avatar,
-        sameNameNumber: f.friendPersonaId.sameNameNumber
-      },
+        sameNameNumber: f.friendPersonaId.sameNameNumber,
+        signature: f.friendPersonaId.signature || '',
+        friendCode: f.friendPersonaId.friendCode || '',
+        lastUsedAt: f.friendPersonaId.lastUsedAt || f.friendPersonaId.createdAt || new Date(),
+        createdAt: f.friendPersonaId.createdAt
+      } : null,
       createdAt: f.createdAt
-    }));
+    })).filter(item => item.friend !== null);
     
     res.json({ success: true, data: list });
   } catch (error) {
@@ -113,7 +117,8 @@ router.get('/search', requirePersona, async (req, res) => {
       status: 'approved',
       $or: [
         { name: { $regex: q, $options: 'i' } },
-        { displayName: { $regex: q, $options: 'i' } }
+        { displayName: { $regex: q, $options: 'i' } },
+        { friendCode: { $regex: q, $options: 'i' } }
       ]
     }).limit(20);
     
@@ -150,6 +155,10 @@ router.get('/search', requirePersona, async (req, res) => {
         displayName: p.displayName,
         avatar: p.avatar,
         sameNameNumber: p.sameNameNumber,
+        signature: p.signature || '',
+        friendCode: p.friendCode || '',
+        lastUsedAt: p.lastUsedAt || p.createdAt || new Date(),
+        createdAt: p.createdAt,
         isFriend,
         requestStatus
       };

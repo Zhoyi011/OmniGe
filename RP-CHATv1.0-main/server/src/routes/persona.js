@@ -288,11 +288,38 @@ router.get('/:personaId', authMiddleware, async (req, res) => {
       totalGuardianAmount: persona.totalGuardianAmount,
       relationships: persona.relationships,
       equipped: equippedWithUrls,
-      guardianValue: persona.guardianValue || 0
+      guardianValue: persona.guardianValue || 0,
+      signature: persona.signature || '',
+      friendCode: persona.friendCode || '',
+      lastUsedAt: persona.lastUsedAt || persona.createdAt || new Date()
     });
   } catch (error) {
     console.error('获取角色详情失败:', error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// 修改角色设置 (头像、签名、昵称)
+router.put('/:personaId/settings', authMiddleware, async (req, res) => {
+  try {
+    const { avatar, signature, displayName } = req.body;
+    const persona = await Persona.findById(req.params.personaId);
+    if (!persona) {
+      return res.status(404).json({ error: '角色不存在' });
+    }
+    if (persona.userId.toString() !== req.userId) {
+      return res.status(403).json({ error: '您无权修改此角色' });
+    }
+    
+    if (avatar) persona.avatar = avatar;
+    if (signature !== undefined) persona.signature = signature;
+    if (displayName) persona.displayName = displayName;
+    
+    await persona.save();
+    res.json({ success: true, message: '角色设置更新成功', persona });
+  } catch (error) {
+    console.error('修改角色设置失败:', error);
+    res.status(500).json({ error: '服务器错误' });
   }
 });
 

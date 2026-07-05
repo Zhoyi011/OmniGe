@@ -410,7 +410,16 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
               </div>
 
               {/* 当前角色信息 */}
-              <div className="p-4 mx-4 mt-4 bg-gradient-to-r from-blue-50 to-cyan-50 dark:from-blue-900/20 dark:to-cyan-900/20 rounded-xl">
+              <div 
+                onClick={() => {
+                  if (currentPersona) {
+                    setSidebarOpen(false);
+                    navigate(`/persona/${currentPersona._id}`);
+                  }
+                }}
+                className="p-4 mx-4 mt-4 bg-gradient-to-r from-blue-50 to-cyan-50 dark:from-blue-900/20 dark:to-cyan-900/20 rounded-xl cursor-pointer hover:opacity-90 active:scale-[0.98] transition-all"
+                title="点击进入角色主页设置"
+              >
                 <div className="flex items-center gap-3">
                   <AvatarFrame
                     avatarUrl={currentPersona?.avatar || ''}
@@ -543,6 +552,17 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
               </nav>
 
               <div className="p-4 border-t border-gray-100 dark:border-gray-800 space-y-2 safe-bottom">
+                {currentPersona && (
+                  <motion.button
+                    whileTap={{ scale: 0.98 }}
+                    onClick={() => handleNavigate(`/persona/${currentPersona._id}`)}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400 transition-all duration-200 font-medium"
+                  >
+                    <Settings className="w-4 h-4 text-blue-500" />
+                    <span>角色主页设置</span>
+                  </motion.button>
+                )}
+
                 <motion.button
                   whileTap={{ scale: 0.98 }}
                   onClick={() => handleNavigate('/settings')}

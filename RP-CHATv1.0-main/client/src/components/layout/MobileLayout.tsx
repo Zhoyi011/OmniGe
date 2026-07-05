@@ -272,6 +272,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
 
   // 侧边菜单项（使用 useMemo 缓存，依赖 friendUnreadCount）
   const menuItems: MenuItemConfig[] = useMemo(() => [
+    { icon: <Settings className="w-4 h-4" />, label: '角色主页设置', action: 'personaSettings', color: 'from-indigo-500 to-blue-500' },
     { icon: <Users className="w-4 h-4" />, label: '好友列表', action: 'friends', color: 'from-green-500 to-emerald-500' },
     { icon: <UserPlus className="w-4 h-4" />, label: '添加好友', action: 'addFriend', color: 'from-purple-500 to-pink-500' },
     { icon: <Mail className="w-4 h-4" />, label: '好友申请', action: 'requests', color: 'from-amber-500 to-orange-500', badge: friendUnreadCount },
@@ -287,6 +288,13 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
   const handleMenuAction = useCallback((action: string) => {
     setShowSideMenu(false);
     switch (action) {
+      case 'personaSettings':
+        if (currentPersona) {
+          navigate(`/persona/${currentPersona._id}`);
+        } else {
+          toast.error('您还没有选择角色');
+        }
+        break;
       case 'friends':
         setShowFriendList(true);
         break;
@@ -545,10 +553,17 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
             >
               {/* 菜单头部 - 角色信息（完整显示） */}
               <motion.div 
+                onClick={() => {
+                  if (currentPersona) {
+                    setShowSideMenu(false);
+                    navigate(`/persona/${currentPersona._id}`);
+                  }
+                }}
                 initial={{ opacity: 0, y: -20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.1, type: "spring", damping: 20 }}
-                className="p-5 border-b border-gray-100 dark:border-gray-800 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10"
+                className="p-5 border-b border-gray-100 dark:border-gray-800 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10 cursor-pointer hover:opacity-95 active:scale-[0.98] transition-all"
+                title="点击进入角色主页设置"
               >
                 <motion.div 
                   className="flex items-center gap-3"
