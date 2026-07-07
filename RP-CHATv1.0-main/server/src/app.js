@@ -171,7 +171,12 @@ mongoose.connect(process.env.MONGODB_URI, {
 
 // ===== 健康检查 =====
 app.get('/api/test', (req, res) => {
-  res.json({ message: '万物阁 API 运行正常!', timestamp: new Date().toISOString() });
+  res.json({
+    message: '万物阁 API 运行正常!',
+    timestamp: new Date().toISOString(),
+    useMockDb: mongoose.__useMockDb,
+    mongoConnected: mongoose.connection.readyState === 1
+  });
 });
 
 // ===== 路由加载 =====
