@@ -1406,9 +1406,15 @@ const ChatHome = () => {
       console.log('其他用户删除了消息:', data.messageId);
     };
 
+    const handleReconnect = () => {
+      console.log('🔄 [Socket] 重新连接成功，重新加载初始消息并重新加入房间');
+      loadInitialMessages();
+    };
+
     socketService.onNewMessage(handleNewMessage);
     socketService.on('message-recalled', handleMessageRecalled);
     socketService.on('message-deleted', handleMessageDeleted);
+    socketService.on('reconnect', handleReconnect);
     socketService.onRoomOnlineCount((data) => {
       // 🔥 不再 setRooms，使用全局数据会自动更新
     });
@@ -1484,6 +1490,7 @@ const ChatHome = () => {
     return () => {
       socketService.off('message-recalled', handleMessageRecalled);
       socketService.off('message-deleted', handleMessageDeleted);
+      socketService.off('reconnect', handleReconnect);
       socketService.off('redpacket-sent');
       socketService.off('redpacket-claimed');
       socketService.off('redpacket-finished');

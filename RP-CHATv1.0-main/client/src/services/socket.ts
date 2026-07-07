@@ -28,6 +28,22 @@ class SocketService {
       console.log('✅ [SocketService] Socket connected, ID:', this.socket?.id);
     });
 
+    this.socket.on('reconnect', (attemptNumber: number) => {
+      console.log('🔄 [SocketService] Socket reconnected successfully on attempt:', attemptNumber);
+    });
+
+    this.socket.on('reconnect_attempt', (attemptNumber: number) => {
+      console.log('🔄 [SocketService] Socket attempting reconnection...', attemptNumber);
+    });
+
+    this.socket.on('reconnect_error', (error: any) => {
+      console.error('❌ [SocketService] Socket reconnection error:', error);
+    });
+
+    this.socket.on('reconnect_failed', () => {
+      console.error('❌ [SocketService] Socket reconnection failed completely');
+    });
+
     this.socket.on('connect_error', (error: any) => {
       console.error('❌ [SocketService] Socket connection error:', error.message);
     });
