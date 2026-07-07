@@ -13,7 +13,6 @@ import {
   type Message
 } from '../services/api';
 import type { Novel, FollowAuthor, AuthorApplication } from '../types/novel';
-import { socketService } from '../services/socket';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
 
@@ -804,31 +803,6 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       window.removeEventListener('offline', handleOffline);
     };
   }, [loadAllData]);
-
-  // ============================================================
-  // 9.5 监听 Socket 实时数据推送
-  // ============================================================
-  useEffect(() => {
-    const handleDiamondsUpdated = (data: { diamonds: number; paidDiamonds?: number; freeDiamonds?: number; coins?: number }) => {
-      console.log('📡 [AppDataContext] 收到 Socket 实时余额推送:', data);
-      if (data.diamonds !== undefined) setDiamonds(data.diamonds);
-      if (data.paidDiamonds !== undefined) setPaidDiamonds(data.paidDiamonds);
-      if (data.freeDiamonds !== undefined) setFreeDiamonds(data.freeDiamonds);
-      if (data.coins !== undefined) {
-        setUserInfo(prev => prev ? { ...prev, coins: data.coins } : null);
-      }
-      setLastUpdated(new Date());
-      
-      // 静默级联刷新钱包统计和交易历史，以达到完美的即时感
-      loadWalletStats().catch(() => {});
-      loadTransactions().catch(() => {});
-    };
-
-    socketService.on('diamonds-updated', handleDiamondsUpdated);
-    return () => {
-      socketService.off('diamonds-updated', handleDiamondsUpdated);
-    };
-  }, [loadWalletStats, loadTransactions]);
 
   // ============================================================
   // 10. 监听自定义刷新事件

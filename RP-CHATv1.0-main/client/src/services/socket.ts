@@ -5,7 +5,6 @@ console.log('🔧 [SocketService] 模块加载');
 
 class SocketService {
   private socket: Socket | null = null;
-  private listeners: Map<string, Set<(...args: any[]) => void>> = new Map();
 
   connect(token: string, userId?: string) {
     console.log('🔌 [SocketService] Connecting socket...');
@@ -23,13 +22,6 @@ class SocketService {
       reconnectionAttempts: 10,
       reconnectionDelay: 1000,
       timeout: 20000,
-    });
-
-    // 自动绑定所有已注册的早期事件监听器
-    this.listeners.forEach((callbacks, event) => {
-      callbacks.forEach(cb => {
-        this.socket?.on(event, cb);
-      });
     });
 
     this.socket.on('connect', () => {
@@ -73,25 +65,14 @@ class SocketService {
 
   on(event: string, callback: (...args: any[]) => void) {
     console.log(`👂 [SocketService] 注册事件监听: ${event}`);
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, new Set());
-    }
-    this.listeners.get(event)!.add(callback);
-    
-    if (this.socket) {
-      this.socket.on(event, callback);
-    }
+    this.socket?.on(event, callback);
   }
 
   off(event: string, callback?: (...args: any[]) => void) {
     console.log(`🔇 [SocketService] 移除事件监听: ${event}`);
     if (callback) {
-      if (this.listeners.has(event)) {
-        this.listeners.get(event)!.delete(callback);
-      }
       this.socket?.off(event, callback);
     } else {
-      this.listeners.delete(event);
       this.socket?.off(event);
     }
   }
