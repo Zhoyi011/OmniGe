@@ -9,6 +9,7 @@ import { AIChatProvider } from './contexts/AIChatContext';
 import { AFKScreen } from './components/common/AFKScreen';
 import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider } from './contexts/AppDataContext';
+import { WifiOff, RefreshCw, LogOut } from 'lucide-react';
 
 // ============================================================
 // ✅ 公开页面（直接导入）
@@ -159,12 +160,18 @@ const ProtectedRoute: React.FC<{
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [hasAccess, setHasAccess] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
+  const [connectionError, setConnectionError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const location = useLocation();
 
   useEffect(() => {
     let isMounted = true;
     
     const checkAuth = async () => {
+      if (isMounted) {
+        setLoading(true);
+        setConnectionError(false);
+      }
       try {
         const token = localStorage.getItem('token');
         
@@ -177,26 +184,65 @@ const ProtectedRoute: React.FC<{
           return;
         }
 
-        const response = await fetch(`${API_BASE}/auth/me`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
+        let response;
+        try {
+          response = await fetch(`${API_BASE}/auth/me`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+        } catch (fetchError) {
+          console.error('连接服务器失败:', fetchError);
+          if (isMounted) {
+            setConnectionError(true);
+            setLoading(false);
+          }
+          return;
+        }
 
         if (!response.ok) {
+          if (response.status >= 500) {
+            console.warn('❌ 服务器返回 5xx 错误，可能是临时故障');
+            if (isMounted) {
+              setConnectionError(true);
+              setLoading(false);
+            }
+            return;
+          }
+
           console.log('🔄 Token 无效，尝试刷新...');
           try {
-            const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
-              method: 'POST',
-              headers: { 'Authorization': `Bearer ${token}` }
-            });
+            let refreshRes;
+            try {
+              refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` }
+              });
+            } catch (refreshFetchError) {
+              console.error('刷新 Token 时连接服务器失败:', refreshFetchError);
+              if (isMounted) {
+                setConnectionError(true);
+                setLoading(false);
+              }
+              return;
+            }
             
             if (refreshRes.ok) {
               const refreshData = await refreshRes.json();
               localStorage.setItem('token', refreshData.token);
               console.log('✅ Token 刷新成功');
               
-              const retryRes = await fetch(`${API_BASE}/auth/me`, {
-                headers: { 'Authorization': `Bearer ${refreshData.token}` }
-              });
+              let retryRes;
+              try {
+                retryRes = await fetch(`${API_BASE}/auth/me`, {
+                  headers: { 'Authorization': `Bearer ${refreshData.token}` }
+                });
+              } catch (retryFetchError) {
+                console.error('重试验证时连接服务器失败:', retryFetchError);
+                if (isMounted) {
+                  setConnectionError(true);
+                  setLoading(false);
+                }
+                return;
+              }
               
               if (retryRes.ok) {
                 const userData = await retryRes.json();
@@ -206,7 +252,19 @@ const ProtectedRoute: React.FC<{
                   setLoading(false);
                   return;
                 }
+              } else if (retryRes.status >= 500) {
+                if (isMounted) {
+                  setConnectionError(true);
+                  setLoading(false);
+                }
+                return;
               }
+            } else if (refreshRes.status >= 500) {
+              if (isMounted) {
+                setConnectionError(true);
+                setLoading(false);
+              }
+              return;
             }
           } catch (refreshError) {
             console.error('Token 刷新失败:', refreshError);
@@ -258,7 +316,54 @@ const ProtectedRoute: React.FC<{
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [retryCount]);
+
+  if (connectionError) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-950 via-slate-900 to-indigo-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-slate-900/80 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl backdrop-blur-xl text-center">
+          <div className="w-16 h-16 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-full flex items-center justify-center mx-auto mb-6">
+            <WifiOff className="w-8 h-8" />
+          </div>
+          
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-100 mb-3 tracking-tight">
+            网络连接异常 / 服务器未就绪
+          </h2>
+          
+          <p className="text-slate-400 text-sm leading-relaxed mb-6 text-left sm:text-center">
+            系统当前无法与星穹服务器建立稳定连接（可能是本地网络波动，或后端服务器正在加载启动）。
+            <span className="block mt-2 text-rose-400/90 font-medium">
+              💡 别担心！为了保障您的本地数据与账号安全，我们已禁用“强制登出”机制。您的账号数据及万物之权安全无虞。
+            </span>
+          </p>
+          
+          <div className="space-y-3">
+            <button
+              onClick={() => setRetryCount(prev => prev + 1)}
+              className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white font-medium rounded-xl transition duration-200 shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              立即重试连接
+            </button>
+            
+            <button
+              onClick={() => {
+                if (window.confirm('您确定要退出登录吗？退出登录会清除当前设备的 Token 缓存。')) {
+                  localStorage.removeItem('token');
+                  localStorage.removeItem('lastUsedPersonaId');
+                  window.location.reload();
+                }
+              }}
+              className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-700/80 active:bg-slate-800/50 text-slate-400 hover:text-slate-200 text-sm font-medium rounded-xl transition duration-200 flex items-center justify-center gap-2 border border-slate-700/50 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              退出登录 / 切换账号
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

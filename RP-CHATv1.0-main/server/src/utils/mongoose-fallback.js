@@ -192,6 +192,20 @@ module.exports = function(mongoose) {
         this.createdAt = new Date().toISOString();
       }
       this.updatedAt = new Date().toISOString();
+
+      // 动态继承并绑定对应 Model Schema 里的所有自定义实例方法
+      const realModel = mongoose.models && mongoose.models[modelName];
+      if (realModel && realModel.schema && realModel.schema.methods) {
+        for (let methodName in realModel.schema.methods) {
+          if (typeof realModel.schema.methods[methodName] === 'function' && !this[methodName]) {
+            this[methodName] = realModel.schema.methods[methodName].bind(this);
+          }
+        }
+      }
+    }
+
+    isModified(path) {
+      return true; // 简单兼容 Mongoose 的 isModified 方法
     }
 
     async save() {

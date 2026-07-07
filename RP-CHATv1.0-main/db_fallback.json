@@ -1,0 +1,127 @@
+{
+  "SystemSettings": [
+    {
+      "_id": "mock_setting_maintenance_mode",
+      "key": "maintenance_mode",
+      "value": false,
+      "description": "维护模式开关",
+      "createdAt": "2026-07-07T08:00:05.806Z",
+      "updatedAt": "2026-07-07T08:00:05.806Z"
+    },
+    {
+      "_id": "mock_setting_maintenance_message",
+      "key": "maintenance_message",
+      "value": "服务器正在维护中，请稍后再试。",
+      "description": "维护模式提示信息",
+      "createdAt": "2026-07-07T08:00:05.806Z",
+      "updatedAt": "2026-07-07T08:00:05.806Z"
+    },
+    {
+      "_id": "mock_setting_maintenance_end_time",
+      "key": "maintenance_end_time",
+      "value": null,
+      "description": "预计维护结束时间",
+      "createdAt": "2026-07-07T08:00:05.806Z",
+      "updatedAt": "2026-07-07T08:00:05.806Z"
+    },
+    {
+      "_id": "mock_setting_maintenance_exempt_admin",
+      "key": "maintenance_exempt_admin",
+      "value": false,
+      "description": "管理员是否豁免维护模式",
+      "createdAt": "2026-07-07T08:00:05.806Z",
+      "updatedAt": "2026-07-07T08:00:05.806Z"
+    }
+  ],
+  "User": [
+    {
+      "firebaseUid": "SdDl80sdDlNbjbOPQy3ou885krN2",
+      "email": "zhoyilee@gmail.com",
+      "username": "ZhoYiLee",
+      "displayName": "Zho Yi Lee",
+      "avatar": "https://ui-avatars.com/api/?background=3b82f6&color=fff&size=128",
+      "role": "owner",
+      "status": "active",
+      "hasAccess": true,
+      "inviteCode": "",
+      "registrationSource": "firebase",
+      "diamonds": 999999,
+      "paidDiamonds": 999999,
+      "freeDiamonds": 0,
+      "lastDailyDiamond": null,
+      "dailyDiamondStreak": 0,
+      "loginStreak": 0,
+      "theme": "light",
+      "notifications": true,
+      "soundEnabled": true,
+      "defaultTranslate": "off",
+      "birthday": null,
+      "zodiac": "",
+      "onboarded": true,
+      "onboardingCompletedAt": null,
+      "equippedItems": {
+        "avatarFrame": "",
+        "ring": "",
+        "relationshipCard": ""
+      },
+      "stats": {
+        "totalMessages": 0,
+        "totalRooms": 0,
+        "totalPersonas": 0
+      },
+      "coins": 999999,
+      "lastFeedViewAt": null,
+      "_id": "6a4cb46bde74edd4b622ed2d",
+      "inventory": [],
+      "achievements": [],
+      "createdAt": "2026-07-07T08:10:19.248Z",
+      "updatedAt": "2026-07-07T08:11:03.310Z",
+      "lastLogin": "2026-07-07T08:11:03.310Z"
+    }
+  ],
+  "AuditLog": [
+    {
+      "username": "unknown",
+      "action": "USER_REGISTER",
+      "details": {
+        "email": "zhoyilee@gmail.com",
+        "username": "ZhoYiLee",
+        "source": "firebase"
+      },
+      "ip": "::ffff:127.0.0.1",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
+      "status": "success",
+      "_id": "6a4cb46bde74edd4b622ed2e",
+      "createdAt": "2026-07-07T08:10:19.256Z",
+      "updatedAt": "2026-07-07T08:10:19.257Z"
+    },
+    {
+      "username": "unknown",
+      "action": "USER_LOGIN",
+      "details": {
+        "email": "zhoyilee@gmail.com",
+        "username": "ZhoYiLee"
+      },
+      "ip": "::ffff:127.0.0.1",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
+      "status": "success",
+      "_id": "6a4cb478de74edd4b622ed2f",
+      "createdAt": "2026-07-07T08:10:32.343Z",
+      "updatedAt": "2026-07-07T08:10:32.343Z"
+    },
+    {
+      "username": "unknown",
+      "action": "USER_LOGIN",
+      "details": {
+        "email": "zhoyilee@gmail.com",
+        "username": "ZhoYiLee"
+      },
+      "ip": "::ffff:127.0.0.1",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
+      "status": "success",
+      "_id": "6a4cb497de74edd4b622ed30",
+      "createdAt": "2026-07-07T08:11:03.311Z",
+      "updatedAt": "2026-07-07T08:11:03.311Z"
+    }
+  ]
+}
