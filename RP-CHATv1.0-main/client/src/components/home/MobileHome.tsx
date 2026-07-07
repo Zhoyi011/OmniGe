@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { auth } from '../../firebase/config';
-import { authApi, type User, type Persona } from '../../services/api';
+import { useAppData } from '../../contexts/AppDataContext';
 import DiamondBalance from '../diamond/DiamondBalance';
 import DailyDiamond from '../diamond/DailyDiamond';
 
@@ -9,30 +8,7 @@ const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.
 
 const MobileHome: React.FC = () => {
   const navigate = useNavigate();
-  const [user, setUser] = useState<User | null>(null);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const [userData, personaRes] = await Promise.all([
-        authApi.getCurrentUser(),
-        fetch(`${API_BASE}/room/active-persona`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        }).then(r => r.json())
-      ]);
-      setUser(userData);
-      if (personaRes.activePersona) {
-        setCurrentPersona(personaRes.activePersona.personaId || personaRes.activePersona);
-      }
-    } catch (error) {
-      console.error('加载数据失败:', error);
-    }
-  };
+  const { userInfo: user, currentPersona } = useAppData();
 
   const menuItems = [
     { name: '角色管理', icon: '🎭', path: '/persona', color: 'from-purple-500 to-pink-500', desc: '管理你的角色' },
@@ -109,7 +85,7 @@ const MobileHome: React.FC = () => {
 
       {/* 每日签到 */}
       <div className="mx-4 mt-4">
-        <DailyDiamond onClaimSuccess={loadData} />
+        <DailyDiamond />
       </div>
 
       {/* 功能入口网格 */}

@@ -420,4 +420,31 @@ userSchema.methods.toSafeObject = function() {
   };
 };
 
+// Pre-save to check if diamonds have been modified
+userSchema.pre('save', function(next) {
+  this._diamondsModified = this.isModified('diamonds') || 
+                           this.isModified('paidDiamonds') || 
+                           this.isModified('freeDiamonds') || 
+                           this.isModified('coins');
+  next();
+});
+
+// Post-save to emit real-time balance update over Socket.io
+userSchema.post('save', function(doc) {
+  if (doc._diamondsModified) {
+    try {
+      const { emitToUser } = require('../utils/socketHelper');
+      emitToUser(doc._id.toString(), 'diamonds-updated', {
+        diamonds: doc.getTotalDiamonds(),
+        paidDiamonds: doc.paidDiamonds || 0,
+        freeDiamonds: doc.freeDiamonds || 0,
+        coins: doc.coins || 0
+      });
+      console.log(`📡 [User] 已向用户 ${doc._id} 推送实时余额: 💎${doc.getTotalDiamonds()} 🪙${doc.coins || 0}`);
+    } catch (e) {
+      console.error('⚠️ [User] 推送余额更新失败:', e);
+    }
+  }
+});
+
 module.exports = mongoose.model('User', userSchema);

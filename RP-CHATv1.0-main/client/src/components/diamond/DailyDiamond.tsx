@@ -1,26 +1,23 @@
 import React, { useState, useEffect } from 'react';
 import { diamondApi } from '../../services/diamondApi';
 import type { DailyInfo } from '../../services/diamondApi';
+import { useAppData } from '../../contexts/AppDataContext';
 
 interface Props {
   onClaimSuccess?: () => void;
 }
 
 const DailyDiamond: React.FC<Props> = ({ onClaimSuccess }) => {
+  const { diamonds, refreshWallet } = useAppData();
   const [info, setInfo] = useState<DailyInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [claiming, setClaiming] = useState(false);
-  const [diamonds, setDiamonds] = useState(0);
 
   const loadInfo = async () => {
     try {
       setLoading(true);
-      const [dailyData, balanceData] = await Promise.all([
-        diamondApi.getDailyInfo(),
-        diamondApi.getBalance()
-      ]);
+      const dailyData = await diamondApi.getDailyInfo();
       setInfo(dailyData);
-      setDiamonds(balanceData.diamonds);
     } catch (error) {
       console.error('加载每日信息失败:', error);
     } finally {
@@ -41,6 +38,7 @@ const DailyDiamond: React.FC<Props> = ({ onClaimSuccess }) => {
       if (result.claimed) {
         // 重新加载所有数据
         await loadInfo();
+        await refreshWallet();
         onClaimSuccess?.();
         // 显示成功提示
         alert(`领取成功！获得 ${result.reward} 钻石，连续 ${result.streak} 天`);
