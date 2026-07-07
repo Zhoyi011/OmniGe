@@ -65,8 +65,9 @@ const RoomMembers = () => {
       if (res.ok) {
         const data = await res.json();
         if (data.activePersona) {
-          setCurrentPersona(data.activePersona);
-          console.log(`✅ [RoomMembers] 当前角色: ${data.activePersona.displayName}`);
+          const actPersona = data.activePersona.personaId || data.activePersona;
+          setCurrentPersona(actPersona);
+          console.log(`✅ [RoomMembers] 当前角色: ${actPersona.displayName || actPersona.name}`);
         }
       }
     } catch (error) {

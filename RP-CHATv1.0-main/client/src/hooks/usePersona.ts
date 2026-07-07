@@ -62,8 +62,8 @@ export const usePersona = (options: UsePersonaOptions = {}) => {
       const activeRes = await roomApi.getActivePersona();
       let activePersona = null;
       
-      if (activeRes.activePersona?.personaId) {
-        activePersona = activeRes.activePersona.personaId;
+      if (activeRes.activePersona) {
+        activePersona = activeRes.activePersona.personaId || activeRes.activePersona;
         setCurrentPersona(activePersona);
       }
       

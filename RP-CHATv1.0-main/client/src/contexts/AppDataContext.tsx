@@ -244,7 +244,15 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
             const id = activeData.activePersona.personaId?._id || activeData.activePersona._id;
             setActivePersonaId(id);
             const current = approved.find((p: Persona) => p._id === id);
-            if (current) setCurrentPersona(current);
+            if (current) {
+              setCurrentPersona(current);
+            } else {
+              // 允许回落到 activePersona 的具体信息，防止因为不在 approved 列表中导致 currentPersona 变成 null
+              const rawPersona = activeData.activePersona.personaId || activeData.activePersona;
+              if (rawPersona) {
+                setCurrentPersona(rawPersona);
+              }
+            }
           } else if (approved.length > 0) {
             setCurrentPersona(approved[0]);
             setActivePersonaId(approved[0]._id);

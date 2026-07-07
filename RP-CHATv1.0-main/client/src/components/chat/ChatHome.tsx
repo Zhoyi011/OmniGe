@@ -1275,7 +1275,7 @@ const ChatHome = () => {
         setPersonas(approved);
         
         if (activePersonaRes.activePersona) {
-          setSelectedPersona(activePersonaRes.activePersona.personaId);
+          setSelectedPersona(activePersonaRes.activePersona.personaId || activePersonaRes.activePersona);
         } else if (approved.length > 0) {
           const lastUsedId = localStorage.getItem('lastUsedPersonaId');
           if (lastUsedId) {
