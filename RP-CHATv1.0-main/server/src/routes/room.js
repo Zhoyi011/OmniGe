@@ -313,14 +313,7 @@ router.get('/active-persona', authMiddleware, async (req, res) => {
   try {
     const active = await getActivePersona(req.userId);
     res.json({ 
-      activePersona: active ? {
-        _id: active._id,
-        name: active.name,
-        displayName: active.displayName,
-        avatar: active.avatar || '/default-avatar.png',
-        level: active.level || 1,
-        title: active.title || '🌱 初入万物',
-      } : null 
+      activePersona: active ? (typeof active.toSafeObject === 'function' ? active.toSafeObject() : active) : null 
     });
   } catch (error) {
     console.error('获取激活角色失败:', error);
@@ -347,7 +340,13 @@ router.post('/active-persona', authMiddleware, async (req, res) => {
       { upsert: true, new: true }
     ).populate('personaId');
     
-    res.json({ message: `已切换到 ${persona.displayName}`, activePersona: active });
+    res.json({ 
+      message: `已切换到 ${persona.displayName}`, 
+      activePersona: active ? {
+        ...active.toObject(),
+        personaId: active.personaId ? (typeof active.personaId.toSafeObject === 'function' ? active.personaId.toSafeObject() : active.personaId) : null
+      } : null 
+    });
   } catch (error) {
     console.error('切换激活角色失败:', error);
     res.status(500).json({ error: '服务器错误: ' + error.message });

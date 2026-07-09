@@ -89,7 +89,11 @@ const MyFavorites: React.FC = () => {
                   <div key={fav._id} className="favorite-card">
                     <div className="favorite-info" onClick={() => navigate(`/moxiangge/${novelId}`)}>
                       <div className="favorite-cover">
-                        <i className="fas fa-book"></i>
+                        {novel && typeof novel !== 'string' && novel.cover ? (
+                          <img src={novel.cover} alt={novelTitle} className="favorite-cover-image" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '4px' }} referrerPolicy="no-referrer" />
+                        ) : (
+                          <i className="fas fa-book"></i>
+                        )}
                       </div>
                       <div className="favorite-details">
                         <h3>{novelTitle}</h3>

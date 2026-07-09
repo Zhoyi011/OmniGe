@@ -145,7 +145,11 @@ const UserProfile: React.FC = () => {
               {novels.map(novel => (
                 <div key={novel._id} className="novel-card" onClick={() => navigate(`/moxiangge/${novel._id}`)}>
                   <div className="novel-cover">
-                    <i className="fas fa-book"></i>
+                    {novel.cover ? (
+                      <img src={novel.cover} alt={novel.title} className="novel-cover-image" style={{ width: '100%', height: '100%', objectFit: 'cover' }} referrerPolicy="no-referrer" />
+                    ) : (
+                      <i className="fas fa-book"></i>
+                    )}
                     <div className="word-count-badge">{formatWordCount(novel.wordCount)}字</div>
                   </div>
                   <div className="novel-info">

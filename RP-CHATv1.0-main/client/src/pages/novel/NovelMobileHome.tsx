@@ -6,6 +6,7 @@ import { novelApi, roomApi, authApi } from '../../services/api';
 import type { Persona, User as AuthUserType } from '../../services/api';
 import type { Novel } from '../../types/novel';
 import { usePersona } from '../../hooks/usePersona';
+import { useNovelTTS } from '../../hooks/useNovelTTS';
 import DiamondBalance from '../../components/diamond/DiamondBalance';
 import PersonaSwitchPanel from '../../components/common/PersonaSwitchPanel';
 import { auth } from '../../firebase/config';
@@ -34,7 +35,8 @@ import {
   Eye,
   Calendar,
   Copy,
-  Lock
+  Lock,
+  RefreshCw
 } from 'lucide-react';
 import '../../styles/novel-mobile.css';
 
@@ -100,6 +102,30 @@ const NovelMobileHome: React.FC = () => {
   // ========== Refs ==========
   const menuRef = useRef<HTMLDivElement>(null);
   const switchPanelRef = useRef<HTMLDivElement>(null);
+
+  // ========== TTS (语音朗读) ==========
+  const paragraphs = useMemo(() => {
+    return currentChapter ? currentChapter.content.split('\n') : [];
+  }, [currentChapter]);
+
+  const tts = useNovelTTS({
+    paragraphs,
+    chapterTitle: currentChapter?.title,
+  });
+
+  // 当阅读器关闭时停止语音
+  useEffect(() => {
+    if (!showReader) {
+      tts.stop();
+    }
+  }, [showReader]);
+
+  // 当章节切换时停止语音
+  useEffect(() => {
+    tts.stop();
+  }, [currentChapter?.id]);
+
+  const [showTtsPanel, setShowTtsPanel] = useState(false);
 
   // ========== 辅助函数：检查是否有 token ==========
   const hasToken = useCallback(() => {
@@ -598,7 +624,7 @@ const NovelMobileHome: React.FC = () => {
                   </button>
                 )}
                 
-                {currentPersona?.isAuthor && (
+                {currentPersona?.isAuthor ? (
                   <>
                     <div className="menu-divider"></div>
                     <button className="menu-item" onClick={() => { navigate('/author/dashboard'); setShowMenu(false); }}>
@@ -610,6 +636,27 @@ const NovelMobileHome: React.FC = () => {
                       <span>创建新小说</span>
                     </button>
                   </>
+                ) : (
+                  myPersonas.some(p => p.isAuthor) && (
+                    <>
+                      <div className="menu-divider"></div>
+                      <button 
+                        className="menu-item" 
+                        onClick={async () => {
+                          const authorPersona = myPersonas.find(p => p.isAuthor);
+                          if (authorPersona) {
+                            await handleSwitchPersona(authorPersona);
+                            navigate('/author/dashboard');
+                            setShowMenu(false);
+                          }
+                        }}
+                        style={{ color: 'var(--primary-color)', fontWeight: '600' }}
+                      >
+                        <RefreshCw size={18} />
+                        <span>切换到作者角色并管理</span>
+                      </button>
+                    </>
+                  )
                 )}
                 
                 {(user?.role === 'admin' || user?.role === 'super_admin' || user?.role === 'owner') && (
@@ -780,7 +827,11 @@ const NovelMobileHome: React.FC = () => {
                 onClick={() => handleOpenNovel(novel._id)}
               >
                 <div className="card-cover">
-                  <BookOpen size={24} />
+                  {novel.cover ? (
+                    <img src={novel.cover} alt={novel.title} className="card-cover-image" style={{ width: '100%', height: '100%', objectFit: 'cover' }} referrerPolicy="no-referrer" />
+                  ) : (
+                    <BookOpen size={24} />
+                  )}
                   <div className="word-count">{formatWordCount(novel.wordCount)}字</div>
                 </div>
                 <div className="card-info">
@@ -895,8 +946,13 @@ const NovelMobileHome: React.FC = () => {
                 <X size={20} />
               </button>
             </div>
-            <div className="detail-info">
-              <div className="author"><User size={14} /> {selectedNovel.authorName}</div>
+             <div className="detail-info">
+               {selectedNovel.cover && (
+                 <div className="mobile-detail-cover" style={{ width: '100%', height: '180px', borderRadius: '12px', overflow: 'hidden', marginBottom: '15px' }}>
+                   <img src={selectedNovel.cover} alt={selectedNovel.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} referrerPolicy="no-referrer" />
+                 </div>
+               )}
+               <div className="author"><User size={14} /> {selectedNovel.authorName}</div>
               <div className="meta">
                 <span><BookOpen size={12} /> {selectedNovel.totalChapters}章</span>
                 <span><Gem size={12} /> {formatWordCount(selectedNovel.wordCount)}字</span>
@@ -933,7 +989,7 @@ const NovelMobileHome: React.FC = () => {
       {/* 阅读器 */}
       {showReader && selectedNovel && currentChapter && (
         <div className="reader-overlay" onClick={() => setShowReader(false)}>
-          <div className={`mobile-reader ${isReaderAuthorMode ? 'author-mode' : ''}`} onClick={(e) => e.stopPropagation()}>
+          <div className={`mobile-reader ${isReaderAuthorMode ? 'author-mode' : ''} ${isDarkMode ? 'dark-mode' : ''}`} onClick={(e) => e.stopPropagation()}>
             <div className="reader-header">
               <div className="reader-title">{selectedNovel.title}</div>
               <div className="reader-controls">
@@ -969,17 +1025,166 @@ const NovelMobileHome: React.FC = () => {
                   }
                 }}
               >
-                {currentChapter.content.split('\n').map((para, idx) => <p key={idx}>{para}</p>)}
+                {currentChapter.content.split('\n').map((para, idx) => (
+                  <p 
+                    key={idx} 
+                    className={tts.currentParagraphIndex === idx ? 'tts-highlight' : ''}
+                    onClick={() => tts.speakParagraph(idx)}
+                    title="点击此处开始朗读此段"
+                  >
+                    {para}
+                  </p>
+                ))}
               </div>
             </div>
-            <div className="reader-footer">
-              <div className="progress">阅读进度: {progressPercent}%</div>
-              <div className="font-controls">
-                <button onClick={() => setFontSize(prev => Math.max(14, prev - 2))}>A-</button>
-                <button onClick={() => setFontSize(prev => Math.min(24, prev + 2))}>A+</button>
-                <button onClick={() => setIsDarkMode(prev => !prev)}>
-                  {isDarkMode ? '☀️' : '🌙'}
-                </button>
+            <div className="reader-footer" style={{ display: 'flex', flexDirection: 'column', gap: '10px', position: 'relative' }}>
+              {/* TTS Controls for Mobile */}
+              <div className="mobile-tts-controls" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid var(--border-color)', gap: '8px', width: '100%', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--light-text)' }}>🎧 朗读:</span>
+                  {!tts.isPlaying ? (
+                    <button className="btn-small" onClick={() => tts.startReading(0)} style={{ padding: '4px 8px', fontSize: '0.75rem', borderRadius: '12px', background: 'var(--primary-color)', color: '#fff', border: 'none' }}>播放</button>
+                  ) : tts.isPaused ? (
+                    <button className="btn-small" onClick={tts.resume} style={{ padding: '4px 8px', fontSize: '0.75rem', borderRadius: '12px', background: '#10b981', color: '#fff', border: 'none' }}>继续</button>
+                  ) : (
+                    <button className="btn-small" onClick={tts.pause} style={{ padding: '4px 8px', fontSize: '0.75rem', borderRadius: '12px', background: '#f59e0b', color: '#fff', border: 'none' }}>暂停</button>
+                  )}
+                  {tts.isPlaying && (
+                    <button className="btn-small" onClick={tts.stop} style={{ padding: '4px 8px', fontSize: '0.75rem', borderRadius: '12px', background: '#ef4444', color: '#fff', border: 'none' }}>停止</button>
+                  )}
+                </div>
+
+                {tts.isPlaying && (
+                  <div style={{ display: 'flex', gap: '10px' }}>
+                    <button onClick={tts.previous} style={{ background: 'none', border: 'none', padding: '2px', color: 'var(--text-color)' }}>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ width: '16px', height: '16px' }}><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.334 4zM4.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0011 16V8a1 1 0 00-1.6-.8l-5.334 4z" /></svg>
+                    </button>
+                    <button onClick={tts.next} style={{ background: 'none', border: 'none', padding: '2px', color: 'var(--text-color)' }}>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ width: '16px', height: '16px' }}><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11.934 12.8a1 1 0 000-1.6l-5.334-4A1 1 0 005 8v8a1 1 0 001.6.8l5.334-4zM19.934 12.8a1 1 0 000-1.6l-5.334-4A1 1 0 0013 8v8a1 1 0 001.6.8l5.334-4z" /></svg>
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  {/* Settings Toggle */}
+                  <button 
+                    onClick={() => setShowTtsPanel(!showTtsPanel)}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: '0.75rem',
+                      borderRadius: '12px',
+                      background: showTtsPanel ? 'var(--primary-color)' : 'var(--card-bg)',
+                      color: showTtsPanel ? '#fff' : 'var(--text-color)',
+                      border: '1px solid var(--border-color)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '2px'
+                    }}
+                    title="设置语速/音调"
+                  >
+                    <i className="fas fa-sliders-h"></i>
+                    <span>调教</span>
+                  </button>
+
+                  {tts.availableVoices.length > 0 && (
+                    <select
+                      value={tts.selectedVoice?.name || ''}
+                      onChange={(e) => {
+                        const voice = tts.availableVoices.find(v => v.name === e.target.value);
+                        if (voice) tts.setSelectedVoice(voice);
+                      }}
+                      style={{ padding: '2px 6px', borderRadius: '8px', fontSize: '0.75rem', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-color)', maxWidth: '90px' }}
+                    >
+                      {tts.availableVoices.map(v => (
+                        <option key={v.name} value={v.name}>
+                          {v.name.replace('Microsoft', '').replace('Google', '').replace('Desktop', '').trim()}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+
+              {/* TTS Sliding Settings Panel overlay for Mobile */}
+              {showTtsPanel && (
+                <div className="mobile-tts-settings-panel" style={{
+                  position: 'absolute',
+                  bottom: '110px',
+                  left: '10px',
+                  right: '10px',
+                  background: 'var(--card-bg, #ffffff)',
+                  border: '1px solid var(--border-color, #e2e8f0)',
+                  borderRadius: '12px',
+                  padding: '12px',
+                  boxShadow: '0 -5px 25px rgba(0, 0, 0, 0.1)',
+                  zIndex: 1000,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  color: 'var(--text-color)'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px' }}>
+                    <span style={{ fontWeight: 600, fontSize: '0.8rem' }}>🎧 墨香阁 AI 调教参数</span>
+                    <button 
+                      onClick={() => setShowTtsPanel(false)} 
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.9rem', color: 'var(--light-text)' }}
+                    >
+                      &times;
+                    </button>
+                  </div>
+                  
+                  {/* Rate Slider */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--light-text)' }}>
+                      <span>语速 (Rate):</span>
+                      <span style={{ fontWeight: 600, color: 'var(--primary-color)' }}>{tts.rate.toFixed(1)}x</span>
+                    </div>
+                    <input 
+                      type="range" 
+                      min="0.5" 
+                      max="2.0" 
+                      step="0.1" 
+                      value={tts.rate} 
+                      onChange={(e) => tts.setRate(parseFloat(e.target.value))}
+                      style={{ width: '100%', accentColor: 'var(--primary-color)', cursor: 'pointer' }}
+                    />
+                  </div>
+
+                  {/* Pitch Slider */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--light-text)' }}>
+                      <span>音调 (Pitch):</span>
+                      <span style={{ fontWeight: 600, color: 'var(--primary-color)' }}>{tts.pitch.toFixed(1)}</span>
+                    </div>
+                    <input 
+                      type="range" 
+                      min="0.5" 
+                      max="2.0" 
+                      step="0.1" 
+                      value={tts.pitch} 
+                      onChange={(e) => tts.setPitch(parseFloat(e.target.value))}
+                      style={{ width: '100%', accentColor: 'var(--primary-color)', cursor: 'pointer' }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                <div className="progress">阅读进度: {progressPercent}%</div>
+                <div className="font-controls">
+                  <button onClick={() => setFontSize(prev => Math.max(14, prev - 2))}>A-</button>
+                  <button onClick={() => setFontSize(prev => Math.min(24, prev + 2))}>A+</button>
+                  <button onClick={() => {
+                    setIsDarkMode(prev => {
+                      const next = !prev;
+                      document.body.classList.toggle('dark-mode', next);
+                      return next;
+                    });
+                  }}>
+                    {isDarkMode ? '☀️' : '🌙'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -991,7 +1196,20 @@ const NovelMobileHome: React.FC = () => {
         <div className="modal-overlay" onClick={() => setShowApplyModal(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <h3>申请成为作者</h3>
-            {applicationStatus === 'pending' ? (
+            {myPersonas.some(p => p.isAuthor) ? (
+              <>
+                <Star size={32} style={{ color: 'var(--primary-color)', marginBottom: '16px' }} />
+                <p style={{ marginBottom: '15px' }}>您已拥有作者角色：<strong>{myPersonas.find(p => p.isAuthor)?.displayName || myPersonas.find(p => p.isAuthor)?.name}</strong>！</p>
+                <button className="btn" onClick={async () => {
+                  const authorPersona = myPersonas.find(p => p.isAuthor);
+                  if (authorPersona) {
+                    await handleSwitchPersona(authorPersona);
+                    navigate('/author/dashboard');
+                    setShowApplyModal(false);
+                  }
+                }}>切换角色并进入作者中心</button>
+              </>
+            ) : applicationStatus === 'pending' ? (
               <>
                 <Clock size={32} style={{ color: 'var(--primary-color)', marginBottom: '16px' }} />
                 <p>您的申请正在审核中，请耐心等待~</p>

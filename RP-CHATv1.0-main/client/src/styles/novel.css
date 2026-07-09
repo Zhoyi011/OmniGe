@@ -3043,3 +3043,23 @@ blockquote footer {
     font-size: 0.9rem !important;
   }
 }
+
+/* ========== TTS (Text to Speech) Reading Highlight ========== */
+.tts-highlight {
+  background-color: rgba(196, 139, 42, 0.12) !important;
+  border-left: 4px solid var(--primary-color) !important;
+  padding-left: 12px !important;
+  margin-left: -12px !important;
+  border-radius: 0 4px 4px 0;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.chapter-text p {
+  cursor: pointer;
+  transition: background-color 0.2s ease, padding-left 0.2s ease;
+}
+
+.chapter-text p:hover {
+  background-color: rgba(196, 139, 42, 0.05);
+  border-radius: 4px;
+}

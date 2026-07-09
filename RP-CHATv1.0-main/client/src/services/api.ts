@@ -180,7 +180,21 @@ async function request<T>(
             ...options,
             headers: newHeaders,
           });
-          const retryData = await retryResponse.json();
+          
+          let retryData: any = null;
+          const retryContentType = retryResponse.headers.get('content-type');
+          if (retryContentType && retryContentType.includes('application/json')) {
+            try {
+              retryData = await retryResponse.json();
+            } catch (e) {
+              console.error('解析队列重试 JSON 失败:', e);
+            }
+          }
+          
+          if (!retryResponse.ok) {
+            throw new Error((retryData && retryData.error) || `请求失败 (${retryResponse.status})`);
+          }
+          
           return retryData as T;
         });
       } else {
@@ -203,10 +217,19 @@ async function request<T>(
       }
     }
 
-    const data = await response.json();
+    let data: any = null;
+    const contentType = response.headers.get('content-type');
+    if (contentType && contentType.includes('application/json')) {
+      try {
+        data = await response.json();
+      } catch (jsonErr) {
+        console.error('解析响应 JSON 失败:', jsonErr);
+      }
+    }
 
     if (!response.ok) {
-      throw new Error(data.error || '请求失败');
+      const errMsg = (data && data.error) || `请求失败 (${response.status})`;
+      throw new Error(errMsg);
     }
 
     return data as T;
