@@ -119,7 +119,17 @@ async function getRoomState(roomId) {
           persona: null,
           userId: null,
           muted: true
-        }
+        },
+        intimacySeatEnabled: false,
+        intimacySeat: {
+          persona: null,
+          userId: null,
+          muted: true
+        },
+        intimacySeatApplicants: [], // Array of { personaId, persona, userId }
+        admins: [], // Array of personaId (string)
+        lastActivityTime: Date.now(),
+        inactivityWarned: false
       };
       voiceRoomStates.set(roomId.toString(), state);
     } catch (err) {
@@ -138,11 +148,81 @@ function serializeRoomState(state) {
     creatorId: state.creatorId,
     members: Array.from(state.members.values()),
     seats: state.seats,
-    hostSeat: state.hostSeat
+    hostSeat: state.hostSeat,
+    intimacySeatEnabled: state.intimacySeatEnabled || false,
+    intimacySeat: state.intimacySeat || { persona: null, userId: null, muted: true },
+    intimacySeatApplicants: state.intimacySeatApplicants || [],
+    admins: state.admins || [],
+    lastActivityTime: state.lastActivityTime || Date.now()
   };
 }
 
+let inactivityCheckerInitialized = false;
+
+function initializeInactivityChecker(io) {
+  if (inactivityCheckerInitialized) return;
+  inactivityCheckerInitialized = true;
+  
+  console.log('⏱️ [VoiceSocket] 初始化 10 分钟闲置及 5 分钟自动警告后台检测机制...');
+  
+  setInterval(async () => {
+    const now = Date.now();
+    for (const [roomIdStr, state] of voiceRoomStates.entries()) {
+      // 1. 检查当前是否有人在说话（麦克风是否开启）
+      let hasVoiceActivity = false;
+      if (state.seats && state.seats.some(s => s.persona && !s.muted)) {
+        hasVoiceActivity = true;
+      }
+      if (state.hostSeat && state.hostSeat.persona && !state.hostSeat.muted) {
+        hasVoiceActivity = true;
+      }
+      if (state.intimacySeat && state.intimacySeat.persona && !state.intimacySeat.muted) {
+        hasVoiceActivity = true;
+      }
+
+      if (hasVoiceActivity) {
+        // 如果有人开麦说话，刷新活跃时间
+        state.lastActivityTime = now;
+        state.inactivityWarned = false;
+      } else {
+        const inactiveMs = now - (state.lastActivityTime || now);
+        
+        // 5分钟无任何聊天和语音，发送系统消息提示
+        // 5分钟 = 300,000毫秒
+        if (inactiveMs >= 300000 && inactiveMs < 600000) {
+          if (!state.inactivityWarned) {
+            state.inactivityWarned = true;
+            console.log(`⚠️ [VoiceInactivity] 语音房 ${roomIdStr} 已连续 5 分钟无任何活动，发送警告提示`);
+            io.to(`voice:room:${roomIdStr}`).emit('voice:chat:receive', {
+              sender: '系统',
+              content: '⚠️ 提示：本房间已连续 5 分钟没有任何语音或聊天互动。若连续 10 分钟无活跃，房间将被系统自动清理回收！',
+              isSystem: true,
+              timestamp: Date.now()
+            });
+          }
+        }
+        
+        // 10分钟没有活跃角色，自动关闭并清理
+        // 10分钟 = 600,000毫秒
+        if (inactiveMs >= 600000) {
+          console.log(`🚨 [VoiceInactivity] 语音房 ${roomIdStr} 已连续 10 分钟无任何活动，触发房间清理逻辑...`);
+          try {
+            await VoiceRoom.findByIdAndUpdate(roomIdStr, { isActive: false });
+            io.to(`voice:room:${roomIdStr}`).emit('voice:room-closed', { roomId: roomIdStr, reason: 'inactive' });
+            voiceRoomStates.delete(roomIdStr);
+          } catch (err) {
+            console.error(`❌ [VoiceInactivity] 自动清理空置房间 ${roomIdStr} 失败:`, err);
+          }
+        }
+      }
+    }
+  }, 10000); // 每 10 秒检测一次，极度精准
+}
+
 module.exports = function(io, socket) {
+  // 初始化空闲房检测
+  initializeInactivityChecker(io);
+
   // 1. 获取语音房实时状态
   socket.on('voice:get-state', async ({ roomId }) => {
     if (!roomId) return;
@@ -264,6 +344,13 @@ module.exports = function(io, socket) {
         state.hostSeat.persona = null;
         state.hostSeat.userId = null;
         state.hostSeat.muted = true;
+      }
+
+      // 如果在亲密大座上，下座
+      if (state.intimacySeat && state.intimacySeat.persona && state.intimacySeat.persona._id === personaKey) {
+        state.intimacySeat.persona = null;
+        state.intimacySeat.userId = null;
+        state.intimacySeat.muted = true;
       }
 
       // 从成员中移除
@@ -388,8 +475,6 @@ module.exports = function(io, socket) {
       const seat = state.seats[idx];
       if (!seat.persona) return;
 
-      // 🚨 限制：房主大座无需处理此限制，1-8号麦位也解除限制（房主不再自动占座）
-
       console.log(`🎙️ [VoiceSocket] ${idx} 号麦位角色下座`);
       state.seats[idx].persona = null;
       state.seats[idx].userId = null;
@@ -410,17 +495,22 @@ module.exports = function(io, socket) {
       const state = voiceRoomStates.get(roomId.toString());
       if (!state) return;
 
-      const idx = parseInt(seatIndex);
-      
-      if (idx === -1) {
-        // 房主大座控制
-        if (!state.hostSeat || !state.hostSeat.persona) return;
-        state.hostSeat.muted = muted;
-        console.log(`🎙️ [VoiceSocket] 房主特权大座麦克风状态变为: ${muted ? '静音' : '开麦'}`);
+      // 标记活跃
+      state.lastActivityTime = Date.now();
+      state.inactivityWarned = false;
 
-        // 🚨 如果是开麦操作，确保该用户的其他角色都静音！不能同时开启相同账号下不同角色的麦
+      if (seatIndex === 'intimacy' || seatIndex === -2) {
+        // 亲密特座开麦控制
+        if (!state.intimacySeat || !state.intimacySeat.persona) return;
+        state.intimacySeat.muted = muted;
+        console.log(`🎙️ [VoiceSocket] 亲密特等座麦克风状态变为: ${muted ? '静音' : '开麦'}`);
+
         if (!muted) {
-          const seatUserId = state.hostSeat.userId;
+          const seatUserId = state.intimacySeat.userId;
+          // 自动静音同用户的其他麦位
+          if (state.hostSeat && state.hostSeat.persona && state.hostSeat.userId === seatUserId) {
+            state.hostSeat.muted = true;
+          }
           state.seats.forEach((s, sIdx) => {
             if (s.persona && s.userId === seatUserId) {
               s.muted = true;
@@ -429,33 +519,59 @@ module.exports = function(io, socket) {
           });
         }
       } else {
-        if (idx < 0 || idx >= state.seats.length) return;
+        const idx = parseInt(seatIndex);
+        
+        if (idx === -1) {
+          // 房主大座控制
+          if (!state.hostSeat || !state.hostSeat.persona) return;
+          state.hostSeat.muted = muted;
+          console.log(`🎙️ [VoiceSocket] 房主特权大座麦克风状态变为: ${muted ? '静音' : '开麦'}`);
 
-        const seat = state.seats[idx];
-        if (!seat.persona) return;
-
-        // 如果被房主禁言，则不能自己开麦
-        if (!muted && seat.isMutedByHost) {
-          return socket.emit('voice:error', { message: '您已被房主禁言，无法开启麦克风' });
-        }
-
-        seat.muted = muted;
-        console.log(`🎙️ [VoiceSocket] 麦位 ${idx} 麦克风状态变为: ${muted ? '静音' : '开麦'}`);
-
-        // 🚨 如果是开麦操作，确保该用户的其他角色都静音！不能同时开启相同账号下不同角色的麦
-        if (!muted) {
-          const seatUserId = seat.userId;
-          // 检查房主大座是否属于相同用户，并执行静音以确保同一时间仅一个角色处于发言状态
-          if (state.hostSeat && state.hostSeat.persona && state.hostSeat.userId === seatUserId) {
-            state.hostSeat.muted = true;
-            console.log(`🎙️ [VoiceSocket] 自动静音房主特权大座以防冲突`);
-          }
-          state.seats.forEach((s, sIdx) => {
-            if (sIdx !== idx && s.persona && s.userId === seatUserId) {
-              s.muted = true;
-              console.log(`🎙️ [VoiceSocket] 自动静音同用户的其他麦位 ${sIdx} 以防冲突`);
+          // 🚨 如果是开麦操作，确保该用户的其他角色都静音！不能同时开启相同账号下不同角色的麦
+          if (!muted) {
+            const seatUserId = state.hostSeat.userId;
+            if (state.intimacySeat && state.intimacySeat.persona && state.intimacySeat.userId === seatUserId) {
+              state.intimacySeat.muted = true;
             }
-          });
+            state.seats.forEach((s, sIdx) => {
+              if (s.persona && s.userId === seatUserId) {
+                s.muted = true;
+                console.log(`🎙️ [VoiceSocket] 自动静音同用户的其他麦位 ${sIdx} 以防冲突`);
+              }
+            });
+          }
+        } else {
+          if (idx < 0 || idx >= state.seats.length) return;
+
+          const seat = state.seats[idx];
+          if (!seat.persona) return;
+
+          // 如果被房主禁言，则不能自己开麦
+          if (!muted && seat.isMutedByHost) {
+            return socket.emit('voice:error', { message: '您已被房主禁言，无法开启麦克风' });
+          }
+
+          seat.muted = muted;
+          console.log(`🎙️ [VoiceSocket] 麦位 ${idx} 麦克风状态变为: ${muted ? '静音' : '开麦'}`);
+
+          // 🚨 如果是开麦操作，确保该用户的其他角色都静音！不能同时开启相同账号下不同角色的麦
+          if (!muted) {
+            const seatUserId = seat.userId;
+            if (state.hostSeat && state.hostSeat.persona && state.hostSeat.userId === seatUserId) {
+              state.hostSeat.muted = true;
+              console.log(`🎙️ [VoiceSocket] 自动静音房主特权大座以防冲突`);
+            }
+            if (state.intimacySeat && state.intimacySeat.persona && state.intimacySeat.userId === seatUserId) {
+              state.intimacySeat.muted = true;
+              console.log(`🎙️ [VoiceSocket] 自动静音亲密大座以防冲突`);
+            }
+            state.seats.forEach((s, sIdx) => {
+              if (sIdx !== idx && s.persona && s.userId === seatUserId) {
+                s.muted = true;
+                console.log(`🎙️ [VoiceSocket] 自动静音同用户的其他麦位 ${sIdx} 以防冲突`);
+              }
+            });
+          }
         }
       }
 
@@ -465,8 +581,8 @@ module.exports = function(io, socket) {
     }
   });
 
-  // 7. 房主管理操作 (锁麦、解除锁定、强制禁言等)
-  socket.on('voice:host:control', async ({ roomId, seatIndex, action, value, userId }) => {
+  // 7. 房主/房管管理操作 (锁麦、解除锁定、强制禁言等)
+  socket.on('voice:host:control', async ({ roomId, seatIndex, action, value, userId, personaId }) => {
     if (!roomId || seatIndex === undefined || !action || !userId) {
       return socket.emit('voice:error', { message: '请求参数不完整' });
     }
@@ -475,9 +591,11 @@ module.exports = function(io, socket) {
       const state = voiceRoomStates.get(roomId.toString());
       if (!state) return;
 
-      // 验证是否为房主
-      if (state.creatorId !== userId.toString()) {
-        return socket.emit('voice:error', { message: '只有房主可以进行管理操作' });
+      // 验证是否为房主或者房管
+      const isCreator = state.creatorId === userId.toString();
+      const isAdmin = state.admins && state.admins.includes(personaId);
+      if (!isCreator && !isAdmin) {
+        return socket.emit('voice:error', { message: '只有房主或房管可以进行管理操作' });
       }
 
       const idx = parseInt(seatIndex);
@@ -494,21 +612,21 @@ module.exports = function(io, socket) {
           seat.userId = null;
           seat.muted = true;
         }
-        console.log(`🎙️ [VoiceSocket] 房主操作麦位 ${idx} 锁麦状态: ${seat.isLocked}`);
+        console.log(`🎙️ [VoiceSocket] 房主/房管操作麦位 ${idx} 锁麦状态: ${seat.isLocked}`);
       } else if (action === 'mute') {
         // 禁言 / 解禁麦位
         seat.isMutedByHost = !!value;
         if (seat.isMutedByHost) {
           seat.muted = true; // 强制静音
         }
-        console.log(`🎙️ [VoiceSocket] 房主操作麦位 ${idx} 禁言状态: ${seat.isMutedByHost}`);
+        console.log(`🎙️ [VoiceSocket] 房主/房管操作麦位 ${idx} 禁言状态: ${seat.isMutedByHost}`);
       } else if (action === 'kick') {
         // 抱下麦 (下麦)
         seat.persona = null;
         seat.userId = null;
         seat.muted = true;
         seat.isMutedByHost = false;
-        console.log(`🎙️ [VoiceSocket] 房主将麦位 ${idx} 角色抱下麦`);
+        console.log(`🎙️ [VoiceSocket] 房主/房管将麦位 ${idx} 角色抱下麦`);
       }
 
       io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
@@ -543,6 +661,223 @@ module.exports = function(io, socket) {
     }
   });
 
+  // 10. 文字聊天及活动刷新
+  socket.on('voice:chat:send', ({ roomId, sender, content, isSystem }) => {
+    if (!roomId || !sender || !content) return;
+    
+    const state = voiceRoomStates.get(roomId.toString());
+    if (state) {
+      // 刷新活动时间
+      state.lastActivityTime = Date.now();
+      state.inactivityWarned = false;
+      
+      // 广播给房间所有人
+      io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+        sender,
+        content,
+        isSystem,
+        timestamp: Date.now()
+      });
+    }
+  });
+
+  // 11. 开启/关闭房主亲密座位
+  socket.on('voice:toggle-intimacy-seat', ({ roomId, enabled, userId }) => {
+    if (!roomId || !userId) return;
+    const state = voiceRoomStates.get(roomId.toString());
+    if (state) {
+      const isCreator = state.creatorId === userId.toString();
+      if (!isCreator) {
+        return socket.emit('voice:error', { message: '只有房主可以开启/关闭亲密座' });
+      }
+
+      state.intimacySeatEnabled = !!enabled;
+      if (!state.intimacySeatEnabled && state.intimacySeat && state.intimacySeat.persona) {
+        state.intimacySeat.persona = null;
+        state.intimacySeat.userId = null;
+        state.intimacySeat.muted = true;
+      }
+
+      io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+    }
+  });
+
+  // 12. 申请入座亲密特等座
+  socket.on('voice:seat:apply-intimacy', ({ roomId, personaId, userId }) => {
+    if (!roomId || !personaId || !userId) return;
+    const state = voiceRoomStates.get(roomId.toString());
+    if (state) {
+      const personaKey = personaId.toString();
+      if (state.intimacySeat && state.intimacySeat.persona && state.intimacySeat.persona._id === personaKey) {
+        return socket.emit('voice:error', { message: '您已在亲密座上' });
+      }
+
+      const alreadyApplied = state.intimacySeatApplicants.some(a => a.personaId === personaKey);
+      if (alreadyApplied) {
+        return socket.emit('voice:error', { message: '您已经提交了申请，请等待审核' });
+      }
+
+      const personaInfo = state.members.get(personaKey);
+      if (!personaInfo) return socket.emit('voice:error', { message: '角色数据未找到' });
+
+      state.intimacySeatApplicants.push({
+        personaId: personaKey,
+        persona: personaInfo,
+        userId: userId.toString()
+      });
+
+      io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+
+      io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+        sender: '系统',
+        content: `💖 角色「${personaInfo.displayName}」提交了入座【房主亲密座位】的申请，等待房主/房管审核...`,
+        isSystem: true,
+        timestamp: Date.now()
+      });
+    }
+  });
+
+  // 13. 审核亲密大座申请
+  socket.on('voice:seat:approve-intimacy', ({ roomId, applicantPersonaId, approved, userId, personaId }) => {
+    if (!roomId || !applicantPersonaId || !userId) return;
+    const state = voiceRoomStates.get(roomId.toString());
+    if (state) {
+      const isCreator = state.creatorId === userId.toString();
+      const isAdmin = state.admins && state.admins.includes(personaId);
+      if (!isCreator && !isAdmin) {
+        return socket.emit('voice:error', { message: '只有房主或房管可以处理申请' });
+      }
+
+      const appIndex = state.intimacySeatApplicants.findIndex(a => a.personaId === applicantPersonaId);
+      if (appIndex === -1) return;
+
+      const applicant = state.intimacySeatApplicants[appIndex];
+      state.intimacySeatApplicants.splice(appIndex, 1);
+
+      if (approved) {
+        // 如果该角色在普通座位上，下座
+        for (let i = 0; i < state.seats.length; i++) {
+          if (state.seats[i].persona && state.seats[i].persona._id === applicantPersonaId) {
+            state.seats[i].persona = null;
+            state.seats[i].userId = null;
+            state.seats[i].muted = true;
+          }
+        }
+        if (state.hostSeat && state.hostSeat.persona && state.hostSeat.persona._id === applicantPersonaId) {
+          state.hostSeat.persona = null;
+          state.hostSeat.userId = null;
+          state.hostSeat.muted = true;
+        }
+
+        state.intimacySeat = {
+          persona: applicant.persona,
+          userId: applicant.userId,
+          muted: true
+        };
+
+        io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+          sender: '系统',
+          content: `🎉 审核通过！角色「${applicant.persona.displayName}」成功坐上了【房主亲密座位】！`,
+          isSystem: true,
+          timestamp: Date.now()
+        });
+      } else {
+        io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+          sender: '系统',
+          content: `❌ 抱歉，角色「${applicant.persona.displayName}」申请上座亲密座已被拒绝`,
+          isSystem: true,
+          timestamp: Date.now()
+        });
+      }
+
+      io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+    }
+  });
+
+  // 14. 离开或抱下亲密座位
+  socket.on('voice:seat:leave-intimacy', ({ roomId, userId, personaId }) => {
+    if (!roomId) return;
+    const state = voiceRoomStates.get(roomId.toString());
+    if (state) {
+      if (!state.intimacySeat || !state.intimacySeat.persona) return;
+
+      const isOccupant = state.intimacySeat.userId === userId?.toString();
+      const isCreator = state.creatorId === userId?.toString();
+      const isAdmin = state.admins && state.admins.includes(personaId);
+
+      if (isOccupant || isCreator || isAdmin) {
+        const displayName = state.intimacySeat.persona.displayName;
+        state.intimacySeat.persona = null;
+        state.intimacySeat.userId = null;
+        state.intimacySeat.muted = true;
+
+        io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+          sender: '系统',
+          content: isOccupant 
+            ? `角色「${displayName}」主动离开了房主亲密座位`
+            : `角色「${displayName}」已被抱下房主亲密座位`,
+          isSystem: true,
+          timestamp: Date.now()
+        });
+
+        io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+      } else {
+        socket.emit('voice:error', { message: '无权进行此操作' });
+      }
+    }
+  });
+
+  // 15. 设为房管 / 取消房管
+  socket.on('voice:toggle-admin', ({ roomId, targetPersonaId, isAdmin, userId }) => {
+    if (!roomId || !targetPersonaId || !userId) return;
+    const state = voiceRoomStates.get(roomId.toString());
+    if (state) {
+      if (state.creatorId !== userId.toString()) {
+        return socket.emit('voice:error', { message: '只有房主可以设定房管角色' });
+      }
+
+      if (!state.admins) {
+        state.admins = [];
+      }
+
+      const targetIdStr = targetPersonaId.toString();
+      const index = state.admins.indexOf(targetIdStr);
+
+      if (isAdmin) {
+        if (state.admins.length >= 5) {
+          return socket.emit('voice:error', { message: '房管人数已达上限 (最多 5 个)' });
+        }
+        if (index === -1) {
+          state.admins.push(targetIdStr);
+          const targetPersona = state.members.get(targetIdStr);
+          const targetName = targetPersona ? targetPersona.displayName : '未登录角色';
+          
+          io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+            sender: '系统',
+            content: `👑 房主已授权角色「${targetName}」为房管，可协助管理麦位及审核申请`,
+            isSystem: true,
+            timestamp: Date.now()
+          });
+        }
+      } else {
+        if (index !== -1) {
+          state.admins.splice(index, 1);
+          const targetPersona = state.members.get(targetIdStr);
+          const targetName = targetPersona ? targetPersona.displayName : '未登录角色';
+
+          io.to(`voice:room:${roomId}`).emit('voice:chat:receive', {
+            sender: '系统',
+            content: `👑 房主已撤销角色「${targetName}」的房管权限`,
+            isSystem: true,
+            timestamp: Date.now()
+          });
+        }
+      }
+
+      io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+    }
+  });
+
   // 9. 处理断开连接
   socket.on('disconnect', () => {
     const conns = socketConnections.get(socket.id);
@@ -563,6 +898,14 @@ module.exports = function(io, socket) {
             state.seats[i].isMutedByHost = false;
             console.log(`🧹 [VoiceSocket] 因 Socket 断开，自动将麦位 ${i} 角色 ${personaId} 下麦`);
           }
+        }
+
+        // 如果在亲密大座上，下座
+        if (state.intimacySeat && state.intimacySeat.persona && state.intimacySeat.persona._id === personaId) {
+          state.intimacySeat.persona = null;
+          state.intimacySeat.userId = null;
+          state.intimacySeat.muted = true;
+          console.log(`🧹 [VoiceSocket] 因 Socket 断开，自动将亲密特等座角色 ${personaId} 下座`);
         }
 
         // 2. 从成员列表中移除

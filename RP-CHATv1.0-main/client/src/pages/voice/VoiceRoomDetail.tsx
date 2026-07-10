@@ -37,7 +37,7 @@ function stringToUint32(str: string): number {
 }
 
 interface Seat {
-  index: number;
+  index: number | string;
   persona: {
     _id: string;
     name: string;
@@ -69,6 +69,25 @@ interface RoomState {
     userId: string | null;
     muted: boolean;
   } | null;
+  intimacySeatEnabled?: boolean;
+  intimacySeat?: {
+    persona: {
+      _id: string;
+      name: string;
+      displayName: string;
+      avatar: string;
+      sameNameNumber: number;
+      title: string;
+    } | null;
+    userId: string | null;
+    muted: boolean;
+  } | null;
+  intimacySeatApplicants?: Array<{
+    personaId: string;
+    persona: any;
+    userId: string;
+  }>;
+  admins?: string[];
 }
 
 export const VoiceRoomDetail: React.FC = () => {
@@ -83,8 +102,9 @@ export const VoiceRoomDetail: React.FC = () => {
   
   // 选中的进房角色
   const [selectedPersona, setSelectedPersona] = useState<Persona | null>(currentPersona);
+  const [showSwitchNotification, setShowSwitchNotification] = useState<string | null>(null);
   
-  // 保持 selectedPersona 与异步加载的 currentPersona 同步
+  // 保持 selectedPersona 与异步加载 of currentPersona 同步
   useEffect(() => {
     if (currentPersona && !selectedPersona) {
       setSelectedPersona(currentPersona);
@@ -236,14 +256,27 @@ export const VoiceRoomDetail: React.FC = () => {
       toast.error(err.message || '操作失败');
     };
 
-    const handleRoomClosed = () => {
-      toast('🔒 房主关闭了房间，正在退出...', { icon: '🚪' });
+    const handleRoomClosed = (data?: { reason?: string }) => {
+      if (data && data.reason === 'inactive') {
+        toast('⏳ 提示：由于房间连续 10 分钟没有进行任何语音或文字交流，系统已自动回收该闲置房间。', { icon: '🚪', duration: 8000 });
+      } else {
+        toast('🔒 房主关闭了房间，正在退出...', { icon: '🚪' });
+      }
       navigate('/voice-rooms');
+    };
+
+    const handleChatReceive = (msg: { sender: string; content: string; isSystem?: boolean }) => {
+      setChatMessages(prev => [...prev, {
+        sender: msg.sender,
+        content: msg.content,
+        isSystem: msg.isSystem
+      }]);
     };
 
     socketService.on('voice:state', handleVoiceState);
     socketService.on('voice:error', handleVoiceError);
     socketService.on('voice:room-closed', handleRoomClosed);
+    socketService.on('voice:chat:receive', handleChatReceive);
 
     // 无论 Agora 成功与否，必须立即进行 Socket.IO 连接，保证用户能进房进行文字交互与查看麦位状态
     try {
@@ -289,8 +322,9 @@ export const VoiceRoomDetail: React.FC = () => {
       socketService.off('voice:state', handleVoiceState);
       socketService.off('voice:error', handleVoiceError);
       socketService.off('voice:room-closed', handleRoomClosed);
+      socketService.off('voice:chat:receive', handleChatReceive);
       
-      // 完全离开 Agora 语音道，关闭硬件指示器
+      // 完全离开 Agora 语音道，关闭 hardware 指示器
       agoraService.leaveChannel();
     };
   }, [roomId, userInfo, initialPersonaLoaded, navigate, joinVoice]);
@@ -310,6 +344,18 @@ export const VoiceRoomDetail: React.FC = () => {
         isLocked: false,
         isMutedByHost: false,
         userId: roomState.hostSeat.userId
+      });
+    }
+
+    // 检查并包含亲密特等座
+    if (roomState.intimacySeat && roomState.intimacySeat.persona && roomState.intimacySeat.userId === userInfo._id.toString()) {
+      mySeats.push({
+        index: -2,
+        persona: roomState.intimacySeat.persona,
+        muted: roomState.intimacySeat.muted,
+        isLocked: false,
+        isMutedByHost: false,
+        userId: roomState.intimacySeat.userId
       });
     }
 
@@ -376,7 +422,32 @@ export const VoiceRoomDetail: React.FC = () => {
 
   // 4. 选择不同的角色进房
   const handleSwitchPersona = (persona: Persona) => {
-    if (!roomId || !userInfo) return;
+    if (!roomId || !userInfo || !roomState) return;
+
+    // 切换角色时，原角色的麦克风平滑转入静音状态，保证互斥逻辑
+    if (selectedPersona) {
+      let activeSeatIdx: number | string | null = null;
+      if (roomState.hostSeat?.persona?._id === selectedPersona._id && !roomState.hostSeat.muted) {
+        activeSeatIdx = -1;
+      } else if (roomState.intimacySeat?.persona?._id === selectedPersona._id && !roomState.intimacySeat.muted) {
+        activeSeatIdx = 'intimacy';
+      } else {
+        const foundSeat = roomState.seats.find(s => s.persona?._id === selectedPersona._id && !s.muted);
+        if (foundSeat) {
+          activeSeatIdx = foundSeat.index;
+        }
+      }
+
+      if (activeSeatIdx !== null) {
+        console.log(`🎙️ [SwitchPersona] 触发平滑静音原活跃角色: ${selectedPersona.displayName}, 麦位: ${activeSeatIdx}`);
+        socketService.emit('voice:seat:toggle-mute', {
+          roomId,
+          seatIndex: activeSeatIdx,
+          muted: true
+        });
+        agoraService.setMute(true);
+      }
+    }
     
     // 如果该角色已经加入房间了，只需在前端切换活跃选择，不需要重复 join 
     setSelectedPersona(persona);
@@ -391,13 +462,13 @@ export const VoiceRoomDetail: React.FC = () => {
       userId: userInfo._id
     });
     
-    setChatMessages(prev => [...prev, {
-      sender: '系统',
-      content: `已切换活跃角色为「${persona.displayName || persona.name}」，可在下方随时切换您的坐麦人选`,
-      isSystem: true
-    }]);
+    // 增加全局视觉通知
+    setShowSwitchNotification(persona.displayName || persona.name);
+    setTimeout(() => {
+      setShowSwitchNotification(null);
+    }, 4000);
     
-    toast.success(`已切换活跃角色: ${persona.displayName || persona.name}`);
+    toast.success(`已切换至 [${persona.displayName || persona.name}]`);
   };
 
   // 5. 点击麦位 (上座/下座)
@@ -426,15 +497,18 @@ export const VoiceRoomDetail: React.FC = () => {
         }
 
         socketService.emit('voice:seat:leave', { roomId, seatIndex });
-        setChatMessages(prev => [...prev, {
+        socketService.emit('voice:chat:send', {
+          roomId,
           sender: '系统',
           content: `角色「${seat.persona?.displayName}」主动离开了麦位`,
           isSystem: true
-        }]);
+        });
       } else {
         // 别人占领了
-        if (room?.creatorId === myUserKey) {
-          // 如果我是房主，点击可以抱别人下座
+        const isCreator = room?.creatorId === myUserKey;
+        const isAdmin = roomState?.admins?.includes(selectedPersona._id) || false;
+        if (isCreator || isAdmin) {
+          // 如果我是房主或房管，点击可以进行实时精细操作
           setIsHostManualOpen(true);
         } else {
           toast.success(`这是「${seat.persona.displayName}」的麦位`);
@@ -451,24 +525,25 @@ export const VoiceRoomDetail: React.FC = () => {
       userId: userInfo._id
     });
 
-    setChatMessages(prev => [...prev, {
+    socketService.emit('voice:chat:send', {
+      roomId,
       sender: '系统',
       content: `角色「${selectedPersona.displayName || selectedPersona.name}」申请入座 ${seatIndex + 1} 号麦...`,
       isSystem: true
-    }]);
+    });
   };
 
   // 6. 开启/关闭麦克风 (只有在麦位上的人可以执行)
-  const handleToggleMute = (seatIndex: number, currentMuted: boolean) => {
+  const handleToggleMute = (seatIndex: number | string, currentMuted: boolean) => {
     if (!roomId || !userInfo) return;
     
     const targetMuted = !currentMuted;
     
     // 如果是1-8号麦位，校验房主禁言
-    if (seatIndex !== -1) {
+    if (typeof seatIndex === 'number' && seatIndex >= 0) {
       const seat = roomState?.seats[seatIndex];
       if (!targetMuted && seat?.isMutedByHost) {
-        toast.error('您已被房主静言，请联系房主解禁');
+        toast.error('您已被管理员静音，请联系他们解禁');
         return;
       }
     }
@@ -476,8 +551,8 @@ export const VoiceRoomDetail: React.FC = () => {
     // 实例化客户端状态管理器，校验多麦克风激活冲突
     const micManager = new VoiceMicrophoneManager(userInfo._id, roomId);
     
-    // 组合当前所有麦位(含房主座)进行冲突校验
-    const allSeats = [...(roomState?.seats || [])];
+    // 组合当前所有麦位(含房主座, 亲密座)进行冲突校验
+    const allSeats: any[] = [...(roomState?.seats || [])];
     if (roomState?.hostSeat && roomState.hostSeat.persona) {
       allSeats.push({
         index: -1,
@@ -486,6 +561,16 @@ export const VoiceRoomDetail: React.FC = () => {
         isLocked: false,
         isMutedByHost: false,
         userId: roomState.hostSeat.userId
+      });
+    }
+    if (roomState?.intimacySeat && roomState.intimacySeat.persona) {
+      allSeats.push({
+        index: 'intimacy',
+        persona: roomState.intimacySeat.persona,
+        muted: roomState.intimacySeat.muted,
+        isLocked: false,
+        isMutedByHost: false,
+        userId: roomState.intimacySeat.userId
       });
     }
 
@@ -507,27 +592,29 @@ export const VoiceRoomDetail: React.FC = () => {
   // 7. 发送本地文字信息
   const handleSendTextMessage = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim() || !selectedPersona) return;
+    if (!chatInput.trim() || !selectedPersona || !roomId) return;
     
-    setChatMessages(prev => [...prev, {
+    socketService.emit('voice:chat:send', {
+      roomId,
       sender: selectedPersona.displayName || selectedPersona.name,
       content: chatInput.trim()
-    }]);
+    });
 
     setChatInput('');
   };
 
   // 8. 房主对手册里的麦位进行管理操作
-  const handleHostControl = (seatIndex: number, action: 'lock' | 'mute' | 'kick', value?: boolean) => {
+  const handleHostControl = (seatIndex: number | string, action: 'lock' | 'mute' | 'kick', value?: boolean) => {
     if (!roomId || !userInfo) return;
     socketService.emit('voice:host:control', {
       roomId,
       seatIndex,
       action,
       value,
-      userId: userInfo._id
+      userId: userInfo._id,
+      personaId: selectedPersona?._id
     });
-    toast.success('房主指令已下达');
+    toast.success('管理指令已下达');
   };
 
   // 9. 房主关闭房间
@@ -535,6 +622,61 @@ export const VoiceRoomDetail: React.FC = () => {
     if (!roomId || !userInfo) return;
     if (window.confirm('确定要关闭此语音房吗？这会断开所有用户的连线。')) {
       socketService.emit('voice:host:close-room', { roomId, userId: userInfo._id });
+    }
+  };
+
+  // 10. 亲密座位点击交互（申请上座/下座/抱下麦）
+  const handleIntimacySeatClick = () => {
+    if (!roomId || !userInfo || !selectedPersona || !roomState) return;
+
+    const myUserKey = userInfo._id.toString();
+
+    // 如果已被占用
+    if (roomState.intimacySeat?.persona) {
+      const isOccupant = roomState.intimacySeat.userId === myUserKey;
+      const isCreator = room?.creatorId === myUserKey;
+      const isAdmin = roomState.admins?.includes(selectedPersona._id) || false;
+
+      if (isOccupant) {
+        if (window.confirm('您确定要主动离开房主亲密座位吗？')) {
+          socketService.emit('voice:seat:leave-intimacy', { roomId, userId: userInfo._id, personaId: selectedPersona._id });
+          socketService.emit('voice:chat:send', {
+            roomId,
+            sender: '系统',
+            content: `角色「${selectedPersona.displayName}」离开了亲密座位`,
+            isSystem: true
+          });
+        }
+      } else if (isCreator || isAdmin) {
+        if (window.confirm(`确定要将「${roomState.intimacySeat.persona.displayName}」抱下亲密座位吗？`)) {
+          socketService.emit('voice:seat:leave-intimacy', { roomId, userId: userInfo._id, personaId: selectedPersona._id });
+          socketService.emit('voice:chat:send', {
+            roomId,
+            sender: '系统',
+            content: `管理员将「${roomState.intimacySeat.persona.displayName}」抱下了亲密座位`,
+            isSystem: true
+          });
+        }
+      } else {
+        toast.success(`该特座正由「${roomState.intimacySeat.persona.displayName}」陪同房主中 💖`);
+      }
+      return;
+    }
+
+    // 空闲时申请上座
+    if (window.confirm('该特等麦位是房主的专属亲密座位（情侣座），将向房主/房管提交上麦申请，是否申请上座？')) {
+      socketService.emit('voice:seat:apply-intimacy', {
+        roomId,
+        personaId: selectedPersona._id,
+        userId: userInfo._id
+      });
+      socketService.emit('voice:chat:send', {
+        roomId,
+        sender: '系统',
+        content: `角色「${selectedPersona.displayName || selectedPersona.name}」向房主提交了亲密座上麦申请...`,
+        isSystem: true
+      });
+      toast.success('申请已提交，等待审核');
     }
   };
 
@@ -550,6 +692,8 @@ export const VoiceRoomDetail: React.FC = () => {
   // 检查当前用户选中的活跃角色是否已经在麦位上 (支持房主大座)
   const myUserKey = userInfo?._id.toString();
   const isDynamicHostOnSeat = roomState.hostSeat?.persona && roomState.hostSeat.persona._id === selectedPersona?._id;
+  const isIntimacyOnSeat = roomState.intimacySeat?.persona && roomState.intimacySeat.persona._id === selectedPersona?._id;
+  
   const mySeat = roomState.seats.find(s => s.persona && s.persona._id === selectedPersona?._id) || 
                  (isDynamicHostOnSeat ? { 
                    index: -1, 
@@ -558,10 +702,30 @@ export const VoiceRoomDetail: React.FC = () => {
                    isLocked: false, 
                    isMutedByHost: false, 
                    userId: roomState.hostSeat.userId 
+                 } : null) ||
+                 (isIntimacyOnSeat ? {
+                   index: 'intimacy',
+                   persona: roomState.intimacySeat.persona,
+                   muted: roomState.intimacySeat.muted,
+                   isLocked: false,
+                   isMutedByHost: false,
+                   userId: roomState.intimacySeat.userId
                  } : null);
+
+  const isCreator = room?.creatorId === myUserKey;
+  const isAdmin = roomState?.admins?.includes(selectedPersona?._id || '') || false;
+  const canManage = isCreator || isAdmin;
 
   return (
     <div className="min-h-screen text-white bg-zinc-950 flex flex-col relative overflow-hidden h-screen select-none">
+      {/* 临时的“已切换至 [角色名]”全局通知 */}
+      {showSwitchNotification && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-gradient-to-r from-violet-600 to-fuchsia-600 px-6 py-2.5 rounded-full shadow-2xl border border-white/20 text-xs font-bold flex items-center gap-2 animate-bounce">
+          <Sparkles className="w-4 h-4 text-yellow-300 animate-spin" />
+          <span>已切换至「{showSwitchNotification}」, 原麦克风已安全互斥静音</span>
+        </div>
+      )}
+
       {/* 梦幻银河星河背景层 */}
       <div className="absolute inset-0 z-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-violet-950/45 via-zinc-950 to-black pointer-events-none" />
       <div className="absolute top-0 right-0 w-[400px] h-[400px] rounded-full bg-pink-500/10 blur-[100px] pointer-events-none" />
@@ -592,14 +756,14 @@ export const VoiceRoomDetail: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {/* 房主手册按钮 */}
-          {room.creatorId === myUserKey && (
+          {/* 房主/房管手册按钮 */}
+          {canManage && (
             <button
               onClick={() => setIsHostManualOpen(true)}
               className="px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 active:scale-95 text-xs text-violet-300 border border-violet-500/20 font-medium flex items-center gap-1 transition-all cursor-pointer"
             >
-              <Crown className="w-3.5 h-3.5" />
-              <span>房主管理</span>
+              <Crown className="w-3.5 h-3.5 text-yellow-500" />
+              <span>{isCreator ? '房主管理' : '房管管理'}</span>
             </button>
           )}
 
@@ -675,14 +839,17 @@ export const VoiceRoomDetail: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="text-xs text-zinc-400 font-medium">当前麦克风受控角色：</span>
               {mySeat ? (
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${
-                  mySeat.muted
-                    ? 'bg-zinc-800 text-zinc-400 border border-zinc-700/50'
-                    : 'bg-green-500/10 text-green-400 border border-green-500/20'
-                }`}>
+                <button
+                  onClick={() => handleToggleMute(mySeat.index, mySeat.muted)}
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 cursor-pointer transition-all active:scale-95 border ${
+                    mySeat.muted
+                      ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-400 border-zinc-700/50'
+                      : 'bg-green-500/20 hover:bg-green-500/30 text-green-400 border-green-500/30 shadow-lg shadow-green-500/5'
+                  }`}
+                >
                   <span className={`w-1.5 h-1.5 rounded-full ${mySeat.muted ? 'bg-zinc-500' : 'bg-green-400 animate-ping'}`} />
-                  {mySeat.muted ? '麦克风已关' : '麦克风已开'}
-                </span>
+                  <span>{mySeat.muted ? '点击开麦 🎙️' : '点击静音 🔇'}</span>
+                </button>
               ) : (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-500 border border-zinc-700/30">
                   旁听模式 (未上麦)
@@ -730,57 +897,117 @@ export const VoiceRoomDetail: React.FC = () => {
               <div className="flex flex-col items-end gap-1">
                 <span className="text-[9px] text-zinc-500 group-hover:text-zinc-400 transition-colors">点击切换角色 ⇄</span>
                 <span className="text-[9px] bg-white/5 px-1.5 py-0.5 rounded text-zinc-400">
-                  {mySeat ? `在麦：${mySeat.index === -1 ? '房主大座' : `${mySeat.index + 1}号麦`}` : '旁听席'}
+                  {mySeat ? `在麦：${mySeat.index === -1 ? '房主大座' : mySeat.index === 'intimacy' ? '亲密座位' : `${(mySeat.index as number) + 1}号麦`}` : '旁听席'}
                 </span>
               </div>
             </div>
           </div>
         </div>
         
-        {/* 1. 房主大座 / 主持座 */}
-        <div className="flex flex-col items-center">
-          <div className="relative group">
-            {/* 炫彩发光底座圈 */}
-            <div className={`absolute inset-0 rounded-full bg-gradient-to-tr from-violet-600 to-fuchsia-600 ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'animate-pulse blur-lg opacity-60' : 'blur-md opacity-30'} group-hover:opacity-50 transition-all duration-300`} />
-            <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'from-green-500 via-violet-600 to-fuchsia-600 ring-4 ring-green-500/30' : 'from-yellow-500 via-violet-600 to-fuchsia-600'}`}>
-              <img 
-                src={roomState.hostSeat?.persona?.avatar || room.creatorAvatar || '/default-avatar.png'} 
-                alt={roomState.hostSeat?.persona?.displayName || room.creatorName}
-                className="w-full h-full rounded-full object-cover border border-zinc-950"
-              />
-              <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center shadow-md">
-                <Crown className="w-3.5 h-3.5 text-yellow-500" />
-              </div>
-
-              {/* 房主自己的麦克风图标/静音状态 */}
-              {roomState.hostSeat?.persona && (
-                <div 
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (room.creatorId === myUserKey) {
-                      handleToggleMute(-1, roomState.hostSeat.muted);
-                    }
-                  }}
-                  className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center border shadow-md transition-all active:scale-95 cursor-pointer ${
-                    room.creatorId === myUserKey ? 'hover:scale-110' : ''
-                  } ${
-                    roomState.hostSeat.muted 
-                      ? 'bg-zinc-900 border-zinc-700 text-zinc-400' 
-                      : 'bg-green-600 border-green-500 text-white'
-                  }`}
-                  title={room.creatorId === myUserKey ? (roomState.hostSeat.muted ? '点击开麦' : '点击关麦') : undefined}
-                >
-                  {roomState.hostSeat.muted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+        {/* 1. 房主大座 / 亲密座位 */}
+        <div className="flex items-center justify-center gap-8 md:gap-16">
+          {/* 房主大座 */}
+          <div className="flex flex-col items-center">
+            <div className="relative group">
+              {/* 炫彩发光底座圈 */}
+              <div className={`absolute inset-0 rounded-full bg-gradient-to-tr from-violet-600 to-fuchsia-600 ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'animate-pulse blur-lg opacity-60' : 'blur-md opacity-30'} group-hover:opacity-50 transition-all duration-300`} />
+              <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'from-green-500 via-violet-600 to-fuchsia-600 ring-4 ring-green-500/30' : 'from-yellow-500 via-violet-600 to-fuchsia-600'}`}>
+                <img 
+                  src={roomState.hostSeat?.persona?.avatar || room.creatorAvatar || '/default-avatar.png'} 
+                  alt={roomState.hostSeat?.persona?.displayName || room.creatorName}
+                  className="w-full h-full rounded-full object-cover border border-zinc-950"
+                />
+                <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center shadow-md">
+                  <Crown className="w-3.5 h-3.5 text-yellow-500" />
                 </div>
-              )}
+
+                {/* 房主自己的麦克风图标/静音状态 */}
+                {roomState.hostSeat?.persona && (
+                  <div 
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (room.creatorId === myUserKey) {
+                        handleToggleMute(-1, roomState.hostSeat.muted);
+                      }
+                    }}
+                    className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center border shadow-md transition-all active:scale-95 cursor-pointer ${
+                      room.creatorId === myUserKey ? 'hover:scale-110' : ''
+                    } ${
+                      roomState.hostSeat.muted 
+                        ? 'bg-zinc-900 border-zinc-700 text-zinc-400' 
+                        : 'bg-green-600 border-green-500 text-white'
+                    }`}
+                    title={room.creatorId === myUserKey ? (roomState.hostSeat.muted ? '点击开麦' : '点击关麦') : undefined}
+                  >
+                    {roomState.hostSeat.muted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+                  </div>
+                )}
+              </div>
             </div>
+            <p className="text-xs text-zinc-400 mt-2 flex items-center gap-1">
+              <span className="text-yellow-500">★</span>
+              <span className="font-semibold text-zinc-300">
+                房主：{roomState.hostSeat?.persona?.displayName || room.creatorName}
+              </span>
+            </p>
           </div>
-          <p className="text-xs text-zinc-400 mt-2 flex items-center gap-1">
-            <span className="text-yellow-500">★</span>
-            <span className="font-semibold text-zinc-300">
-              房主：{roomState.hostSeat?.persona?.displayName || room.creatorName}
-            </span>
-          </p>
+
+          {/* 房主亲密座位 */}
+          {roomState.intimacySeatEnabled && (
+            <div className="flex flex-col items-center">
+              <div 
+                onClick={handleIntimacySeatClick}
+                className="relative group cursor-pointer"
+              >
+                <div className={`absolute inset-0 rounded-full bg-gradient-to-tr from-pink-500 to-rose-500 ${roomState.intimacySeat?.persona && !roomState.intimacySeat.muted ? 'animate-pulse blur-lg opacity-60' : 'blur-md opacity-30'} group-hover:opacity-50 transition-all duration-300`} />
+                <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.intimacySeat?.persona && !roomState.intimacySeat.muted ? 'from-green-400 via-pink-500 to-rose-500 ring-4 ring-green-500/30' : 'from-pink-500 to-rose-500'}`}>
+                  {roomState.intimacySeat?.persona ? (
+                    <img 
+                      src={roomState.intimacySeat.persona.avatar || '/default-avatar.png'} 
+                      alt={roomState.intimacySeat.persona.displayName}
+                      className="w-full h-full rounded-full object-cover border border-zinc-950"
+                    />
+                  ) : (
+                    <div className="w-full h-full rounded-full bg-zinc-900 flex flex-col items-center justify-center text-pink-400 text-xs font-bold border border-pink-500/20">
+                      <span className="text-xl animate-bounce">💖</span>
+                      <span>申请上座</span>
+                    </div>
+                  )}
+                  <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center shadow-md">
+                    <span className="text-xs">👩‍❤️‍👨</span>
+                  </div>
+
+                  {/* 麦克风图标 */}
+                  {roomState.intimacySeat?.persona && (
+                    <div 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const isOccupant = roomState.intimacySeat?.userId === userInfo?._id.toString();
+                        if (isOccupant) {
+                          handleToggleMute('intimacy', roomState.intimacySeat.muted);
+                        } else {
+                          toast.error('只有亲密座位上的角色可以控制自己的麦克风');
+                        }
+                      }}
+                      className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center border shadow-md transition-all active:scale-95 cursor-pointer hover:scale-110 ${
+                        roomState.intimacySeat.muted 
+                          ? 'bg-zinc-900 border-zinc-700 text-zinc-400' 
+                          : 'bg-green-600 border-green-500 text-white'
+                      }`}
+                    >
+                      {roomState.intimacySeat.muted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <p className="text-xs text-zinc-400 mt-2 flex items-center gap-1">
+                <span className="text-pink-500">♥</span>
+                <span className="font-semibold text-pink-300">
+                  {roomState.intimacySeat?.persona ? `亲密密友：${roomState.intimacySeat.persona.displayName}` : '房主亲密座位'}
+                </span>
+              </p>
+            </div>
+          )}
         </div>
 
         {/* 2. 8个多麦座位网格 (Bento 格式) */}
@@ -866,28 +1093,40 @@ export const VoiceRoomDetail: React.FC = () => {
           </h3>
 
           <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-            {roomState.members.map((member, i) => (
-              <div 
-                key={i}
-                className="flex flex-col items-center shrink-0"
-              >
-                <div className="w-9 h-9 rounded-full p-0.5 bg-white/5 border border-white/10 relative">
-                  <img 
-                    src={member.avatar || '/default-avatar.png'} 
-                    alt={member.displayName}
-                    className="w-full h-full rounded-full object-cover"
-                  />
-                  {member.userId === myUserKey && (
-                    <div className="absolute -top-1 -right-1 w-3 h-3 bg-violet-500 rounded-full border border-zinc-950 flex items-center justify-center text-[8px] text-white">
-                      我
-                    </div>
-                  )}
+            {roomState.members.map((member, i) => {
+              const isMemberCreator = member.userId === room.creatorId;
+              const isMemberAdmin = roomState.admins?.includes(member._id);
+              return (
+                <div 
+                  key={i}
+                  className="flex flex-col items-center shrink-0 relative group"
+                >
+                  <div className="w-9 h-9 rounded-full p-0.5 bg-white/5 border border-white/10 relative">
+                    <img 
+                      src={member.avatar || '/default-avatar.png'} 
+                      alt={member.displayName}
+                      className="w-full h-full rounded-full object-cover"
+                    />
+                    {isMemberCreator ? (
+                      <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-yellow-500 rounded-full border border-zinc-950 flex items-center justify-center text-[8px] text-zinc-950 font-bold" title="房主">
+                        ★
+                      </div>
+                    ) : isMemberAdmin ? (
+                      <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-amber-500 rounded-full border border-zinc-950 flex items-center justify-center text-[8px] text-zinc-950 font-bold" title="房管">
+                        管
+                      </div>
+                    ) : member.userId === myUserKey ? (
+                      <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-violet-500 rounded-full border border-zinc-950 flex items-center justify-center text-[8px] text-white">
+                        我
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className="text-[9px] text-zinc-400 mt-1 truncate max-w-[45px] text-center">
+                    {member.displayName}
+                  </span>
                 </div>
-                <span className="text-[9px] text-zinc-400 mt-1 truncate max-w-[45px] text-center">
-                  {member.displayName}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -1075,14 +1314,14 @@ export const VoiceRoomDetail: React.FC = () => {
         </div>
       )}
 
-      {/* 弹窗 B: 房主手册 / 麦位实时管理控制面板 */}
+      {/* 弹窗 B: 房主/房管手册 / 麦位实时管理控制面板 */}
       {isHostManualOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
           <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-white/10 overflow-hidden shadow-2xl">
             <div className="px-5 py-4 border-b border-white/5 flex items-center justify-between bg-black/20">
               <h2 className="text-sm font-bold text-zinc-200 flex items-center gap-1">
                 <Crown className="w-4 h-4 text-yellow-500" />
-                <span>房主控制手册</span>
+                <span>{isCreator ? '房主控制手册' : '房管管理手册'}</span>
               </h2>
               <button 
                 onClick={() => setIsHostManualOpen(false)}
@@ -1092,31 +1331,152 @@ export const VoiceRoomDetail: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-5 space-y-4 max-h-[400px] overflow-y-auto">
-              <div className="grid grid-cols-2 gap-2 pb-4 border-b border-white/5">
+            <div className="p-5 space-y-4 max-h-[450px] overflow-y-auto scrollbar-thin">
+              {/* 仅房主可见：开启/关闭 亲密特等座 */}
+              {isCreator && (
+                <div className="p-3.5 bg-pink-950/20 rounded-xl border border-pink-500/10 flex items-center justify-between text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-bold text-pink-300 flex items-center gap-1">
+                      <span>👩‍❤️‍👨 房主亲密座位（情侣专属）</span>
+                    </p>
+                    <p className="text-[10px] text-zinc-500">开启后，在房主座位旁会增加一个圆形的密友席位</p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      socketService.emit('voice:toggle-intimacy-seat', {
+                        roomId,
+                        enabled: !roomState.intimacySeatEnabled
+                      });
+                      toast.success(!roomState.intimacySeatEnabled ? '💖 已开启情侣专属座位' : '💔 已关闭专属座位');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all active:scale-95 cursor-pointer ${
+                      roomState.intimacySeatEnabled 
+                        ? 'bg-pink-600 hover:bg-pink-500 text-white' 
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {roomState.intimacySeatEnabled ? '已开启' : '去开启'}
+                  </button>
+                </div>
+              )}
+
+              {/* 亲密座位申请人列表 (房主与房管均可审批) */}
+              {roomState.intimacySeatEnabled && (
+                <div className="space-y-2">
+                  <p className="text-xs text-zinc-500 font-bold flex items-center gap-1">
+                    <span>💌 亲密上麦申请 ({(roomState.intimacySeatApplicants || []).length})</span>
+                  </p>
+                  {(roomState.intimacySeatApplicants || []).length === 0 ? (
+                    <p className="text-[10px] text-zinc-600 italic px-1">当前没有角色提交上麦申请...</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {roomState.intimacySeatApplicants.map((applicant) => (
+                        <div key={applicant._id} className="flex items-center justify-between p-2 rounded-lg bg-white/[0.02] border border-white/5 text-xs">
+                          <div className="flex items-center gap-2">
+                            <img src={applicant.avatar || '/default-avatar.png'} className="w-6 h-6 rounded-full object-cover" />
+                            <div>
+                              <span className="font-bold text-zinc-300">{applicant.displayName}</span>
+                              <span className="text-[9px] text-zinc-500 font-mono"> #{applicant.sameNameNumber}</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => {
+                                socketService.emit('voice:seat:approve-intimacy', {
+                                  roomId,
+                                  personaId: applicant._id,
+                                  approved: true
+                                });
+                                toast.success(`已同意 ${applicant.displayName} 登上亲密座位`);
+                              }}
+                              className="px-2 py-1 bg-green-600/20 text-green-400 hover:bg-green-600/30 text-[10px] font-bold rounded cursor-pointer"
+                            >
+                              同意
+                            </button>
+                            <button
+                              onClick={() => {
+                                socketService.emit('voice:seat:approve-intimacy', {
+                                  roomId,
+                                  personaId: applicant._id,
+                                  approved: false
+                                });
+                                toast.error(`已驳回 ${applicant.displayName} 的申请`);
+                              }}
+                              className="px-2 py-1 bg-red-600/20 text-red-400 hover:bg-red-600/30 text-[10px] font-bold rounded cursor-pointer"
+                            >
+                              驳回
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 仅房主可见：指定房管列表 (最多5个) */}
+              {isCreator && (
+                <div className="space-y-2 pt-2 border-t border-white/5">
+                  <p className="text-xs text-zinc-500 font-bold">👥 房间管理员设置 (房管限5个)：</p>
+                  <div className="space-y-1 max-h-[140px] overflow-y-auto scrollbar-thin">
+                    {roomState.members
+                      .filter(m => m.userId !== room.creatorId) // 过滤掉房主本人
+                      .map((member) => {
+                        const isManager = roomState.admins?.includes(member._id) || false;
+                        return (
+                          <div key={member._id} className="flex items-center justify-between p-2 rounded-lg bg-black/20 border border-white/5 text-xs">
+                            <div className="flex items-center gap-2">
+                              <img src={member.avatar || '/default-avatar.png'} className="w-6 h-6 rounded-full object-cover" />
+                              <span className="font-medium text-zinc-300">{member.displayName}</span>
+                            </div>
+                            <button
+                              onClick={() => {
+                                socketService.emit('voice:admin:toggle', {
+                                  roomId,
+                                  personaId: member._id,
+                                  add: !isManager
+                                });
+                                toast.success(isManager ? `已取消「${member.displayName}」的房管权限` : `已成功授权「${member.displayName}」为房管`);
+                              }}
+                              className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                                isManager 
+                                  ? 'bg-amber-600/20 text-amber-300 border border-amber-500/30' 
+                                  : 'bg-zinc-800 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {isManager ? '撤销房管' : '设为房管'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              {/* 锁麦所有人 / 解锁所有人 */}
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5">
                 <button
                   onClick={() => {
-                    // 锁麦所有人
                     roomState.seats.forEach((_, idx) => handleHostControl(idx, 'lock', true));
-                    toast.success('已锁闭全麦位');
+                    toast.success('已锁闭所有标准麦位');
                   }}
-                  className="p-3 bg-zinc-800 hover:bg-zinc-700 border border-white/5 text-xs text-zinc-300 rounded-xl transition-all cursor-pointer font-semibold"
+                  className="p-2.5 bg-zinc-800 hover:bg-zinc-700 border border-white/5 text-xs text-zinc-300 rounded-xl transition-all cursor-pointer font-semibold"
                 >
                   🔒 一键全锁麦位
                 </button>
                 <button
                   onClick={() => {
-                    // 解锁所有人
                     roomState.seats.forEach((_, idx) => handleHostControl(idx, 'lock', false));
-                    toast.success('已解除全麦位锁定');
+                    toast.success('已解除全标准麦位锁定');
                   }}
-                  className="p-3 bg-zinc-800 hover:bg-zinc-700 border border-white/5 text-xs text-zinc-300 rounded-xl transition-all cursor-pointer font-semibold"
+                  className="p-2.5 bg-zinc-800 hover:bg-zinc-700 border border-white/5 text-xs text-zinc-300 rounded-xl transition-all cursor-pointer font-semibold"
                 >
                   🔓 一键全开麦位
                 </button>
               </div>
 
-              <div className="space-y-3">
+              {/* 按麦位精细控制 */}
+              <div className="space-y-3 pt-2 border-t border-white/5">
                 <p className="text-xs text-zinc-500 font-bold">按麦位精细控制：</p>
                 {roomState.seats.map((seat, idx) => (
                   <div 
@@ -1133,7 +1493,6 @@ export const VoiceRoomDetail: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      {/* 锁麦开关 */}
                       <button
                         onClick={() => handleHostControl(idx, 'lock', !seat.isLocked)}
                         className={`px-2 py-1 rounded text-[10px] cursor-pointer font-medium transition-colors ${
@@ -1143,7 +1502,6 @@ export const VoiceRoomDetail: React.FC = () => {
                         {seat.isLocked ? '已锁麦' : '锁定'}
                       </button>
 
-                      {/* 禁言开关 */}
                       {seat.persona && (
                         <>
                           <button
@@ -1170,12 +1528,16 @@ export const VoiceRoomDetail: React.FC = () => {
             </div>
 
             <div className="p-4 bg-black/20 border-t border-white/5 flex items-center justify-between">
-              <button
-                onClick={handleCloseRoom}
-                className="px-3.5 py-2 bg-red-600/20 hover:bg-red-600/30 border border-red-500/20 text-red-200 text-xs font-bold rounded-lg transition-colors cursor-pointer"
-              >
-                ⚠️ 彻底关闭房间
-              </button>
+              {isCreator ? (
+                <button
+                  onClick={handleCloseRoom}
+                  className="px-3.5 py-2 bg-red-600/20 hover:bg-red-600/30 border border-red-500/20 text-red-200 text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                >
+                  ⚠️ 彻底关闭房间
+                </button>
+              ) : (
+                <div className="text-[10px] text-zinc-500 italic">房管不具备解散房间权限</div>
+              )}
               <button
                 onClick={() => setIsHostManualOpen(false)}
                 className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold rounded-lg cursor-pointer"
