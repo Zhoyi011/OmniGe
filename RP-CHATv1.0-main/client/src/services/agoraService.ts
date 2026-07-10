@@ -75,7 +75,7 @@ class AgoraService {
   }
 
   // 1. 仅加入语音频道 (此时为观众模式，不申请/不占用麦克风权限)
-  async joinChannel(appId: string, channelName: string, token: string | null, uid: string) {
+  async joinChannel(appId: string, channelName: string, token: string | null, uid: number | string) {
     if (!this.client) {
       console.log('⚠️ [Agora] 客户端未初始化，尝试重新初始化...');
       await this.init(appId);

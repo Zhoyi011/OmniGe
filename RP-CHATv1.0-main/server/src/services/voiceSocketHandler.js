@@ -10,6 +10,60 @@ const voiceRoomStates = new Map();
 // Map of socketId -> Set of { roomId, personaId, userId }
 const socketConnections = new Map();
 
+// 跟踪空闲房间的定时器，Map of roomId -> Timer
+const idleRoomTimers = new Map();
+
+// 检测并处理语音房空闲状态 (若2分钟内无角色，自动关闭/删除房间)
+async function checkRoomIdleState(roomId, io) {
+  if (!roomId) return;
+  const roomIdStr = roomId.toString();
+  const state = voiceRoomStates.get(roomIdStr);
+  const memberCount = state ? state.members.size : 0;
+  
+  if (memberCount === 0) {
+    // 房间内没有角色，如果还没启动定时器，则启动
+    if (!idleRoomTimers.has(roomIdStr)) {
+      console.log(`⏳ [VoiceSocket] 语音房 ${roomIdStr} 目前为空。已启动 2 分钟闲置倒计时，若无角色加入将自动删除...`);
+      const timer = setTimeout(async () => {
+        try {
+          // 2分钟时间到，再次检查人数
+          const currentState = voiceRoomStates.get(roomIdStr);
+          const currentCount = currentState ? currentState.members.size : 0;
+          
+          if (currentCount === 0) {
+            console.log(`🚨 [VoiceSocket] 语音房 ${roomIdStr} 连续闲置 2 分钟，开始自动关闭并删除该房...`);
+            
+            // 1. 更新数据库：isActive 设为 false
+            await VoiceRoom.findByIdAndUpdate(roomIdStr, { isActive: false });
+            
+            // 2. 广播给该房间的 sockets (虽然当前没人，但可以确保干净利落的广播)
+            io.to(`voice:room:${roomIdStr}`).emit('voice:room-closed', { roomId: roomIdStr, reason: 'idle' });
+            
+            // 3. 清理内存状态
+            voiceRoomStates.delete(roomIdStr);
+            idleRoomTimers.delete(roomIdStr);
+            
+            console.log(`✅ [VoiceSocket] 成功自动删除闲置房间: ${roomIdStr}`);
+          } else {
+            console.log(`✨ [VoiceSocket] 2 分钟闲置时间到，但检查到有人，不执行删除: ${roomIdStr}`);
+          }
+        } catch (err) {
+          console.error(`❌ [VoiceSocket] 自动删除闲置房间 ${roomIdStr} 失败:`, err);
+        }
+      }, 120000); // 120,000 毫秒 = 2 分钟
+      
+      idleRoomTimers.set(roomIdStr, timer);
+    }
+  } else {
+    // 房间里有人，如果有定时器，则取消它
+    if (idleRoomTimers.has(roomIdStr)) {
+      console.log(`✨ [VoiceSocket] 检查到有角色在房中，已取消语音房 ${roomIdStr} 的 2 分钟闲置自动删除倒计时`);
+      clearTimeout(idleRoomTimers.get(roomIdStr));
+      idleRoomTimers.delete(roomIdStr);
+    }
+  }
+}
+
 // 获取或初始化语音房状态
 async function getRoomState(roomId) {
   let state = voiceRoomStates.get(roomId);
@@ -63,6 +117,8 @@ module.exports = function(io, socket) {
     const state = await getRoomState(roomId);
     if (state) {
       socket.emit('voice:state', serializeRoomState(state));
+      // 检查空闲状态
+      checkRoomIdleState(roomId, io);
     }
   });
 
@@ -113,6 +169,9 @@ module.exports = function(io, socket) {
 
       // 广播更新状态
       io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+
+      // 取消可能存在的闲置自动删除倒计时
+      checkRoomIdleState(roomId, io);
     } catch (error) {
       console.error('[VoiceSocket] 加入语音房失败:', error);
       socket.emit('voice:error', { message: '加入语音房失败' });
@@ -158,6 +217,9 @@ module.exports = function(io, socket) {
 
       // 广播更新状态
       io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+
+      // 触发检测：若无人在该语音房则自动删除房间倒计时
+      checkRoomIdleState(roomId, io);
     } catch (error) {
       console.error('[VoiceSocket] 退出语音房失败:', error);
     }
@@ -394,6 +456,9 @@ module.exports = function(io, socket) {
 
         // 3. 广播更新状态
         io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
+
+        // 触发检测：若无人在该语音房则自动删除房间倒计时
+        checkRoomIdleState(roomId, io);
       }
     }
 

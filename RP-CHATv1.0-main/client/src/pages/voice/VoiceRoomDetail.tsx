@@ -70,6 +70,13 @@ export const VoiceRoomDetail: React.FC = () => {
   
   // 选中的进房角色
   const [selectedPersona, setSelectedPersona] = useState<Persona | null>(currentPersona);
+  
+  // 保持 selectedPersona 与异步加载的 currentPersona 同步
+  useEffect(() => {
+    if (currentPersona && !selectedPersona) {
+      setSelectedPersona(currentPersona);
+    }
+  }, [currentPersona, selectedPersona]);
   const [isSwitchPersonaModalOpen, setIsSwitchPersonaModalOpen] = useState(false);
   const [isHostManualOpen, setIsHostManualOpen] = useState(false);
   
@@ -112,7 +119,7 @@ export const VoiceRoomDetail: React.FC = () => {
 
   // 3. 核心：Socket.IO 实级状态接收 与 Agora 加载/更新逻辑
   useEffect(() => {
-    if (!roomId || !agoraAppId || !userInfo || !selectedPersona) return;
+    if (!roomId || !userInfo || !selectedPersona) return;
 
     // A. 注册 Socket 监听
     const handleVoiceState = (state: RoomState) => {
@@ -155,40 +162,55 @@ export const VoiceRoomDetail: React.FC = () => {
 
     // B. 初始化 Agora 并加入频道（观众身份）
     const joinVoice = async () => {
+      let currentAppId = agoraAppId;
+      let appToken = null;
+      const numericUid = stringToUint32(selectedPersona._id);
+      const agoraUidStr = numericUid.toString();
+      
       try {
-        // 1. 生成一个确定性的整型 UID 给 Agora
-        const agoraUid = stringToUint32(selectedPersona._id);
-
-        // 2. 获取包含动态 Token 的语音配置
-        const config = await voiceApi.getConfig(roomId, agoraUid.toString());
-        const appToken = config.token;
-        const currentAppId = agoraAppId || config.appId;
+        // 获取包含动态 Token 的语音配置
+        const config = await voiceApi.getConfig(roomId, agoraUidStr);
+        appToken = config.token;
+        currentAppId = agoraAppId || config.appId;
         
+        if (!currentAppId) {
+          console.warn('[VoiceRoom] 未能获取有效的 Agora AppID，跳过语音连接，进入文字交互模式');
+          return;
+        }
+
         // 3. 初始化 Agora
         await agoraService.init(currentAppId);
         
-        // 4. 作为观众加入频道 (传入动态生成或为 null 的 token)
-        const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, agoraUid.toString());
-        if (joined) {
-          // 4. 通知 Socket 我们角色加入
-          socketService.emit('voice:join', {
-            roomId,
-            personaId: selectedPersona._id,
-            userId: userInfo._id
-          });
-          
-          // 请求最新状态
-          socketService.emit('voice:get-state', { roomId });
-          
-          setChatMessages(prev => [...prev, {
-            sender: '系统',
-            content: `角色「${selectedPersona.displayName || selectedPersona.name}」已加入语音房`,
-            isSystem: true
-          }]);
+        // 4. 作为观众加入频道 (传入整型 UID，避免 Agora String UID 警告)
+        const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, numericUid);
+        if (!joined) {
+          console.warn('[VoiceRoom] Agora 语音频道加入失败，降级为文字模式');
+          toast.warn('🔊 语音连接失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { duration: 6000 });
         }
       } catch (err) {
-        console.error('[VoiceRoom] 加入 Agora 失败:', err);
-        toast.error('音轨初始化失败，请检查麦克风设备或权限');
+        console.error('[VoiceRoom] 初始化 Agora 失败:', err);
+        toast.warn('🔊 语音服务初始化失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { duration: 6000 });
+      }
+
+      // 无论 Agora 成功与否，必须进行 Socket.IO 连接，保证用户能进房进行文字交互与查看麦位状态
+      try {
+        socketService.emit('voice:join', {
+          roomId,
+          personaId: selectedPersona._id,
+          userId: userInfo._id
+        });
+        
+        // 请求最新状态
+        socketService.emit('voice:get-state', { roomId });
+        
+        setChatMessages(prev => [...prev, {
+          sender: '系统',
+          content: `角色「${selectedPersona.displayName || selectedPersona.name}」已加入语音房`,
+          isSystem: true
+        }]);
+      } catch (socketErr) {
+        console.error('[VoiceRoom] Socket 进房指令发送失败:', socketErr);
+        toast.error('连接服务器失败，请稍后重试');
       }
     };
 
