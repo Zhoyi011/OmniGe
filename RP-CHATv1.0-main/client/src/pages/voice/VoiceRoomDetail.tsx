@@ -164,7 +164,11 @@ export const VoiceRoomDetail: React.FC = () => {
     const joinVoice = async () => {
       let currentAppId = agoraAppId;
       let appToken = null;
-      const numericUid = stringToUint32(selectedPersona._id);
+      
+      // 1. 生成唯一的、不冲突的整型 UID，融合当前用户 ID 与随机偏移，防范多标签页、重连 UID_CONFLICT 报错
+      const userHash = stringToUint32(userInfo?._id || '') % 500000;
+      const randOffset = Math.floor(Math.random() * 500000);
+      const numericUid = (userHash + randOffset + 1) >>> 0;
       const agoraUidStr = numericUid.toString();
       
       try {
@@ -185,11 +189,11 @@ export const VoiceRoomDetail: React.FC = () => {
         const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, numericUid);
         if (!joined) {
           console.warn('[VoiceRoom] Agora 语音频道加入失败，降级为文字模式');
-          toast.warn('🔊 语音连接失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { duration: 6000 });
+          toast('🔊 语音连接失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { icon: '⚠️', duration: 6000 });
         }
       } catch (err) {
         console.error('[VoiceRoom] 初始化 Agora 失败:', err);
-        toast.warn('🔊 语音服务初始化失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { duration: 6000 });
+        toast('🔊 语音服务初始化失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { icon: '⚠️', duration: 6000 });
       }
 
       // 无论 Agora 成功与否，必须进行 Socket.IO 连接，保证用户能进房进行文字交互与查看麦位状态

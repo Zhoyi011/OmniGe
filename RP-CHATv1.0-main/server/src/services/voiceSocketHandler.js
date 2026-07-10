@@ -13,6 +13,32 @@ const socketConnections = new Map();
 // 跟踪空闲房间的定时器，Map of roomId -> Timer
 const idleRoomTimers = new Map();
 
+// 周期性清理空闲/僵尸房间 (每分钟运行一次，清理创建2分钟以上且无 socket 活跃的空置房间)
+setInterval(async () => {
+  try {
+    const activeRooms = await VoiceRoom.find({ isActive: true });
+    const now = Date.now();
+    for (const room of activeRooms) {
+      const roomIdStr = room._id.toString();
+      const state = voiceRoomStates.get(roomIdStr);
+      const memberCount = state ? state.members.size : 0;
+      
+      if (memberCount === 0) {
+        if (!state) {
+          // 如果房间不在内存中 (即没有 socket 活跃过它)，且创建时间已经超过 2 分钟
+          const createdTime = new Date(room.createdAt).getTime();
+          if (now - createdTime > 120000) {
+            console.log(`🧹 [VoiceCleanup] 发现未使用的僵尸房间 ${roomIdStr} (创建时间 > 2分钟且无 socket 活跃)，自动设为不活跃...`);
+            await VoiceRoom.findByIdAndUpdate(roomIdStr, { isActive: false });
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('❌ [VoiceCleanup] 自动清理僵尸房间失败:', err);
+  }
+}, 60000);
+
 // 检测并处理语音房空闲状态 (若2分钟内无角色，自动关闭/删除房间)
 async function checkRoomIdleState(roomId, io) {
   if (!roomId) return;
