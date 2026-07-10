@@ -20,7 +20,7 @@ import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, Menu, Home, MessageCircle, Newspaper, 
   Lock, Search, LogOut, Settings, User as UserIcon, ShoppingBag, Wallet,
-  ChevronRight, BookOpen, Sparkles
+  ChevronRight, BookOpen, Sparkles, Mic
 } from 'lucide-react';
 
 interface Props {
@@ -278,6 +278,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     { icon: <Mail className="w-4 h-4" />, label: '好友申请', action: 'requests', color: 'from-amber-500 to-orange-500', badge: friendUnreadCount },
     { icon: <Search className="w-4 h-4" />, label: '搜索', action: 'search', color: 'from-blue-500 to-cyan-500' },
     { icon: <UserIcon className="w-4 h-4" />, label: '角色管理', action: 'persona', color: 'from-purple-500 to-pink-500' },
+    { icon: <Mic className="w-4 h-4" />, label: '星海语音房', action: 'voiceRooms', color: 'from-violet-500 to-fuchsia-500' },
     { icon: <BookOpen className="w-4 h-4" />, label: '墨香阁', action: 'novel', color: 'from-amber-500 to-orange-500' },
     { icon: <Sparkles className="w-4 h-4" />, label: '天仪阁', action: 'tianyige', color: 'from-purple-500 to-indigo-500' },
     { icon: <ShoppingBag className="w-4 h-4" />, label: '商城', action: 'shop', color: 'from-blue-500 to-cyan-500' },
@@ -315,6 +316,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         break;
       case 'tianyige':
         navigate('/tianyige');
+        break;
+      case 'voiceRooms':
+        navigate('/voice-rooms');
         break;
       case 'shop':
         navigate('/shop');

@@ -60,6 +60,12 @@ import UserProfile from './pages/novel/UserProfile';
 import AdminApplications from './pages/admin/AdminApplications';
 
 // ============================================================
+// ✅ 语音房功能
+// ============================================================
+import { VoiceRooms } from './pages/voice/VoiceRooms';
+import { VoiceRoomDetail } from './pages/voice/VoiceRoomDetail';
+
+// ============================================================
 // ✅ 天仪阁 - 懒加载（首屏不加载）
 // ============================================================
 const TianyiGe = lazy(() => import('./pages/tianyige/TianyiGe'));
@@ -570,6 +576,18 @@ function AppContent() {
         <Route path="/chat" element={
           <ProtectedRoute>
             <ChatHome />
+          </ProtectedRoute>
+        } />
+        
+        <Route path="/voice-rooms" element={
+          <ProtectedRoute>
+            <VoiceRooms />
+          </ProtectedRoute>
+        } />
+        
+        <Route path="/voice-room/:roomId" element={
+          <ProtectedRoute>
+            <VoiceRoomDetail />
           </ProtectedRoute>
         } />
         

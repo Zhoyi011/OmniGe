@@ -219,11 +219,26 @@ async function request<T>(
 
     let data: any = null;
     const contentType = response.headers.get('content-type');
+    
     if (contentType && contentType.includes('application/json')) {
       try {
         data = await response.json();
       } catch (jsonErr) {
         console.error('解析响应 JSON 失败:', jsonErr);
+        throw new Error('服务器响应数据格式异常');
+      }
+    } else {
+      // 拦截非 JSON 的 HTML 等格式，防止 parse 报错 Unexpected token '<'
+      const text = await response.text();
+      if (text.trim().startsWith('<')) {
+        console.warn('⚠️ 拦截到 HTML 模板而非 JSON 响应');
+        throw new Error(`服务器路由配置异常 (HTTP ${response.status})`);
+      }
+      try {
+        // 尝试兜底解析
+        data = JSON.parse(text);
+      } catch (e) {
+        throw new Error(`无法识别的响应格式 (HTTP ${response.status})`);
       }
     }
 
@@ -1223,6 +1238,33 @@ export const novelApi = {
       method: 'PUT',
       body: JSON.stringify({ status, reviewComment }),
     }),
+};
+
+// ========== 语音房 API ==========
+export interface VoiceRoom {
+  _id: string;
+  name: string;
+  description: string;
+  category: 'chat' | 'music' | 'game' | 'study' | 'rp';
+  creatorId: string;
+  creatorName: string;
+  creatorAvatar: string;
+  isPublic: boolean;
+  isActive: boolean;
+  memberCount: number;
+  createdAt: string;
+}
+
+export const voiceApi = {
+  getRooms: () => request<VoiceRoom[]>('/voice/rooms'),
+  createRoom: (data: { name: string; description?: string; category?: string; isPublic?: boolean }) =>
+    request<VoiceRoom>('/voice/rooms', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
+  getRoomDetails: (roomId: string) => request<VoiceRoom>(`/voice/rooms/${roomId}`),
+  closeRoom: (roomId: string) => request<{ message: string }>(`/voice/rooms/${roomId}`, { method: 'DELETE' }),
+  getConfig: () => request<{ appId: string }>('/voice/config')
 };
 
 // 导出 request 函数供其他模块使用

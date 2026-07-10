@@ -439,6 +439,9 @@ const { setIo } = require('./utils/socketHelper');
 setIo(io);
 console.log('✅ [app] Socket.IO 实例已注册到 socketHelper');
 
+// 🔥 注册语音房 Socket 处理器
+const voiceSocketHandler = require('./services/voiceSocketHandler');
+
 // 注意：不再导出 emitToUser，改用 socketHelper 中的
 
 const onlineUsers = new Map();
@@ -487,6 +490,9 @@ io.use(socketMaintenanceMiddleware);
 
 io.on('connection', (socket) => {
   console.log(`🟢 [Socket] 新客户端连接: ${socket.id}`);
+  
+  // 注册语音房事件
+  voiceSocketHandler(io, socket);
   
   // 🔥 从 handshake 中获取 userId 并加入个人房间
   const userId = socket.handshake.auth.userId;

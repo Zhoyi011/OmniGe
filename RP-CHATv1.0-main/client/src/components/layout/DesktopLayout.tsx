@@ -19,7 +19,7 @@ import FriendRequests from '../friends/FriendRequests';
 import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
-  BookOpen, ChevronDown, Lock
+  BookOpen, ChevronDown, Lock, Mic
 } from 'lucide-react';
 
 interface Props {
@@ -104,6 +104,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/changelog') return '更新日志';
     if (path === '/wallet') return '我的钱包';
     if (path === '/moxiangge') return '墨香阁';
+    if (path === '/voice-rooms') return '星海语音房';
+    if (path.startsWith('/voice-room/')) return '实时语音房间';
     if (path === '/author/dashboard') return '作者控制台';
     return '万物阁';
   }, [location.pathname]);
@@ -119,6 +121,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/search') return '搜索角色、群聊或用户';
     if (path === '/wallet') return '充值钻石，查看记录';
     if (path === '/moxiangge') return '阅读、创作、分享你的故事';
+    if (path === '/voice-rooms') return '允许多人上麦互动开麦畅聊';
+    if (path.startsWith('/voice-room/')) return '星海流转，声波共鸣中';
     if (path === '/author/dashboard') return '管理你的作品';
     return '✨ 享受角色扮演的乐趣';
   }, [location.pathname]);
@@ -137,6 +141,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/changelog') return '📋';
     if (path === '/wallet') return '💎';
     if (path === '/moxiangge') return '📚';
+    if (path === '/voice-rooms' || path.startsWith('/voice-room/')) return '🎙️';
     if (path === '/author/dashboard') return '✍️';
     return '✨';
   }, [location.pathname]);
@@ -202,6 +207,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
         </svg>
       ),
+    },
+    {
+      name: '语音房',
+      path: '/voice-rooms',
+      icon: <Mic className="w-5 h-5" />,
     },
     {
       name: '搜索',
