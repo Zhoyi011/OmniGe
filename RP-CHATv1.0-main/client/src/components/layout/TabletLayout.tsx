@@ -20,7 +20,7 @@ import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
   Home, MessageCircle, Newspaper, Search, ShoppingBag, Wallet,
-  Menu, Lock, BookOpen, ChevronDown, ChevronRight
+  Menu, Lock, BookOpen, ChevronDown, ChevronRight, Mic
 } from 'lucide-react';
 
 interface Props {
@@ -145,6 +145,11 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
       ),
     },
     {
+      name: '语音房',
+      path: '/voice-rooms',
+      icon: <Mic className="w-5 h-5" />,
+    },
+    {
       name: '搜索',
       path: '/search',
       icon: <Search className="w-5 h-5" />,
@@ -215,6 +220,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/chat') return location.pathname === '/chat' || location.pathname.startsWith('/chat?');
     if (path === '/moxiangge') return location.pathname === '/moxiangge' || location.pathname.startsWith('/moxiangge/');
     if (path === '/tianyige') return location.pathname === '/tianyige';
+    if (path === '/voice-rooms') return location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/');
     return location.pathname === path;
   }, [location.pathname]);
 
@@ -275,6 +281,20 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
           >
             <BookOpen className="w-4 h-4" />
             <span className="text-sm font-medium hidden md:inline">墨香阁</span>
+          </motion.button>
+
+          <motion.button
+            whileTap={{ scale: 0.95 }}
+            onClick={() => navigate('/voice-rooms')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-200 ${
+              location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/')
+                ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-md'
+                : 'bg-violet-50 dark:bg-violet-900/20 text-violet-600 dark:text-violet-400 hover:bg-violet-100 dark:hover:bg-violet-900/30'
+            }`}
+            title="星海语音房"
+          >
+            <Mic className="w-4 h-4" />
+            <span className="text-sm font-medium hidden md:inline">语音房</span>
           </motion.button>
 
           <motion.button

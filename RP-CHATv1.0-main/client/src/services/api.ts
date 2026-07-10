@@ -1264,7 +1264,12 @@ export const voiceApi = {
     }),
   getRoomDetails: (roomId: string) => request<VoiceRoom>(`/voice/rooms/${roomId}`),
   closeRoom: (roomId: string) => request<{ message: string }>(`/voice/rooms/${roomId}`, { method: 'DELETE' }),
-  getConfig: () => request<{ appId: string }>('/voice/config')
+  getConfig: (channelName?: string, uid?: string) => 
+    request<{ appId: string; token: string | null }>(
+      channelName && uid 
+        ? `/voice/config?channelName=${encodeURIComponent(channelName)}&uid=${encodeURIComponent(uid)}` 
+        : '/voice/config'
+    )
 };
 
 // 导出 request 函数供其他模块使用

@@ -156,14 +156,19 @@ export const VoiceRoomDetail: React.FC = () => {
     // B. 初始化 Agora 并加入频道（观众身份）
     const joinVoice = async () => {
       try {
-        // 1. 初始化 Agora
-        await agoraService.init(agoraAppId);
-        
-        // 2. 生成一个确定性的整型 UID 给 Agora
+        // 1. 生成一个确定性的整型 UID 给 Agora
         const agoraUid = stringToUint32(selectedPersona._id);
+
+        // 2. 获取包含动态 Token 的语音配置
+        const config = await voiceApi.getConfig(roomId, agoraUid.toString());
+        const appToken = config.token;
+        const currentAppId = agoraAppId || config.appId;
         
-        // 3. 作为观众加入频道
-        const joined = await agoraService.joinChannel(agoraAppId, roomId, null, agoraUid.toString());
+        // 3. 初始化 Agora
+        await agoraService.init(currentAppId);
+        
+        // 4. 作为观众加入频道 (传入动态生成或为 null 的 token)
+        const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, agoraUid.toString());
         if (joined) {
           // 4. 通知 Socket 我们角色加入
           socketService.emit('voice:join', {

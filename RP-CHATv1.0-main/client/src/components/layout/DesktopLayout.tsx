@@ -741,6 +741,22 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
               <span className="text-sm font-medium hidden md:inline">墨香阁</span>
             </motion.button>
 
+            {/* 星海语音房快捷入口 */}
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={() => navigate('/voice-rooms')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-200 ${
+                location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/')
+                  ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-md'
+                  : 'bg-violet-50 dark:bg-violet-900/20 text-violet-600 dark:text-violet-400 hover:bg-violet-100 dark:hover:bg-violet-900/30'
+              }`}
+              title="星海语音房"
+            >
+              <Mic className="w-4 h-4" />
+              <span className="text-sm font-medium hidden md:inline">语音房</span>
+            </motion.button>
+
             {/* 手动 AFK 按钮 */}
             <motion.button
               whileHover={{ scale: 1.1, rotate: [0, -5, 5, 0] }}

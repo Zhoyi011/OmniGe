@@ -26,7 +26,7 @@ class AgoraService {
     }
 
     this.client = AgoraRTC.createClient({ 
-      mode: 'rtc', 
+      mode: 'live', 
       codec: 'vp8',
       role: 'audience' // 默认作为观众加入，听到声音但不发言
     });

@@ -381,6 +381,19 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
               <Lock className="w-4 h-4" />
             </motion.button>
 
+            <motion.button
+              whileTap={{ scale: 0.95 }}
+              onClick={() => navigate('/voice-rooms')}
+              className={`p-1.5 rounded-full transition-all duration-200 ${
+                location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/')
+                  ? 'text-violet-500 bg-violet-100 dark:bg-violet-900/30'
+                  : 'text-gray-500 hover:text-blue-600 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+              title="语音房"
+            >
+              <Mic className="w-4 h-4" />
+            </motion.button>
+
             <div className="scale-90">
               <DiamondBalance size="sm" />
             </div>

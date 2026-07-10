@@ -25,10 +25,50 @@ async function getActivePersona(userId) {
   return active?.personaId || null;
 }
 
-// 1. 获取语音配置 (如 Agora App ID)
+// 1. 获取语音配置 (如 Agora App ID 和临时 Token)
 router.get('/config', authMiddleware, async (req, res) => {
+  const appId = process.env.AGORA_APP_ID || 'd168fb9956414902b9e715ca2502784d';
+  const appCertificate = process.env.AGORA_APP_CERTIFICATE;
+  
+  const { channelName, uid } = req.query;
+  let token = null;
+
+  if (appCertificate && channelName && uid) {
+    try {
+      const { RtcTokenBuilder, RtcRole } = require('agora-access-token');
+      const expirationTimeInSeconds = 3600 * 2; // 2 hours
+      const currentTimestamp = Math.floor(Date.now() / 1000);
+      const privilegeExpiredTs = currentTimestamp + expirationTimeInSeconds;
+      
+      const numericUid = parseInt(uid, 10);
+      if (!isNaN(numericUid)) {
+        token = RtcTokenBuilder.buildTokenWithUid(
+          appId,
+          appCertificate,
+          channelName,
+          numericUid,
+          RtcRole.PUBLISHER, // 使用 PUBLISHER 角色以便用户在麦位上可以直接说话而不用重新申请 token
+          privilegeExpiredTs
+        );
+      } else {
+        token = RtcTokenBuilder.buildTokenWithUserAccount(
+          appId,
+          appCertificate,
+          channelName,
+          uid.toString(),
+          RtcRole.PUBLISHER,
+          privilegeExpiredTs
+        );
+      }
+      console.log(`🔑 [AgoraToken] 成功为频道: ${channelName}, 用户: ${uid} 生成 Token: ${token.substring(0, 20)}...`);
+    } catch (err) {
+      console.error('[AgoraToken] 生成 Token 失败:', err);
+    }
+  }
+
   res.json({
-    appId: process.env.AGORA_APP_ID || 'd168fb9956414902b9e715ca2502784d' // 默认或备用测试 App ID
+    appId,
+    token
   });
 });
 
