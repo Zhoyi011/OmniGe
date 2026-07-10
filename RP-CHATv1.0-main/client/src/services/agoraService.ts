@@ -9,6 +9,7 @@ class AgoraService {
   private isAudioPublished = false;
   private onUserJoinedCallback: ((uid: any) => void) | null = null;
   private onUserLeftCallback: ((uid: any) => void) | null = null;
+  private onConnectionStateChangeCallback: ((curState: string, revState: string, reason: string) => void) | null = null;
 
   async init(appId: string) {
     console.log('🎙️ 初始化 Agora Service...');
@@ -29,6 +30,11 @@ class AgoraService {
       mode: 'live', 
       codec: 'vp8',
       role: 'audience' // 默认作为观众加入，听到声音但不发言
+    });
+
+    this.client.on('connection-state-change', (curState: string, revState: string, reason: string) => {
+      console.log(`🔌 [Agora] 连接状态发生变化: 从 ${revState} 变为 ${curState}, 原因: ${reason}`);
+      this.onConnectionStateChangeCallback?.(curState, revState, reason);
     });
     
     this.client.on('user-joined', async (user: any) => {
@@ -75,7 +81,7 @@ class AgoraService {
   }
 
   // 1. 仅加入语音频道 (此时为观众模式，不申请/不占用麦克风权限)
-  async joinChannel(appId: string, channelName: string, token: string | null, uid: number | string) {
+  async joinChannel(appId: string, channelName: string, token: string | null, uid: number) {
     if (!this.client) {
       console.log('⚠️ [Agora] 客户端未初始化，尝试重新初始化...');
       await this.init(appId);
@@ -87,13 +93,14 @@ class AgoraService {
     }
     
     try {
-      console.log(`🎙️ [Agora] 正在加入频道: ${channelName}, UID: ${uid}`);
+      const numericUid = typeof uid === 'string' ? parseInt(uid, 10) : uid;
+      console.log(`🎙️ [Agora] 正在加入频道: ${channelName}, 确认数字 UID: ${numericUid}`);
       
       // 设置角色为观众
       await this.client.setClientRole('audience');
       
       // 加入频道
-      await this.client.join(appId, channelName, token, uid);
+      await this.client.join(appId, channelName, token, numericUid);
       this.isJoined = true;
       console.log('✅ [Agora] 成功作为观众加入语音频道:', channelName);
       return true;
@@ -226,6 +233,10 @@ class AgoraService {
 
   onUserLeft(callback: (uid: any) => void) {
     this.onUserLeftCallback = callback;
+  }
+
+  onConnectionStateChange(callback: (curState: string, revState: string, reason: string) => void) {
+    this.onConnectionStateChangeCallback = callback;
   }
 
   destroy() {

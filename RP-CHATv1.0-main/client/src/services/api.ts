@@ -1264,10 +1264,10 @@ export const voiceApi = {
     }),
   getRoomDetails: (roomId: string) => request<VoiceRoom>(`/voice/rooms/${roomId}`),
   closeRoom: (roomId: string) => request<{ message: string }>(`/voice/rooms/${roomId}`, { method: 'DELETE' }),
-  getConfig: (channelName?: string, uid?: string) => 
+  getConfig: (channelName?: string, uid?: number | string) => 
     request<{ appId: string; token: string | null }>(
-      channelName && uid 
-        ? `/voice/config?channelName=${encodeURIComponent(channelName)}&uid=${encodeURIComponent(uid)}` 
+      channelName && uid !== undefined
+        ? `/voice/config?channelName=${encodeURIComponent(channelName)}&uid=${encodeURIComponent(uid.toString())}` 
         : '/voice/config'
     )
 };

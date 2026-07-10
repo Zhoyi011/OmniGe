@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useAppData } from '../../contexts/AppDataContext';
 import { voiceApi, type VoiceRoom, type Persona } from '../../services/api';
 import { agoraService } from '../../services/agoraService';
+import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
 import { socketService } from '../../services/socket';
 import { 
   Mic, 
@@ -56,6 +57,18 @@ interface RoomState {
   creatorId: string;
   members: any[];
   seats: Seat[];
+  hostSeat?: {
+    persona: {
+      _id: string;
+      name: string;
+      displayName: string;
+      avatar: string;
+      sameNameNumber: number;
+      title: string;
+    } | null;
+    userId: string | null;
+    muted: boolean;
+  } | null;
 }
 
 export const VoiceRoomDetail: React.FC = () => {
@@ -80,14 +93,31 @@ export const VoiceRoomDetail: React.FC = () => {
   const [isSwitchPersonaModalOpen, setIsSwitchPersonaModalOpen] = useState(false);
   const [isHostManualOpen, setIsHostManualOpen] = useState(false);
   
+  // 语音连接状态与详细日志状态
+  const [voiceLogs, setVoiceLogs] = useState<string[]>([]);
+  const [voiceStateName, setVoiceStateName] = useState<string>('未连接');
+  const [voiceConnectionError, setVoiceConnectionError] = useState<string | null>(null);
+  const [isLogOpen, setIsLogOpen] = useState(false);
+  const [agoraUid, setAgoraUid] = useState<number | null>(null);
+
+  const addVoiceLog = useCallback((msg: string) => {
+    console.log(`📡 [VoiceRoom] ${msg}`);
+    setVoiceLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`].slice(-30));
+  }, []);
+  
   // 文字聊天与系统日志
   const [chatMessages, setChatMessages] = useState<Array<{ sender: string; content: string; isSystem?: boolean }>>([]);
   const [chatInput, setChatInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const activePersonaRef = useRef<Persona | null>(null);
+  const joinedPersonaIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     activePersonaRef.current = selectedPersona;
+    if (selectedPersona) {
+      joinedPersonaIdsRef.current.add(selectedPersona._id);
+    }
   }, [selectedPersona]);
 
   // 1. 获取基础数据 (房间详情 + Agora AppID)
@@ -117,34 +147,89 @@ export const VoiceRoomDetail: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages]);
 
-  // 3. 核心：Socket.IO 实级状态接收 与 Agora 加载/更新逻辑
+  const initialPersonaLoaded = !!selectedPersona;
+
+  // B. 初始化 Agora 并加入频道（观众身份） - 异步后台执行，绝不阻塞 Socket.IO 文字轨道和房间主渲染！
+  const joinVoice = useCallback(async () => {
+    if (!roomId || !userInfo) return;
+
+    setVoiceStateName('正在获取动态凭证...');
+    addVoiceLog('开始建立星波语音轨道...');
+    
+    // 1. 生成唯一且极其稳定的数字 ID (使用确定性的用户 ID 哈希值，绝不使用随机数防止多标签或重连冲突)
+    const numericUid = stringToUint32(userInfo._id) || 1;
+    setAgoraUid(numericUid);
+    addVoiceLog(`分配本地稳定数字 UID: ${numericUid}`);
+    
+    try {
+      addVoiceLog('正在请求 Agora 鉴权服务获取 Token...');
+      // 获取包含动态 Token 的语音配置
+      const config = await voiceApi.getConfig(roomId, numericUid);
+      const appToken = config.token;
+      const currentAppId = config.appId;
+      
+      if (!currentAppId) {
+        throw new Error('未能从服务器获取有效的 Agora AppID，请检查后台环境变量配置。');
+      }
+      
+      setAgoraAppId(currentAppId);
+      addVoiceLog(`获取 AppID 成功: ${currentAppId.slice(0, 8)}...`);
+
+      // 3. 初始化 Agora 客户端
+      setVoiceStateName('正在初始化音频引擎...');
+      addVoiceLog('正在创建并配置 Agora 语音客户端...');
+      await agoraService.init(currentAppId);
+      
+      // 绑定详细的底层连接事件，随时记录状态变化，不放过任何一个环节
+      agoraService.onConnectionStateChange((curState, revState, reason) => {
+        addVoiceLog(`引擎底层物理状态变更: ${revState} ➡️ ${curState} ${reason ? `(原因: ${reason})` : ''}`);
+        if (curState === 'CONNECTED') {
+          setVoiceStateName('已连接');
+          setVoiceConnectionError(null);
+        } else if (curState === 'CONNECTING') {
+          setVoiceStateName('正在打通...');
+        } else if (curState === 'DISCONNECTED') {
+          setVoiceStateName('断开连接');
+        } else if (curState === 'RECONNECTING') {
+          setVoiceStateName('正在重连...');
+        }
+      });
+
+      // 4. 作为观众加入频道 (传入整型 UID，完美提升连接稳定性和解析性能)
+      setVoiceStateName('正在打通星波语音轨道...');
+      addVoiceLog(`正在打通语音通道: 频道[${roomId}]，UID[${numericUid}]...`);
+      const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, numericUid);
+      if (joined) {
+        setVoiceStateName('已连接');
+        addVoiceLog('✅ 星波语音轨道打通成功！当前作为观众模式监听。');
+      } else {
+        throw new Error('Agora 引擎加入语音信道被拒绝，可能因为 Token 无效或证书配置有误。');
+      }
+    } catch (err: any) {
+      console.error('[VoiceRoom] 初始化 Agora 失败:', err);
+      setVoiceStateName('连接失败');
+      const errMsg = err.message || '未知异常';
+      setVoiceConnectionError(errMsg);
+      addVoiceLog(`❌ 语音通道加载失败: ${errMsg}`);
+      toast('🔊 语音服务打通失败，已自动切换到【文字互动模式】。您可以展开连接日志查看详细错误。', { icon: '⚠️', duration: 6000 });
+    }
+  }, [roomId, userInfo, addVoiceLog]);
+
+  // 3. 核心：Socket.IO 实时状态监听 与 语音房多角色同步与星波语音引擎连接
   useEffect(() => {
-    if (!roomId || !userInfo || !selectedPersona) return;
+    if (!roomId || !userInfo || !initialPersonaLoaded) return;
+
+    // 🔌 自动打通 Socket 连接：若此时 Socket 尚未连接（例如用户刷新页面直接进入语音房），在此主动建立连接
+    const token = localStorage.getItem('token');
+    if (token && !socketService.isConnected()) {
+      console.log('🔌 [VoiceRoomDetail] 检测到 Socket 未建立，正在主动初始化并打通 Socket 轨道...');
+      socketService.connect(token, userInfo._id);
+    }
 
     // A. 注册 Socket 监听
     const handleVoiceState = (state: RoomState) => {
       console.log('📡 [VoiceRoom] 收到语音房状态更新:', state);
       setRoomState(state);
-      
-      // 检查我们自己的上麦状态，并对 Agora 做出响应
-      const myUserKey = userInfo._id.toString();
-      const mySeat = state.seats.find(s => s.persona && s.userId === myUserKey);
-      
-      if (mySeat) {
-        // 如果我们在麦上
-        console.log(`🎙️ [VoiceRoom] 检测到当前用户在麦位 ${mySeat.index} 上`);
-        
-        // 执行开麦
-        agoraService.publishMicrophone().then(success => {
-          if (success) {
-            // 根据服务器状态执行静音控制
-            agoraService.setMute(mySeat.muted);
-          }
-        });
-      } else {
-        // 如果我们不在麦上，确保麦克风已彻底释放
-        agoraService.unpublishMicrophone();
-      }
     };
 
     const handleVoiceError = (err: { message: string }) => {
@@ -160,77 +245,46 @@ export const VoiceRoomDetail: React.FC = () => {
     socketService.on('voice:error', handleVoiceError);
     socketService.on('voice:room-closed', handleRoomClosed);
 
-    // B. 初始化 Agora 并加入频道（观众身份）
-    const joinVoice = async () => {
-      let currentAppId = agoraAppId;
-      let appToken = null;
-      
-      // 1. 生成唯一的、不冲突的整型 UID，融合当前用户 ID 与随机偏移，防范多标签页、重连 UID_CONFLICT 报错
-      const userHash = stringToUint32(userInfo?._id || '') % 500000;
-      const randOffset = Math.floor(Math.random() * 500000);
-      const numericUid = (userHash + randOffset + 1) >>> 0;
-      const agoraUidStr = numericUid.toString();
-      
-      try {
-        // 获取包含动态 Token 的语音配置
-        const config = await voiceApi.getConfig(roomId, agoraUidStr);
-        appToken = config.token;
-        currentAppId = agoraAppId || config.appId;
-        
-        if (!currentAppId) {
-          console.warn('[VoiceRoom] 未能获取有效的 Agora AppID，跳过语音连接，进入文字交互模式');
-          return;
-        }
-
-        // 3. 初始化 Agora
-        await agoraService.init(currentAppId);
-        
-        // 4. 作为观众加入频道 (传入整型 UID，避免 Agora String UID 警告)
-        const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, numericUid);
-        if (!joined) {
-          console.warn('[VoiceRoom] Agora 语音频道加入失败，降级为文字模式');
-          toast('🔊 语音连接失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { icon: '⚠️', duration: 6000 });
-        }
-      } catch (err) {
-        console.error('[VoiceRoom] 初始化 Agora 失败:', err);
-        toast('🔊 语音服务初始化失败，已自动切换到【文字互动模式】。若需要语音，请检查后台 Agora 证书配置。', { icon: '⚠️', duration: 6000 });
-      }
-
-      // 无论 Agora 成功与否，必须进行 Socket.IO 连接，保证用户能进房进行文字交互与查看麦位状态
-      try {
+    // 无论 Agora 成功与否，必须立即进行 Socket.IO 连接，保证用户能进房进行文字交互与查看麦位状态
+    try {
+      const firstPersId = activePersonaRef.current?._id;
+      if (firstPersId) {
+        joinedPersonaIdsRef.current.add(firstPersId);
         socketService.emit('voice:join', {
           roomId,
-          personaId: selectedPersona._id,
+          personaId: firstPersId,
           userId: userInfo._id
         });
-        
-        // 请求最新状态
-        socketService.emit('voice:get-state', { roomId });
-        
+      }
+      
+      // 请求最新状态
+      socketService.emit('voice:get-state', { roomId });
+      
+      if (activePersonaRef.current) {
         setChatMessages(prev => [...prev, {
           sender: '系统',
-          content: `角色「${selectedPersona.displayName || selectedPersona.name}」已加入语音房`,
+          content: `角色「${activePersonaRef.current?.displayName || activePersonaRef.current?.name}」已加入语音房`,
           isSystem: true
         }]);
-      } catch (socketErr) {
-        console.error('[VoiceRoom] Socket 进房指令发送失败:', socketErr);
-        toast.error('连接服务器失败，请稍后重试');
       }
-    };
+    } catch (socketErr) {
+      console.error('[VoiceRoom] Socket 进房指令发送失败:', socketErr);
+      toast.error('连接服务器失败，请稍后重试');
+    }
 
+    // 后台独立执行 Agora 加载连接任务，绝不阻塞主聊天渲染
     joinVoice();
 
-    // C. 卸载清理（完全释放资源，彻底关闭麦克风，防止幽灵麦）
+    // C. 卸载清理（完全释放资源，彻底关闭麦克风，将该用户的所有多角色一并退出）
     return () => {
       console.log('🧹 [VoiceRoom] 离开房间，开始资源大扫除...');
       
-      const currentPers = activePersonaRef.current;
-      if (currentPers) {
+      joinedPersonaIdsRef.current.forEach(persId => {
         socketService.emit('voice:leave', {
           roomId,
-          personaId: currentPers._id
+          personaId: persId
         });
-      }
+      });
       
       socketService.off('voice:state', handleVoiceState);
       socketService.off('voice:error', handleVoiceError);
@@ -239,7 +293,86 @@ export const VoiceRoomDetail: React.FC = () => {
       // 完全离开 Agora 语音道，关闭硬件指示器
       agoraService.leaveChannel();
     };
-  }, [roomId, agoraAppId, userInfo, selectedPersona, navigate]);
+  }, [roomId, userInfo, initialPersonaLoaded, navigate, joinVoice]);
+
+  // 3.5 保持 Agora 麦克风物理状态与当前用户的全部麦位状态同步 (单麦克风合规)
+  useEffect(() => {
+    if (!roomState || !userInfo) return;
+
+    const mySeats = roomState.seats.filter(s => s.persona && s.userId === userInfo._id.toString());
+    
+    // 检查并包含房主大座
+    if (roomState.hostSeat && roomState.hostSeat.persona && roomState.hostSeat.userId === userInfo._id.toString()) {
+      mySeats.push({
+        index: -1,
+        persona: roomState.hostSeat.persona,
+        muted: roomState.hostSeat.muted,
+        isLocked: false,
+        isMutedByHost: false,
+        userId: roomState.hostSeat.userId
+      });
+    }
+
+    const isUserOnAnySeat = mySeats.length > 0;
+    const hasAnyUnmutedSeat = mySeats.some(s => !s.muted);
+
+    if (isUserOnAnySeat) {
+      console.log(`🎙️ [VoiceRoom] 账号在麦位上数量: ${mySeats.length}, 是否有开麦角色: ${hasAnyUnmutedSeat}`);
+      agoraService.publishMicrophone().then(success => {
+        if (success) {
+          agoraService.setMute(!hasAnyUnmutedSeat);
+        }
+      });
+    } else {
+      console.log(`🎙️ [VoiceRoom] 账号所有角色均不在麦位上，释放麦克风物理发布`);
+      agoraService.unpublishMicrophone();
+    }
+  }, [roomState, userInfo]);
+
+  // 3.6 语音连接挂起检测与自动重连 (10秒超时)
+  const watchdogTimerRef = useRef<any>(null);
+
+  useEffect(() => {
+    // 凡是处于这些连接/重连的中间状态，都启动 10 秒超时检测
+    const isConnectingState = [
+      '正在获取动态凭证...',
+      '正在初始化音频引擎...',
+      '正在打通...',
+      '正在重连...',
+      '正在打通星波语音轨道...',
+      '网络重连中...'
+    ].includes(voiceStateName);
+
+    if (watchdogTimerRef.current) {
+      clearTimeout(watchdogTimerRef.current);
+      watchdogTimerRef.current = null;
+    }
+
+    if (isConnectingState && roomId && userInfo) {
+      console.log(`⏱️ [VoiceWatchdog] 启动 10 秒连接超时/挂起检测，当前状态: ${voiceStateName}`);
+      watchdogTimerRef.current = setTimeout(async () => {
+        addVoiceLog('⚠️ 检测到连接挂起超过 10 秒，正在触发自动静默重连...');
+        setVoiceStateName('网络重连中...');
+        
+        try {
+          await agoraService.leaveChannel();
+          await agoraService.destroy();
+        } catch (resetErr) {
+          console.error('[VoiceWatchdog] 重置 Agora 异常:', resetErr);
+        }
+
+        // 触发重连
+        joinVoice();
+      }, 10000);
+    }
+
+    return () => {
+      if (watchdogTimerRef.current) {
+        clearTimeout(watchdogTimerRef.current);
+        watchdogTimerRef.current = null;
+      }
+    };
+  }, [voiceStateName, roomId, userInfo, joinVoice, addVoiceLog]);
 
   // 4. 选择不同的角色进房
   const handleSwitchPersona = (persona: Persona) => {
@@ -248,6 +381,8 @@ export const VoiceRoomDetail: React.FC = () => {
     // 如果该角色已经加入房间了，只需在前端切换活跃选择，不需要重复 join 
     setSelectedPersona(persona);
     setIsSwitchPersonaModalOpen(false);
+
+    joinedPersonaIdsRef.current.add(persona._id);
 
     // 发送 join 确保服务器也记录该角色已进房
     socketService.emit('voice:join', {
@@ -258,11 +393,11 @@ export const VoiceRoomDetail: React.FC = () => {
     
     setChatMessages(prev => [...prev, {
       sender: '系统',
-      content: `角色「${persona.displayName || persona.name}」已进房，可在下方随时切换您的坐麦人选`,
+      content: `已切换活跃角色为「${persona.displayName || persona.name}」，可在下方随时切换您的坐麦人选`,
       isSystem: true
     }]);
     
-    toast.success(`已加入并切换到角色: ${persona.displayName || persona.name}`);
+    toast.success(`已切换活跃角色: ${persona.displayName || persona.name}`);
   };
 
   // 5. 点击麦位 (上座/下座)
@@ -283,6 +418,13 @@ export const VoiceRoomDetail: React.FC = () => {
       
       if (isMySeat) {
         // 如果占座者是当前用户自己，点击可以下座
+        // 房主 (Seat 0) 限制不能下麦
+        const isHost = room?.creatorId === myUserKey;
+        if (isHost && seat.index === 0) {
+          toast.error('房主无法下麦，请保持在麦位上');
+          return;
+        }
+
         socketService.emit('voice:seat:leave', { roomId, seatIndex });
         setChatMessages(prev => [...prev, {
           sender: '系统',
@@ -302,7 +444,6 @@ export const VoiceRoomDetail: React.FC = () => {
     }
 
     // 情况 C：麦位是空的，我们申请坐下 (上座)
-    // 我们的 socket 会发送上麦请求，后端会检验我们是否已经在这个房间其他位置上麦
     socketService.emit('voice:seat:sit', {
       roomId,
       seatIndex,
@@ -319,16 +460,36 @@ export const VoiceRoomDetail: React.FC = () => {
 
   // 6. 开启/关闭麦克风 (只有在麦位上的人可以执行)
   const handleToggleMute = (seatIndex: number, currentMuted: boolean) => {
-    if (!roomId) return;
+    if (!roomId || !userInfo) return;
     
     const targetMuted = !currentMuted;
     
-    // 如果被房主禁言，不能自行开麦
-    const seat = roomState?.seats[seatIndex];
-    if (!targetMuted && seat?.isMutedByHost) {
-      toast.error('您已被房主静言，请联系房主解禁');
-      return;
+    // 如果是1-8号麦位，校验房主禁言
+    if (seatIndex !== -1) {
+      const seat = roomState?.seats[seatIndex];
+      if (!targetMuted && seat?.isMutedByHost) {
+        toast.error('您已被房主静言，请联系房主解禁');
+        return;
+      }
     }
+
+    // 实例化客户端状态管理器，校验多麦克风激活冲突
+    const micManager = new VoiceMicrophoneManager(userInfo._id, roomId);
+    
+    // 组合当前所有麦位(含房主座)进行冲突校验
+    const allSeats = [...(roomState?.seats || [])];
+    if (roomState?.hostSeat && roomState.hostSeat.persona) {
+      allSeats.push({
+        index: -1,
+        persona: roomState.hostSeat.persona,
+        muted: roomState.hostSeat.muted,
+        isLocked: false,
+        isMutedByHost: false,
+        userId: roomState.hostSeat.userId
+      });
+    }
+
+    micManager.enforceSingleMicrophone(allSeats, seatIndex, targetMuted);
 
     // 1. 同步给 Socket.IO 
     socketService.emit('voice:seat:toggle-mute', {
@@ -386,9 +547,18 @@ export const VoiceRoomDetail: React.FC = () => {
     );
   }
 
-  // 检查当前用户是否已经在麦位上
+  // 检查当前用户选中的活跃角色是否已经在麦位上 (支持房主大座)
   const myUserKey = userInfo?._id.toString();
-  const mySeat = roomState.seats.find(s => s.persona && s.userId === myUserKey);
+  const isDynamicHostOnSeat = roomState.hostSeat?.persona && roomState.hostSeat.persona._id === selectedPersona?._id;
+  const mySeat = roomState.seats.find(s => s.persona && s.persona._id === selectedPersona?._id) || 
+                 (isDynamicHostOnSeat ? { 
+                   index: -1, 
+                   persona: roomState.hostSeat.persona, 
+                   muted: roomState.hostSeat.muted, 
+                   isLocked: false, 
+                   isMutedByHost: false, 
+                   userId: roomState.hostSeat.userId 
+                 } : null);
 
   return (
     <div className="min-h-screen text-white bg-zinc-950 flex flex-col relative overflow-hidden h-screen select-none">
@@ -446,25 +616,170 @@ export const VoiceRoomDetail: React.FC = () => {
       {/* 主体布局：上方座位表，下方听众与聊天框 */}
       <div className="flex-1 overflow-y-auto px-4 py-6 relative z-10 space-y-6 flex flex-col max-w-4xl mx-auto w-full">
         
+        {/* 顶部控制面板组：左侧星波轨道，右侧麦克风受控角色 */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* 语音连接状态与详细日志 (可折叠) */}
+          <div className="bg-zinc-900/40 backdrop-blur-md rounded-xl border border-white/5 p-3 space-y-2 flex flex-col justify-between">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className={`w-2 h-2 rounded-full ${
+                    voiceStateName === '已连接' ? 'bg-emerald-500 animate-pulse' : 'bg-violet-500 animate-pulse'
+                  }`} />
+                  <span className="text-xs text-zinc-400 font-medium">星波语音轨道状态：</span>
+                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                    voiceStateName === '已连接' 
+                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                      : voiceStateName === '连接失败'
+                        ? 'bg-red-500/10 text-red-400 border border-red-500/20'
+                        : voiceStateName === '网络重连中...'
+                          ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20 animate-pulse'
+                          : 'bg-violet-500/10 text-violet-400 border border-violet-500/20'
+                  }`}>
+                    {voiceStateName}
+                  </span>
+                  {agoraUid && (
+                    <span className="text-[10px] text-zinc-500 font-mono">UID: {agoraUid}</span>
+                  )}
+                </div>
+                <button 
+                  onClick={() => setIsLogOpen(!isLogOpen)}
+                  className="text-[11px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <span>{isLogOpen ? '收起详细日志 ▴' : '展开连接日志 ▾'}</span>
+                </button>
+              </div>
+              
+              {voiceConnectionError && (
+                <p className="text-[11px] text-red-400/80 bg-red-950/20 px-2 py-1 rounded border border-red-900/30">
+                  错误提示: {voiceConnectionError}
+                </p>
+              )}
+            </div>
+
+            {isLogOpen && (
+              <div className="bg-black/40 rounded-lg p-2 max-h-[140px] overflow-y-auto font-mono text-[10px] text-zinc-400 space-y-1 scrollbar-thin scrollbar-thumb-zinc-800 mt-2">
+                {voiceLogs.length === 0 ? (
+                  <p className="text-zinc-600 italic">暂无轨道日志...</p>
+                ) : (
+                  voiceLogs.map((log, lIdx) => (
+                    <div key={lIdx} className="leading-relaxed border-b border-white/[0.02] pb-0.5 last:border-0">{log}</div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 麦克风受控角色状态面板 */}
+          <div className="bg-zinc-900/40 backdrop-blur-md rounded-xl border border-white/5 p-3 flex flex-col justify-between space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-zinc-400 font-medium">当前麦克风受控角色：</span>
+              {mySeat ? (
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                  mySeat.muted
+                    ? 'bg-zinc-800 text-zinc-400 border border-zinc-700/50'
+                    : 'bg-green-500/10 text-green-400 border border-green-500/20'
+                }`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${mySeat.muted ? 'bg-zinc-500' : 'bg-green-400 animate-ping'}`} />
+                  {mySeat.muted ? '麦克风已关' : '麦克风已开'}
+                </span>
+              ) : (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-500 border border-zinc-700/30">
+                  旁听模式 (未上麦)
+                </span>
+              )}
+            </div>
+
+            <div 
+              onClick={() => {
+                setIsSwitchPersonaModalOpen(true);
+                toast('🔮 已呼唤您的角色投影矩阵！', { icon: '✨', duration: 1500 });
+              }}
+              className="flex items-center justify-between p-2 rounded-lg bg-black/20 hover:bg-black/40 border border-white/5 transition-all cursor-pointer group active:scale-[0.98]"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="relative">
+                  {/* 如果开麦中，头像外圈有呼吸光晕 */}
+                  {mySeat && !mySeat.muted && (
+                    <div className="absolute -inset-1 rounded-full bg-green-500/30 blur-sm animate-pulse animate-duration-1000" />
+                  )}
+                  <img 
+                    src={(mySeat?.persona || selectedPersona)?.avatar || '/default-avatar.png'} 
+                    alt={(mySeat?.persona || selectedPersona)?.name} 
+                    className="w-10 h-10 rounded-full object-cover border border-white/10 relative z-10"
+                  />
+                  {/* 角色的麦克风悬浮标 */}
+                  <div className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center border text-[8px] z-20 ${
+                    mySeat && !mySeat.muted 
+                      ? 'bg-green-600 border-green-500 text-white animate-bounce' 
+                      : 'bg-zinc-800 border-zinc-700 text-zinc-400'
+                  }`}>
+                    {mySeat && !mySeat.muted ? <Mic className="w-2.5 h-2.5" /> : <MicOff className="w-2.5 h-2.5" />}
+                  </div>
+                </div>
+
+                <div className="text-left">
+                  <p className="text-xs font-bold text-zinc-200 flex items-center gap-1 group-hover:text-violet-400 transition-colors">
+                    <span>{(mySeat?.persona || selectedPersona)?.displayName || (mySeat?.persona || selectedPersona)?.name}</span>
+                    <span className="text-[9px] text-zinc-500 font-mono">#{(mySeat?.persona || selectedPersona)?.sameNameNumber}</span>
+                  </p>
+                  <p className="text-[10px] text-zinc-500">{(mySeat?.persona || selectedPersona)?.title || '🌱 初入万物'}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-end gap-1">
+                <span className="text-[9px] text-zinc-500 group-hover:text-zinc-400 transition-colors">点击切换角色 ⇄</span>
+                <span className="text-[9px] bg-white/5 px-1.5 py-0.5 rounded text-zinc-400">
+                  {mySeat ? `在麦：${mySeat.index === -1 ? '房主大座' : `${mySeat.index + 1}号麦`}` : '旁听席'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+        
         {/* 1. 房主大座 / 主持座 */}
         <div className="flex flex-col items-center">
           <div className="relative group">
             {/* 炫彩发光底座圈 */}
-            <div className="absolute inset-0 rounded-full bg-gradient-to-tr from-violet-600 to-fuchsia-600 animate-pulse blur-md opacity-30 group-hover:opacity-50 transition-opacity" />
-            <div className="relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr from-yellow-500 via-violet-600 to-fuchsia-600">
+            <div className={`absolute inset-0 rounded-full bg-gradient-to-tr from-violet-600 to-fuchsia-600 ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'animate-pulse blur-lg opacity-60' : 'blur-md opacity-30'} group-hover:opacity-50 transition-all duration-300`} />
+            <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'from-green-500 via-violet-600 to-fuchsia-600 ring-4 ring-green-500/30' : 'from-yellow-500 via-violet-600 to-fuchsia-600'}`}>
               <img 
-                src={room.creatorAvatar || '/default-avatar.png'} 
-                alt={room.creatorName}
+                src={roomState.hostSeat?.persona?.avatar || room.creatorAvatar || '/default-avatar.png'} 
+                alt={roomState.hostSeat?.persona?.displayName || room.creatorName}
                 className="w-full h-full rounded-full object-cover border border-zinc-950"
               />
               <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center shadow-md">
                 <Crown className="w-3.5 h-3.5 text-yellow-500" />
               </div>
+
+              {/* 房主自己的麦克风图标/静音状态 */}
+              {roomState.hostSeat?.persona && (
+                <div 
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (room.creatorId === myUserKey) {
+                      handleToggleMute(-1, roomState.hostSeat.muted);
+                    }
+                  }}
+                  className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center border shadow-md transition-all active:scale-95 cursor-pointer ${
+                    room.creatorId === myUserKey ? 'hover:scale-110' : ''
+                  } ${
+                    roomState.hostSeat.muted 
+                      ? 'bg-zinc-900 border-zinc-700 text-zinc-400' 
+                      : 'bg-green-600 border-green-500 text-white'
+                  }`}
+                  title={room.creatorId === myUserKey ? (roomState.hostSeat.muted ? '点击开麦' : '点击关麦') : undefined}
+                >
+                  {roomState.hostSeat.muted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+                </div>
+              )}
             </div>
           </div>
           <p className="text-xs text-zinc-400 mt-2 flex items-center gap-1">
             <span className="text-yellow-500">★</span>
-            <span className="font-semibold text-zinc-300">房主：{room.creatorName}</span>
+            <span className="font-semibold text-zinc-300">
+              房主：{roomState.hostSeat?.persona?.displayName || room.creatorName}
+            </span>
           </p>
         </div>
 
@@ -662,12 +977,14 @@ export const VoiceRoomDetail: React.FC = () => {
               </button>
 
               {/* 下麦按钮 */}
-              <button
-                onClick={() => socketService.emit('voice:seat:leave', { roomId, seatIndex: mySeat.index })}
-                className="px-4 py-2 bg-red-600/25 hover:bg-red-600/35 border border-red-500/20 text-red-200 text-xs font-bold rounded-xl active:scale-95 transition-all cursor-pointer"
-              >
-                下麦
-              </button>
+              {!(room?.creatorId === myUserKey && mySeat.index === 0) && (
+                <button
+                  onClick={() => socketService.emit('voice:seat:leave', { roomId, seatIndex: mySeat.index })}
+                  className="px-4 py-2 bg-red-600/25 hover:bg-red-600/35 border border-red-500/20 text-red-200 text-xs font-bold rounded-xl active:scale-95 transition-all cursor-pointer"
+                >
+                  下麦
+                </button>
+              )}
             </>
           ) : (
             <div className="text-xs text-zinc-500 font-medium">

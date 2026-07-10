@@ -114,7 +114,12 @@ async function getRoomState(roomId) {
         roomId: roomId.toString(),
         creatorId: dbRoom.creatorId ? dbRoom.creatorId.toString() : null,
         members: new Map(),
-        seats
+        seats,
+        hostSeat: {
+          persona: null,
+          userId: null,
+          muted: true
+        }
       };
       voiceRoomStates.set(roomId.toString(), state);
     } catch (err) {
@@ -132,7 +137,8 @@ function serializeRoomState(state) {
     roomId: state.roomId,
     creatorId: state.creatorId,
     members: Array.from(state.members.values()),
-    seats: state.seats
+    seats: state.seats,
+    hostSeat: state.hostSeat
   };
 }
 
@@ -166,18 +172,47 @@ module.exports = function(io, socket) {
         return socket.emit('voice:error', { message: '角色不存在' });
       }
 
-      // 检查该角色是否已在此房间
       const personaKey = personaId.toString();
-      state.members.set(personaKey, {
+      const userKey = userId.toString();
+
+      // 🚨 限制：每个账号在房间中最多同时加入 5 个角色
+      const currentMembers = Array.from(state.members.values());
+      const userJoinedCount = currentMembers.filter(m => m.userId === userKey).length;
+      if (userJoinedCount >= 5 && !state.members.has(personaKey)) {
+        return socket.emit('voice:error', { message: '每个账号在语音房内最多同时进入 5 个角色' });
+      }
+
+      // 检查该角色是否已在此房间
+      const personaInfo = {
         _id: persona._id.toString(),
         name: persona.name,
         displayName: persona.displayName || persona.name,
         avatar: persona.avatar || '/default-avatar.png',
         sameNameNumber: persona.sameNameNumber || 1,
         title: persona.title || '🌱 初入万物',
-        userId: userId.toString(),
+        userId: userKey,
         joinedAt: Date.now()
-      });
+      };
+      state.members.set(personaKey, personaInfo);
+
+      // 🚨 房主自动上座规则：如果加入的用户是房主，且当前大座上没有角色，则自动上座房主特权大座且默认关麦（防止后续切换角色时被覆盖）
+      if (state.creatorId && userKey === state.creatorId) {
+        if (!state.hostSeat) {
+          state.hostSeat = {
+            persona: null,
+            userId: null,
+            muted: true
+          };
+        }
+        if (!state.hostSeat.persona) {
+          state.hostSeat.persona = personaInfo;
+          state.hostSeat.userId = userKey;
+          state.hostSeat.muted = true; // 默认也是关麦状态，遵循“上麦后都是关麦状态”
+          console.log(`🎙️ [VoiceSocket] 检测到房主角色「${personaInfo.displayName}」首个加入，自动上座房主特权大座且默认关麦`);
+        } else {
+          console.log(`🎙️ [VoiceSocket] 检测到房主加入了其他角色「${personaInfo.displayName}」，但保留原房主大座角色`);
+        }
+      }
 
       // 跟踪 socket 连接
       socket.join(`voice:room:${roomId}`);
@@ -188,7 +223,7 @@ module.exports = function(io, socket) {
       socketConnections.get(socket.id).add({
         roomId: roomId.toString(),
         personaId: personaKey,
-        userId: userId.toString()
+        userId: userKey
       });
 
       console.log(`🎙️ [VoiceSocket] Socket ${socket.id} (用户 ${userId}) 携带角色 ${persona.displayName} (#${persona.sameNameNumber}) 加入房间 ${roomId}`);
@@ -222,6 +257,13 @@ module.exports = function(io, socket) {
           state.seats[i].muted = true;
           state.seats[i].isMutedByHost = false;
         }
+      }
+
+      // 如果是房主角色退出，清理房主大座
+      if (state.hostSeat && state.hostSeat.persona && state.hostSeat.persona._id === personaKey) {
+        state.hostSeat.persona = null;
+        state.hostSeat.userId = null;
+        state.hostSeat.muted = true;
       }
 
       // 从成员中移除
@@ -277,18 +319,25 @@ module.exports = function(io, socket) {
         return socket.emit('voice:error', { message: '该麦位已被占用' });
       }
 
-      // 🚨 关键难点：限制一个用户只能上座一个角色！
-      // 检查该用户 (userId) 的任何角色是否已经占用了其他麦位
-      const userKey = userId.toString();
-      const alreadySeatedIndex = state.seats.findIndex(s => s.persona && s.userId === userKey);
+      // 🚨 限制：该角色 (personaId) 不能重复上麦
+      const personaKey = personaId.toString();
+      const alreadySeatedIndex = state.seats.findIndex(s => s.persona && s.persona._id === personaKey);
       if (alreadySeatedIndex !== -1) {
         return socket.emit('voice:error', { 
-          message: `您已在 ${alreadySeatedIndex + 1} 号麦位上，每位用户限制同时上麦一个角色` 
+          message: `该角色已在 ${alreadySeatedIndex + 1} 号麦位上` 
+        });
+      }
+
+      // 🚨 限制：同一个用户账号在麦位上的角色总数最多为 5 个
+      const userKey = userId.toString();
+      const userSeatCount = state.seats.filter(s => s.persona && s.userId === userKey).length;
+      if (userSeatCount >= 5) {
+        return socket.emit('voice:error', {
+          message: '每个账号最多同时上麦 5 个角色'
         });
       }
 
       // 获取角色信息（确保是从当前房间成员中获取，或者从数据库）
-      const personaKey = personaId.toString();
       let personaInfo = state.members.get(personaKey);
       
       if (!personaInfo) {
@@ -336,6 +385,11 @@ module.exports = function(io, socket) {
       const idx = parseInt(seatIndex);
       if (idx < 0 || idx >= state.seats.length) return;
 
+      const seat = state.seats[idx];
+      if (!seat.persona) return;
+
+      // 🚨 限制：房主大座无需处理此限制，1-8号麦位也解除限制（房主不再自动占座）
+
       console.log(`🎙️ [VoiceSocket] ${idx} 号麦位角色下座`);
       state.seats[idx].persona = null;
       state.seats[idx].userId = null;
@@ -357,18 +411,53 @@ module.exports = function(io, socket) {
       if (!state) return;
 
       const idx = parseInt(seatIndex);
-      if (idx < 0 || idx >= state.seats.length) return;
+      
+      if (idx === -1) {
+        // 房主大座控制
+        if (!state.hostSeat || !state.hostSeat.persona) return;
+        state.hostSeat.muted = muted;
+        console.log(`🎙️ [VoiceSocket] 房主特权大座麦克风状态变为: ${muted ? '静音' : '开麦'}`);
 
-      const seat = state.seats[idx];
-      if (!seat.persona) return;
+        // 🚨 如果是开麦操作，确保该用户的其他角色都静音！不能同时开启相同账号下不同角色的麦
+        if (!muted) {
+          const seatUserId = state.hostSeat.userId;
+          state.seats.forEach((s, sIdx) => {
+            if (s.persona && s.userId === seatUserId) {
+              s.muted = true;
+              console.log(`🎙️ [VoiceSocket] 自动静音同用户的其他麦位 ${sIdx} 以防冲突`);
+            }
+          });
+        }
+      } else {
+        if (idx < 0 || idx >= state.seats.length) return;
 
-      // 如果被房主禁言，则不能自己开麦
-      if (!muted && seat.isMutedByHost) {
-        return socket.emit('voice:error', { message: '您已被房主禁言，无法开启麦克风' });
+        const seat = state.seats[idx];
+        if (!seat.persona) return;
+
+        // 如果被房主禁言，则不能自己开麦
+        if (!muted && seat.isMutedByHost) {
+          return socket.emit('voice:error', { message: '您已被房主禁言，无法开启麦克风' });
+        }
+
+        seat.muted = muted;
+        console.log(`🎙️ [VoiceSocket] 麦位 ${idx} 麦克风状态变为: ${muted ? '静音' : '开麦'}`);
+
+        // 🚨 如果是开麦操作，确保该用户的其他角色都静音！不能同时开启相同账号下不同角色的麦
+        if (!muted) {
+          const seatUserId = seat.userId;
+          // 检查房主大座是否属于相同用户，并执行静音以确保同一时间仅一个角色处于发言状态
+          if (state.hostSeat && state.hostSeat.persona && state.hostSeat.userId === seatUserId) {
+            state.hostSeat.muted = true;
+            console.log(`🎙️ [VoiceSocket] 自动静音房主特权大座以防冲突`);
+          }
+          state.seats.forEach((s, sIdx) => {
+            if (sIdx !== idx && s.persona && s.userId === seatUserId) {
+              s.muted = true;
+              console.log(`🎙️ [VoiceSocket] 自动静音同用户的其他麦位 ${sIdx} 以防冲突`);
+            }
+          });
+        }
       }
-
-      seat.muted = muted;
-      console.log(`🎙️ [VoiceSocket] 麦位 ${idx} 麦克风状态变为: ${muted ? '静音' : '开麦'}`);
 
       io.to(`voice:room:${roomId}`).emit('voice:state', serializeRoomState(state));
     } catch (err) {
