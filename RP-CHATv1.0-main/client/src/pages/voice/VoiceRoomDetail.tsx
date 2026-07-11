@@ -716,6 +716,9 @@ export const VoiceRoomDetail: React.FC = () => {
   const isAdmin = roomState?.admins?.includes(selectedPersona?._id || '') || false;
   const canManage = isCreator || isAdmin;
 
+  const isCurrentPersonaApplyingForIntimacy = selectedPersona && 
+    (roomState.intimacySeatApplicants || []).some(a => a.personaId === selectedPersona._id);
+
   return (
     <div className="min-h-screen text-white bg-zinc-950 flex flex-col relative overflow-hidden h-screen select-none">
       {/* 临时的“已切换至 [角色名]”全局通知 */}
@@ -967,8 +970,14 @@ export const VoiceRoomDetail: React.FC = () => {
                       alt={roomState.intimacySeat.persona.displayName}
                       className="w-full h-full rounded-full object-cover border border-zinc-950"
                     />
+                  ) : isCurrentPersonaApplyingForIntimacy ? (
+                    <div className="w-full h-full rounded-full bg-zinc-950 flex flex-col items-center justify-center text-pink-400 text-xs font-bold border border-pink-500/30 relative overflow-hidden">
+                      <div className="absolute inset-0 bg-pink-500/10 animate-pulse" />
+                      <Sparkles className="w-4 h-4 text-pink-400 animate-spin mb-1 z-10" />
+                      <span className="animate-pulse text-[9px] font-bold tracking-tight text-pink-300 z-10">申请中...</span>
+                    </div>
                   ) : (
-                    <div className="w-full h-full rounded-full bg-zinc-900 flex flex-col items-center justify-center text-pink-400 text-xs font-bold border border-pink-500/20">
+                    <div className="w-full h-full rounded-full bg-zinc-900 flex flex-col items-center justify-center text-pink-400 text-xs font-bold border border-pink-500/20 hover:border-pink-500/40 hover:bg-zinc-800 transition-all duration-300">
                       <span className="text-xl animate-bounce">💖</span>
                       <span>申请上座</span>
                     </div>
@@ -1360,57 +1369,148 @@ export const VoiceRoomDetail: React.FC = () => {
                 </div>
               )}
 
-              {/* 亲密座位申请人列表 (房主与房管均可审批) */}
+              {/* 亲密座位实时管理 (仅在启用时可见) */}
               {roomState.intimacySeatEnabled && (
-                <div className="space-y-2">
-                  <p className="text-xs text-zinc-500 font-bold flex items-center gap-1">
-                    <span>💌 亲密上麦申请 ({(roomState.intimacySeatApplicants || []).length})</span>
-                  </p>
-                  {(roomState.intimacySeatApplicants || []).length === 0 ? (
-                    <p className="text-[10px] text-zinc-600 italic px-1">当前没有角色提交上麦申请...</p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {roomState.intimacySeatApplicants.map((applicant) => (
-                        <div key={applicant._id} className="flex items-center justify-between p-2 rounded-lg bg-white/[0.02] border border-white/5 text-xs">
-                          <div className="flex items-center gap-2">
-                            <img src={applicant.avatar || '/default-avatar.png'} className="w-6 h-6 rounded-full object-cover" />
-                            <div>
-                              <span className="font-bold text-zinc-300">{applicant.displayName}</span>
-                              <span className="text-[9px] text-zinc-500 font-mono"> #{applicant.sameNameNumber}</span>
-                            </div>
+                <div className="p-4 bg-gradient-to-r from-pink-950/20 to-rose-950/20 rounded-2xl border border-pink-500/10 space-y-4 shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-pink-300 flex items-center gap-1.5">
+                      <span>👩‍❤️‍👨 亲密座位实时状态</span>
+                    </p>
+                    {roomState.intimacySeat?.persona ? (
+                      <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${
+                        roomState.intimacySeat.muted 
+                          ? 'bg-zinc-850 text-zinc-400 border-zinc-700/50' 
+                          : 'bg-green-500/10 text-green-400 border-green-500/20 animate-pulse'
+                      }`}>
+                        {roomState.intimacySeat.muted ? '🔇 麦克风已关' : '🎙️ 麦克风已开'}
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-500 border border-zinc-700/30">
+                        空闲中
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 美观的圆形交互 UI */}
+                  <div className="flex justify-center py-2">
+                    <div 
+                      onClick={() => {
+                        if (!roomState.intimacySeat?.persona) return;
+                        if (window.confirm(`确定要将「${roomState.intimacySeat.persona.displayName}」抱下亲密座位吗？`)) {
+                          socketService.emit('voice:seat:leave-intimacy', { 
+                            roomId, 
+                            userId: userInfo?._id, 
+                            personaId: selectedPersona?._id 
+                          });
+                          socketService.emit('voice:chat:send', {
+                            roomId,
+                            sender: '系统',
+                            content: `管理员将「${roomState.intimacySeat.persona.displayName}」抱下了亲密座位`,
+                            isSystem: true
+                          });
+                          toast.success(`已将「${roomState.intimacySeat.persona.displayName}」抱下麦`);
+                        }
+                      }}
+                      className="group relative cursor-pointer flex flex-col items-center"
+                    >
+                      {/* 外层炫彩发光底座圈 - 半透明、hover 缩放及高亮 */}
+                      <div className={`absolute -inset-1 rounded-full bg-gradient-to-tr from-pink-500 to-rose-500 opacity-20 blur-md transition-all duration-300 group-hover:opacity-40 group-hover:scale-110 ${roomState.intimacySeat?.persona && !roomState.intimacySeat.muted ? 'animate-pulse' : ''}`} />
+                      
+                      <div className="relative w-16 h-16 rounded-full p-0.5 bg-gradient-to-tr from-pink-500/30 to-rose-500/30 border border-white/10 group-hover:border-pink-400/50 shadow-lg shadow-pink-500/5 transition-all duration-300 flex items-center justify-center">
+                        {roomState.intimacySeat?.persona ? (
+                          <img 
+                            src={roomState.intimacySeat.persona.avatar || '/default-avatar.png'} 
+                            alt={roomState.intimacySeat.persona.displayName}
+                            className="w-full h-full rounded-full object-cover border border-zinc-950 transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="w-full h-full rounded-full bg-zinc-950 flex flex-col items-center justify-center text-pink-400/40 group-hover:text-pink-400/80 transition-colors">
+                            <span className="text-xl animate-bounce">💖</span>
+                            <span className="text-[9px] font-bold">席位空闲</span>
                           </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              onClick={() => {
-                                socketService.emit('voice:seat:approve-intimacy', {
-                                  roomId,
-                                  personaId: applicant._id,
-                                  approved: true
-                                });
-                                toast.success(`已同意 ${applicant.displayName} 登上亲密座位`);
-                              }}
-                              className="px-2 py-1 bg-green-600/20 text-green-400 hover:bg-green-600/30 text-[10px] font-bold rounded cursor-pointer"
-                            >
-                              同意
-                            </button>
-                            <button
-                              onClick={() => {
-                                socketService.emit('voice:seat:approve-intimacy', {
-                                  roomId,
-                                  personaId: applicant._id,
-                                  approved: false
-                                });
-                                toast.error(`已驳回 ${applicant.displayName} 的申请`);
-                              }}
-                              className="px-2 py-1 bg-red-600/20 text-red-400 hover:bg-red-600/30 text-[10px] font-bold rounded cursor-pointer"
-                            >
-                              驳回
-                            </button>
+                        )}
+                        
+                        {/* 亲密标识 */}
+                        {roomState.intimacySeat?.persona && (
+                          <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-zinc-900 border border-pink-500/30 flex items-center justify-center text-[10px] shadow-lg">
+                            👩‍❤️‍👨
                           </div>
+                        )}
+                      </div>
+
+                      {roomState.intimacySeat?.persona && (
+                        <div className="mt-2 text-center">
+                          <p className="text-xs font-bold text-zinc-200 group-hover:text-pink-300 transition-colors">
+                            {roomState.intimacySeat.persona.displayName}
+                          </p>
+                          <p className="text-[9px] text-rose-400/70 group-hover:text-rose-400 transition-colors font-medium">
+                            点击可强行抱下麦 ⬇️
+                          </p>
                         </div>
-                      ))}
+                      )}
                     </div>
-                  )}
+                  </div>
+
+                  {/* 亲密座位申请人列表 (房主与房管均可审批) */}
+                  <div className="space-y-2 pt-2 border-t border-white/5">
+                    <p className="text-xs text-zinc-400 font-bold flex items-center gap-1">
+                      <span className="text-pink-500 animate-pulse">💌</span>
+                      <span>亲密上麦申请 ({(roomState.intimacySeatApplicants || []).length})</span>
+                    </p>
+                    {(roomState.intimacySeatApplicants || []).length === 0 ? (
+                      <p className="text-[10px] text-zinc-600 italic px-1 py-1">当前没有角色提交上座申请...</p>
+                    ) : (
+                      <div className="space-y-2 max-h-[160px] overflow-y-auto scrollbar-thin">
+                        {(roomState.intimacySeatApplicants || []).map((applicant) => {
+                          const applicantPersona = applicant.persona;
+                          if (!applicantPersona) return null;
+                          return (
+                            <div key={applicant.personaId} className="flex items-center justify-between p-2 rounded-xl bg-black/30 border border-white/5 hover:border-pink-500/10 transition-all duration-300 text-xs">
+                              <div className="flex items-center gap-2">
+                                <img src={applicantPersona.avatar || '/default-avatar.png'} className="w-8 h-8 rounded-full object-cover ring-2 ring-pink-500/10" />
+                                <div>
+                                  <span className="font-bold text-zinc-200">{applicantPersona.displayName}</span>
+                                  <span className="text-[9px] text-zinc-500 font-mono"> #{applicantPersona.sameNameNumber}</span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => {
+                                    socketService.emit('voice:seat:approve-intimacy', {
+                                      roomId,
+                                      applicantPersonaId: applicant.personaId,
+                                      approved: true,
+                                      userId: userInfo?._id,
+                                      personaId: selectedPersona?._id
+                                    });
+                                    toast.success(`已同意「${applicantPersona.displayName}」登上亲密座 🎉`);
+                                  }}
+                                  className="px-2.5 py-1 bg-gradient-to-r from-green-600 to-emerald-600 text-white font-bold text-[10px] rounded-lg shadow-lg hover:from-green-500 hover:to-emerald-500 hover:scale-105 active:scale-95 transition-all cursor-pointer border border-green-500/20"
+                                >
+                                  同意上座
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    socketService.emit('voice:seat:approve-intimacy', {
+                                      roomId,
+                                      applicantPersonaId: applicant.personaId,
+                                      approved: false,
+                                      userId: userInfo?._id,
+                                      personaId: selectedPersona?._id
+                                    });
+                                    toast.error(`已驳回「${applicantPersona.displayName}」的申请`);
+                                  }}
+                                  className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-750 text-zinc-400 hover:text-white font-bold text-[10px] rounded-lg hover:scale-105 active:scale-95 transition-all cursor-pointer border border-white/5"
+                                >
+                                  驳回
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 

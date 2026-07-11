@@ -92,7 +92,7 @@ async function checkRoomIdleState(roomId, io) {
 
 // 获取或初始化语音房状态
 async function getRoomState(roomId) {
-  let state = voiceRoomStates.get(roomId);
+  let state = voiceRoomStates.get(roomId?.toString());
   if (!state) {
     try {
       const dbRoom = await VoiceRoom.findById(roomId);
@@ -887,7 +887,7 @@ module.exports = function(io, socket) {
 
     for (const conn of conns) {
       const { roomId, personaId, userId } = conn;
-      const state = voiceRoomStates.get(roomId);
+      const state = voiceRoomStates.get(roomId?.toString());
       if (state) {
         // 1. 如果该角色在麦位上，进行下麦
         for (let i = 0; i < state.seats.length; i++) {

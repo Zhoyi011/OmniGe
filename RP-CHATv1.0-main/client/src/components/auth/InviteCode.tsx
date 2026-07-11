@@ -87,6 +87,7 @@ const InviteCode = () => {
         // 更新 token（角色可能变了）
         if (data.token) {
           localStorage.setItem('token', data.token);
+          window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         }
         
         const role = data.user?.role || 'user';

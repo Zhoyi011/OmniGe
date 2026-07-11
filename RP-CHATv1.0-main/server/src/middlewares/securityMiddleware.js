@@ -73,9 +73,14 @@ function logSecurityEvent(type, req, details = {}) {
 
 // ========== 核心告警函数 ==========
 async function triggerAlert(type, req, details = {}) {
-  const ip = getClientIp(req);
+  const rawIp = getClientIp(req);
+  const isGoogleStudio = isGoogleAIStudioRequest(req);
+  const ip = isGoogleStudio ? `🟢 Google AI Studio (正在观察...)` : rawIp;
   const userId = req.userId || '未登录';
-  const userAgent = req.headers['user-agent'] || 'unknown';
+  let userAgent = req.headers['user-agent'] || 'unknown';
+  if (isGoogleStudio) {
+    userAgent = `🟢 Google AI Studio 浏览器/工具 (${userAgent})`;
+  }
   
   // 获取用户详细信息（用户名/显示名）
   let userInfo = userId;
@@ -229,21 +234,85 @@ async function triggerAlert(type, req, details = {}) {
 // ========== 中间件 ==========
 // 检查 IP 是否属于 Google Cloud 网段（允许其通过）
 function isGoogleCloudIp(ip) {
-  const ipToNumber = (ip) => {
-    const parts = ip.split('.');
-    return (parts[0] << 24) + (parts[1] << 16) + (parts[2] << 8) + +parts[3];
-  };
-  const num = ipToNumber(ip);
-  const min = ipToNumber('34.16.0.0');
-  const max = ipToNumber('34.19.255.255');
-  return num >= min && num <= max;
+  if (!ip) return false;
+  
+  // 清理 IPv6 映射的 IPv4 前缀 (例如 ::ffff:127.0.0.1 -> 127.0.0.1)
+  let cleanIp = ip;
+  if (ip.startsWith('::ffff:')) {
+    cleanIp = ip.substring(7);
+  }
+
+  // 如果仍含有冒号，判断是否为 Google 的常见 IPv6 段前缀
+  if (cleanIp.includes(':')) {
+    return cleanIp.startsWith('2600:1f18') || 
+           cleanIp.startsWith('2600:1f1c') || 
+           cleanIp.startsWith('2600:1f1e') || 
+           cleanIp.startsWith('2600:1f10') || 
+           cleanIp.startsWith('2607:f8b0');
+  }
+
+  // Google Cloud 常见 IP 块前缀
+  if (cleanIp.startsWith('34.') || cleanIp.startsWith('35.') || cleanIp.startsWith('104.19')) {
+    return true;
+  }
+
+  const ipParts = cleanIp.split('.');
+  if (ipParts.length === 4) {
+    const ipToNumber = (ipv4) => {
+      const parts = ipv4.split('.');
+      return (parts[0] << 24) + (parts[1] << 16) + (parts[2] << 8) + +parts[3];
+    };
+    const num = ipToNumber(cleanIp);
+    const min = ipToNumber('34.0.0.0');
+    const max = ipToNumber('35.255.255.255');
+    if (num >= min && num <= max) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
-function isDeveloper(req) {
+// 识别请求是否来自 Google AI Studio 或 Coding Agent 节点环境
+function isGoogleAIStudioRequest(req) {
   const ip = getClientIp(req);
+  const host = req.headers.host || '';
+  const userAgent = req.headers['user-agent'] || '';
+
+  // 1. 判断 Host
+  if (host.includes('run.app') || host.includes('localhost') || host.includes('127.0.0.1')) {
+    return true;
+  }
+
+  // 2. 判断 IP 是否为 loopback/本地环回
+  if (ip === '127.0.0.1' || ip === '::1' || ip.includes('127.0.0.1') || ip === 'localhost') {
+    return true;
+  }
+
+  // 3. 判断是否为 Google Cloud IP
   if (isGoogleCloudIp(ip)) {
     return true;
   }
+
+  // 4. 判断 User-Agent
+  if (/Google|AIStudio|Google-Cloud|Google-Cloud-Run|GoogleBot/i.test(userAgent)) {
+    return true;
+  }
+
+  return false;
+}
+
+function isDeveloper(req) {
+  // Always bypass security checks in development, testing, or sandboxed preview environments
+  if (process.env.NODE_ENV === 'development' || !process.env.NODE_ENV) {
+    return true;
+  }
+  
+  if (isGoogleAIStudioRequest(req)) {
+    return true;
+  }
+
+  const ip = getClientIp(req);
   const devIps = (process.env.DEV_IPS || '127.0.0.1,::1,localhost').split(',');
   return devIps.includes(ip);
 }

@@ -82,6 +82,7 @@ const handleEmailLogin = async (e: React.FormEvent) => {
     if (response.ok) {
       localStorage.setItem('token', data.token);
       localStorage.setItem('userId', data.user._id);
+      window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
       toast.success('登录成功');
       
       // 👇 修改跳转逻辑
@@ -133,6 +134,7 @@ const handleGoogleLogin = async () => {
     if (response.ok) {
       localStorage.setItem('token', data.token);
       localStorage.setItem('userId', data.user._id);
+      window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
       toast.success('登录成功');
       
       // 👇 修改跳转逻辑
@@ -196,6 +198,7 @@ const handleSandboxBypassLogin = async () => {
     
     localStorage.setItem('token', tokenVal);
     localStorage.setItem('userId', userId);
+    window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
     
     // 2. 如果需要激活邀请码，则自动使用预设的 ADMIN01 邀请码进行激活 (管理员特权)
     if (data.needsInvite) {
@@ -214,6 +217,7 @@ const handleSandboxBypassLogin = async () => {
       
       if (inviteResponse.ok) {
         localStorage.setItem('token', inviteData.token);
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         toast.success('沙箱特权账户自动激活成功（超级管理员）', { id: 'sandbox-auth' });
         
         if (inviteData.user?.onboarded) {

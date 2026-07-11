@@ -55,6 +55,7 @@ const Register = () => {
       if (response.ok) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('userId', data.user._id);
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         toast.success('注册成功！');
         if (data.user?.onboarded) {
           navigate('/chat');

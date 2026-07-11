@@ -788,6 +788,21 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     loadAllData();
   }, [loadAllData]);
 
+  // 监控本地 token 变化，实现登录/登出/切换账号时的自动级联刷新
+  useEffect(() => {
+    let lastToken = localStorage.getItem('token');
+    const checkInterval = setInterval(() => {
+      const currentToken = localStorage.getItem('token');
+      if (currentToken !== lastToken) {
+        lastToken = currentToken;
+        console.log('🔑 [AppDataContext] 检测到 token 发生变化，自动刷新全量用户数据');
+        loadAllData();
+      }
+    }, 500);
+
+    return () => clearInterval(checkInterval);
+  }, [loadAllData]);
+
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
