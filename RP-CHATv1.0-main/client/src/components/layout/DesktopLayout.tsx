@@ -19,7 +19,7 @@ import FriendRequests from '../friends/FriendRequests';
 import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
-  BookOpen, ChevronDown, Lock, Mic
+  BookOpen, ChevronDown, Lock, Mic, MessageSquare
 } from 'lucide-react';
 
 interface Props {
@@ -681,6 +681,18 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                   >
                     <Settings className="w-4 h-4 text-gray-400" />
                     账号设置
+                  </motion.button>
+
+                  <motion.button
+                    whileHover={{ backgroundColor: "rgba(0,0,0,0.05)" }}
+                    onClick={() => { 
+                      navigate('/feedback');
+                      setShowUserMenu(false);
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition"
+                  >
+                    <MessageSquare className="w-4 h-4 text-cyan-500" />
+                    意见 & Bug反馈
                   </motion.button>
 
                   <div className="border-t border-gray-100 dark:border-gray-700 my-1"></div>

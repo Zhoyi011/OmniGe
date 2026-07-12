@@ -31,6 +31,7 @@ import PersonaCreate from './components/persona/PersonaCreate';
 import Settings from './components/settings/Settings';
 import SearchPage from './components/common/SearchPage';
 import Changelog from './components/common/Changelog';
+import FeedbackPage from './components/feedback/FeedbackPage';
 import MobileFeed from './components/feed/MobileFeed';
 import MobileHome from './components/home/MobileHome';
 import Shop from './components/shop/Shop';
@@ -624,6 +625,12 @@ function AppContent() {
         <Route path="/changelog" element={
           <ProtectedRoute>
             <Changelog />
+          </ProtectedRoute>
+        } />
+        
+        <Route path="/feedback" element={
+          <ProtectedRoute>
+            <FeedbackPage />
           </ProtectedRoute>
         } />
         

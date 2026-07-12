@@ -20,7 +20,7 @@ import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, Menu, Home, MessageCircle, Newspaper, 
   Lock, Search, LogOut, Settings, User as UserIcon, ShoppingBag, Wallet,
-  ChevronRight, BookOpen, Sparkles, Mic
+  ChevronRight, BookOpen, Sparkles, Mic, MessageSquare
 } from 'lucide-react';
 
 interface Props {
@@ -284,6 +284,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     { icon: <ShoppingBag className="w-4 h-4" />, label: '商城', action: 'shop', color: 'from-blue-500 to-cyan-500' },
     { icon: <Wallet className="w-4 h-4" />, label: '钱包', action: 'wallet', color: 'from-amber-500 to-orange-500' },
     { icon: <Settings className="w-4 h-4" />, label: '账号设置', action: 'settings', color: 'from-gray-500 to-gray-600' },
+    { icon: <MessageSquare className="w-4 h-4" />, label: '意见 & Bug反馈', action: 'feedback', color: 'from-cyan-500 to-blue-500' },
   ], [friendUnreadCount]);
 
   const handleMenuAction = useCallback((action: string) => {
@@ -328,6 +329,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         break;
       case 'settings':
         navigate('/settings');
+        break;
+      case 'feedback':
+        navigate('/feedback');
         break;
     }
   }, [navigate]);

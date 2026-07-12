@@ -1272,5 +1272,63 @@ export const voiceApi = {
     )
 };
 
+// ========== 反馈 & Bug 接口 ==========
+export interface Feedback {
+  _id: string;
+  userId?: string | null;
+  username: string;
+  type: 'bug' | 'suggestion' | 'complaint' | 'other';
+  title?: string;
+  content: string;
+  severity: 'low' | 'medium' | 'high';
+  contact?: string;
+  status: 'pending' | 'processing' | 'resolved' | 'rejected';
+  adminNotes?: string;
+  createdAt: string;
+}
+
+export const feedbackApi = {
+  submitFeedback: (data: {
+    type: 'bug' | 'suggestion' | 'complaint' | 'other';
+    title?: string;
+    content: string;
+    severity?: 'low' | 'medium' | 'high';
+    contact?: string;
+  }) => request<{ success: boolean; message: string; feedback: Feedback }>('/feedback', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  }),
+
+  getMyFeedbacks: () => request<{ success: boolean; feedbacks: Feedback[] }>('/feedback/my'),
+
+  adminGetFeedbacks: (params?: { status?: string; type?: string; page?: number; limit?: number }) => {
+    let query = '';
+    if (params) {
+      const parts: string[] = [];
+      if (params.status) parts.push(`status=${encodeURIComponent(params.status)}`);
+      if (params.type) parts.push(`type=${encodeURIComponent(params.type)}`);
+      if (params.page) parts.push(`page=${params.page}`);
+      if (params.limit) parts.push(`limit=${params.limit}`);
+      if (parts.length > 0) query = `?${parts.join('&')}`;
+    }
+    return request<{
+      success: boolean;
+      feedbacks: Feedback[];
+      pagination: { total: number; page: number; limit: number; pages: number };
+    }>(`/feedback/admin/list${query}`);
+  },
+
+  adminUpdateFeedback: (id: string, data: { status?: 'pending' | 'processing' | 'resolved' | 'rejected'; adminNotes?: string }) =>
+    request<{ success: boolean; message: string; feedback: Feedback }>(`/feedback/admin/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data)
+    }),
+
+  adminDeleteFeedback: (id: string) =>
+    request<{ success: boolean; message: string }>(`/feedback/admin/${id}`, {
+      method: 'DELETE'
+    })
+};
+
 // 导出 request 函数供其他模块使用
 export { request };

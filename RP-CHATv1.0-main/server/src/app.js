@@ -209,6 +209,7 @@ const guardianRoutes = require('./routes/guardian');
 const novelRoutes = require('./routes/novel');
 const lyricsRoutes = require('./routes/lyrics');
 const statsRoutes = require('./routes/stats');
+const feedbackRoutes = require('./routes/feedback');
 console.log('  ✅ 主要路由加载完成');
 
 let voiceRoutes, linkPreviewRoutes;
@@ -343,6 +344,7 @@ app.use('/api/guardian', standardLimit, guardianRoutes);
 app.use('/api/novel', novelRoutes);
 app.use('/api/lyrics', lyricsRoutes);
 app.use('/api/stats', statsRoutes);
+app.use('/api/feedback', standardLimit, feedbackRoutes);
 if (voiceRoutes) app.use('/api/voice', standardLimit, voiceRoutes);
 if (linkPreviewRoutes) app.use('/api/link-preview', standardLimit, linkPreviewRoutes);
 

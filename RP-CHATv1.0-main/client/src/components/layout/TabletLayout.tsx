@@ -20,7 +20,7 @@ import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
   Home, MessageCircle, Newspaper, Search, ShoppingBag, Wallet,
-  Menu, Lock, BookOpen, ChevronDown, ChevronRight, Mic
+  Menu, Lock, BookOpen, ChevronDown, ChevronRight, Mic, MessageSquare
 } from 'lucide-react';
 
 interface Props {
@@ -590,6 +590,15 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
                 >
                   <Settings className="w-4 h-4" />
                   <span>账号设置</span>
+                </motion.button>
+
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  onClick={() => handleNavigate('/feedback')}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400 transition-all duration-200"
+                >
+                  <MessageSquare className="w-4 h-4 text-cyan-500" />
+                  <span>意见 & Bug反馈</span>
                 </motion.button>
 
                 <motion.button
