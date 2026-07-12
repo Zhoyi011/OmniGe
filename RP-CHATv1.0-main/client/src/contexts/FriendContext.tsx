@@ -18,6 +18,8 @@ interface FriendContextType {
   rejectRequest: (requestId: string) => Promise<boolean>;
   removeFriend: (friendPersonaId: string) => Promise<boolean>;
   searchPersonas: (q: string) => Promise<SearchPersonaResult[]>;
+  friendsMap: Record<string, any>;
+  checkFriendship: (userId: string, personaId: string) => boolean;
 }
 
 const FriendContext = createContext<FriendContextType | undefined>(undefined);
@@ -33,6 +35,24 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const { friends, friendRequests, refreshFriends } = useAppData();
   
   const [loading, setLoading] = useState(false);
+  const [friendsMap, setFriendsMap] = useState<Record<string, any>>({});
+
+  // 🔥 映射好友数据结构，基于复合唯一编号 (User_ID#Role_ID) 映射
+  useEffect(() => {
+    const map: Record<string, any> = {};
+    friends.forEach(f => {
+      if (f.friend) {
+        const compositeKey = `${f.friend.userId || 'system'}#${f.friend.id}`;
+        map[compositeKey] = f;
+      }
+    });
+    setFriendsMap(map);
+  }, [friends]);
+
+  const checkFriendship = useCallback((userId: string, personaId: string) => {
+    const compositeKey = `${userId || 'system'}#${personaId}`;
+    return !!friendsMap[compositeKey];
+  }, [friendsMap]);
 
   // 🔥 直接使用全局数据
   const requests = friendRequests;
@@ -154,6 +174,8 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       rejectRequest,
       removeFriend,
       searchPersonas,
+      friendsMap,
+      checkFriendship,
     }}>
       {children}
     </FriendContext.Provider>

@@ -145,12 +145,11 @@ redPacketSchema.methods.hasClaimed = function(personaId) {
 };
 
 // 固定红包：计算平均金额
-redPacketSchema.pre('save', function(next) {
+redPacketSchema.pre('save', function() {
   if (this.type === 'fixed' && this.count && this.totalAmount) {
     this.perAmount = Math.floor(this.totalAmount / this.count);
     // 余数会在分配时处理
   }
-  next();
 });
 
 module.exports = mongoose.model('RedPacket', redPacketSchema);

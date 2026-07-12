@@ -186,7 +186,7 @@ const personaSchema = new mongoose.Schema({
 });
 
 // 更新 updatedAt & 自动生成唯一6位好友码
-personaSchema.pre('save', async function(next) {
+personaSchema.pre('save', async function() {
   this.updatedAt = new Date();
   
   if (!this.friendCode) {
@@ -203,8 +203,6 @@ personaSchema.pre('save', async function(next) {
     }
     this.friendCode = code;
   }
-  
-  next();
 });
 
 // 静态方法：计算同名编号（只计算已批准的角色）
@@ -256,6 +254,16 @@ personaSchema.methods.addGuardianValue = async function(amount) {
   this.guardianValue = (this.guardianValue || 0) + amount;
   await this.save();
   return this.guardianValue;
+};
+
+// 获取角色全局唯一唯一标识
+personaSchema.methods.getGlobalUniqueId = function() {
+  return `${this.userId || 'system'}#${this._id}`;
+};
+
+// 获取角色唯一显示编号
+personaSchema.methods.getUniqueDisplayName = function() {
+  return `${this.name}#${this.sameNameNumber || 1}`;
 };
 
 // 获取守护榜排名

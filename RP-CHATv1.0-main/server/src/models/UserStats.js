@@ -68,9 +68,8 @@ const userStatsSchema = new mongoose.Schema({
   },
 });
 
-userStatsSchema.pre('save', function (next) {
+userStatsSchema.pre('save', function () {
   this.updatedAt = new Date();
-  next();
 });
 
 // 静态方法：计算升级所需经验

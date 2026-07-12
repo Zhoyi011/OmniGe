@@ -188,19 +188,12 @@ const userSchema = new mongoose.Schema({
 });
 
 // ===== 中间件 =====
-userSchema.pre('save', function(next) {
+userSchema.pre('save', async function() {
   this.updatedAt = new Date();
-  next();
-});
-
-userSchema.pre('save', async function(next) {
-  if (!this.isModified('password') || !this.password) return next();
-  try {
+  
+  if (this.isModified('password') && this.password) {
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
-    next();
-  } catch (error) {
-    next(error);
   }
 });
 

@@ -24,11 +24,10 @@ const shopItemSchema = new mongoose.Schema({
 });
 
 // 保存前计算守护值
-shopItemSchema.pre('save', function(next) {
+shopItemSchema.pre('save', function() {
   if (this.guardValue === 0 && this.price > 0) {
     this.guardValue = this.price;
   }
-  next();
 });
 
 module.exports = mongoose.model('ShopItem', shopItemSchema);

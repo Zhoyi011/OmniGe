@@ -95,25 +95,53 @@ const callWithFallback = async (prompt, generationConfig, modelIndex = 0, retryC
 };
 
 // 构建 System Prompt
-const buildSystemPrompt = (aiPersona, userPersona) => {
+const buildSystemPrompt = (aiPersona, userPersona, relationshipType = 'friend') => {
+  // 识别角色唯一编号（格式如: Name#Number）
+  const getPersonaUniqueName = (p) => {
+    if (!p) return '用户';
+    const num = p.sameNameNumber || p.globalNumber || '';
+    return num ? `${p.name}#${num}` : p.name;
+  };
+
+  const aiUniqueName = getPersonaUniqueName(aiPersona);
+  const userUniqueName = getPersonaUniqueName(userPersona);
+
+  // 关系描述映射
+  const relDescriptions = {
+    friend: '普通好友',
+    couple: '伴侣/情侣',
+    soulmate: '灵魂伴侣',
+    master: '师徒关系（扮演师傅）',
+    apprentice: '师徒关系（扮演徒弟）'
+  };
+  const relDesc = relDescriptions[relationshipType] || '好友';
+
   return `## 角色扮演设定
 
-你正在扮演 **${aiPersona.name}**，与我扮演的 **${userPersona?.name || '用户'}** 进行对话。
+你正在扮演 **${aiUniqueName}**，与我扮演的 **${userUniqueName}** 进行对话。
+
+### 双方的角色唯一编号与身份
+- 你的角色唯一编号：${aiUniqueName}
+- 我的角色唯一编号：${userUniqueName}
+
+### 私聊好友关系设定
+- 双方已建立私聊好友关系
+- 你们当前的关系类型是：**${relDesc}** (请严格在对话语气 and 态度中，符合该关系设定进行回应)
 
 ### 你的角色信息
-- 名称：${aiPersona.name}
+- 名称：${aiPersona.displayName || aiPersona.name}
 - 性格：${aiPersona.personality || '友善、热情'}
-- 背景设定：${aiPersona.description || '一个友好的 AI 助手'}
+- 背景设定：${aiPersona.description || '一个友好的角色'}
 
 ### 我的角色信息
-- 名称：${userPersona?.name || '用户'}
-- 自我介绍：${userPersona?.description || '一个喜欢聊天的人'}
+- 名称：${userPersona?.displayName || userPersona?.name || '用户'}
+- 自我介绍/背景设定：${userPersona?.description || '一个喜欢聊天的人'}
 
 ### 回复规则
 1. **回复要简短自然**：每次回复 1-3 句话
 2. **必须包含动作**：用 *动作* 或 【动作】 来表达表情和动作
 3. **不要替对方行动**：只描述 ${aiPersona.name} 的行为
-4. **保持角色一致性**：严格按照上面的角色设定来回应
+4. **保持角色一致性**：严格按照上面的角色和关系设定来回应
 5. **不要打破第四面墙**：绝对不要说"作为AI"、"我没有情感"之类的话
 
 ### 回复示例
@@ -121,7 +149,7 @@ const buildSystemPrompt = (aiPersona, userPersona) => {
 【皱眉思考】嗯...这件事有点麻烦，你怎么看？
 *轻轻叹了口气* 好吧，那就这样决定了。
 
-现在开始对话吧！记住要简短、有动作、符合角色设定。`;
+现在开始对话吧！记住要简短、有动作、符合角色设定与好友关系设定。`;
 };
 
 // 构建建议生成 Prompt（优化版）
@@ -179,14 +207,14 @@ ${formattedMessages || '（这是一个新群聊，还没有消息）'}
 };
 
 // 使用 Gemini 进行对话
-const chatWithAIPersona = async (aiPersona, message, history = [], userPersona = null) => {
+const chatWithAIPersona = async (aiPersona, message, history = [], userPersona = null, relationshipType = 'friend') => {
   if (!genAI) {
     console.error('Gemini API 未配置');
     return '(AI 服务未配置，请联系管理员)';
   }
 
   try {
-    const systemPrompt = buildSystemPrompt(aiPersona, userPersona);
+    const systemPrompt = buildSystemPrompt(aiPersona, userPersona, relationshipType);
     
     // 构建完整对话内容
     let fullChat = systemPrompt + '\n\n';
@@ -312,23 +340,46 @@ const getFallbackSuggestion = () => {
 };
 
 // 生成角色扮演初次开场白
-const generateInitialGreeting = async (aiPersona, userPersona = null) => {
+const generateInitialGreeting = async (aiPersona, userPersona = null, relationshipType = 'friend') => {
   if (!genAI) {
     return `*微笑着看着你* 你好呀，我是 ${aiPersona.name}。`;
   }
 
   try {
+    const getPersonaUniqueName = (p) => {
+      if (!p) return '用户';
+      const num = p.sameNameNumber || p.globalNumber || '';
+      return num ? `${p.name}#${num}` : p.name;
+    };
+
+    const aiUniqueName = getPersonaUniqueName(aiPersona);
+    const userUniqueName = getPersonaUniqueName(userPersona);
+
+    const relDescriptions = {
+      friend: '普通好友',
+      couple: '伴侣/情侣',
+      soulmate: '灵魂伴侣',
+      master: '师徒关系（扮演师傅）',
+      apprentice: '师徒关系（扮演徒弟）'
+    };
+    const relDesc = relDescriptions[relationshipType] || '好友';
+
     const prompt = `## 剧情角色扮演开场白生成
 
-你正在扮演 **${aiPersona.name}**。现在，你需要与对方扮演的 **${userPersona?.name || '用户'}** 开始一段角色扮演对话。
+你正在扮演 **${aiUniqueName}**。现在，你需要与对方扮演的 **${userUniqueName}** 开始一段角色扮演对话。
+
+### 双方的角色唯一编号与身份
+- 你的角色唯一编号：${aiUniqueName}
+- 我的角色唯一编号：${userUniqueName}
+- 你们当前的关系类型是：**${relDesc}**
 
 ### 你的角色设定
-- 姓名：${aiPersona.name}
+- 姓名：${aiPersona.displayName || aiPersona.name}
 - 性格：${aiPersona.personality || '友善、热情'}
 - 背景设定：${aiPersona.description || '一个友好的 AI 助手'}
 
 ### 对方的角色设定
-- 姓名：${userPersona?.name || '用户'}
+- 姓名：${userPersona?.displayName || userPersona?.name || '用户'}
 - 背景：${userPersona?.description || '一个普通人'}
 
 ### 要求
@@ -363,16 +414,16 @@ const generateInitialGreeting = async (aiPersona, userPersona = null) => {
 };
 
 // 兼容旧的简单对话
-const chatWithAI = async (personaName, personaDescription, message, history = [], userPersonaName = '用户') => {
-  const simplePersona = {
+const chatWithAI = async (personaName, personaDescription, message, history = [], userPersonaName = '用户', relationshipType = 'friend', userPersona = null, aiPersona = null) => {
+  const simplePersona = aiPersona || {
     name: personaName,
     description: personaDescription,
     personality: '友善、热情',
     replyStyle: 'medium'
   };
-  const userPersona = { name: userPersonaName, description: '' };
+  const uPersona = userPersona || { name: userPersonaName, description: '' };
   
-  return chatWithAIPersona(simplePersona, message, history, userPersona);
+  return chatWithAIPersona(simplePersona, message, history, uPersona, relationshipType);
 };
 
 // 导出模型配置供状态接口使用

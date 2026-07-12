@@ -46,12 +46,13 @@ router.get('/list', requirePersona, async (req, res) => {
     const personaId = req.persona._id;
     
     const friends = await Friend.find({ personaId })
-      .populate('friendPersonaId', 'name displayName avatar sameNameNumber signature friendCode lastUsedAt createdAt');
+      .populate('friendPersonaId', 'userId name displayName avatar sameNameNumber signature friendCode lastUsedAt createdAt');
     
     const list = friends.map(f => ({
       id: f._id,
       friend: f.friendPersonaId ? {
         id: f.friendPersonaId._id,
+        userId: f.friendPersonaId.userId,
         name: f.friendPersonaId.name,
         displayName: f.friendPersonaId.displayName,
         avatar: f.friendPersonaId.avatar,

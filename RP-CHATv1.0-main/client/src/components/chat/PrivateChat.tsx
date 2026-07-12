@@ -39,7 +39,7 @@ const PrivateChat: React.FC<Props> = ({
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const user = auth.currentUser;
-  const { friends, sendRequest } = useFriend();
+  const { friends, sendRequest, checkFriendship } = useFriend();
 
   const privateRoomId = currentPersona && targetPersonaId
     ? [currentPersona._id, targetPersonaId].sort().join('-')
@@ -66,13 +66,19 @@ const PrivateChat: React.FC<Props> = ({
     fetchCurrentPersona();
   }, [isOpen]);
 
-  // 检查好友关系
+  // 检查好友关系 (基于复合唯一编号的映射进行严格校验)
   useEffect(() => {
     if (!isOpen) return;
-    const isFriendNow = friends.some(f => f.friend.id === targetPersonaId);
-    setIsFriend(isFriendNow);
+    const foundFriend = friends.find(f => f.friend && f.friend.id === targetPersonaId);
+    if (foundFriend && foundFriend.friend) {
+      const targetUserId = foundFriend.friend.userId;
+      const isFriendNow = checkFriendship(targetUserId, targetPersonaId);
+      setIsFriend(isFriendNow);
+    } else {
+      setIsFriend(false);
+    }
     setIsChecking(false);
-  }, [friends, targetPersonaId, isOpen]);
+  }, [friends, targetPersonaId, isOpen, checkFriendship]);
 
   // 加载消息
   useEffect(() => {

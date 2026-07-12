@@ -28,12 +28,36 @@ router.post('/chat', authMiddleware, async (req, res) => {
     const persona = await Persona.findById(personaId);
     if (!persona) return res.status(404).json({ error: '角色不存在' });
 
-    // 获取用户当前角色名
-    let userPersonaName = '用户';
+    // 获取当前用户角色
     const ActivePersona = require('../models/ActivePersona');
     const active = await ActivePersona.findOne({ userId: req.userId }).populate('personaId');
-    if (active?.personaId) {
-      userPersonaName = active.personaId.displayName || active.personaId.name;
+    if (!active || !active.personaId) {
+      return res.status(400).json({ error: '请先选择角色' });
+    }
+    const userPersona = active.personaId;
+
+    // 强制验证私聊好友关系 (移除过时的单向索引逻辑，严格采用双向唯一映射校验)
+    const Friend = require('../models/Friend');
+    const isFriend = await Friend.findOne({
+      $or: [
+        { personaId: userPersona._id, friendPersonaId: personaId },
+        { personaId: personaId, friendPersonaId: userPersona._id }
+      ]
+    });
+    if (!isFriend) {
+      return res.status(403).json({ error: '您与目标角色还不是好友，无法发起私聊。' });
+    }
+
+    // 获取私聊好友关系类型 (friend, couple, soulmate, master, apprentice)
+    let relationshipType = 'friend';
+    const rel = userPersona.relationships?.find(r => r.targetPersonaId?.toString() === personaId._id.toString());
+    if (rel) {
+      relationshipType = rel.type;
+    } else {
+      const rel2 = persona.relationships?.find(r => r.targetPersonaId?.toString() === userPersona._id.toString());
+      if (rel2) {
+        relationshipType = rel2.type;
+      }
     }
 
     const reply = await aiService.chatWithAI(
@@ -41,7 +65,10 @@ router.post('/chat', authMiddleware, async (req, res) => {
       persona.description,
       message,
       history || [],
-      userPersonaName
+      userPersona.displayName || userPersona.name,
+      relationshipType,
+      userPersona,
+      persona
     );
 
     res.json({ reply, persona: persona.displayName || persona.name });
