@@ -319,8 +319,8 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        setFriends(data.friends || []);
-        return data.friends || [];
+        setFriends(data.data || []);
+        return data.data || [];
       }
       return [];
     } catch (error) {
@@ -339,7 +339,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        setFriendRequests(data.requests || []);
+        setFriendRequests(data.data || []);
         return data;
       }
       return { requests: [] };

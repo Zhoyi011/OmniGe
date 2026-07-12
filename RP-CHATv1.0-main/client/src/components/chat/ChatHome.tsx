@@ -447,6 +447,54 @@ const MessageBubble: React.FC<{
 
 MessageBubble.displayName = 'MessageBubble';
 
+// ========== Virtual Message Item Wrapper for extreme performance with thousands of messages ==========
+const VirtualMessageItem: React.FC<{
+  id: string;
+  children: React.ReactNode;
+  estimatedHeight?: number;
+}> = ({ id, children, estimatedHeight = 90 }) => {
+  const [isVisible, setIsVisible] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setIsVisible(entry.isIntersecting);
+        if (entry.isIntersecting) {
+          setHeight(entry.boundingClientRect.height);
+        }
+      },
+      {
+        root: null, // viewport
+        rootMargin: '600px 0px 600px 0px', // pre-render 600px ahead for buttery-smooth scrolls
+        threshold: 0,
+      }
+    );
+
+    observer.observe(el);
+    return () => {
+      observer.unobserve(el);
+      observer.disconnect();
+    };
+  }, []);
+
+  return (
+    <div
+      ref={ref}
+      id={`msg-${id}`}
+      style={{
+        minHeight: isVisible ? undefined : (height ? `${height}px` : `${estimatedHeight}px`)
+      }}
+    >
+      {isVisible ? children : <div style={{ height: height ? `${height}px` : `${estimatedHeight}px` }} />}
+    </div>
+  );
+};
+
 // ========== 消息列表组件 ==========
 const MessageList: React.FC<{
   messages: Message[];
@@ -459,7 +507,9 @@ const MessageList: React.FC<{
   onRecall: (message: Message) => void;
   onDeleteSelf: (message: Message) => void;
   onOpenRedPacket?: (redPacketId: string) => void;
-}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket }) => {
+  lastSeenAt?: string | null;
+  roomId?: string;
+}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId }) => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -469,9 +519,58 @@ const MessageList: React.FC<{
     message: Message | null;
   }>({ visible: false, x: 0, y: 0, message: null });
 
+  const lastMessageIdRef = useRef<string | null>(null);
+  const prevRoomIdRef = useRef<string | undefined>(undefined);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    // 切换聊天室时重置
+    if (prevRoomIdRef.current !== roomId) {
+      lastMessageIdRef.current = null;
+      prevRoomIdRef.current = roomId;
+    }
+
+    if (messages.length === 0) {
+      lastMessageIdRef.current = null;
+      return;
+    }
+
+    const lastMsg = messages[messages.length - 1];
+    const prevLastMsgId = lastMessageIdRef.current;
+
+    let shouldScroll = false;
+    let behavior: ScrollBehavior = 'smooth';
+
+    if (!prevLastMsgId) {
+      // 首次加载当前聊天室消息
+      shouldScroll = true;
+      behavior = 'auto'; // 瞬间滚动到底部
+    } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
+      // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
+      const isSelf = selectedPersona && lastMsg.personaId?._id === selectedPersona._id;
+      if (isSelf) {
+        shouldScroll = true;
+      } else {
+        // 他人发送的消息，仅当用户已经接近底部时才自动滚
+        const container = messagesEndRef.current?.parentElement;
+        if (container) {
+          const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 300;
+          if (isNearBottom) {
+            shouldScroll = true;
+          }
+        } else {
+          shouldScroll = true;
+        }
+      }
+    }
+
+    if (shouldScroll) {
+      messagesEndRef.current?.scrollIntoView({ behavior });
+    }
+
+    if (lastMsg) {
+      lastMessageIdRef.current = lastMsg._id;
+    }
+  }, [messages, selectedPersona, roomId]);
 
   const handleShare = useCallback(async (message: Message) => {
     try {
@@ -535,222 +634,240 @@ const MessageList: React.FC<{
         const prevMsg = index > 0 ? messages[index - 1] : null;
         const showDivider = shouldShowTimeDivider(prevMsg, msg);
         
+        // 渲染未读分割线
+        const showLastReadDivider = lastSeenAt && 
+          new Date(msg.createdAt) > new Date(lastSeenAt) && 
+          (!prevMsg || new Date(prevMsg.createdAt) <= new Date(lastSeenAt));
+
         return (
-          <React.Fragment key={msg._id}>
-            {showDivider && (
-              <motion.div 
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="flex justify-center my-4"
-              >
-                <span className="text-[10px] text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full">
-                  {formatDividerTime(new Date(msg.createdAt))}
+          <VirtualMessageItem key={msg._id} id={msg._id}>
+            {showLastReadDivider && (
+              <div className="flex items-center my-6 py-1 select-none">
+                <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
+                <span className="mx-4 text-[11px] font-bold tracking-wider text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm border border-red-200/50 dark:border-red-900/30">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping"></span>
+                  上次阅读到这里
                 </span>
-              </motion.div>
+                <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
+              </div>
             )}
-            
-            {(() => {
-              if (msg.isRecalled) {
-                return (
-                  <motion.div 
-                    variants={messageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    className="flex justify-center my-1"
-                  >
-                    <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full italic">
-                      {msg.content}
-                    </span>
-                  </motion.div>
-                );
-              }
+
+            <div className="scroll-mt-10 py-1 message-item-contain">
+              {showDivider && (
+                <motion.div 
+                  initial={{ opacity: 0, y: -10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="flex justify-center my-4"
+                >
+                  <span className="text-[10px] text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full">
+                    {formatDividerTime(new Date(msg.createdAt))}
+                  </span>
+                </motion.div>
+              )}
               
-              if (msg.userId?._id === 'system') {
-                return (
-                  <motion.div 
-                    variants={messageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    className="flex justify-center my-1"
-                  >
-                    <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full">
-                      {msg.content}
-                    </span>
-                  </motion.div>
-                );
-              }
-              
-              if (msg.isPat === true) {
-                return (
-                  <motion.div 
-                    variants={patMessageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    exit="exit"
-                    className="flex justify-center my-1"
-                  >
-                    <motion.span 
-                      whileHover={{ scale: 1.02 }}
-                      className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full cursor-default shadow-sm"
+              {(() => {
+                if (msg.isRecalled) {
+                  return (
+                    <motion.div 
+                      variants={messageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      className="flex justify-center my-1"
                     >
-                      ✨ {msg.content} ✨
-                    </motion.span>
-                  </motion.div>
-                );
-              }
-              
-              if (msg.isAction) {
-                return (
-                  <motion.div 
-                    variants={messageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    className="flex justify-center my-1"
-                  >
-                    <span className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full">
-                      * {msg.personaId?.displayName || msg.personaId?.name} {msg.content} *
-                    </span>
-                  </motion.div>
-                );
-              }
-              
-              // 🎨 表情消息
-              if ((msg as any).isEmoji && (msg as any).emojiUrl) {
-                const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
-                return (
-                  <motion.div
-                    key={msg._id}
-                    variants={messageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    exit="exit"
-                    className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''}`}
-                  >
-                    {!isSelf && (
-                      <AvatarFrame
-                        avatarUrl={msg.personaId?.avatar || ''}
-                        frameName={getFrameNameFromUrl(msg.personaId?.avatarFrame || msg.personaId?.equipped?.avatarFrame)}
-                        size="sm"
-                        className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
-                        onClick={() => msg.personaId?._id && navigate(`/persona/${msg.personaId._id}`)}
-                      />
-                    )}
-                    
-                    <div className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
-                      <div className={`flex items-center gap-2 mb-1 ${isSelf ? 'justify-end' : ''}`}>
-                        <span className="text-xs font-medium text-gray-600 dark:text-gray-400">
-                          {msg.personaId?.displayName || msg.personaId?.name}
-                        </span>
-                        <span className="text-[10px] text-gray-400">
-                          {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
+                      <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full italic">
+                        {msg.content}
+                      </span>
+                    </motion.div>
+                  );
+                }
+                
+                if (msg.userId?._id === 'system') {
+                  return (
+                    <motion.div 
+                      variants={messageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      className="flex justify-center my-1"
+                    >
+                      <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full">
+                        {msg.content}
+                      </span>
+                    </motion.div>
+                  );
+                }
+                
+                if (msg.isPat === true) {
+                  return (
+                    <motion.div 
+                      variants={patMessageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      exit="exit"
+                      className="flex justify-center my-1"
+                    >
+                      <motion.span 
+                        whileHover={{ scale: 1.02 }}
+                        className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full cursor-default shadow-sm"
+                      >
+                        ✨ {msg.content} ✨
+                      </motion.span>
+                    </motion.div>
+                  );
+                }
+                
+                if (msg.isAction) {
+                  return (
+                    <motion.div 
+                      variants={messageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      className="flex justify-center my-1"
+                    >
+                      <span className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full">
+                        * {msg.personaId?.displayName || msg.personaId?.name} {msg.content} *
+                      </span>
+                    </motion.div>
+                  );
+                }
+                
+                // 🎨 表情消息
+                if ((msg as any).isEmoji && (msg as any).emojiUrl) {
+                  const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                  return (
+                    <motion.div
+                      key={msg._id}
+                      variants={messageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      exit="exit"
+                      className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''}`}
+                    >
+                      {!isSelf && (
+                        <AvatarFrame
+                          avatarUrl={msg.personaId?.avatar || ''}
+                          frameName={getFrameNameFromUrl(msg.personaId?.avatarFrame || msg.personaId?.equipped?.avatarFrame)}
+                          size="sm"
+                          className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
+                          onClick={() => msg.personaId?._id && navigate(`/persona/${msg.personaId._id}`)}
+                        />
+                      )}
+                      
+                      <div className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
+                        <div className={`flex items-center gap-2 mb-1 ${isSelf ? 'justify-end' : ''}`}>
+                          <span className="text-xs font-medium text-gray-600 dark:text-gray-400">
+                            {msg.personaId?.displayName || msg.personaId?.name}
+                          </span>
+                          <span className="text-[10px] text-gray-400">
+                            {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                        <EmojiMessage
+                          url={(msg as any).emojiUrl}
+                          isGif={(msg as any).emojiUrl?.includes('.gif')}
+                          size="md"
+                        />
                       </div>
-                      <EmojiMessage
-                        url={(msg as any).emojiUrl}
-                        isGif={(msg as any).emojiUrl?.includes('.gif')}
-                        size="md"
+                      
+                      {isSelf && selectedPersona && (
+                        <AvatarFrame
+                          avatarUrl={selectedPersona.avatar || ''}
+                          frameName={getFrameNameFromUrl(selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame)}
+                          size="sm"
+                          className="flex-shrink-0 cursor-pointer"
+                        />
+                      )}
+                    </motion.div>
+                  );
+                }
+                
+                // 🎁 礼物消息
+                if (isGiftMessage(msg.content)) {
+                  let giftData;
+                  try {
+                    giftData = JSON.parse(msg.content);
+                  } catch { return null; }
+                  const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                  return (
+                    <motion.div
+                      key={msg._id}
+                      variants={messageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      exit="exit"
+                      className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <GiftMessage
+                        fromPersonaName={giftData.fromPersonaName}
+                        fromPersonaAvatar={giftData.fromPersonaAvatar}
+                        itemName={giftData.itemName}
+                        itemImage={giftData.itemImage}
+                        guardValue={giftData.guardValue}
+                        message={giftData.message}
+                        timestamp={msg.createdAt}
                       />
-                    </div>
-                    
-                    {isSelf && selectedPersona && (
-                      <AvatarFrame
-                        avatarUrl={selectedPersona.avatar || ''}
-                        frameName={getFrameNameFromUrl(selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame)}
-                        size="sm"
-                        className="flex-shrink-0 cursor-pointer"
+                    </motion.div>
+                  );
+                }
+                
+                // 🧧 红包消息
+                if (isRedPacketMessage(msg.content)) {
+                  let redpacketData;
+                  try {
+                    redpacketData = JSON.parse(msg.content);
+                  } catch { return null; }
+                  const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                  const expiresAt = redpacketData.expiresAt || redpacketData.expiresAt;
+                  const isExpired = new Date() > new Date(expiresAt);
+                  const isFinished = redpacketData.status === 'finished';
+                  const hasClaimed = redpacketData.hasClaimed || false;
+                  const packetType = redpacketData.redPacketType || redpacketData.type;
+                  return (
+                    <motion.div
+                      key={msg._id}
+                      variants={messageVariants}
+                      initial="hidden"
+                      animate="visible"
+                      exit="exit"
+                      className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <RedPacketMessage
+                        redPacketId={redpacketData.redPacketId}
+                        senderName={redpacketData.senderName}
+                        senderAvatar={redpacketData.senderAvatar}
+                        type={packetType === 'random' ? 'random' : packetType === 'fixed' ? 'fixed' : packetType === 'personal' ? 'personal' : 'random'}
+                        totalAmount={redpacketData.totalAmount}
+                        count={redpacketData.count}
+                        remainingCount={redpacketData.remainingCount}
+                        message={redpacketData.message}
+                        targetPersonaName={redpacketData.targetPersonaName}
+                        isExpired={isExpired}
+                        isFinished={isFinished}
+                        hasClaimed={hasClaimed}
+                        onClick={() => onOpenRedPacket?.(redpacketData.redPacketId)}
                       />
-                    )}
-                  </motion.div>
-                );
-              }
-              
-              // 🎁 礼物消息
-              if (isGiftMessage(msg.content)) {
-                let giftData;
-                try {
-                  giftData = JSON.parse(msg.content);
-                } catch { return null; }
+                    </motion.div>
+                  );
+                }
+                
                 const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                
                 return (
-                  <motion.div
+                  <MessageBubble
                     key={msg._id}
-                    variants={messageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    exit="exit"
-                    className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <GiftMessage
-                      fromPersonaName={giftData.fromPersonaName}
-                      fromPersonaAvatar={giftData.fromPersonaAvatar}
-                      itemName={giftData.itemName}
-                      itemImage={giftData.itemImage}
-                      guardValue={giftData.guardValue}
-                      message={giftData.message}
-                      timestamp={msg.createdAt}
-                    />
-                  </motion.div>
+                    message={msg}
+                    isSelf={isSelf}
+                    isMobile={isMobile}
+                    navigate={navigate}
+                    selectedPersona={selectedPersona}
+                    onTranslate={handleTranslate}
+                    translatingMsgId={translatingMsgId}
+                    onLongPress={handleMessageLongPress}
+                    onReply={onReply}
+                  />
                 );
-              }
-              
-              // 🧧 红包消息
-              if (isRedPacketMessage(msg.content)) {
-                let redpacketData;
-                try {
-                  redpacketData = JSON.parse(msg.content);
-                } catch { return null; }
-                const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
-                const expiresAt = redpacketData.expiresAt || redpacketData.expiresAt;
-                const isExpired = new Date() > new Date(expiresAt);
-                const isFinished = redpacketData.status === 'finished';
-                const hasClaimed = redpacketData.hasClaimed || false;
-                const packetType = redpacketData.redPacketType || redpacketData.type;
-                return (
-                  <motion.div
-                    key={msg._id}
-                    variants={messageVariants}
-                    initial="hidden"
-                    animate="visible"
-                    exit="exit"
-                    className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <RedPacketMessage
-                      redPacketId={redpacketData.redPacketId}
-                      senderName={redpacketData.senderName}
-                      senderAvatar={redpacketData.senderAvatar}
-                      type={packetType === 'random' ? 'random' : packetType === 'fixed' ? 'fixed' : packetType === 'personal' ? 'personal' : 'random'}
-                      totalAmount={redpacketData.totalAmount}
-                      count={redpacketData.count}
-                      remainingCount={redpacketData.remainingCount}
-                      message={redpacketData.message}
-                      targetPersonaName={redpacketData.targetPersonaName}
-                      isExpired={isExpired}
-                      isFinished={isFinished}
-                      hasClaimed={hasClaimed}
-                      onClick={() => onOpenRedPacket?.(redpacketData.redPacketId)}
-                    />
-                  </motion.div>
-                );
-              }
-              
-              const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
-              
-              return (
-                <MessageBubble
-                  key={msg._id}
-                  message={msg}
-                  isSelf={isSelf}
-                  isMobile={isMobile}
-                  navigate={navigate}
-                  selectedPersona={selectedPersona}
-                  onTranslate={handleTranslate}
-                  translatingMsgId={translatingMsgId}
-                  onLongPress={handleMessageLongPress}
-                  onReply={onReply}
-                />
-              );
-            })()}
-          </React.Fragment>
+              })()}
+            </div>
+          </VirtualMessageItem>
         );
       })}
       <div ref={messagesEndRef} />
@@ -817,11 +934,45 @@ const ChatHome = () => {
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [oldestMessageDate, setOldestMessageDate] = useState<string | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+
+  // 🆕 未读消息与回到最底部导航状态
+  const [lastSeenAt, setLastSeenAt] = useState<string | null>(null);
+  const [initialUnreadCount, setInitialUnreadCount] = useState<number>(0);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState<boolean>(false);
   
   const [showPersonaQuickSwitch, setShowPersonaQuickSwitch] = useState(false);
   const [personaSearchTerm, setPersonaSearchTerm] = useState('');
   const [availablePersonas, setAvailablePersonas] = useState<Persona[]>([]);
   const personaSwitchPanelRef = useRef<HTMLDivElement>(null);
+
+  // 🆕 跳转到上次阅读位置
+  const handleJumpToLastRead = useCallback(() => {
+    if (!lastSeenAt || messages.length === 0) return;
+    // 寻找第一个发布时间大于 lastSeenAt 的消息
+    const firstUnread = messages.find(m => new Date(m.createdAt) > new Date(lastSeenAt));
+    if (firstUnread) {
+      const element = document.getElementById(`msg-${firstUnread._id}`);
+      if (element) {
+        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        toast.error('未找到消息位置');
+      }
+    } else {
+      // 如果没有找到大于 lastSeenAt 的，就到第一条
+      const firstMsg = messages[0];
+      if (firstMsg) {
+        document.getElementById(`msg-${firstMsg._id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [messages, lastSeenAt]);
+
+  // 🆕 回到最底部
+  const handleScrollToBottom = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (container) {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    }
+  }, []);
 
   // ========== 🧠 生成 AI 建议 ==========
   const handleGenerateSuggest = useCallback(async () => {
@@ -1197,6 +1348,13 @@ const ChatHome = () => {
       return;
     }
     
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    
+    // 记录加载前的滚动高度和滚动位置
+    const previousScrollHeight = container.scrollHeight;
+    const previousScrollTop = container.scrollTop;
+    
     setIsLoadingMore(true);
     
     try {
@@ -1214,6 +1372,14 @@ const ChatHome = () => {
         });
         setOldestMessageDate(response.messages[0].createdAt);
         setHasMoreMessages(response.hasMore);
+        
+        // 恢复加载前的位置，防止跳动
+        setTimeout(() => {
+          if (container) {
+            const newScrollHeight = container.scrollHeight;
+            container.scrollTop = newScrollHeight - previousScrollHeight + previousScrollTop;
+          }
+        }, 10);
       } else {
         setHasMoreMessages(false);
       }
@@ -1232,6 +1398,9 @@ const ChatHome = () => {
       if (container.scrollTop <= 100 && hasMoreMessages && !isLoadingMore) {
         loadMoreMessages();
       }
+      // 检测是否向上滚动偏离底部
+      const isUp = container.scrollHeight - container.scrollTop - container.clientHeight > 300;
+      setShowScrollBottomBtn(isUp);
     };
 
     container.addEventListener('scroll', handleScroll);
@@ -1385,7 +1554,7 @@ const ChatHome = () => {
             </div>
           </div>
         ), { duration: 3000, position: 'top-right' });
-        notificationService.onNewMessage(message);
+        notificationService.onNewMessage(message, user?.uid, selectedPersona?._id, selectedPersona?.name);
       }
       
       const msgRoomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
@@ -1536,6 +1705,11 @@ const ChatHome = () => {
       toast.error('请先选择一个角色'); 
       return; 
     }
+
+    // 保存进入房间前的最后阅读时间和未读消息数
+    setLastSeenAt((room as any).lastReadAt || null);
+    setInitialUnreadCount(room.unreadCount || 0);
+    setShowScrollBottomBtn(false);
     
     try { 
       await roomApi.markRead(room._id); 
@@ -1817,32 +1991,64 @@ const ChatHome = () => {
           </div>
         </div>
 
-        <div 
-          ref={messagesContainerRef}
-          className="flex-1 overflow-y-auto min-h-0 p-4 space-y-4 bg-inherit"
-        >
-          <MessageList 
-            messages={messages} 
-            user={user} 
-            selectedPersona={selectedPersona} 
-            isMobile={isMobile} 
-            navigate={navigate}
-            onMessagesChange={handleMessagesChange}
-            onReply={handleReply}
-            onRecall={handleRecall}
-            onDeleteSelf={handleDeleteSelf}
-            onOpenRedPacket={handleOpenRedPacket}
-          />
-          {isLoadingMore && (
-            <div className="text-center py-2">
-              <span className="text-xs text-gray-400">加载更早的消息...</span>
-            </div>
-          )}
-          {!hasMoreMessages && messages.length > 0 && (
-            <div className="text-center py-2">
-              <span className="text-xs text-gray-400">✨ 已到底部 ✨</span>
-            </div>
-          )}
+        <div className="flex-1 relative flex flex-col min-h-0 overflow-hidden">
+          <div 
+            ref={messagesContainerRef}
+            className="flex-1 overflow-y-auto min-h-0 p-4 space-y-4 bg-inherit"
+          >
+            <MessageList 
+              messages={messages} 
+              user={user} 
+              selectedPersona={selectedPersona} 
+              isMobile={isMobile} 
+              navigate={navigate}
+              onMessagesChange={handleMessagesChange}
+              onReply={handleReply}
+              onRecall={handleRecall}
+              onDeleteSelf={handleDeleteSelf}
+              onOpenRedPacket={handleOpenRedPacket}
+              lastSeenAt={lastSeenAt}
+              roomId={selectedRoom?._id}
+            />
+            {isLoadingMore && (
+              <div className="text-center py-2">
+                <span className="text-xs text-gray-400">加载更早的消息...</span>
+              </div>
+            )}
+            {!hasMoreMessages && messages.length > 0 && (
+              <div className="text-center py-2">
+                <span className="text-xs text-gray-400">✨ 已到底部 ✨</span>
+              </div>
+            )}
+          </div>
+
+          {/* Floating Actions for Navigation */}
+          <div className="absolute bottom-4 right-4 z-20 flex flex-col gap-2 items-end">
+            {initialUnreadCount > 0 && lastSeenAt && (
+              <button
+                onClick={handleJumpToLastRead}
+                className="flex items-center gap-1.5 bg-red-500 hover:bg-red-600 text-white text-[11px] font-bold px-3 py-2 rounded-full shadow-lg transition-all transform hover:scale-105 active:scale-95 animate-bounce select-none border border-red-400/30"
+                title="跳转到上次阅读位置"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 10l7-7m0 0l7 7m-7-7v18" />
+                </svg>
+                <span>{initialUnreadCount} 条新消息</span>
+              </button>
+            )}
+
+            {showScrollBottomBtn && (
+              <button
+                onClick={handleScrollToBottom}
+                className="p-2.5 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded-full shadow-lg border border-gray-100 dark:border-gray-700 transition-all transform hover:scale-110 active:scale-90 flex items-center justify-center select-none"
+                title="回到最底部"
+              >
+                <svg className="w-4 h-4 animate-bounce" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 13l-7 7-7-7" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
 
         {replyToMessage && (

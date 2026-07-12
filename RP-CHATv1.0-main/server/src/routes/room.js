@@ -153,6 +153,7 @@ router.get('/my-rooms', authMiddleware, async (req, res) => {
       const lastRead = await UserReadRecord.findOne({ userId: req.userId, roomId: room._id });
       const unreadCount = await Message.countDocuments({
         roomId: room._id,
+        personaId: { $nin: personaIds },
         createdAt: { $gt: lastRead?.lastReadAt || new Date(0) }
       });
       const memberCount = await PersonaRoom.countDocuments({ roomId: room._id });
@@ -247,6 +248,7 @@ if (lastMessage) {
         announcement: room.announcement,
         messageCount,
         unreadCount,
+        lastReadAt: lastRead?.lastReadAt || null,
         memberCount,
         onlineCount: 0,
         creatorName,
@@ -297,6 +299,7 @@ router.get('/unread-total', authMiddleware, async (req, res) => {
       
       const unread = await Message.countDocuments({
         roomId: pr.roomId,
+        personaId: { $nin: personaIds },
         createdAt: { $gt: lastRead?.lastReadAt || new Date(0) }
       });
       totalUnread += unread;
@@ -612,9 +615,12 @@ router.post('/:roomId/messages', authMiddleware, async (req, res) => {
 // ========== 其余路由 ==========
 router.get('/:roomId/unread', authMiddleware, async (req, res) => {
   try {
+    const personas = await Persona.find({ userId: req.userId, status: 'approved' });
+    const personaIds = personas.map(p => p._id);
     const lastRead = await UserReadRecord.findOne({ userId: req.userId, roomId: req.params.roomId });
     const unreadCount = await Message.countDocuments({
       roomId: req.params.roomId,
+      personaId: { $nin: personaIds },
       createdAt: { $gt: lastRead?.lastReadAt || new Date(0) }
     });
     res.json({ unreadCount });

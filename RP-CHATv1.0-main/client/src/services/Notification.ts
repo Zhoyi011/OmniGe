@@ -68,6 +68,21 @@ class NotificationService {
     this.loadConfig();
     this.preloadSounds();
     this.initVisibilityListener();
+    this.initServiceWorkerListener();
+  }
+
+  // 监听 Service Worker 传回的消息
+  private initServiceWorkerListener() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data && event.data.type === 'NOTIFICATION_ROOM_CLICK') {
+          const roomId = event.data.roomId;
+          window.dispatchEvent(new CustomEvent('notification-click', {
+            detail: { roomId }
+          }));
+        }
+      });
+    }
   }
 
   // 加载用户配置
@@ -99,8 +114,16 @@ class NotificationService {
     });
   }
 
-  // 初始化通知权限
+  // 初始化通知权限与 Service Worker 注册 (完美兼容 PC / 手机 / PWA / Android)
   async initNotification() {
+    if ("serviceWorker" in navigator) {
+      try {
+        await navigator.serviceWorker.register('/sw.js');
+        console.log('📬 Service Worker 注册成功');
+      } catch (err) {
+        console.warn('⚠️ Service Worker 注册失败:', err);
+      }
+    }
     if ("Notification" in window) {
       if (Notification.permission === "granted") {
         this.notificationPermission = true;
@@ -156,43 +179,58 @@ class NotificationService {
     }
   }
 
-  // 显示系统通知（修复 NotificationOptions）
+  // 显示系统通知（具有 Service Worker 与普通 API 混合兼容模式，适配 PC / 手机 / PWA / Android Native）
   showSystemNotification(title: string, body: string, onClick?: () => void, options?: {
     icon?: string;
     tag?: string;
     requireInteraction?: boolean;
+    roomId?: string;
   }) {
     if (!this.config.desktopEnabled) return;
     if (!this.notificationPermission) return;
 
     try {
-      // ✅ 修复：符合 Notification API 的类型
-      const notificationOptions: NotificationOptions = {
+      const notificationOptions: any = {
         body,
         icon: options?.icon || '/favicon.svg',
         badge: '/favicon.svg',
         silent: false,
         requireInteraction: options?.requireInteraction || false,
-        tag: options?.tag || 'new-message'
+        tag: options?.tag || 'new-message',
+        data: { roomId: options?.roomId }
       };
       
-      // ✅ 振动单独处理（不在 NotificationOptions 中）
+      // ✅ 振动单独处理
       if (this.config.vibrationEnabled && navigator && 'vibrate' in navigator) {
         setTimeout(() => {
           (navigator as any).vibrate([200, 100, 200]);
         }, 100);
       }
-      
-      const notification = new Notification(title, notificationOptions);
 
-      notification.onclick = () => {
-        window.focus();
-        if (onClick) onClick();
-        notification.close();
-      };
-
-      // 自动关闭
-      setTimeout(() => notification.close(), this.config.autoCloseDelay);
+      // 1. 优先尝试使用 Service Worker 触发，以完美兼容 PWA、手机浏览器、安卓 Native（PWA 形式）
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.ready.then((registration) => {
+          registration.showNotification(title, notificationOptions);
+        }).catch((err) => {
+          // 降级使用普通 Notification API
+          const notification = new Notification(title, notificationOptions);
+          notification.onclick = () => {
+            window.focus();
+            if (onClick) onClick();
+            notification.close();
+          };
+          setTimeout(() => notification.close(), this.config.autoCloseDelay);
+        });
+      } else {
+        // 2. 否则使用普通 API
+        const notification = new Notification(title, notificationOptions);
+        notification.onclick = () => {
+          window.focus();
+          if (onClick) onClick();
+          notification.close();
+        };
+        setTimeout(() => notification.close(), this.config.autoCloseDelay);
+      }
 
     } catch (error) {
       console.error('系统通知失败:', error);
@@ -372,13 +410,16 @@ class NotificationService {
         ? `在 ${roomName} 中提到了你: ${trimmedContent}`
         : `${trimmedContent}`;
       
+      const roomIdStr = typeof message.roomId === 'string' ? message.roomId : (message.roomId?._id || '');
+      
       this.showSystemNotification(title, body, () => {
         window.dispatchEvent(new CustomEvent('notification-click', {
-          detail: { roomId: message.roomId }
+          detail: { roomId: roomIdStr }
         }));
       }, {
-        tag: `message_${message.roomId}`,
-        requireInteraction: isMentioned
+        tag: `message_${roomIdStr}`,
+        requireInteraction: isMentioned,
+        roomId: roomIdStr
       });
     }
   }

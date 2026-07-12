@@ -1,10 +1,15 @@
 // client/src/contexts/FriendContext.tsx
-import React, { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from 'react';
 import { friendApi } from '../services/friendApi';
 import type { Friend, FriendRequest, SearchPersonaResult } from '../services/friendApi';
 import { socketService } from '../services/socket';
 import { useAppData } from './AppDataContext';
 import toast from 'react-hot-toast';
+
+// 规范生成复合唯一编号 (格式: 'User_ID#Role_ID')
+export const getCompositeKey = (userId: string | undefined | null, personaId: string | undefined | null): string => {
+  return `${userId || 'system'}#${personaId || ''}`;
+};
 
 interface FriendContextType {
   friends: any[];  // 🔥 改为 any[] 避免类型冲突
@@ -20,6 +25,7 @@ interface FriendContextType {
   searchPersonas: (q: string) => Promise<SearchPersonaResult[]>;
   friendsMap: Record<string, any>;
   checkFriendship: (userId: string, personaId: string) => boolean;
+  getCompositeKey: (userId: string | undefined | null, personaId: string | undefined | null) => string;
 }
 
 const FriendContext = createContext<FriendContextType | undefined>(undefined);
@@ -32,7 +38,7 @@ export const useFriend = () => {
 
 export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   // 🔥 从全局获取好友数据（自动轮询）
-  const { friends, friendRequests, refreshFriends } = useAppData();
+  const { friends, friendRequests, refreshFriends, currentPersona } = useAppData();
   
   const [loading, setLoading] = useState(false);
   const [friendsMap, setFriendsMap] = useState<Record<string, any>>({});
@@ -42,7 +48,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const map: Record<string, any> = {};
     friends.forEach(f => {
       if (f.friend) {
-        const compositeKey = `${f.friend.userId || 'system'}#${f.friend.id}`;
+        const compositeKey = getCompositeKey(f.friend.userId, f.friend.id);
         map[compositeKey] = f;
       }
     });
@@ -50,13 +56,20 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [friends]);
 
   const checkFriendship = useCallback((userId: string, personaId: string) => {
-    const compositeKey = `${userId || 'system'}#${personaId}`;
+    const compositeKey = getCompositeKey(userId, personaId);
     return !!friendsMap[compositeKey];
   }, [friendsMap]);
 
-  // 🔥 直接使用全局数据
-  const requests = friendRequests;
-  const unreadCount = friendRequests.length;
+  // 🔥 直接使用全局数据并过滤掉自己发送的申请
+  const requests = useMemo(() => {
+    return friendRequests.filter(r => 
+      r.fromPersona && 
+      r.fromPersona.id !== currentPersona?._id && 
+      r.fromPersona._id !== currentPersona?._id
+    );
+  }, [friendRequests, currentPersona]);
+
+  const unreadCount = requests.length;
 
   const fetchFriends = useCallback(async () => {
     await refreshFriends();
@@ -176,6 +189,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       searchPersonas,
       friendsMap,
       checkFriendship,
+      getCompositeKey,
     }}>
       {children}
     </FriendContext.Provider>

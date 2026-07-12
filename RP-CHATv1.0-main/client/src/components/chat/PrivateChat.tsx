@@ -8,6 +8,7 @@ import AvatarFrame from '../common/AvatarFrame';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import { Send, X, UserPlus, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { notificationService } from '../../services/Notification';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
 
@@ -93,6 +94,7 @@ const PrivateChat: React.FC<Props> = ({
         });
         const data = await response.json();
         setMessages(data.messages || []);
+        notificationService.clearRoomUnread(privateRoomId);
       } catch (error) {
         console.error('加载消息失败:', error);
       } finally {
@@ -101,6 +103,7 @@ const PrivateChat: React.FC<Props> = ({
     };
     
     loadMessages();
+    notificationService.clearRoomUnread(privateRoomId);
     
     if (user) {
       socketService.joinRoom(privateRoomId, user.uid, currentPersona._id);
@@ -108,6 +111,7 @@ const PrivateChat: React.FC<Props> = ({
 
     const handleNewMessage = (message: Message) => {
       setMessages(prev => prev.some(m => m._id === message._id) ? prev : [...prev, message]);
+      notificationService.clearRoomUnread(privateRoomId);
     };
     
     socketService.onNewMessage(handleNewMessage);

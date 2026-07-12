@@ -1624,3 +1624,9 @@ html.dark .persona-switch-panel .panel-item:hover {
 html.dark .persona-switch-panel .panel-item-name {
   color: #e2e8f0;
 }
+
+/* ========== 消息渲染性能优化 ========== */
+.message-item-contain {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+}
