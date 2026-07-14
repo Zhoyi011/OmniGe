@@ -131,7 +131,7 @@ router.get('/:novelId/comments', async (req, res) => {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parseInt(limit))
-      .populate('personaId', 'name displayName avatar level title');
+      .populate('personaId', 'name displayName avatar level title avatarFrame equipped');
     
     const total = await Comment.countDocuments({ novelId: req.params.novelId, isDeleted: false, parentCommentId: null });
     

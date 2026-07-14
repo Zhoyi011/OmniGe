@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { novelApi } from '../../services/api';
 import { usePersona } from '../../hooks/usePersona';
 import { useAppData } from '../../contexts/AppDataContext';
+import AvatarFrame from '../../components/common/AvatarFrame';
 import type { Novel } from '../../types/novel';
 import toast from 'react-hot-toast';
 import '../../styles/novel.css';
@@ -203,7 +204,11 @@ const AuthorDashboard: React.FC = () => {
       <main className="container">
         <div className="author-info-card">
           <div className="author-avatar">
-            <img src={currentPersona?.avatar || '/default-avatar.png'} alt={currentPersona?.displayName} />
+            <AvatarFrame
+              avatarUrl={currentPersona?.avatar || ''}
+              frameName={currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame}
+              size="xl"
+            />
           </div>
           <div className="author-details">
             <h2>{currentPersona?.displayName || currentPersona?.name}</h2>

@@ -140,7 +140,7 @@ const userSchema = new mongoose.Schema({
   // ===== 背包 =====
   inventory: [{
     itemId: String,
-    itemType: { type: String, enum: ['avatar_frame', 'ring', 'relationship_card', 'other'] },
+    itemType: { type: String, enum: ['avatar_frame', 'avatarFrame', 'ring', 'relationship_card', 'relationshipCard', 'badge', 'other'] },
     name: String,
     description: String,
     quantity: { type: Number, default: 1 },

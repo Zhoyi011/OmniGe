@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { novelApi } from '../../services/api';
 import { usePersona } from '../../hooks/usePersona';
+import AvatarFrame from '../../components/common/AvatarFrame';
 import type { FollowAuthor } from '../../types/novel';
 import toast from 'react-hot-toast';
 import '../../styles/novel.css';
@@ -83,13 +84,18 @@ const MyFollows: React.FC = () => {
                 const authorId = typeof author === 'string' ? author : author?._id;
                 const authorName = typeof author === 'string' ? '加载中...' : author?.displayName || author?.name;
                 const authorAvatar = typeof author === 'string' ? '' : author?.avatar;
+                const authorFrame = typeof author === 'string' ? null : (author?.avatarFrame || author?.equipped?.avatarFrame);
                 const authorNovelCount = typeof author === 'string' ? 0 : author?.createdNovelCount || 0;
                 
                 return (
                   <div key={follow._id} className="follow-card">
                     <div className="follow-info" onClick={() => navigate(`/persona/${authorId}`)}>
-                      <div className="follow-avatar">
-                        <img src={authorAvatar || '/default-avatar.png'} alt={authorName} />
+                      <div className="follow-avatar flex justify-center items-center">
+                        <AvatarFrame
+                          avatarUrl={authorAvatar || ''}
+                          frameName={authorFrame}
+                          size="md"
+                        />
                       </div>
                       <div className="follow-details">
                         <h3>{authorName}</h3>

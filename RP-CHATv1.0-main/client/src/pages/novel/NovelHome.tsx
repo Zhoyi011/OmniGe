@@ -7,6 +7,7 @@ import type { Novel } from '../../types/novel';
 import { usePersona } from '../../hooks/usePersona';
 import { useNovelTTS } from '../../hooks/useNovelTTS';
 import { useAppData } from '../../contexts/AppDataContext';
+import AvatarFrame from '../../components/common/AvatarFrame';
 import DiamondBalance from '../../components/diamond/DiamondBalance';
 import PersonaSwitchPanel from '../../components/common/PersonaSwitchPanel';
 import { auth } from '../../firebase/config';
@@ -816,7 +817,11 @@ const NovelHome: React.FC = () => {
               <div className="user-menu-trigger" onClick={() => setShowUserMenu(!showUserMenu)}>
                 {isLoggedIn && currentPersona ? (
                   <>
-                    <img src={currentPersona.avatar || '/default-avatar.png'} alt={currentPersona.displayName || currentPersona.name} />
+                    <AvatarFrame
+                      avatarUrl={currentPersona.avatar || ''}
+                      frameName={currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame}
+                      size="sm"
+                    />
                     <span className="persona-name">{currentPersona.displayName || currentPersona.name}</span>
                     <i className={`fas fa-chevron-${showUserMenu ? 'up' : 'down'}`}></i>
                   </>
@@ -844,10 +849,10 @@ const NovelHome: React.FC = () => {
                           </button>
                         </div>
                         <div className="current-persona-info">
-                          <img 
-                            src={currentPersona?.avatar || '/default-avatar.png'} 
-                            alt=""
-                            className="persona-avatar"
+                          <AvatarFrame
+                            avatarUrl={currentPersona?.avatar || ''}
+                            frameName={currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame}
+                            size="md"
                           />
                           <div className="persona-details">
                             <div className="persona-name">{currentPersona?.displayName || currentPersona?.name || '未选择'}</div>
@@ -1630,18 +1635,19 @@ const NovelHome: React.FC = () => {
                                 borderRadius: '12px',
                                 padding: '16px',
                                 display: 'flex',
-                                gap: '12px'
+                                gap: '12px',
+                                alignItems: 'center'
                               }}
                             >
-                              <img 
-                                src={comment.authorAvatar || '/default-avatar.png'} 
-                                alt="" 
-                                style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid var(--border-color)' }}
+                              <AvatarFrame
+                                avatarUrl={comment.personaId?.avatar || comment.authorAvatar || ''}
+                                frameName={comment.personaId?.avatarFrame || comment.personaId?.equipped?.avatarFrame}
+                                size="sm"
                               />
                               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                   <span style={{ fontWeight: '600', fontSize: '13px', color: 'var(--text-color)' }}>
-                                    {comment.authorDisplayName || comment.authorName || '读者'}
+                                    {comment.personaId?.displayName || comment.personaId?.name || comment.authorDisplayName || comment.authorName || '读者'}
                                   </span>
                                   <span style={{ fontSize: '11px', color: 'var(--light-text)' }}>
                                     {new Date(comment.createdAt).toLocaleString()}

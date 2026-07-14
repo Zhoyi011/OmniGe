@@ -5,7 +5,8 @@
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
-    "dev": "nodemon src/app.js"
+    "dev": "nodemon src/app.js",
+    "sync-frames": "node src/scripts/initNewFrames.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

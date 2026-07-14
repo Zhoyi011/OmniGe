@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { novelApi, personaApi } from '../../services/api';
 import { usePersona } from '../../hooks/usePersona';
+import AvatarFrame from '../../components/common/AvatarFrame';
 import type { Persona, Novel } from '../../types/novel';
 import toast from 'react-hot-toast';
 import '../../styles/novel.css';
@@ -100,7 +101,11 @@ const UserProfile: React.FC = () => {
         {/* 作者信息卡片 */}
         <div className="profile-header">
           <div className="profile-avatar">
-            <img src={profile.avatar || '/default-avatar.png'} alt={profile.displayName || profile.name} />
+            <AvatarFrame
+              avatarUrl={profile.avatar || ''}
+              frameName={profile.avatarFrame || profile.equipped?.avatarFrame}
+              size="xl"
+            />
           </div>
           <div className="profile-info">
             <h2>{profile.displayName || profile.name}</h2>

@@ -7,6 +7,7 @@ import type { Persona, User as AuthUserType } from '../../services/api';
 import type { Novel } from '../../types/novel';
 import { usePersona } from '../../hooks/usePersona';
 import { useNovelTTS } from '../../hooks/useNovelTTS';
+import AvatarFrame from '../../components/common/AvatarFrame';
 import DiamondBalance from '../../components/diamond/DiamondBalance';
 import PersonaSwitchPanel from '../../components/common/PersonaSwitchPanel';
 import { auth } from '../../firebase/config';
@@ -551,12 +552,17 @@ const NovelMobileHome: React.FC = () => {
           {/* 🔥 只有登录才显示角色切换按钮 */}
           {isLoggedIn && (
             <button 
-              className="role-switch-btn" 
+              className="role-switch-btn flex items-center justify-center" 
               onClick={() => setShowSwitchPanel(true)}
               aria-label="切换角色"
+              style={{ padding: 0, overflow: 'visible', background: 'none', border: 'none' }}
             >
               {currentPersona ? (
-                <img src={currentPersona.avatar || '/default-avatar.png'} alt="角色" />
+                <AvatarFrame
+                  avatarUrl={currentPersona.avatar || ''}
+                  frameName={currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame}
+                  size="sm"
+                />
               ) : (
                 <User size={20} />
               )}
@@ -597,8 +603,12 @@ const NovelMobileHome: React.FC = () => {
             {isLoggedIn ? (
               // 🔥 登录用户菜单
               <>
-                <div className="menu-user">
-                  <img src={currentPersona?.avatar || '/default-avatar.png'} alt="" />
+                <div className="menu-user flex items-center gap-3">
+                  <AvatarFrame
+                    avatarUrl={currentPersona?.avatar || ''}
+                    frameName={currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame}
+                    size="md"
+                  />
                   <div className="menu-user-info">
                     <div className="name">{currentPersona?.displayName || currentPersona?.name || '未选择角色'}</div>
                     <div className="number">#{currentPersona?.sameNameNumber || '?'}</div>

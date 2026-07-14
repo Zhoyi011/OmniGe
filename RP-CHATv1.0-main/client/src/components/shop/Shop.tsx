@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Gift, ShoppingBag } from 'lucide-react';
 import { GiftModal } from '../gift/GiftModal';
+import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
 
 interface ShopItem {
@@ -174,11 +175,11 @@ const Shop: React.FC = () => {
                 }`}
               >
                 {/* 预览图 */}
-                <div className={`bg-gradient-to-br ${getRarityColor(item.rarity)} p-4 flex justify-center`}>
-                  <img
-                    src={item.previewImage || item.image}
-                    alt={item.name}
-                    className="w-32 h-32 object-contain"
+                <div className={`bg-gradient-to-br ${getRarityColor(item.rarity)} p-6 flex justify-center items-center h-40`}>
+                  <AvatarFrame
+                    avatarUrl="https://ui-avatars.com/api/?name=Omni&background=3b82f6&color=fff&size=128"
+                    frameName={item.image}
+                    size="lg"
                   />
                 </div>
                 
