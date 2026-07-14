@@ -372,11 +372,16 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (activeRes.ok) {
         const activeData = await activeRes.json();
-        const personaId = activeData.activePersona?.personaId?._id || activeData.activePersona?._id;
-        if (personaId) {
+        const persona = activeData.activePersona?.personaId || activeData.activePersona;
+        const personaId = persona?._id;
+        const isAuthor = persona?.isAuthor;
+        
+        if (personaId && isAuthor) {
           const data = await novelApi.getMyNovels(personaId);
           setMyNovels(data.novels || []);
           return data.novels || [];
+        } else {
+          setMyNovels([]);
         }
       }
       return [];

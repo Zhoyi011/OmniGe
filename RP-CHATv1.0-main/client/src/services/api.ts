@@ -231,7 +231,37 @@ async function request<T>(
       // 拦截非 JSON 的 HTML 等格式，防止 parse 报错 Unexpected token '<'
       const text = await response.text();
       if (text.trim().startsWith('<')) {
-        console.warn('⚠️ 拦截到 HTML 模板而非 JSON 响应');
+        console.warn('⚠️ 拦截到 HTML 模板而非 JSON 响应:', {
+          url: response.url,
+          status: response.status,
+          headers: Array.from(response.headers.entries()),
+          textSample: text.substring(0, 500)
+        });
+        
+        // 尝试从 HTML 中提取错误信息
+        let extractedMsg = '';
+        try {
+          const titleMatch = text.match(/<title>([\s\S]*?)<\/title>/i);
+          if (titleMatch && titleMatch[1]) {
+            extractedMsg = titleMatch[1].trim();
+          } else {
+            const h1Match = text.match(/<h1>([\s\S]*?)<\/h1>/i);
+            if (h1Match && h1Match[1]) {
+              extractedMsg = h1Match[1].trim();
+            } else {
+              const preMatch = text.match(/<pre>([\s\S]*?)<\/pre>/i);
+              if (preMatch && preMatch[1]) {
+                extractedMsg = preMatch[1].trim();
+              }
+            }
+          }
+        } catch (matchErr) {
+          console.error('提取 HTML 错误信息失败:', matchErr);
+        }
+
+        if (extractedMsg) {
+          throw new Error(`服务器错误 (HTTP ${response.status}): ${extractedMsg}`);
+        }
         throw new Error(`服务器路由配置异常 (HTTP ${response.status})`);
       }
       try {
@@ -736,7 +766,7 @@ export const roomApi = {
   getMessages: (roomId: string) =>
     request<Message[]>(`/room/${roomId}/messages`),
     
-  getMessagesWithLimit: (roomId: string, limit = 50, before?: string) =>
+  getMessagesWithLimit: (roomId: string, limit = 40, before?: string) =>
     request<{ messages: Message[]; hasMore: boolean }>(`/room/${roomId}/messages?limit=${limit}${before ? `&before=${before}` : ''}`),
     
   sendMessageWithReply: (roomId: string, content: string, personaId: string, replyToId?: string) =>

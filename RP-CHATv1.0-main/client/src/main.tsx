@@ -1,4 +1,25 @@
 // client/src/main.tsx
+try {
+  const originalGetItem = localStorage.getItem;
+  localStorage.getItem = function (key) {
+    const val = originalGetItem.call(localStorage, key);
+    if (key === 'token' && typeof val === 'string') {
+      return val.replace(/[^A-Za-z0-9-_=.]/g, '');
+    }
+    return val;
+  };
+
+  const originalSetItem = localStorage.setItem;
+  localStorage.setItem = function (key, value) {
+    if (key === 'token' && typeof value === 'string') {
+      value = value.replace(/[^A-Za-z0-9-_=.]/g, '');
+    }
+    originalSetItem.call(localStorage, key, value);
+  };
+} catch (e) {
+  console.error('Failed to patch localStorage:', e);
+}
+
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'

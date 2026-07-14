@@ -129,7 +129,10 @@ const AuthorDashboard: React.FC = () => {
   // 🔥 加载我的小说（使用全局数据）
   useEffect(() => {
     const loadMyNovels = async () => {
-      if (!currentPersona) return;
+      if (!currentPersona || !currentPersona.isAuthor) {
+        setLoading(false);
+        return;
+      }
       try {
         const res = await novelApi.getMyNovels(currentPersona._id);
         setNovelSlots(res.novelSlots);

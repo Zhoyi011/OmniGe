@@ -223,7 +223,7 @@ const MusicCard: React.FC<MusicCardProps> = ({
 
   if ((platform === 'youtube' && !videoId) || (platform === 'bilibili' && !videoUrl.match(/BV\w+/))) {
     return (
-      <div className={`w-72 rounded-xl shadow-md p-3 text-center text-xs text-gray-400 ${isOwn ? 'bg-blue-50' : 'bg-white dark:bg-gray-800'}`}>
+      <div className={`w-[270px] sm:w-[320px] max-w-full rounded-xl shadow-md p-3 text-center text-xs text-gray-400 ${isOwn ? 'bg-blue-50' : 'bg-white dark:bg-gray-800'}`}>
         无效的视频链接
       </div>
     );
@@ -234,7 +234,7 @@ const MusicCard: React.FC<MusicCardProps> = ({
       initial={{ scale: 0.96, opacity: 0 }}
       animate={{ scale: 1, opacity: 1 }}
       transition={{ type: 'spring', damping: 24 }}
-      className={`w-72 rounded-xl overflow-hidden shadow-md ${isOwn ? 'bg-gradient-to-br from-blue-500 to-cyan-500' : 'bg-white dark:bg-gray-800'}`}
+      className={`w-[270px] sm:w-[320px] max-w-full rounded-xl overflow-hidden shadow-md ${isOwn ? 'bg-gradient-to-br from-blue-500 to-cyan-500' : 'bg-white dark:bg-gray-800'}`}
     >
       {/* 封面/播放区域 */}
       {platform === 'youtube' && (

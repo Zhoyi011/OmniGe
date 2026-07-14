@@ -85,8 +85,10 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
   }, [roomId]);
   
   useEffect(() => {
+    setUserRole(null);
+    setMembers([]);
     loadData();
-  }, [loadData]);
+  }, [roomId, loadData]);
   
   const ownerInfo = members.find(m => m.role === 'owner') || null;
   const creatorName = ownerInfo?.personaId?.displayName || ownerInfo?.personaId?.name || '?';

@@ -155,7 +155,7 @@
 | `AIChat.tsx` | AI 聊天弹窗（Gemini） |
 | `AIChatRoom.tsx` | AI 对戏主界面 |
 | `AISettings.tsx` | AI 角色设置 |
-| **`ChatHome.tsx`** | **聊天主界面（支持消息分页、语音、音乐、红包、礼物）** |
+| **`ChatHome.tsx`** | **聊天主界面（支持消息分页、语音、音乐、红包、礼物，集成 IntersectionObserver 极致虚拟消息滚动列表）** |
 | **`ChatInput.tsx`** | **消息输入框（表情、@提及、录音、音乐、礼物、红包）** |
 | `CreateRoom.tsx` | 创建群聊 |
 | `GroupDetail.tsx` | 群聊详情页 |
@@ -166,7 +166,7 @@
 | `MessageBubble.tsx` | 消息气泡组件 |
 | `PatPanel.tsx` | 拍一拍面板 |
 | `PendingRequests.tsx` | 入群申请审核 |
-| `PrivateChat.tsx` | 私聊功能 |
+| `PrivateChat.tsx` | 私聊功能（支持私聊消息收发、通知清除联动与 Socket 消息去重） |
 | `RoomMembers.tsx` | 房间成员列表 |
 | `RoomSettings.tsx` | 房间设置 |
 | **`TranslatableMessage.tsx`** | **消息渲染（文字/语音/音乐/红包/礼物/表情）** |
@@ -755,6 +755,7 @@ HCAPTCHA_SECRET_KEY=your_hcaptcha_secret
 - [x] 拍一拍功能
 - [x] 消息分页加载
 - [x] 消息去重优化
+- [x] **极致性能虚拟消息列表**（引入 `VirtualMessageItem` 和 `IntersectionObserver` 预渲染与高度缓存，解决成千上万消息加载时的 DOM 渲染瓶颈）
 
 ### 🎙️ 语音消息系统
 - [x] 长按录音按钮
@@ -822,6 +823,7 @@ HCAPTCHA_SECRET_KEY=your_hcaptcha_secret
 - [x] 好友申请 Socket 通知
 - [x] 同意/拒绝/删除好友
 - [x] 角色间私聊（需好友关系）
+- [x] **未读计数与主动申请过滤优化**（精准过滤出由他人发起的未读好友申请；自动清空并同步私聊会话的未读状态）
 
 ### 🛡️ AFK 隐私保护系统
 - [x] 5分钟自动进入
@@ -954,6 +956,7 @@ Room (房间)
 
 | 日期 | 更新内容 |
 |------|----------|
+| **2026-07-13** | **最新性能与系统体验优化**：**1. 极致性能虚拟消息滚动列表**（基于 `VirtualMessageItem` 和 `IntersectionObserver` 实现视口外的消息动态感知、组件卸载与高度自适应缓存，无压力渲染海量聊天消息）；**2. 精准好友申请红点**（优化 `FriendContext` 数据过滤逻辑，精准排除当前角色主动发送的好友申请）；**3. 私聊未读状态双向清空**（私聊加载和新消息到达时自动清空并同步 `clearRoomUnread`）；**4. 好友 API 数据映射修补**（修补前端 `AppDataContext` 无法成功映射后端返回的 `data` 数据，彻底解决好友列表及申请卡住显示问题）；**5. 路由容器反向代理适配**（优化 Vite Proxy 的 localhost 目标，全面转换为 127.0.0.1 适应容器反向代理） |
 | **2026-06-13** | **天仪阁 3D 宇宙观测**：Three.js 太阳系、八大行星、公转/自转、地球日夜 Shader、三档画质、Cloudinary 纹理托管、LOD 性能优化、时间控制；**墨香阁小说模块完整上线**；**音乐卡片歌词重构**；**AI 对话切换至 Gemini**；**新增 3 个天仪阁组件、2 个数据文件、1 个性能监控服务** |
 | 2026-06-12 | 音乐卡片歌词从弹窗改为下方展开 + 点击跳转 |
 | 2026-06-11 | 墨香阁电脑/手机双端适配 + 作者申请 + Markdown 编辑器 |

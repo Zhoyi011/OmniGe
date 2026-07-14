@@ -12,6 +12,8 @@ import { RedPacketModal } from '../redpacket/RedPacketModal';
 import toast from 'react-hot-toast';
 import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages } from 'lucide-react';
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 console.log('🔧 [ChatInput] 组件加载');
 
 interface ChatInputProps {
@@ -136,7 +138,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     setLoadingItems(true);
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`https://rp-chatv1-0.onrender.com/api/shop/my-items`, {
+      const response = await fetch(`${API_BASE}/shop/my-items`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (response.ok) {
@@ -168,7 +170,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/mentionable`, {
+      const response = await fetch(`${API_BASE}/room/${roomId}/mentionable`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       
@@ -445,12 +447,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // 更多菜单项（音乐、礼物、红包、简繁转换）
+  // 更多菜单项（音乐、礼物、红包）
   const moreMenuItems = [
     { icon: <Music2 className="w-4 h-4" />, label: '分享音乐', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
     { icon: <Gift className="w-4 h-4" />, label: '送礼物', onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
     { icon: <Coins className="w-4 h-4" />, label: '发红包', onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
-    { icon: <Languages className="w-4 h-4" />, label: '简繁转换', onClick: handleTranslate, color: 'from-green-500 to-teal-500', disabled: !hasContent || isTranslating },
   ];
 
   // 角色切换按钮（头像）
@@ -619,6 +620,28 @@ const ChatInput: React.FC<ChatInputProps> = ({
               )}
             </AnimatePresence>
           </div>
+
+          {/* 4.5. 简繁转换按钮 */}
+          <motion.button
+            type="button"
+            onClick={handleTranslate}
+            disabled={!hasContent || isTranslating}
+            whileTap={{ scale: 0.9 }}
+            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
+              isTranslating 
+                ? 'opacity-40 cursor-not-allowed text-green-500 bg-green-50 dark:bg-green-900/30' 
+                : !hasContent 
+                  ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
+                  : 'text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-900/30'
+            }`}
+            title="简繁转换"
+          >
+            {isTranslating ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : (
+              <Languages className="w-5 h-5" />
+            )}
+          </motion.button>
 
           {/* 5. 输入框 */}
           <div className="flex-1 min-w-0 relative">

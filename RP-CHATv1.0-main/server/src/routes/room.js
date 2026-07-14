@@ -44,14 +44,26 @@ async function checkRoomPermission(userId, roomId) {
   if (!room) return { hasPermission: false, role: null, persona: null };
 
   const persona = await getActivePersona(userId);
-  if (!persona) return { hasPermission: false, role: null, persona: null };
-
-  const pr = await PersonaRoom.findOne({ personaId: persona._id, roomId });
-  if (pr && (pr.role === 'owner' || pr.role === 'admin')) {
-    return { hasPermission: true, role: pr.role, persona };
+  
+  // First, check if the currently active persona of this user has owner or admin role
+  if (persona) {
+    const pr = await PersonaRoom.findOne({ personaId: persona._id, roomId });
+    if (pr && (pr.role === 'owner' || pr.role === 'admin')) {
+      return { hasPermission: true, role: pr.role, persona };
+    }
+    if (room.createdBy?.toString() === persona._id.toString()) {
+      return { hasPermission: true, role: 'owner', persona };
+    }
   }
 
-  if (room.createdBy?.toString() === persona._id.toString()) {
+  // Fallback: Check if the USER has ANY persona in this room that has owner/admin role
+  const anyAdminPr = await PersonaRoom.findOne({ userId, roomId, role: { $in: ['owner', 'admin'] } }).populate('personaId');
+  if (anyAdminPr) {
+    return { hasPermission: true, role: anyAdminPr.role, persona: anyAdminPr.personaId || persona };
+  }
+
+  // Fallback 2: Check if user has created the room via room.userId
+  if (room.userId?.toString() === userId?.toString()) {
     return { hasPermission: true, role: 'owner', persona };
   }
 

@@ -25,7 +25,7 @@ import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import TranslatableMessage from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Sparkles, Plus, Lightbulb, Loader2 } from 'lucide-react';
+import { Users, MessageCircle, Sparkles, Plus } from 'lucide-react';
 import MusicSearchModal from './MusicSearchModal';
 import { EmojiMessage } from '../emoji/EmojiMessage';
 import { GiftMessage } from '../gift/GiftMessage';
@@ -452,45 +452,17 @@ const VirtualMessageItem: React.FC<{
   id: string;
   children: React.ReactNode;
   estimatedHeight?: number;
+  keepAlive?: boolean;
 }> = ({ id, children, estimatedHeight = 90 }) => {
-  const [isVisible, setIsVisible] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState<number | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setIsVisible(entry.isIntersecting);
-        if (entry.isIntersecting) {
-          setHeight(entry.boundingClientRect.height);
-        }
-      },
-      {
-        root: null, // viewport
-        rootMargin: '600px 0px 600px 0px', // pre-render 600px ahead for buttery-smooth scrolls
-        threshold: 0,
-      }
-    );
-
-    observer.observe(el);
-    return () => {
-      observer.unobserve(el);
-      observer.disconnect();
-    };
-  }, []);
-
   return (
     <div
-      ref={ref}
       id={`msg-${id}`}
       style={{
-        minHeight: isVisible ? undefined : (height ? `${height}px` : `${estimatedHeight}px`)
+        contentVisibility: 'auto',
+        containIntrinsicSize: `auto ${estimatedHeight}px`,
       }}
     >
-      {isVisible ? children : <div style={{ height: height ? `${height}px` : `${estimatedHeight}px` }} />}
+      {children}
     </div>
   );
 };
@@ -509,7 +481,9 @@ const MessageList: React.FC<{
   onOpenRedPacket?: (redPacketId: string) => void;
   lastSeenAt?: string | null;
   roomId?: string;
-}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId }) => {
+  initialUnreadCount?: number;
+  messagesContainerRef: React.RefObject<HTMLDivElement | null>;
+}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef }) => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -521,12 +495,14 @@ const MessageList: React.FC<{
 
   const lastMessageIdRef = useRef<string | null>(null);
   const prevRoomIdRef = useRef<string | undefined>(undefined);
+  const hasScrolledInitialRef = useRef<boolean>(false);
 
   useEffect(() => {
     // 切换聊天室时重置
     if (prevRoomIdRef.current !== roomId) {
       lastMessageIdRef.current = null;
       prevRoomIdRef.current = roomId;
+      hasScrolledInitialRef.current = false;
     }
 
     if (messages.length === 0) {
@@ -537,16 +513,57 @@ const MessageList: React.FC<{
     const lastMsg = messages[messages.length - 1];
     const prevLastMsgId = lastMessageIdRef.current;
 
-    let shouldScroll = false;
-    let behavior: ScrollBehavior = 'smooth';
-
-    if (!prevLastMsgId) {
-      // 首次加载当前聊天室消息
-      shouldScroll = true;
-      behavior = 'auto'; // 瞬间滚动到底部
+    if (!hasScrolledInitialRef.current) {
+      // 首次加载当前聊天室消息（或切换房间后的首次渲染/数据填充）
+      hasScrolledInitialRef.current = true;
+      
+      if (initialUnreadCount > 0 && lastSeenAt) {
+        const firstUnread = messages.find(m => new Date(m.createdAt) > new Date(lastSeenAt));
+        if (firstUnread) {
+          setTimeout(() => {
+            const element = document.getElementById(`msg-${firstUnread._id}`);
+            if (element) {
+              element.scrollIntoView({ behavior: 'auto', block: 'center' });
+            } else {
+              const container = messagesContainerRef.current;
+              if (container) {
+                container.scrollTop = container.scrollHeight;
+              }
+            }
+          }, 80);
+        } else {
+          setTimeout(() => {
+            const container = messagesContainerRef.current;
+            if (container) {
+              container.scrollTop = container.scrollHeight;
+            }
+          }, 80);
+          setTimeout(() => {
+            const container = messagesContainerRef.current;
+            if (container) {
+              container.scrollTop = container.scrollHeight;
+            }
+          }, 350);
+        }
+      } else {
+        setTimeout(() => {
+          const container = messagesContainerRef.current;
+          if (container) {
+            container.scrollTop = container.scrollHeight;
+          }
+        }, 80);
+        setTimeout(() => {
+          const container = messagesContainerRef.current;
+          if (container) {
+            container.scrollTop = container.scrollHeight;
+          }
+        }, 350);
+      }
     } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
       // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
       const isSelf = selectedPersona && lastMsg.personaId?._id === selectedPersona._id;
+      let shouldScroll = false;
+      
       if (isSelf) {
         shouldScroll = true;
       } else {
@@ -561,16 +578,16 @@ const MessageList: React.FC<{
           shouldScroll = true;
         }
       }
-    }
 
-    if (shouldScroll) {
-      messagesEndRef.current?.scrollIntoView({ behavior });
+      if (shouldScroll) {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
     }
 
     if (lastMsg) {
       lastMessageIdRef.current = lastMsg._id;
     }
-  }, [messages, selectedPersona, roomId]);
+  }, [messages, selectedPersona, roomId, initialUnreadCount, lastSeenAt, messagesContainerRef]);
 
   const handleShare = useCallback(async (message: Message) => {
     try {
@@ -635,12 +652,16 @@ const MessageList: React.FC<{
         const showDivider = shouldShowTimeDivider(prevMsg, msg);
         
         // 渲染未读分割线
-        const showLastReadDivider = lastSeenAt && 
+        const showLastReadDivider = initialUnreadCount > 0 && lastSeenAt && 
           new Date(msg.createdAt) > new Date(lastSeenAt) && 
           (!prevMsg || new Date(prevMsg.createdAt) <= new Date(lastSeenAt));
 
         return (
-          <VirtualMessageItem key={msg._id} id={msg._id}>
+          <VirtualMessageItem 
+            key={msg._id} 
+            id={msg._id} 
+            keepAlive={isMusicMessage(msg.content) || msg.isAudio}
+          >
             {showLastReadDivider && (
               <div className="flex items-center my-6 py-1 select-none">
                 <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
@@ -935,6 +956,20 @@ const ChatHome = () => {
   const [oldestMessageDate, setOldestMessageDate] = useState<string | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
+  // 🆕 WhatsApp-style smooth infinite scroll refs and layout effect
+  const isPrependingRef = useRef(false);
+  const prevScrollHeightRef = useRef(0);
+  const prevScrollTopRef = useRef(0);
+
+  React.useLayoutEffect(() => {
+    if (isPrependingRef.current && messagesContainerRef.current) {
+      const container = messagesContainerRef.current;
+      const newScrollHeight = container.scrollHeight;
+      container.scrollTop = newScrollHeight - prevScrollHeightRef.current + prevScrollTopRef.current;
+      isPrependingRef.current = false;
+    }
+  }, [messages]);
+
   // 🆕 未读消息与回到最底部导航状态
   const [lastSeenAt, setLastSeenAt] = useState<string | null>(null);
   const [initialUnreadCount, setInitialUnreadCount] = useState<number>(0);
@@ -1108,7 +1143,12 @@ const ChatHome = () => {
     if (!selectedRoom || (!isRoomAdmin && !isRoomOwner)) return;
     try {
       const token = localStorage.getItem('token');
+      if (!token) return;
       const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/pending`, { headers: { 'Authorization': `Bearer ${token}` } });
+      if (!res.ok) {
+        if (res.status === 401) return; // Silent return on unauthorized
+        throw new Error(`HTTP ${res.status}`);
+      }
       const data = await res.json();
       setPendingCount(Array.isArray(data) ? data.length : 0);
     } catch (error) { console.error('获取待审核数量失败:', error); }
@@ -1320,8 +1360,29 @@ const ChatHome = () => {
   const loadInitialMessages = useCallback(async () => {
     if (!selectedRoom || !selectedPersona || !user) return;
     
+    const cacheKey = `cached_messages_${selectedRoom._id}`;
+    // 1. 尝试从本地储存读取缓存
     try {
-      const response = await roomApi.getMessagesWithLimit(selectedRoom._id, 50);
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMessages(parsed);
+          setOldestMessageDate(parsed[0].createdAt);
+          setHasMoreMessages(true); // 默认为有更多，允许向上滑动加载
+          setLoading(false); // 结束加载状态以展示缓存
+        }
+      }
+    } catch (e) {
+      console.warn('❌ 读取本地消息缓存失败:', e);
+    }
+    
+    try {
+      // 🆕 动态计算拉取的消息数量：确保所有未读消息均一次性拉取成功
+      const unreadCount = selectedRoom.unreadCount || initialUnreadCount || 0;
+      const fetchLimit = Math.max(40, Math.min(unreadCount + 10, 150));
+      
+      const response = await roomApi.getMessagesWithLimit(selectedRoom._id, fetchLimit);
       
       if (response.messages && Array.isArray(response.messages)) {
         const uniqueMessages = response.messages.filter((msg, index, self) => 
@@ -1331,6 +1392,13 @@ const ChatHome = () => {
         if (uniqueMessages.length > 0) {
           setOldestMessageDate(uniqueMessages[0].createdAt);
           setHasMoreMessages(response.hasMore);
+          
+          // 2. 将加载的消息存入本地储存
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(uniqueMessages));
+          } catch (e) {
+            console.warn('❌ 写入本地消息缓存失败:', e);
+          }
         } else {
           setHasMoreMessages(false);
         }
@@ -1340,8 +1408,10 @@ const ChatHome = () => {
       socketService.joinRoom(selectedRoom._id, user.uid, selectedPersona._id);
     } catch (err) { 
       console.error('❌ [loadInitialMessages] 加载消息失败:', err); 
+    } finally {
+      setLoading(false);
     }
-  }, [selectedRoom, selectedPersona, user]);
+  }, [selectedRoom, selectedPersona, user, initialUnreadCount]);
 
   const loadMoreMessages = useCallback(async () => {
     if (!selectedRoom || isLoadingMore || !hasMoreMessages || !oldestMessageDate) {
@@ -1360,11 +1430,16 @@ const ChatHome = () => {
     try {
       const response = await roomApi.getMessagesWithLimit(
         selectedRoom._id, 
-        50, 
+        40, 
         oldestMessageDate
       );
       
       if (response.messages && response.messages.length > 0) {
+        // 在触发状态更新之前保存状态和标志位
+        isPrependingRef.current = true;
+        prevScrollHeightRef.current = previousScrollHeight;
+        prevScrollTopRef.current = previousScrollTop;
+
         setMessages(prev => {
           const existingIds = new Set(prev.map(m => m._id));
           const newMessages = response.messages.filter(m => !existingIds.has(m._id));
@@ -1372,14 +1447,6 @@ const ChatHome = () => {
         });
         setOldestMessageDate(response.messages[0].createdAt);
         setHasMoreMessages(response.hasMore);
-        
-        // 恢复加载前的位置，防止跳动
-        setTimeout(() => {
-          if (container) {
-            const newScrollHeight = container.scrollHeight;
-            container.scrollTop = newScrollHeight - previousScrollHeight + previousScrollTop;
-          }
-        }, 10);
       } else {
         setHasMoreMessages(false);
       }
@@ -1480,7 +1547,13 @@ const ChatHome = () => {
   }, []);
 
   useEffect(() => {
+    // 立即同步重置，防止切换房间时短暂使用旧权限引发 403 API 异常
+    setIsRoomAdmin(false);
+    setIsRoomOwner(false);
+    setPendingCount(0);
+
     if (!selectedRoom || !selectedPersona) return;
+    
     const loadPermissions = async () => {
       try {
         const token = localStorage.getItem('token');
@@ -1533,7 +1606,15 @@ const ChatHome = () => {
         if (prev.some(m => m._id === message._id)) {
           return prev;
         }
-        return [...prev, message];
+        const updated = [...prev, message];
+        if (selectedRoom) {
+          try {
+            localStorage.setItem(`cached_messages_${selectedRoom._id}`, JSON.stringify(updated.slice(-40)));
+          } catch (e) {
+            console.warn('❌ 写入本地新消息缓存失败:', e);
+          }
+        }
+        return updated;
       });
       
       const isSelf = selectedPersona && message.personaId?._id === selectedPersona._id;
@@ -1558,8 +1639,16 @@ const ChatHome = () => {
       }
       
       const msgRoomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
-      if (msgRoomId && selectedRoom && selectedRoom._id !== msgRoomId) {
-        // 🔥 不再 setRooms，使用全局数据会自动更新
+      if (msgRoomId && selectedRoom) {
+        if (selectedRoom._id === msgRoomId) {
+          try {
+            roomApi.markRead(selectedRoom._id);
+          } catch (e) {
+            console.error('自动已读失败:', e);
+          }
+        } else {
+          // 🔥 不再 setRooms，使用全局数据会自动更新
+        }
       }
     };
 
@@ -1967,27 +2056,6 @@ const ChatHome = () => {
                 <svg className="w-5 h-5 text-gray-600 dark:text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
               </button>
             )}
-            <button 
-              onClick={() => setShowRedPacketModal(true)} 
-              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full transition" 
-              title="发红包"
-            >
-              <svg className="w-5 h-5 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v13m0-13V6a2 2 0 112 2h-2zm0 0V5.5A2.5 2.5 0 109.5 8H12zm-7 4h14M5 12a2 2 0 110-4h14a2 2 0 110 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
-              </svg>
-            </button>
-            <button 
-              onClick={handleGenerateSuggest}
-              disabled={isGeneratingSuggest}
-              className={`p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full transition ${isGeneratingSuggest ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="AI 建议回复"
-            >
-              {isGeneratingSuggest ? (
-                <Loader2 className="w-5 h-5 text-purple-500 animate-spin" />
-              ) : (
-                <Lightbulb className="w-5 h-5 text-yellow-500" />
-              )}
-            </button>
           </div>
         </div>
 
@@ -2009,6 +2077,8 @@ const ChatHome = () => {
               onOpenRedPacket={handleOpenRedPacket}
               lastSeenAt={lastSeenAt}
               roomId={selectedRoom?._id}
+              initialUnreadCount={initialUnreadCount}
+              messagesContainerRef={messagesContainerRef}
             />
             {isLoadingMore && (
               <div className="text-center py-2">

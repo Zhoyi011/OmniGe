@@ -4,8 +4,7 @@
 import toast from 'react-hot-toast';
 
 // ========== 环境配置 ==========
-const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_BASE = isDev ? 'https://rp-chatv1-0.onrender.com/api' : '/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const getToken = (): string | null => {
   return localStorage.getItem('token');

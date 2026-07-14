@@ -57,14 +57,19 @@ const isRedPacketMessage = (content: string): boolean => {
 
 // ========== 动画变体 ==========
 const messageVariants = {
-  hidden: { opacity: 0, y: 20, scale: 0.95 },
+  hidden: { opacity: 0, scale: 0.8, y: 15 },
   visible: { 
     opacity: 1, 
-    y: 0, 
     scale: 1, 
-    transition: { type: 'spring' as const, damping: 20, stiffness: 300 } 
+    y: 0, 
+    transition: { 
+      type: 'spring' as const, 
+      damping: 18, 
+      stiffness: 350,
+      mass: 0.8
+    } 
   },
-  exit: { opacity: 0, x: -20, transition: { duration: 0.2 } }
+  exit: { opacity: 0, scale: 0.8, transition: { duration: 0.15 } }
 };
 
 const patMessageVariants = {
@@ -241,7 +246,17 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   // ========== 气泡样式 ==========
   const getBubbleClasses = (): string => {
-    const baseClasses = "relative px-4 py-2.5 rounded-2xl max-w-full transition-all duration-200 select-text";
+    const isAudio = message.isAudio;
+    const isMusic = isMusicMessage(message.content);
+    
+    if (isMusic) {
+      return "relative p-0 rounded-xl max-w-full transition-all duration-200 select-text";
+    }
+    
+    const baseClasses = isAudio 
+      ? "relative p-1 rounded-xl max-w-full transition-all duration-200 select-text" 
+      : "relative px-4 py-2.5 rounded-2xl max-w-full transition-all duration-200 select-text";
+    
     if (isSelf) {
       return `${baseClasses} bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-br-md shadow-md`;
     }
@@ -249,13 +264,14 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
   };
 
   const getBubbleStyle = (): React.CSSProperties => {
+    const style: React.CSSProperties = {
+      transformOrigin: isSelf ? 'bottom right' : 'bottom left',
+    };
     if (swipeOffset !== 0) {
-      return {
-        transform: `translateX(${swipeOffset}px)`,
-        transition: 'transform 0.1s ease-out',
-      };
+      style.transform = `translateX(${swipeOffset}px)`;
+      style.transition = 'transform 0.1s ease-out';
     }
-    return {};
+    return style;
   };
 
   const replyButtonClasses = `absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
@@ -273,6 +289,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         initial="hidden"
         animate="visible"
         exit="exit"
+        style={{ transformOrigin: isSelf ? 'right bottom' : 'left bottom' }}
         className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''} group relative`}
       >
         {/* 对方头像 */}

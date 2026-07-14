@@ -22,6 +22,8 @@ interface Member {
   joinedAt: string;
 }
 
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+
 const RoomSettings = () => {
   const { roomId } = useParams();
   const navigate = useNavigate();
@@ -46,7 +48,7 @@ const RoomSettings = () => {
   const loadRoom = async () => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await res.json();
@@ -61,7 +63,7 @@ const RoomSettings = () => {
   const loadMembers = async () => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/members`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/members`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await res.json();
@@ -74,7 +76,7 @@ const RoomSettings = () => {
   const loadPendingCount = async () => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/pending`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/pending`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await res.json();
@@ -113,7 +115,7 @@ const RoomSettings = () => {
     setSaving(true);
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/settings`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/settings`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -142,7 +144,7 @@ const RoomSettings = () => {
     
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/set-title`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/set-title`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -175,7 +177,7 @@ const RoomSettings = () => {
     
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/kick-member`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/kick-member`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -200,7 +202,7 @@ const RoomSettings = () => {
   const handleSetAdmin = async (userId: string, username: string, isAdmin: boolean) => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`https://rp-chatv1-0.onrender.com/api/room/${roomId}/set-admin`, {
+      const res = await fetch(`${API_BASE}/room/${roomId}/set-admin`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
