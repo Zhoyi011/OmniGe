@@ -247,7 +247,7 @@ module.exports = function(io, socket) {
       }
 
       // 获取角色信息
-      const persona = await Persona.findById(personaId);
+      const persona = await Persona.findById(personaId).populate('equipped.avatarFrame', 'image name');
       if (!persona) {
         return socket.emit('voice:error', { message: '角色不存在' });
       }
@@ -268,6 +268,7 @@ module.exports = function(io, socket) {
         name: persona.name,
         displayName: persona.displayName || persona.name,
         avatar: persona.avatar || '/default-avatar.png',
+        avatarFrame: (persona.equipped?.avatarFrame?.image) || '',
         sameNameNumber: persona.sameNameNumber || 1,
         title: persona.title || '🌱 初入万物',
         userId: userKey,
@@ -429,7 +430,7 @@ module.exports = function(io, socket) {
       
       if (!personaInfo) {
         // 如果不在成员列表中，先去数据库查
-        const dbPersona = await Persona.findById(personaId);
+        const dbPersona = await Persona.findById(personaId).populate('equipped.avatarFrame', 'image name');
         if (!dbPersona) {
           return socket.emit('voice:error', { message: '角色数据不存在' });
         }
@@ -438,6 +439,7 @@ module.exports = function(io, socket) {
           name: dbPersona.name,
           displayName: dbPersona.displayName || dbPersona.name,
           avatar: dbPersona.avatar || '/default-avatar.png',
+          avatarFrame: (dbPersona.equipped?.avatarFrame?.image) || '',
           sameNameNumber: dbPersona.sameNameNumber || 1,
           title: dbPersona.title || '🌱 初入万物',
           userId: userKey

@@ -127,6 +127,7 @@ const Settings: React.FC = () => {
   const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
   const [maintenanceEndTime, setMaintenanceEndTime] = useState<Date | null>(null);
+  const [maintenanceTriggerType, setMaintenanceTriggerType] = useState<'manual' | 'schedule'>('manual');
   const [togglingMaintenance, setTogglingMaintenance] = useState(false);
   
   const [exemptAdmin, setExemptAdmin] = useState(false);
@@ -279,8 +280,11 @@ const Settings: React.FC = () => {
       const data = await res.json();
       setMaintenanceEnabled(data.maintenanceMode);
       setMaintenanceMessage(data.message || '服务器正在维护中，请稍后再试。');
+      setMaintenanceTriggerType(data.triggerType || 'manual');
       if (data.endTime) {
         setMaintenanceEndTime(new Date(data.endTime));
+      } else {
+        setMaintenanceEndTime(null);
       }
     } catch (error) {
       console.error('加载维护状态失败:', error);
@@ -1017,102 +1021,168 @@ const Settings: React.FC = () => {
                 {/* 维护模式控制 */}
                 {isSuperAdmin && (
                   <div id="admin-section-maintenance" className="scroll-mt-20">
-                    <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg overflow-hidden">
-                      <div className="bg-gradient-to-r from-blue-500 to-cyan-500 px-6 py-4">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl">🔧</span>
-                          <h2 className="text-lg font-semibold text-white">维护模式</h2>
-                          {maintenanceEnabled && (
-                            <span className="ml-2 px-2 py-0.5 text-xs bg-red-500 text-white rounded-full animate-pulse">已开启</span>
+                    <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-xl overflow-hidden border border-gray-100 dark:border-gray-700 transition-all">
+                      {/* 头部渐变栏 */}
+                      <div className="bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-500 px-6 py-5">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            <span className="text-3xl filter drop-shadow">🔧</span>
+                            <div>
+                              <h2 className="text-xl font-bold text-white tracking-wide">服务器维护控制中心</h2>
+                              <p className="text-white/80 text-xs mt-0.5">实时配置服务器可访问状态、公告与时间同步</p>
+                            </div>
+                          </div>
+                          {maintenanceEnabled ? (
+                            <span className="px-3.5 py-1 text-xs font-bold bg-red-500/90 text-white rounded-full animate-pulse border border-red-400 flex items-center gap-1.5 shadow">
+                              <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+                              正在维护中
+                            </span>
+                          ) : (
+                            <span className="px-3.5 py-1 text-xs font-bold bg-emerald-500/90 text-white rounded-full border border-emerald-400 flex items-center gap-1.5 shadow">
+                              <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                              正常运行中
+                            </span>
                           )}
                         </div>
                       </div>
                       
-                      <div className="p-6 space-y-4">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <span className="text-gray-700 dark:text-gray-300 font-medium">维护模式开关</span>
-                            <p className="text-xs text-gray-400 mt-0.5">开启后普通用户无法访问，仅超级管理员可登录</p>
+                      <div className="p-6 space-y-6">
+                        {/* 状态看板 (Bento Style Card) */}
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-5 bg-gray-50 dark:bg-gray-900/60 rounded-2xl border border-gray-100 dark:border-gray-800">
+                          <div className="space-y-1.5">
+                            <span className="text-xs text-gray-400 font-medium">当前控制源</span>
+                            <div className="flex items-center gap-2">
+                              {maintenanceEnabled ? (
+                                maintenanceTriggerType === 'schedule' ? (
+                                  <span className="px-2.5 py-1 text-xs bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400 font-semibold rounded-lg border border-purple-200 dark:border-purple-800">
+                                    ⏰ 定时维护计划
+                                  </span>
+                                ) : (
+                                  <span className="px-2.5 py-1 text-xs bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-semibold rounded-lg border border-amber-200 dark:border-amber-800">
+                                    👤 管理员手动
+                                  </span>
+                                )
+                              ) : (
+                                <span className="text-sm font-semibold text-gray-600 dark:text-gray-300">无活跃限制</span>
+                              )}
+                            </div>
                           </div>
-                          <button
-                            onClick={toggleMaintenance}
-                            disabled={togglingMaintenance}
-                            className={`relative inline-flex h-7 w-12 items-center rounded-full transition-all duration-200 ${maintenanceEnabled ? 'bg-red-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-                          >
-                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition-all duration-200 ${maintenanceEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
-                          </button>
+                          <div className="space-y-1.5">
+                            <span className="text-xs text-gray-400 font-medium">管理员权限</span>
+                            <div>
+                              {exemptAdmin ? (
+                                <span className="px-2.5 py-1 text-xs bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400 font-semibold rounded-lg border border-purple-200 dark:border-purple-800">
+                                  👑 免受维护拦截
+                                </span>
+                              ) : (
+                                <span className="px-2.5 py-1 text-xs bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400 font-semibold rounded-lg border border-gray-200 dark:border-gray-700">
+                                  🔒 同样拦截管理员
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="space-y-1.5">
+                            <span className="text-xs text-gray-400 font-medium">时间状态同步</span>
+                            <div>
+                              {maintenanceEnabled && maintenanceEndTime ? (
+                                <span className="text-xs font-semibold text-rose-500 flex items-center gap-1">
+                                  ⏳ 倒计时进行中...
+                                </span>
+                              ) : (
+                                <span className="text-xs font-medium text-gray-500">
+                                  {maintenanceEnabled ? '未设置预计恢复时间' : '服务器处于对外开放状态'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
 
-                        {/* 管理员豁免开关 */}
-                        <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700">
-                          <div>
-                            <span className="text-gray-700 dark:text-gray-300 font-medium">👑 管理员豁免</span>
-                            <p className="text-xs text-gray-400">开启后，管理员也不受维护模式影响</p>
+                        {/* 核心开关组 */}
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 hover:shadow-sm transition-all">
+                            <div>
+                              <span className="text-gray-800 dark:text-gray-200 font-semibold text-sm">紧急维护模式总开关</span>
+                              <p className="text-xs text-gray-400 mt-0.5">开启后，系统将拒绝一切普通用户的访问请求</p>
+                            </div>
+                            <button
+                              onClick={toggleMaintenance}
+                              disabled={togglingMaintenance}
+                              className={`relative inline-flex h-8 w-14 items-center rounded-full transition-all duration-300 outline-none ${maintenanceEnabled ? 'bg-red-500 shadow-md shadow-red-200 dark:shadow-none' : 'bg-gray-300 dark:bg-gray-600'}`}
+                            >
+                              <span className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-all duration-300 ${maintenanceEnabled ? 'translate-x-7' : 'translate-x-1'}`} />
+                            </button>
                           </div>
-                          <button
-                            onClick={toggleExemptAdmin}
-                            disabled={togglingExempt}
-                            className={`relative inline-flex h-7 w-12 items-center rounded-full transition-all duration-200 ${exemptAdmin ? 'bg-purple-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-                          >
-                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition-all duration-200 ${exemptAdmin ? 'translate-x-6' : 'translate-x-1'}`} />
-                          </button>
+
+                          <div className="flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 hover:shadow-sm transition-all">
+                            <div>
+                              <span className="text-gray-800 dark:text-gray-200 font-semibold text-sm">👑 授权管理员白名单豁免</span>
+                              <p className="text-xs text-gray-400 mt-0.5">开启后，应用管理员将免受维护提示拦截，可正常登录系统调试</p>
+                            </div>
+                            <button
+                              onClick={toggleExemptAdmin}
+                              disabled={togglingExempt}
+                              className={`relative inline-flex h-8 w-14 items-center rounded-full transition-all duration-300 outline-none ${exemptAdmin ? 'bg-indigo-500 shadow-md shadow-indigo-200 dark:shadow-none' : 'bg-gray-300 dark:bg-gray-600'}`}
+                            >
+                              <span className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-all duration-300 ${exemptAdmin ? 'translate-x-7' : 'translate-x-1'}`} />
+                            </button>
+                          </div>
                         </div>
                         
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">📝 提示消息</label>
-                          <textarea
-                            value={maintenanceMessage}
-                            onChange={(e) => setMaintenanceMessage(e.target.value)}
-                            className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition"
-                            rows={2}
-                            placeholder="请输入维护提示信息"
-                            disabled={togglingMaintenance}
-                          />
+                        {/* 提示消息与预计恢复时间设置 */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                          <div className="space-y-2">
+                            <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider">📝 维护提示公告</label>
+                            <textarea
+                              value={maintenanceMessage}
+                              onChange={(e) => setMaintenanceMessage(e.target.value)}
+                              className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-600 outline-none transition resize-none text-sm leading-relaxed text-gray-700 dark:text-gray-300"
+                              rows={3}
+                              placeholder="服务器正在维护中，请稍后再试。"
+                              disabled={togglingMaintenance}
+                            />
+                          </div>
+                          
+                          <div className="space-y-2 flex flex-col justify-between">
+                            <div className="space-y-2">
+                              <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider">⏰ 预计恢复时间 (倒计时同步)</label>
+                              <GlassDatePicker
+                                selected={maintenanceEndTime}
+                                onChange={setMaintenanceEndTime}
+                                showTimeSelect
+                                placeholderText="选择预计恢复截止时间"
+                                className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl focus:ring-2 focus:ring-purple-500 outline-none transition text-sm text-gray-700 dark:text-gray-300"
+                                disabled={togglingMaintenance}
+                              />
+                            </div>
+                            <p className="text-xs text-gray-400 leading-relaxed">
+                              💡 倒计时设置将自动同步至前端，用户可实时查看剩余维护时间，到期将自动重连或引导用户刷新。
+                            </p>
+                          </div>
                         </div>
                         
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">⏰ 预计恢复时间 <span className="text-xs text-gray-400">（可选，24小时制）</span></label>
-                          <GlassDatePicker
-                            selected={maintenanceEndTime}
-                            onChange={setMaintenanceEndTime}
-                            showTimeSelect
-                            placeholderText="选择结束时间"
-                            className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-purple-500 outline-none transition"
-                            disabled={togglingMaintenance}
-                          />
-                          <p className="text-xs text-gray-400 mt-1">设置后用户将看到倒计时</p>
-                        </div>
-                        
-                        <div className="flex gap-3 pt-2">
+                        {/* 保存设置按钮 */}
+                        <div className="flex gap-4 pt-2 border-t border-gray-100 dark:border-gray-700">
                           {maintenanceEnabled && (
                             <button
                               onClick={saveMaintenanceSettings}
                               disabled={togglingMaintenance}
-                              className="flex-1 bg-gradient-to-r from-blue-500 to-cyan-500 text-white py-2.5 rounded-xl font-medium hover:from-blue-600 hover:to-cyan-600 transition disabled:opacity-50 shadow-md"
+                              className="flex-1 bg-gradient-to-r from-blue-500 to-indigo-600 text-white py-3 rounded-2xl font-semibold hover:from-blue-600 hover:to-indigo-700 transition active:scale-[0.98] disabled:opacity-50 shadow-md shadow-blue-200 dark:shadow-none"
                             >
-                              {togglingMaintenance ? '保存中...' : '💾 保存设置'}
+                              {togglingMaintenance ? '保存中...' : '💾 保存实时配置'}
                             </button>
                           )}
                           <button
                             onClick={toggleMaintenance}
                             disabled={togglingMaintenance}
-                            className={`flex-1 py-2.5 rounded-xl font-medium transition disabled:opacity-50 shadow-md ${
+                            className={`flex-1 py-3 rounded-2xl font-semibold transition active:scale-[0.98] disabled:opacity-50 shadow-md ${
                               maintenanceEnabled 
-                                ? 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300' 
-                                : 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white hover:from-blue-600 hover:to-cyan-600'
+                                ? 'bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300' 
+                                : 'bg-gradient-to-r from-red-500 to-rose-600 text-white hover:from-red-600 hover:to-rose-700 shadow-rose-200 dark:shadow-none'
                             }`}
                           >
-                            {togglingMaintenance ? '处理中...' : (maintenanceEnabled ? '🔒 关闭维护模式' : '🔓 开启维护模式')}
+                            {togglingMaintenance ? '处理中...' : (maintenanceEnabled ? '🔒 关闭紧急维护' : '🔓 启动紧急维护')}
                           </button>
                         </div>
-                        
-                        {maintenanceEnabled && (
-                          <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-200 dark:border-blue-800">
-                            <p className="text-xs text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                              <span>💡</span>维护模式已开启，普通用户访问时会看到维护页面。如有设置恢复时间，用户将看到倒计时。
-                            </p>
-                          </div>
-                        )}
                       </div>
                     </div>
                   </div>

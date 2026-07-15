@@ -30,6 +30,10 @@ const voiceRoomSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  creatorAvatarFrame: {
+    type: String,
+    default: ''
+  },
   isPublic: {
     type: Boolean,
     default: true

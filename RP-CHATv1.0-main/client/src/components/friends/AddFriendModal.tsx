@@ -155,7 +155,11 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, availa
                   onClick={() => handleSelectTarget(persona)}
                 >
                   <div className="flex items-center gap-3">
-                    <AvatarFrame avatarUrl={persona.avatar || ''} frameName={null} size="md" />
+                    <AvatarFrame 
+                      avatarUrl={persona.avatar || ''} 
+                      frameName={persona.avatarFrame || persona.equipped?.avatarFrame} 
+                      size="md" 
+                    />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-gray-900 dark:text-white truncate">{displayName}</span>
@@ -214,7 +218,11 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, availa
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
               </svg>
             </button>
-            <AvatarFrame avatarUrl={selectedTarget?.avatar || ''} frameName={null} size="md" />
+            <AvatarFrame 
+              avatarUrl={selectedTarget?.avatar || ''} 
+              frameName={selectedTarget?.avatarFrame || selectedTarget?.equipped?.avatarFrame} 
+              size="md" 
+            />
             <div>
               <h3 className="font-bold text-lg">{selectedTarget?.displayName || selectedTarget?.name}</h3>
               {selectedTarget?.sameNameNumber && (
@@ -247,7 +255,11 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, availa
                         : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
                     }`}
                   >
-                    <AvatarFrame avatarUrl={persona.avatar || ''} frameName={null} size="sm" />
+                    <AvatarFrame 
+                      avatarUrl={persona.avatar || ''} 
+                      frameName={persona.avatarFrame || persona.equipped?.avatarFrame} 
+                      size="sm" 
+                    />
                     <span className="text-sm">{displayName}</span>
                     {persona.sameNameNumber && (
                       <span className="text-xs opacity-70">#{persona.sameNameNumber}</span>

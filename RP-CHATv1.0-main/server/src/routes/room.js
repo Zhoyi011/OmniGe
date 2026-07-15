@@ -35,7 +35,10 @@ const authMiddleware = (req, res, next) => {
 // ===== 辅助函数 =====
 async function getActivePersona(userId) {
   const ActivePersona = require('../models/ActivePersona');
-  const active = await ActivePersona.findOne({ userId }).populate('personaId');
+  const active = await ActivePersona.findOne({ userId }).populate({
+    path: 'personaId',
+    populate: { path: 'equipped.avatarFrame' }
+  });
   return active?.personaId || null;
 }
 

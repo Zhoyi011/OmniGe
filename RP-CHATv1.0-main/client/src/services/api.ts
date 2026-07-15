@@ -1279,6 +1279,7 @@ export interface VoiceRoom {
   creatorId: string;
   creatorName: string;
   creatorAvatar: string;
+  creatorAvatarFrame?: string;
   isPublic: boolean;
   isActive: boolean;
   memberCount: number;

@@ -108,16 +108,35 @@ router.post('/buy', authMiddleware, async (req, res) => {
 // 装备物品
 router.post('/equip', authMiddleware, async (req, res) => {
   try {
-    const { itemId } = req.body;
+    const { itemId, inventoryId } = req.body;
     const userId = req.userId;
     
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ error: '用户不存在' });
     
-    const item = user.inventory.find(i => i.itemId === itemId);
+    const item = user.inventory.find(i => 
+      (itemId && i.itemId === itemId) || 
+      (inventoryId && i._id.toString() === inventoryId) || 
+      (itemId && i._id.toString() === itemId)
+    );
     if (!item) return res.status(404).json({ error: '物品不存在' });
     
-    await user.equipItem(itemId);
+    await user.equipItem(item.itemId);
+    
+    // 同步到该用户的所有角色中
+    const Persona = require('../models/Persona');
+    const updateObj = {};
+    if (item.itemType === 'avatarFrame' || item.itemType === 'avatar_frame') {
+      updateObj['equipped.avatarFrame'] = item.itemId;
+    } else if (item.itemType === 'ring') {
+      updateObj['equipped.ring'] = item.itemId;
+    } else if (item.itemType === 'relationshipCard' || item.itemType === 'relationship_card') {
+      updateObj['equipped.relationshipCard'] = item.itemId;
+    }
+    
+    if (Object.keys(updateObj).length > 0) {
+      await Persona.updateMany({ userId }, { $set: updateObj });
+    }
     
     res.json({ success: true, message: '装备成功', equippedItems: user.equippedItems });
   } catch (error) {
@@ -128,23 +147,47 @@ router.post('/equip', authMiddleware, async (req, res) => {
 // 卸下装备
 router.post('/unequip', authMiddleware, async (req, res) => {
   try {
-    const { itemType } = req.body;
+    const { itemType, inventoryId, itemId } = req.body;
     const userId = req.userId;
     
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ error: '用户不存在' });
     
-    // 找到该类型的装备并卸下
-    const item = user.inventory.find(i => i.itemType === itemType && i.equipped);
+    let type = itemType;
+    const item = user.inventory.find(i => 
+      (inventoryId && i._id.toString() === inventoryId) || 
+      (itemId && i.itemId === itemId) ||
+      (itemId && i._id.toString() === itemId) ||
+      (type && i.itemType === type && i.equipped)
+    );
+    
     if (item) {
+      type = item.itemType;
       item.equipped = false;
     }
     
-    if (user.equippedItems && user.equippedItems[itemType]) {
-      user.equippedItems[itemType] = '';
+    if (type && user.equippedItems && user.equippedItems[type]) {
+      user.equippedItems[type] = '';
     }
     
     await user.save();
+    
+    // 在该用户的所有角色中卸下
+    if (type) {
+      const Persona = require('../models/Persona');
+      const updateObj = {};
+      if (type === 'avatarFrame' || type === 'avatar_frame') {
+        updateObj['equipped.avatarFrame'] = null;
+      } else if (type === 'ring') {
+        updateObj['equipped.ring'] = null;
+      } else if (type === 'relationshipCard' || type === 'relationship_card') {
+        updateObj['equipped.relationshipCard'] = null;
+      }
+      
+      if (Object.keys(updateObj).length > 0) {
+        await Persona.updateMany({ userId }, { $set: updateObj });
+      }
+    }
     
     res.json({ success: true, message: '已卸下', equippedItems: user.equippedItems });
   } catch (error) {
@@ -164,7 +207,16 @@ router.get('/my-items', authMiddleware, async (req, res) => {
     const itemsWithDetails = await Promise.all(user.inventory.map(async (invItem) => {
       const shopItem = await ShopItem.findById(invItem.itemId);
       return {
-        ...invItem.toObject(),
+        _id: invItem._id,
+        itemId: invItem.itemId,
+        itemType: invItem.itemType,
+        name: invItem.name || (shopItem ? shopItem.name : ''),
+        itemName: invItem.name || (shopItem ? shopItem.name : ''),
+        description: invItem.description || (shopItem ? shopItem.description : ''),
+        quantity: invItem.quantity,
+        equipped: invItem.equipped,
+        isEquipped: invItem.equipped,
+        itemImage: shopItem ? shopItem.image : '',
         shopItem
       };
     }));

@@ -300,7 +300,8 @@ module.exports = function(mongoose) {
           { key: 'maintenance_mode', value: false, description: '维护模式开关' },
           { key: 'maintenance_message', value: '服务器正在维护中，请稍后再试。', description: '维护模式提示信息' },
           { key: 'maintenance_end_time', value: null, description: '预计维护结束时间' },
-          { key: 'maintenance_exempt_admin', value: false, description: '管理员是否豁免维护模式' }
+          { key: 'maintenance_exempt_admin', value: false, description: '管理员是否豁免维护模式' },
+          { key: 'maintenance_trigger_type', value: 'manual', description: '触发类型（manual=手动，schedule=定时计划）' }
         ];
         list = defaultSettings.map(s => ({
           _id: 'mock_setting_' + s.key,

@@ -44,6 +44,7 @@ import GroupSettings from './components/chat/GroupSettings';
 import RoomMembers from './components/chat/RoomMembers';
 import PendingRequests from './components/chat/PendingRequests';
 import { useResponsive } from './hooks/useResponsive';
+import { socketService } from './services/socket';
 
 // ============================================================
 // ✅ 墨香阁小说（直接导入）
@@ -146,10 +147,19 @@ const useMaintenanceCheck = () => {
     if (isTianyiGe) return;
     
     const interval = setInterval(checkMaintenance, 30000);
+    
+    const onMaintenanceStatusChanged = (data: any) => {
+      console.log('🔔 [Socket] Received maintenance_status_changed event:', data);
+      checkMaintenance();
+    };
+    
+    socketService.on('maintenance_status_changed', onMaintenanceStatusChanged);
     const handleMaintenanceToggle = () => checkMaintenance();
     window.addEventListener('maintenanceToggled', handleMaintenanceToggle);
+    
     return () => {
       clearInterval(interval);
+      socketService.off('maintenance_status_changed', onMaintenanceStatusChanged);
       window.removeEventListener('maintenanceToggled', handleMaintenanceToggle);
     };
   }, [checkMaintenance, isTianyiGe]);

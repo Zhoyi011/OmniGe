@@ -68,7 +68,11 @@ const FriendRequests: React.FC<FriendRequestsProps> = ({ onClose, onAccept, onMe
             return (
               <div key={request.id} className="p-4 border-b hover:bg-gray-50">
                 <div className="flex items-start gap-3">
-                  <AvatarFrame avatarUrl={request.fromPersona.avatar || ''} frameName={null} size="md" />
+                  <AvatarFrame 
+                    avatarUrl={request.fromPersona.avatar || ''} 
+                    frameName={request.fromPersona.avatarFrame || request.fromPersona.equipped?.avatarFrame} 
+                    size="md" 
+                  />
                   <div className="flex-1">
                     <div className="font-medium">{displayName}</div>
                     {request.fromPersona.sameNameNumber && (

@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { novelApi } from '../../services/api';
 import { authApi, type User } from '../../services/api';
 import type { AuthorApplication } from '../../types/novel';
+import AvatarFrame from '../../components/common/AvatarFrame';
 import toast from 'react-hot-toast';
 import '../../styles/novel.css';
 
@@ -13,6 +14,7 @@ interface Application extends AuthorApplication {
     name: string;
     displayName: string;
     avatar: string;
+    avatarFrame?: string;
   };
   applicantUserId: {
     _id: string;
@@ -122,10 +124,11 @@ const AdminApplications: React.FC = () => {
               applications.map(app => (
                 <div key={app._id} className="application-card">
                   <div className="application-info">
-                    <div className="applicant-avatar">
-                      <img 
-                        src={app.applicantPersonaId?.avatar || '/default-avatar.png'} 
-                        alt={app.applicantPersonaId?.displayName || app.applicantPersonaId?.name || '未知'}
+                    <div className="applicant-avatar flex items-center justify-center">
+                      <AvatarFrame 
+                        avatarUrl={app.applicantPersonaId?.avatar || ''} 
+                        frameName={app.applicantPersonaId?.avatarFrame} 
+                        size="sm" 
                       />
                     </div>
                     <div className="applicant-details">

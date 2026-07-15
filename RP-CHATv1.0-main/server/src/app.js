@@ -166,7 +166,15 @@ mongoose.connect(process.env.MONGODB_URI, {
   socketTimeoutMS: 45000,
   connectTimeoutMS: 30000
 })
-.then(() => console.log('✅ [MongoDB] 连接成功！'))
+.then(async () => {
+  console.log('✅ [MongoDB] 连接成功！');
+  try {
+    const SystemSettings = require('./models/SystemSettings');
+    await SystemSettings.initDefaultSettings();
+  } catch (err) {
+    console.error('❌ [SystemSettings] 初始化失败:', err);
+  }
+})
 .catch(err => console.error('❌ [MongoDB] 连接失败:', err.message));
 
 // ===== 健康检查 =====
@@ -420,8 +428,8 @@ const checkSchedulesInterval = setInterval(async () => {
   } catch (error) {
     // 忽略错误
   }
-}, 5 * 60 * 1000); // 每5分钟检查一次
-console.log('  ✅ 维护计划定时检查已启动（每5分钟）');
+}, 1 * 60 * 1000); // 每1分钟检查一次
+console.log('  ✅ 维护计划定时检查已启动（每1分钟）');
 
 // ===== Socket.IO 配置 =====
 const io = require('socket.io')(server, {

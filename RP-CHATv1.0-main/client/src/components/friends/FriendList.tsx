@@ -69,7 +69,11 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
                     friend.friend.sameNameNumber
                   )}
                 >
-                  <AvatarFrame avatarUrl={friend.friend.avatar || ''} frameName={null} size="md" />
+                  <AvatarFrame 
+                    avatarUrl={friend.friend.avatar || ''} 
+                    frameName={friend.friend.avatarFrame || friend.friend.equipped?.avatarFrame} 
+                    size="md" 
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-medium text-gray-800 dark:text-gray-200 truncate">{displayName}</span>

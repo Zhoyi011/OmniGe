@@ -1,6 +1,14 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAppData } from '../../contexts/AppDataContext';
+import AvatarFrame from '../../components/common/AvatarFrame';
+
+const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
+  if (match) return match[1].toLowerCase();
+  return null;
+};
 import { voiceApi, type VoiceRoom, type Persona } from '../../services/api';
 import { agoraService } from '../../services/agoraService';
 import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
@@ -873,11 +881,13 @@ export const VoiceRoomDetail: React.FC = () => {
                   {mySeat && !mySeat.muted && (
                     <div className="absolute -inset-1 rounded-full bg-green-500/30 blur-sm animate-pulse animate-duration-1000" />
                   )}
-                  <img 
-                    src={(mySeat?.persona || selectedPersona)?.avatar || '/default-avatar.png'} 
-                    alt={(mySeat?.persona || selectedPersona)?.name} 
-                    className="w-10 h-10 rounded-full object-cover border border-white/10 relative z-10"
-                  />
+                  <div className="w-10 h-10 relative z-10 flex items-center justify-center">
+                    <AvatarFrame
+                      avatarUrl={(mySeat?.persona || selectedPersona)?.avatar || ''}
+                      frameName={getFrameNameFromUrl((mySeat?.persona || selectedPersona)?.avatarFrame)}
+                      size="sm"
+                    />
+                  </div>
                   {/* 角色的麦克风悬浮标 */}
                   <div className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center border text-[8px] z-20 ${
                     mySeat && !mySeat.muted 
@@ -914,13 +924,13 @@ export const VoiceRoomDetail: React.FC = () => {
             <div className="relative group">
               {/* 炫彩发光底座圈 */}
               <div className={`absolute inset-0 rounded-full bg-gradient-to-tr from-violet-600 to-fuchsia-600 ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'animate-pulse blur-lg opacity-60' : 'blur-md opacity-30'} group-hover:opacity-50 transition-all duration-300`} />
-              <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'from-green-500 via-violet-600 to-fuchsia-600 ring-4 ring-green-500/30' : 'from-yellow-500 via-violet-600 to-fuchsia-600'}`}>
-                <img 
-                  src={roomState.hostSeat?.persona?.avatar || room.creatorAvatar || '/default-avatar.png'} 
-                  alt={roomState.hostSeat?.persona?.displayName || room.creatorName}
-                  className="w-full h-full rounded-full object-cover border border-zinc-950"
+              <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.hostSeat?.persona && !roomState.hostSeat.muted ? 'from-green-500 via-violet-600 to-fuchsia-600 ring-4 ring-green-500/30' : 'from-yellow-500 via-violet-600 to-fuchsia-600'} flex items-center justify-center`}>
+                <AvatarFrame
+                  avatarUrl={roomState.hostSeat?.persona?.avatar || room.creatorAvatar || ''}
+                  frameName={getFrameNameFromUrl(roomState.hostSeat?.persona?.avatarFrame || room.creatorAvatarFrame)}
+                  size="lg"
                 />
-                <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center shadow-md">
+                <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center shadow-md z-20">
                   <Crown className="w-3.5 h-3.5 text-yellow-500" />
                 </div>
 
@@ -963,12 +973,12 @@ export const VoiceRoomDetail: React.FC = () => {
                 className="relative group cursor-pointer"
               >
                 <div className={`absolute inset-0 rounded-full bg-gradient-to-tr from-pink-500 to-rose-500 ${roomState.intimacySeat?.persona && !roomState.intimacySeat.muted ? 'animate-pulse blur-lg opacity-60' : 'blur-md opacity-30'} group-hover:opacity-50 transition-all duration-300`} />
-                <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.intimacySeat?.persona && !roomState.intimacySeat.muted ? 'from-green-400 via-pink-500 to-rose-500 ring-4 ring-green-500/30' : 'from-pink-500 to-rose-500'}`}>
+                <div className={`relative w-20 h-20 rounded-full p-1 bg-gradient-to-tr ${roomState.intimacySeat?.persona && !roomState.intimacySeat.muted ? 'from-green-400 via-pink-500 to-rose-500 ring-4 ring-green-500/30' : 'from-pink-500 to-rose-500'} flex items-center justify-center`}>
                   {roomState.intimacySeat?.persona ? (
-                    <img 
-                      src={roomState.intimacySeat.persona.avatar || '/default-avatar.png'} 
-                      alt={roomState.intimacySeat.persona.displayName}
-                      className="w-full h-full rounded-full object-cover border border-zinc-950"
+                    <AvatarFrame
+                      avatarUrl={roomState.intimacySeat.persona.avatar || ''}
+                      frameName={getFrameNameFromUrl(roomState.intimacySeat.persona.avatarFrame)}
+                      size="lg"
                     />
                   ) : isCurrentPersonaApplyingForIntimacy ? (
                     <div className="w-full h-full rounded-full bg-zinc-950 flex flex-col items-center justify-center text-pink-400 text-xs font-bold border border-pink-500/30 relative overflow-hidden">
@@ -1055,10 +1065,10 @@ export const VoiceRoomDetail: React.FC = () => {
                           : 'bg-zinc-900 border border-zinc-800 text-zinc-600'
                     }`}>
                       {isOccupied ? (
-                        <img 
-                          src={seat.persona?.avatar || '/default-avatar.png'} 
-                          alt={seat.persona?.displayName} 
-                          className="w-full h-full rounded-full object-cover"
+                        <AvatarFrame
+                          avatarUrl={seat.persona?.avatar || ''}
+                          frameName={getFrameNameFromUrl(seat.persona?.avatarFrame)}
+                          size="md"
                         />
                       ) : seat.isLocked ? (
                         <Lock className="w-4 h-4 text-zinc-600" />
@@ -1110,11 +1120,11 @@ export const VoiceRoomDetail: React.FC = () => {
                   key={i}
                   className="flex flex-col items-center shrink-0 relative group"
                 >
-                  <div className="w-9 h-9 rounded-full p-0.5 bg-white/5 border border-white/10 relative">
-                    <img 
-                      src={member.avatar || '/default-avatar.png'} 
-                      alt={member.displayName}
-                      className="w-full h-full rounded-full object-cover"
+                  <div className="w-9 h-9 rounded-full relative flex items-center justify-center">
+                    <AvatarFrame
+                      avatarUrl={member.avatar || ''}
+                      frameName={getFrameNameFromUrl(member.avatarFrame)}
+                      size="sm"
                     />
                     {isMemberCreator ? (
                       <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-yellow-500 rounded-full border border-zinc-950 flex items-center justify-center text-[8px] text-zinc-950 font-bold" title="房主">
@@ -1193,11 +1203,13 @@ export const VoiceRoomDetail: React.FC = () => {
           onClick={() => setIsSwitchPersonaModalOpen(true)}
           className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs transition-colors cursor-pointer active:scale-95"
         >
-          <img 
-            src={selectedPersona?.avatar || '/default-avatar.png'} 
-            alt={selectedPersona?.name} 
-            className="w-6 h-6 rounded-full object-cover"
-          />
+          <div className="w-7 h-7 flex items-center justify-center">
+            <AvatarFrame
+              avatarUrl={selectedPersona?.avatar || ''}
+              frameName={getFrameNameFromUrl(selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame)}
+              size="sm"
+            />
+          </div>
           <div className="text-left">
             <p className="text-[9px] text-zinc-500">当前角色</p>
             <p className="text-xs font-bold text-zinc-300 flex items-center gap-0.5">
@@ -1289,11 +1301,13 @@ export const VoiceRoomDetail: React.FC = () => {
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <img 
-                        src={persona.avatar || '/default-avatar.png'} 
-                        alt={persona.name} 
-                        className="w-9 h-9 rounded-full object-cover"
-                      />
+                      <div className="w-9 h-9 flex items-center justify-center">
+                        <AvatarFrame
+                          avatarUrl={persona.avatar || ''}
+                          frameName={getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame)}
+                          size="sm"
+                        />
+                      </div>
                       <div className="text-left">
                         <p className="text-xs font-bold text-zinc-200">
                           {persona.displayName || persona.name}
@@ -1418,10 +1432,10 @@ export const VoiceRoomDetail: React.FC = () => {
                       
                       <div className="relative w-16 h-16 rounded-full p-0.5 bg-gradient-to-tr from-pink-500/30 to-rose-500/30 border border-white/10 group-hover:border-pink-400/50 shadow-lg shadow-pink-500/5 transition-all duration-300 flex items-center justify-center">
                         {roomState.intimacySeat?.persona ? (
-                          <img 
-                            src={roomState.intimacySeat.persona.avatar || '/default-avatar.png'} 
-                            alt={roomState.intimacySeat.persona.displayName}
-                            className="w-full h-full rounded-full object-cover border border-zinc-950 transition-transform duration-300 group-hover:scale-105"
+                          <AvatarFrame
+                            avatarUrl={roomState.intimacySeat.persona.avatar || ''}
+                            frameName={getFrameNameFromUrl(roomState.intimacySeat.persona.avatarFrame)}
+                            size="md"
                           />
                         ) : (
                           <div className="w-full h-full rounded-full bg-zinc-950 flex flex-col items-center justify-center text-pink-400/40 group-hover:text-pink-400/80 transition-colors">
@@ -1467,7 +1481,13 @@ export const VoiceRoomDetail: React.FC = () => {
                           return (
                             <div key={applicant.personaId} className="flex items-center justify-between p-2 rounded-xl bg-black/30 border border-white/5 hover:border-pink-500/10 transition-all duration-300 text-xs">
                               <div className="flex items-center gap-2">
-                                <img src={applicantPersona.avatar || '/default-avatar.png'} className="w-8 h-8 rounded-full object-cover ring-2 ring-pink-500/10" />
+                                <div className="w-8 h-8 flex items-center justify-center">
+                                  <AvatarFrame
+                                    avatarUrl={applicantPersona.avatar || ''}
+                                    frameName={getFrameNameFromUrl(applicantPersona.avatarFrame || (applicantPersona as any).equipped?.avatarFrame)}
+                                    size="sm"
+                                  />
+                                </div>
                                 <div>
                                   <span className="font-bold text-zinc-200">{applicantPersona.displayName}</span>
                                   <span className="text-[9px] text-zinc-500 font-mono"> #{applicantPersona.sameNameNumber}</span>
@@ -1526,7 +1546,13 @@ export const VoiceRoomDetail: React.FC = () => {
                         return (
                           <div key={member._id} className="flex items-center justify-between p-2 rounded-lg bg-black/20 border border-white/5 text-xs">
                             <div className="flex items-center gap-2">
-                              <img src={member.avatar || '/default-avatar.png'} className="w-6 h-6 rounded-full object-cover" />
+                              <div className="w-6 h-6 flex items-center justify-center">
+                                <AvatarFrame
+                                  avatarUrl={member.avatar || ''}
+                                  frameName={getFrameNameFromUrl(member.avatarFrame)}
+                                  size="sm"
+                                />
+                              </div>
                               <span className="font-medium text-zinc-300">{member.displayName}</span>
                             </div>
                             <button

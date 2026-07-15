@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppData } from '../../contexts/AppDataContext';
+import AvatarFrame from '../../components/common/AvatarFrame';
+
+const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
+  if (match) return match[1].toLowerCase();
+  return null;
+};
 import { voiceApi, type VoiceRoom } from '../../services/api';
 import { 
   Mic, 
@@ -141,11 +149,13 @@ export const VoiceRooms: React.FC = () => {
           <div className="flex items-center gap-2">
             {currentPersona && (
               <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs text-zinc-300">
-                <img 
-                  src={currentPersona.avatar || '/default-avatar.png'} 
-                  alt={currentPersona.name} 
-                  className="w-5 h-5 rounded-full object-cover"
-                />
+                <div className="w-6 h-6 flex items-center justify-center">
+                  <AvatarFrame
+                    avatarUrl={currentPersona.avatar || ''}
+                    frameName={getFrameNameFromUrl(currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame)}
+                    size="sm"
+                  />
+                </div>
                 <span>当前角色：{currentPersona.displayName || currentPersona.name}</span>
               </div>
             )}
@@ -217,11 +227,13 @@ export const VoiceRooms: React.FC = () => {
                 {/* 底部：房主信息 & 进入房间按钮 */}
                 <div className="flex items-center justify-between border-t border-white/5 pt-4">
                   <div className="flex items-center gap-2">
-                    <img 
-                      src={room.creatorAvatar || '/default-avatar.png'} 
-                      alt={room.creatorName} 
-                      className="w-8 h-8 rounded-full border border-white/10 object-cover"
-                    />
+                    <div className="w-9 h-9 flex items-center justify-center">
+                      <AvatarFrame
+                        avatarUrl={room.creatorAvatar || ''}
+                        frameName={getFrameNameFromUrl(room.creatorAvatarFrame)}
+                        size="sm"
+                      />
+                    </div>
                     <div className="text-left">
                       <p className="text-xs text-zinc-500">房主</p>
                       <p className="text-xs text-zinc-300 font-medium line-clamp-1 max-w-[120px]">

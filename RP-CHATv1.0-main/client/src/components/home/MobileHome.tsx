@@ -1,141 +1,444 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { auth } from '../../firebase/config';
+import { motion, AnimatePresence } from 'framer-motion';
+import { useAppData } from '../../contexts/AppDataContext';
 import { authApi, type User, type Persona } from '../../services/api';
-import DiamondBalance from '../diamond/DiamondBalance';
 import DailyDiamond from '../diamond/DailyDiamond';
+import AvatarFrame from '../common/AvatarFrame';
+import { 
+  ArrowLeft, Compass, Wallet, ShoppingCart, Briefcase, 
+  Settings, Sparkles, Star, Heart, Award, ArrowUpRight, 
+  ChevronRight, RefreshCw, Mail, UserCheck, ShieldAlert,
+  Users, MessageSquare, Bell, HelpCircle
+} from 'lucide-react';
+import toast from 'react-hot-toast';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
 
+const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
+  if (match) return match[1].toLowerCase();
+  return null;
+};
+
 const MobileHome: React.FC = () => {
   const navigate = useNavigate();
-  const [user, setUser] = useState<User | null>(null);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
+  const { 
+    userInfo, 
+    diamonds, 
+    personas, 
+    currentPersona, 
+    friends, 
+    unreadNotificationCount, 
+    switchPersona,
+    refreshAll
+  } = useAppData();
+  
+  const [userAvatarFrame, setUserAvatarFrame] = useState<string | null>(null);
+  const [loadingEquipped, setLoadingEquipped] = useState(true);
+  const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [currentTime, setCurrentTime] = useState<string>('');
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async () => {
+  // 1. 加载并同步装备的头像框
+  const loadEquippedFrame = async () => {
     try {
       const token = localStorage.getItem('token');
-      const [userData, personaRes] = await Promise.all([
-        authApi.getCurrentUser(),
-        fetch(`${API_BASE}/room/active-persona`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        }).then(r => r.json())
-      ]);
-      setUser(userData);
-      if (personaRes.activePersona) {
-        setCurrentPersona(personaRes.activePersona.personaId || personaRes.activePersona);
+      const response = await fetch(`${API_BASE}/shop/my-equipped`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (response.ok) {
+        const equippedRes = await response.json();
+        if (equippedRes && equippedRes.avatarFrame) {
+          setUserAvatarFrame(equippedRes.avatarFrame.image || equippedRes.avatarFrame.name);
+        } else {
+          setUserAvatarFrame(null);
+        }
       }
-    } catch (error) {
-      console.error('加载数据失败:', error);
+    } catch (err) {
+      console.error('获取装备头像框失败:', err);
+    } finally {
+      setLoadingEquipped(false);
     }
   };
 
+  useEffect(() => {
+    loadEquippedFrame();
+    
+    // 监听角色变动事件
+    const handlePersonaChange = () => {
+      loadEquippedFrame();
+      refreshAll();
+    };
+    window.addEventListener('personaChanged', handlePersonaChange);
+    
+    // 实时时钟
+    const updateTime = () => {
+      const now = new Date();
+      setCurrentTime(now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+    };
+    updateTime();
+    const timer = setInterval(updateTime, 60000);
+
+    return () => {
+      window.removeEventListener('personaChanged', handlePersonaChange);
+      clearInterval(timer);
+    };
+  }, []);
+
   const menuItems = [
-    { name: '角色管理', icon: '🎭', path: '/persona', color: 'from-purple-500 to-pink-500', desc: '管理你的角色' },
-    { name: '钱包', icon: '💎', path: '/wallet', color: 'from-blue-500 to-cyan-500', desc: '充值钻石' },
-    { name: '商城', icon: '🛒', path: '/shop', color: 'from-orange-500 to-red-500', desc: '购买头像框' },
-    { name: '背包', icon: '🎒', path: '/inventory', color: 'from-emerald-500 to-teal-500', desc: '查看你的物品' },
-    { name: '账号设置', icon: '⚙️', path: '/settings', color: 'from-gray-500 to-gray-600', desc: '个人资料设置' },
+    { 
+      name: '角色管理', 
+      icon: '🎭', 
+      path: '/persona', 
+      color: 'from-violet-500/20 to-purple-500/10 border-violet-500/30 text-violet-400', 
+      desc: '重塑或唤醒灵魂化身' 
+    },
+    { 
+      name: '万物商城', 
+      icon: '🛒', 
+      path: '/shop', 
+      color: 'from-pink-500/20 to-rose-500/10 border-pink-500/30 text-pink-400', 
+      desc: '购买绝版珍稀装扮头像框' 
+    },
+    { 
+      name: '我的背包', 
+      icon: '🎒', 
+      path: '/inventory', 
+      color: 'from-amber-500/20 to-orange-500/10 border-amber-500/30 text-amber-400', 
+      desc: '管理并流转你已拥有的宝藏' 
+    },
+    { 
+      name: '墨香阁', 
+      icon: '✍️', 
+      path: '/moxiangge', 
+      color: 'from-emerald-500/20 to-teal-500/10 border-emerald-500/30 text-emerald-400', 
+      desc: '协同写作与时空阁阅读' 
+    },
+    { 
+      name: '充值中心', 
+      icon: '💎', 
+      path: '/wallet', 
+      color: 'from-blue-500/20 to-cyan-500/10 border-blue-500/30 text-blue-400', 
+      desc: '兑换及获取璀璨时空钻石' 
+    },
+    { 
+      name: '系统设置', 
+      icon: '⚙️', 
+      path: '/settings', 
+      color: 'from-zinc-500/20 to-zinc-600/10 border-zinc-500/30 text-zinc-300', 
+      desc: '维护模式及安全设置' 
+    },
   ];
 
+  const handleQuickSwitch = async (persona: Persona) => {
+    if (persona._id === currentPersona?._id) return;
+    setSwitchingId(persona._id);
+    const success = await switchPersona(persona);
+    if (success) {
+      toast.success(`灵魂契约：已唤醒 [${persona.displayName || persona.name}]`);
+    } else {
+      toast.error('唤醒角色失败');
+    }
+    setSwitchingId(null);
+  };
+
   return (
-    <div className="pb-4">
-      {/* ✅ 头部 - 带返回按钮 */}
-      <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-xl border-b border-gray-100 px-4 py-3 flex items-center gap-3">
-        <button
-          onClick={() => navigate('/chat')}
-          className="p-1.5 hover:bg-gray-100 rounded-full transition"
-        >
-          <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-          </svg>
-        </button>
-        <h1 className="text-lg font-semibold text-gray-800 flex-1">主页</h1>
-        <div className="flex items-center gap-2">
-          <DiamondBalance size="sm" />
+    <div className="min-h-screen bg-zinc-950 text-zinc-200 pb-12 flex flex-col font-sans select-none overflow-x-hidden">
+      
+      {/* 1. 顶部通栏导航 */}
+      <div className="sticky top-0 z-30 bg-zinc-900/90 backdrop-blur-md border-b border-zinc-850 px-4 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-3">
           <button
-            onClick={() => navigate('/search')}
-            className="p-1.5 hover:bg-gray-100 rounded-full transition"
+            onClick={() => navigate('/chat')}
+            className="p-2 hover:bg-zinc-800 rounded-2xl text-zinc-400 hover:text-zinc-100 transition active:scale-95 border border-zinc-800"
+            id="home-back-btn"
           >
-            <svg className="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-base font-extrabold text-zinc-100 flex items-center gap-2">
+              <span>时空阁楼</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 font-bold border border-blue-500/20">
+                {currentTime || '--:--'}
+              </span>
+            </h1>
+            <p className="text-[10px] text-zinc-500">万物大厅 • 全场景智能响应排版</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          {/* 钻石数 */}
+          <div className="bg-zinc-900 px-3.5 py-1.5 rounded-xl border border-zinc-800 flex items-center gap-2">
+            <span className="text-sm select-none">💎</span>
+            <span className="font-black text-xs text-amber-500">{diamonds}</span>
+          </div>
+          
+          {/* 反馈中心 */}
+          <button
+            onClick={() => navigate('/feedback')}
+            className="p-2 hover:bg-zinc-800 rounded-xl text-zinc-400 hover:text-zinc-100 transition border border-zinc-800 flex items-center justify-center"
+            title="问题反馈"
+            id="feedback-navigation"
+          >
+            <ShieldAlert className="w-4 h-4 text-zinc-400" />
           </button>
         </div>
       </div>
 
-      {/* 当前角色卡片 */}
-      <div className="mx-4 mt-4">
-        <div 
-          className="bg-gradient-to-r from-blue-500 to-cyan-600 rounded-2xl p-5 text-white shadow-lg cursor-pointer active:scale-[0.98] transition-transform"
-          onClick={() => navigate(`/persona/${currentPersona?._id}`)}
-        >
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-full bg-white/20 flex items-center justify-center text-2xl font-bold shadow-inner">
-              {currentPersona?.name?.charAt(0).toUpperCase() || '?'}
+      <div className="max-w-6xl mx-auto w-full px-4 py-5 flex-1 flex flex-col gap-5">
+        
+        {/* 2. 响应式 Bento Grid 排版 (Mobile 1列, Tablet 2列, Desktop 3列) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-start">
+          
+          {/* ==================== 模块一：御主档案与时空签到 ==================== */}
+          <div className="flex flex-col gap-5 h-full">
+            
+            {/* 御主卡片 */}
+            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-5 shadow-lg relative overflow-hidden flex flex-col gap-4">
+              <div className="absolute top-0 right-0 w-32 h-32 bg-radial-gradient from-blue-500/10 to-transparent pointer-events-none" />
+              
+              <div className="flex items-center gap-4">
+                <div className="flex-shrink-0 relative w-16 h-16 flex items-center justify-center bg-zinc-950 rounded-2xl border border-zinc-800 overflow-visible">
+                  <AvatarFrame
+                    avatarUrl={userInfo?.avatar || 'https://ui-avatars.com/api/?background=3b82f6&color=fff&size=128'}
+                    frameName={getFrameNameFromUrl(userAvatarFrame)}
+                    size="md"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[9px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-black">
+                      宿主御主
+                    </span>
+                    <h3 className="font-extrabold text-sm text-zinc-100 truncate" title={userInfo?.username}>
+                      {userInfo?.username || '星穹探索者'}
+                    </h3>
+                  </div>
+                  <p className="text-[10px] text-zinc-500 truncate mt-1 flex items-center gap-1">
+                    <Mail className="w-3.5 h-3.5 text-zinc-600 flex-shrink-0" />
+                    <span className="font-mono">{userInfo?.email || '暂未绑定时空邮箱'}</span>
+                  </p>
+                </div>
+              </div>
+
+              {/* 财产简报面板 */}
+              <div className="grid grid-cols-2 gap-2 bg-zinc-950/60 rounded-2xl p-3.5 border border-zinc-900">
+                <div className="text-center">
+                  <p className="text-[10px] text-zinc-500 font-bold">璀璨钻石</p>
+                  <p className="font-black text-base text-amber-500 mt-1 flex items-center justify-center gap-0.5">
+                    <span>💎</span> {diamonds}
+                  </p>
+                </div>
+                <div className="text-center border-l border-zinc-850/80">
+                  <p className="text-[10px] text-zinc-500 font-bold">古币存量</p>
+                  <p className="font-black text-base text-zinc-400 mt-1 flex items-center justify-center gap-0.5">
+                    <span>🪙</span> {userInfo?.coins || 0}
+                  </p>
+                </div>
+              </div>
+
+              {/* 钱包充值快捷跳板 */}
+              <button 
+                onClick={() => navigate('/wallet')}
+                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-750 border border-zinc-700/60 text-zinc-300 font-extrabold rounded-xl text-xs flex items-center justify-center gap-1 transition active:scale-[0.98]"
+              >
+                <span>前往金库充值</span>
+                <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400" />
+              </button>
             </div>
-            <div className="flex-1">
-              <p className="text-sm opacity-80">当前角色</p>
-              <p className="text-lg font-bold">{currentPersona?.displayName || currentPersona?.name || '未选择'}</p>
-              <p className="text-xs opacity-70 mt-1">点击查看主页 →</p>
+
+            {/* 签到卡片 */}
+            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-1.5 shadow-lg relative">
+              <DailyDiamond onClaimSuccess={refreshAll} />
             </div>
+
           </div>
-        </div>
-      </div>
 
-      {/* 资产卡片 - 只显示钻石 */}
-      <div className="mx-4 mt-4">
-        <div className="bg-gradient-to-r from-blue-500 to-purple-600 rounded-2xl p-5 text-white shadow-lg">
-          <h2 className="font-semibold text-white/80 mb-3 flex items-center gap-2 text-sm">
-            <span>💎</span> 我的资产
-          </h2>
-          <div className="flex items-center justify-between">
-            <div className="text-center flex-1">
-              <p className="text-4xl font-bold">{user?.diamonds || 0}</p>
-              <p className="text-xs text-white/70 mt-1">钻石</p>
+          {/* ==================== 模块二：灵魂契约（当前及快速切换化身） ==================== */}
+          <div className="flex flex-col gap-5 h-full">
+            
+            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-5 shadow-lg flex flex-col gap-4 relative overflow-hidden">
+              <div className="absolute top-0 right-0 w-32 h-32 bg-radial-gradient from-purple-500/10 to-transparent pointer-events-none" />
+              
+              <div className="flex items-center justify-between border-b border-zinc-850/60 pb-3">
+                <h2 className="font-extrabold text-xs text-zinc-400 flex items-center gap-1.5">
+                  <Compass className="w-4 h-4 text-purple-400" />
+                  <span>当前激活的灵魂</span>
+                </h2>
+                <button
+                  onClick={() => navigate('/persona')}
+                  className="text-[10px] text-purple-400 hover:text-purple-300 font-extrabold transition flex items-center gap-0.5"
+                >
+                  <span>角色管理</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* 核心化身卡片 */}
+              {currentPersona ? (
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="flex-shrink-0 relative w-16 h-16 flex items-center justify-center bg-zinc-950 rounded-full border border-zinc-850">
+                      <AvatarFrame
+                        avatarUrl={currentPersona.avatar || ''}
+                        frameName={getFrameNameFromUrl(currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame)}
+                        size="md"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400 border border-purple-500/25 font-black">
+                          LV.{currentPersona.level || 1}
+                        </span>
+                        <h3 className="font-extrabold text-sm text-zinc-100 truncate">
+                          {currentPersona.displayName || currentPersona.name}
+                        </h3>
+                      </div>
+                      <p className="text-[10px] text-zinc-500 font-mono mt-1">
+                        修持识别码: #{currentPersona.sameNameNumber || 1}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* 等级修持条 */}
+                  <div className="bg-zinc-950/40 rounded-2xl p-3.5 border border-zinc-900/60 flex flex-col gap-1.5">
+                    <div className="flex justify-between text-[10px] text-zinc-500">
+                      <span>灵魂修持进度</span>
+                      <span className="font-mono text-[9px]">{(currentPersona as any).exp || 0} / 100 XP</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-zinc-850 rounded-full overflow-hidden">
+                      <div 
+                        className="h-full bg-gradient-to-r from-purple-500 to-pink-500"
+                        style={{ width: `${Math.min(100, (((currentPersona as any).exp || 0) / 100) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 签名 */}
+                  <div className="text-xs bg-zinc-950/30 rounded-2xl p-3.5 border border-zinc-900/40 min-h-[50px] flex flex-col justify-center">
+                    <p className="text-zinc-400 italic leading-relaxed text-center">
+                      "{currentPersona.signature || '愿以此化身，游历太虚，遇诸天道友。可在设置页面自定义个性签名哦！'}"
+                    </p>
+                  </div>
+
+                  {/* 快捷灵魂切换列表 (重磅新增，展示所有可用化身，支持一键切换并支持头像框展示) */}
+                  {personas.length > 1 && (
+                    <div className="space-y-2 pt-1 border-t border-zinc-850/60">
+                      <p className="text-[10px] text-zinc-500 font-bold">快速切换唤醒灵魂：</p>
+                      <div className="flex gap-2.5 overflow-x-auto py-1 scrollbar-none">
+                        {personas.map((p) => {
+                          const isActive = p._id === currentPersona._id;
+                          return (
+                            <button
+                              key={p._id}
+                              onClick={() => handleQuickSwitch(p)}
+                              disabled={switchingId === p._id || isActive}
+                              className={`flex-shrink-0 w-11 h-11 rounded-full flex items-center justify-center bg-zinc-950 border transition relative overflow-visible ${
+                                isActive 
+                                  ? 'border-purple-500 ring-2 ring-purple-500/20' 
+                                  : 'border-zinc-850 hover:border-zinc-700'
+                              }`}
+                              title={p.displayName || p.name}
+                            >
+                              <AvatarFrame
+                                avatarUrl={p.avatar || ''}
+                                frameName={getFrameNameFromUrl(p.avatarFrame || p.equipped?.avatarFrame)}
+                                size="sm"
+                              />
+                              {switchingId === p._id && (
+                                <div className="absolute inset-0 bg-black/60 rounded-full flex items-center justify-center">
+                                  <RefreshCw className="w-3.5 h-3.5 text-purple-400 animate-spin" />
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 进入详情 */}
+                  <button
+                    onClick={() => navigate(`/persona/${currentPersona._id}`)}
+                    className="w-full py-2.5 bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-90 text-white font-extrabold rounded-xl text-xs shadow-md shadow-purple-950/30 transition active:scale-[0.98]"
+                  >
+                    查看灵魂主页
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center py-10 text-center gap-3">
+                  <div className="w-14 h-14 bg-zinc-950 rounded-full flex items-center justify-center text-zinc-600 text-xl border border-zinc-850 border-dashed animate-pulse">
+                    🎭
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-zinc-400">暂无激活角色</p>
+                    <p className="text-[10px] text-zinc-600 mt-1 leading-normal max-w-[200px]">
+                      在大厅或房间中，您需要至少唤醒一个灵魂化身进行对话。
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => navigate('/persona')}
+                    className="mt-1 text-[11px] px-5 py-2 bg-purple-600 hover:bg-purple-500 text-white font-black rounded-xl transition active:scale-95 shadow"
+                  >
+                    立即去角色管理挑选
+                  </button>
+                </div>
+              )}
             </div>
-            <div className="w-px h-12 bg-white/20 mx-4"></div>
-            <div className="text-center flex-1">
-              <p className="text-2xl font-semibold opacity-80">{user?.coins || 0}</p>
-              <p className="text-xs text-white/50 mt-1">金币（旧版）</p>
-            </div>
+
           </div>
+
+          {/* ==================== 模块三：核心功能通道与问题反馈 ==================== */}
+          <div className="flex flex-col gap-5 h-full md:col-span-2 lg:col-span-1">
+            
+            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-5 shadow-lg flex flex-col gap-4">
+              <h2 className="font-extrabold text-xs text-zinc-400 flex items-center gap-1.5 border-b border-zinc-850/60 pb-3">
+                <Star className="w-4 h-4 text-amber-400" />
+                <span>时空阁通道路标</span>
+              </h2>
+
+              {/* 快捷通道双列网格 */}
+              <div className="grid grid-cols-2 gap-3">
+                {menuItems.map((item) => (
+                  <button
+                    key={item.name}
+                    onClick={() => navigate(item.path)}
+                    className="group bg-zinc-950/50 hover:bg-zinc-850/80 p-3 rounded-2xl border border-zinc-850/60 hover:border-zinc-700/60 text-left transition duration-200 active:scale-[0.97] flex flex-col gap-1 select-none"
+                  >
+                    <div className="text-xl group-hover:scale-110 transition-transform duration-300">
+                      {item.icon}
+                    </div>
+                    <p className="font-extrabold text-xs text-zinc-200 mt-1">
+                      {item.name}
+                    </p>
+                    <p className="text-[9px] text-zinc-500 line-clamp-2 leading-tight mt-0.5">
+                      {item.desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+
+              {/* 关于以及反馈引导 */}
+              <div className="text-center mt-2 border-t border-zinc-850/60 pt-3 flex flex-col gap-1.5">
+                <p className="text-[10px] text-zinc-500 leading-normal font-medium">
+                  万物阁阁楼 V1.0.0
+                </p>
+                <div className="flex items-center justify-center gap-4 text-[9px] text-zinc-600">
+                  <span className="flex items-center gap-1 cursor-pointer hover:text-zinc-400" onClick={() => navigate('/feedback')}>
+                    <ShieldAlert className="w-3 h-3 text-red-500/50" /> 故障申报反馈
+                  </span>
+                  <span className="flex items-center gap-1 cursor-pointer hover:text-zinc-400" onClick={() => navigate('/changelog')}>
+                    <Compass className="w-3 h-3" /> 时空日志
+                  </span>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
         </div>
-      </div>
-
-      {/* 每日签到 */}
-      <div className="mx-4 mt-4">
-        <DailyDiamond onClaimSuccess={loadData} />
-      </div>
-
-      {/* 功能入口网格 */}
-      <div className="mx-4 mt-4">
-        <h2 className="font-semibold text-gray-800 mb-3 flex items-center gap-2">
-          <span>🚀</span> 快捷入口
-        </h2>
-        <div className="grid grid-cols-2 gap-3">
-          {menuItems.map((item) => (
-            <button
-              key={item.name}
-              onClick={() => navigate(item.path)}
-              className={`bg-gradient-to-r ${item.color} text-white p-4 rounded-2xl text-left shadow-md active:scale-[0.98] transition-transform`}
-            >
-              <div className="text-2xl mb-1">{item.icon}</div>
-              <p className="font-medium text-sm">{item.name}</p>
-              <p className="text-[10px] opacity-80 mt-0.5">{item.desc}</p>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 关于 */}
-      <div className="text-center py-6">
-        <p className="text-xs text-gray-400">万物阁 - 角色扮演聊天室</p>
-        <p className="text-xs text-gray-400 mt-1">版本 1.0.0</p>
+        
       </div>
     </div>
   );

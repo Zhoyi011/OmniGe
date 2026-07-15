@@ -34,18 +34,24 @@ router.get('/maintenance/status', async (req, res) => {
     const maintenanceMode = await SystemSettings.findOne({ key: 'maintenance_mode' });
     const maintenanceMessage = await SystemSettings.findOne({ key: 'maintenance_message' });
     const maintenanceEndTime = await SystemSettings.findOne({ key: 'maintenance_end_time' });
+    const maintenanceTriggerType = await SystemSettings.findOne({ key: 'maintenance_trigger_type' });
+    const exemptAdmin = await SystemSettings.findOne({ key: 'maintenance_exempt_admin' });
+    
     console.log('📊 查询维护模式:', maintenanceMode);
     console.log('📊 查询维护消息:', maintenanceMessage);
     console.log('📊 查询维护结束时间:', maintenanceEndTime);
+    console.log('📊 查询维护触发源:', maintenanceTriggerType);
 
     res.json({
       maintenanceMode: maintenanceMode?.value || false,
       message: maintenanceMessage?.value || '服务器正在维护中，请稍后再试。',
-      endTime: maintenanceEndTime?.value || null
+      endTime: maintenanceEndTime?.value || null,
+      triggerType: maintenanceTriggerType?.value || 'manual',
+      exemptAdmin: exemptAdmin?.value === true
     });
   } catch (error) {
     console.error('查询维护模式失败:', error); 
-    res.json({ maintenanceMode: false, message: '' });
+    res.json({ maintenanceMode: false, message: '', triggerType: 'manual', exemptAdmin: false });
   }
 });
 
@@ -62,6 +68,18 @@ router.post('/maintenance/toggle', superAdminMiddleware, async (req, res) => {
       { 
         $set: { 
           value: enabled, 
+          updatedBy: req.userId, 
+          updatedAt: new Date() 
+        } 
+      },
+      { upsert: true }
+    );
+    
+    await SystemSettings.updateOne(
+      { key: 'maintenance_trigger_type' },
+      { 
+        $set: { 
+          value: 'manual', 
           updatedBy: req.userId, 
           updatedAt: new Date() 
         } 
@@ -109,6 +127,16 @@ router.post('/maintenance/toggle', superAdminMiddleware, async (req, res) => {
     await triggerAlert(enabled ? '🔧 维护模式已开启' : '✅ 维护模式已关闭', req, {
       action: enabled ? 'MAINTENANCE_ON' : 'MAINTENANCE_OFF'
     });
+
+    // 广播 Socket.IO 事件通知客户端
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('maintenance_status_changed', {
+        maintenanceMode: enabled,
+        message: message || '服务器正在维护中，请稍后再试。',
+        endTime: endTime || null
+      });
+    }
     
     res.json({ 
       success: true, 
@@ -129,15 +157,35 @@ router.put('/maintenance/settings', superAdminMiddleware, async (req, res) => {
     if (message !== undefined) {
       await SystemSettings.findOneAndUpdate(
         { key: 'maintenance_message' },
-        { value: message, updatedBy: req.userId, updatedAt: new Date() }
+        { value: message, updatedBy: req.userId, updatedAt: new Date() },
+        { upsert: true }
       );
     }
     
     if (endTime !== undefined) {
       await SystemSettings.findOneAndUpdate(
         { key: 'maintenance_end_time' },
-        { value: endTime, updatedBy: req.userId, updatedAt: new Date() }
+        { value: endTime, updatedBy: req.userId, updatedAt: new Date() },
+        { upsert: true }
       );
+    }
+
+    await SystemSettings.findOneAndUpdate(
+      { key: 'maintenance_trigger_type' },
+      { value: 'manual', updatedBy: req.userId, updatedAt: new Date() },
+      { upsert: true }
+    );
+
+    const mode = await SystemSettings.findOne({ key: 'maintenance_mode' });
+    
+    // 广播 Socket.IO 事件通知客户端
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('maintenance_status_changed', {
+        maintenanceMode: mode?.value === true,
+        message: message,
+        endTime: endTime
+      });
     }
     
     res.json({ success: true, message: '设置已更新' });
@@ -233,68 +281,158 @@ router.post('/maintenance/check-schedules', async (req, res) => {
   try {
     const now = new Date();
     
-    // 查找需要开始的维护计划
-    const toStart = await MaintenanceSchedule.find({
-      isActive: true,
-      isExecuted: false,
-      startTime: { $lte: now },
-      endTime: { $gt: now }
-    });
+    // 1. 获取所有活跃的维护计划
+    const allSchedules = await MaintenanceSchedule.find({ isActive: true });
     
-    for (const schedule of toStart) {
-      // 开启维护模式
-      await SystemSettings.findOneAndUpdate(
-        { key: 'maintenance_mode' },
-        { value: true, updatedAt: new Date() },
-        { upsert: true }
-      );
-      await SystemSettings.findOneAndUpdate(
-        { key: 'maintenance_message' },
-        { value: schedule.message, updatedAt: new Date() },
-        { upsert: true }
-      );
-      await SystemSettings.findOneAndUpdate(
-        { key: 'maintenance_end_time' },
-        { value: schedule.endTime.toISOString(), updatedAt: new Date() },
-        { upsert: true }
-      );
-      
-      schedule.isExecuted = true;
-      await schedule.save();
-      
-      console.log(`✅ 维护计划已执行: ${schedule.name}`);
-    }
+    let shouldBeUnderMaintenance = false;
+    let activeMessage = '服务器正在维护中，请稍后再试。';
+    let activeEndTime = null;
+    let activeScheduleName = '';
+    let executedCount = 0;
     
-    // ⚠️ 重要：只有当维护模式是由定时计划开启的，才自动关闭
-    // 检查是否有手动开启的维护模式（没有关联的活跃计划）
-    const hasActiveSchedule = await MaintenanceSchedule.findOne({
-      isActive: true,
-      startTime: { $lte: now },
-      endTime: { $gt: now }
-    });
-    
-    // 只有当存在活跃计划且计划已结束时，才关闭维护模式
-    // 否则不自动关闭（保留手动开启的维护模式）
-    if (hasActiveSchedule && now > hasActiveSchedule.endTime) {
-      // 检查是否还有其他活跃计划
-      const otherActive = await MaintenanceSchedule.findOne({
-        isActive: true,
-        startTime: { $lte: now },
-        endTime: { $gt: now },
-        _id: { $ne: hasActiveSchedule._id }
-      });
+    for (const schedule of allSchedules) {
+      let isMatching = false;
       
-      if (!otherActive) {
-        await SystemSettings.findOneAndUpdate(
-          { key: 'maintenance_mode' },
-          { value: false, updatedAt: new Date() },
-          { upsert: true }
-        );
-        console.log(`✅ 维护计划已结束，维护模式已关闭: ${hasActiveSchedule.name}`);
+      if (schedule.repeatWeekly) {
+        // 每周重复
+        const currentDay = now.getDay(); // 0 = 周日, 1-6 = 周一至六
+        if (schedule.repeatDays.includes(currentDay)) {
+          const startHour = schedule.startTime.getHours();
+          const startMin = schedule.startTime.getMinutes();
+          const endHour = schedule.endTime.getHours();
+          const endMin = schedule.endTime.getMinutes();
+          
+          const nowHour = now.getHours();
+          const nowMin = now.getMinutes();
+          
+          const startTotal = startHour * 60 + startMin;
+          const endTotal = endHour * 60 + endMin;
+          const nowTotal = nowHour * 60 + nowMin;
+          
+          if (endTotal < startTotal) {
+            // 跨越午夜 (例如 23:00 到 01:00)
+            if (nowTotal >= startTotal || nowTotal < endTotal) {
+              isMatching = true;
+            }
+          } else {
+            // 正常时间段 (例如 02:00 到 04:00)
+            if (nowTotal >= startTotal && nowTotal <= endTotal) {
+              isMatching = true;
+            }
+          }
+        }
+      } else {
+        // 单次执行计划
+        if (now >= schedule.startTime && now <= schedule.endTime) {
+          isMatching = true;
+          if (!schedule.isExecuted) {
+            schedule.isExecuted = true;
+            await schedule.save();
+            executedCount++;
+          }
+        } else if (now > schedule.endTime) {
+          if (!schedule.isExecuted) {
+            schedule.isExecuted = true;
+            await schedule.save();
+          }
+        }
+      }
+      
+      if (isMatching) {
+        shouldBeUnderMaintenance = true;
+        activeMessage = schedule.message;
+        activeScheduleName = schedule.name;
+        
+        if (schedule.repeatWeekly) {
+          const endHour = schedule.endTime.getHours();
+          const endMin = schedule.endTime.getMinutes();
+          const startHour = schedule.startTime.getHours();
+          const startMin = schedule.startTime.getMinutes();
+          
+          const endTotal = endHour * 60 + endMin;
+          const startTotal = startHour * 60 + startMin;
+          const nowTotal = now.getHours() * 60 + now.getMinutes();
+          
+          const endTarget = new Date(now);
+          endTarget.setHours(endHour, endMin, 0, 0);
+          
+          if (endTotal < startTotal && nowTotal >= startTotal) {
+            endTarget.setDate(endTarget.getDate() + 1);
+          }
+          activeEndTime = endTarget.toISOString();
+        } else {
+          activeEndTime = schedule.endTime.toISOString();
+        }
       }
     }
     
-    res.json({ success: true, started: toStart.length });
+    // 2. 获取当前的系统设置状态
+    const dbMode = await SystemSettings.findOne({ key: 'maintenance_mode' });
+    const dbTriggerType = await SystemSettings.findOne({ key: 'maintenance_trigger_type' });
+    
+    const currentMode = dbMode?.value === true;
+    const currentTriggerType = dbTriggerType?.value || 'manual';
+    
+    // 3. 执行状态流转
+    if (shouldBeUnderMaintenance) {
+      if (!currentMode || currentTriggerType !== 'schedule') {
+        // 自动开启维护模式
+        await SystemSettings.findOneAndUpdate({ key: 'maintenance_mode' }, { value: true, updatedAt: new Date() }, { upsert: true });
+        await SystemSettings.findOneAndUpdate({ key: 'maintenance_message' }, { value: activeMessage, updatedAt: new Date() }, { upsert: true });
+        await SystemSettings.findOneAndUpdate({ key: 'maintenance_end_time' }, { value: activeEndTime, updatedAt: new Date() }, { upsert: true });
+        await SystemSettings.findOneAndUpdate({ key: 'maintenance_trigger_type' }, { value: 'schedule', updatedAt: new Date() }, { upsert: true });
+        
+        console.log(`🚀 [check-schedules] 定时计划触发: "${activeScheduleName}"。开启维护，截止到: ${activeEndTime}`);
+        
+        const io = req.app.get('io');
+        if (io) {
+          io.emit('maintenance_status_changed', {
+            maintenanceMode: true,
+            message: activeMessage,
+            endTime: activeEndTime
+          });
+        }
+      } else {
+        // 已经由计划开启，但需要确保消息/时间同步
+        const dbMessage = await SystemSettings.findOne({ key: 'maintenance_message' });
+        const dbEndTime = await SystemSettings.findOne({ key: 'maintenance_end_time' });
+        
+        if (dbMessage?.value !== activeMessage || dbEndTime?.value !== activeEndTime) {
+          await SystemSettings.findOneAndUpdate({ key: 'maintenance_message' }, { value: activeMessage, updatedAt: new Date() }, { upsert: true });
+          await SystemSettings.findOneAndUpdate({ key: 'maintenance_end_time' }, { value: activeEndTime, updatedAt: new Date() }, { upsert: true });
+          
+          console.log(`🔄 [check-schedules] 同步定时计划设置。新截止时间: ${activeEndTime}`);
+          
+          const io = req.app.get('io');
+          if (io) {
+            io.emit('maintenance_status_changed', {
+              maintenanceMode: true,
+              message: activeMessage,
+              endTime: activeEndTime
+            });
+          }
+        }
+      }
+    } else {
+      // 当前没有计划处于活跃期。如果是 schedule 触发的维护模式，则自动关闭。
+      if (currentMode && currentTriggerType === 'schedule') {
+        await SystemSettings.findOneAndUpdate({ key: 'maintenance_mode' }, { value: false, updatedAt: new Date() }, { upsert: true });
+        await SystemSettings.findOneAndUpdate({ key: 'maintenance_end_time' }, { value: null, updatedAt: new Date() }, { upsert: true });
+        
+        console.log(`✅ [check-schedules] 计划时间段已过，自动关闭维护模式。`);
+        
+        const io = req.app.get('io');
+        if (io) {
+          io.emit('maintenance_status_changed', {
+            maintenanceMode: false,
+            message: '',
+            endTime: null
+          });
+        }
+      }
+    }
+    
+    res.json({ success: true, executedCount });
   } catch (error) {
     console.error('检查维护计划失败:', error);
     res.status(500).json({ error: '检查失败' });

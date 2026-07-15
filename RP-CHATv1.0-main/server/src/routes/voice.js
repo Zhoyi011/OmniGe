@@ -21,7 +21,10 @@ const authMiddleware = (req, res, next) => {
 
 // 获取激活角色的辅助函数
 async function getActivePersona(userId) {
-  const active = await ActivePersona.findOne({ userId }).populate('personaId');
+  const active = await ActivePersona.findOne({ userId }).populate({
+    path: 'personaId',
+    populate: { path: 'equipped.avatarFrame', select: 'image name' }
+  });
   return active?.personaId || null;
 }
 
@@ -92,6 +95,7 @@ router.post('/rooms', authMiddleware, async (req, res) => {
       creatorId: req.userId,
       creatorName: persona.displayName || persona.name,
       creatorAvatar: persona.avatar || '/default-avatar.png',
+      creatorAvatarFrame: persona.equipped?.avatarFrame?.image || '',
       isPublic: isPublic !== false,
       isActive: true,
       memberCount: 0

@@ -33,7 +33,10 @@ const authMiddleware = (req, res, next) => {
 // 获取当前激活的角色
 const getActivePersona = async (userId) => {
   const ActivePersona = require('../models/ActivePersona');
-  const active = await ActivePersona.findOne({ userId }).populate('personaId');
+  const active = await ActivePersona.findOne({ userId }).populate({
+    path: 'personaId',
+    populate: { path: 'equipped.avatarFrame' }
+  });
   return active?.personaId || null;
 };
 
