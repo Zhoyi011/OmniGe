@@ -84,7 +84,7 @@ const LazyLoadingFallback: React.FC = () => (
   </div>
 );
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 // ============================================================
 // ✅ 维护模式检测 Hook（天仪阁跳过）
@@ -179,6 +179,7 @@ const ProtectedRoute: React.FC<{
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [needOnboardingRedirect, setNeedOnboardingRedirect] = useState(false);
   const location = useLocation();
 
   useEffect(() => {
@@ -266,6 +267,14 @@ const ProtectedRoute: React.FC<{
                 if (userData.hasAccess && isMounted) {
                   setIsAuthenticated(true);
                   setHasAccess(true);
+                  
+                  const isPublicOrOnboarding = ['/', '/login', '/register', '/invite', '/privacy', '/terms', '/moxiangge', '/tianyige', '/onboarding'].includes(location.pathname);
+                  if (!isPublicOrOnboarding && (!userData.onboarded || !userData.hasApprovedPersona)) {
+                    setNeedOnboardingRedirect(true);
+                  } else {
+                    setNeedOnboardingRedirect(false);
+                  }
+                  
                   setLoading(false);
                   return;
                 }
@@ -314,6 +323,13 @@ const ProtectedRoute: React.FC<{
         if (isMounted) {
           setIsAuthenticated(true);
           setHasAccess(true);
+          
+          const isPublicOrOnboarding = ['/', '/login', '/register', '/invite', '/privacy', '/terms', '/moxiangge', '/tianyige', '/onboarding'].includes(location.pathname);
+          if (!isPublicOrOnboarding && (!userData.onboarded || !userData.hasApprovedPersona)) {
+            setNeedOnboardingRedirect(true);
+          } else {
+            setNeedOnboardingRedirect(false);
+          }
         }
       } catch (error) {
         console.error('认证检查失败:', error);
@@ -333,7 +349,7 @@ const ProtectedRoute: React.FC<{
     return () => {
       isMounted = false;
     };
-  }, [retryCount]);
+  }, [retryCount, location.pathname]);
 
   if (connectionError) {
     return (
@@ -348,7 +364,7 @@ const ProtectedRoute: React.FC<{
           </h2>
           
           <p className="text-slate-400 text-sm leading-relaxed mb-6 text-left sm:text-center">
-            系统当前无法与星穹服务器建立稳定连接（可能是本地网络波动，或后端服务器正在加载启动）。
+            系统当前无法与星穹服务器建立稳定连接（可能是本地 network 波动，或后端服务器正在加载启动）。
             <span className="block mt-2 text-rose-400/90 font-medium">
               💡 别担心！为了保障您的本地数据与账号安全，我们已禁用“强制登出”机制。您的账号数据及万物之权安全无虞。
             </span>
@@ -394,6 +410,10 @@ const ProtectedRoute: React.FC<{
     localStorage.removeItem('token');
     localStorage.removeItem('lastUsedPersonaId');
     return <Navigate to="/" state={{ from: location }} replace />;
+  }
+
+  if (needOnboardingRedirect) {
+    return <Navigate to="/onboarding" replace />;
   }
 
   return <>{children}</>;

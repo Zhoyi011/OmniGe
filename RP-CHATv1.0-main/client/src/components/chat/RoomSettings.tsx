@@ -22,7 +22,7 @@ interface Member {
   joinedAt: string;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const RoomSettings = () => {
   const { roomId } = useParams();

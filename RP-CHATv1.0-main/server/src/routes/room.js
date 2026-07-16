@@ -931,7 +931,8 @@ router.get('/:roomId/my-personas', authMiddleware, async (req, res) => {
     const { roomId } = req.params;
     console.log(`📋 [API] 获取用户在群 ${roomId} 中的角色`);
     
-    const allPersonas = await Persona.find({ userId: req.userId, status: 'approved' });
+    const allPersonas = await Persona.find({ userId: req.userId, status: 'approved' })
+      .populate('equipped.avatarFrame');
     const personaIds = allPersonas.map(p => p._id);
     
     const personaRooms = await PersonaRoom.find({ 
@@ -954,6 +955,7 @@ router.get('/:roomId/my-personas', authMiddleware, async (req, res) => {
       // 🆕 等级和头衔
       level: p.level || 1,
       title: p.title || '🌱 初入万物',
+      equipped: p.equipped,
     })));
   } catch (error) {
     console.error('获取群内角色失败:', error);

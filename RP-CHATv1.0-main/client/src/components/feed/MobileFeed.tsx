@@ -1,15 +1,21 @@
 // client/src/components/feed/MobileFeed.tsx
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Heart, MessageCircle, MoreVertical, UserPlus, Bell } from 'lucide-react';
+import { Heart, MessageCircle, MoreVertical, UserPlus, Bell, ArrowLeft } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { friendApi, type FeedPost } from '../../services/friendApi';
+import { personaApi } from '../../services/api';
+import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
 
 export const MobileFeed: React.FC = () => {
+  const navigate = useNavigate();
+  const { currentPersona, switchPersona, personas: personasList } = useAppData();
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [switchingId, setSwitchingId] = useState<string | null>(null);
 
   // 获取好友动态
   const fetchFeedPosts = useCallback(async (showRefresh = false) => {
@@ -29,6 +35,26 @@ export const MobileFeed: React.FC = () => {
     }
   }, []);
 
+  // 快捷切换化身角色
+  const handleSwitchPersona = async (p: any) => {
+    if (p._id === currentPersona?._id) return;
+    setSwitchingId(p._id);
+    try {
+      const success = await switchPersona(p);
+      if (success) {
+        toast.success(`切换成功！已化身为 ${p.displayName || p.name}`);
+        // 切换后立即刷新当前角色的好友动态
+        await fetchFeedPosts(true);
+      } else {
+        toast.error('切换失败');
+      }
+    } catch (err) {
+      toast.error('切换出错');
+    } finally {
+      setSwitchingId(null);
+    }
+  };
+
   // 初始加载
   useEffect(() => {
     fetchFeedPosts();
@@ -36,17 +62,42 @@ export const MobileFeed: React.FC = () => {
 
   // 点赞
   const handleLike = async (postId: string, isLiked: boolean) => {
+    const post = posts.find(p => p._id === postId);
+    if (!post || !post.personaId?._id) {
+      toast.error('找不到关联的角色');
+      return;
+    }
+
     // 乐观更新
-    setPosts(prev => prev.map(post => 
-      post._id === postId 
+    setPosts(prev => prev.map(p => 
+      p._id === postId 
         ? { 
-            ...post, 
+            ...p, 
             isLiked: !isLiked, 
-            likeCount: post.likeCount + (isLiked ? -1 : 1) 
+            likeCount: p.likeCount + (isLiked ? -1 : 1) 
           }
-        : post
+        : p
     ));
-    toast.success(isLiked ? '已取消点赞' : '点赞成功');
+
+    try {
+      const res = await personaApi.likePost(post.personaId._id, postId);
+      if (res) {
+        toast.success(isLiked ? '已取消点赞' : '点赞成功');
+      }
+    } catch (error) {
+      console.error('点赞失败:', error);
+      // 回滚
+      setPosts(prev => prev.map(p => 
+        p._id === postId 
+          ? { 
+              ...p, 
+              isLiked: isLiked, 
+              likeCount: p.likeCount + (isLiked ? 1 : -1) 
+            }
+          : p
+      ));
+      toast.error('操作失败，请稍后重试');
+    }
   };
 
   // 格式化时间
@@ -85,6 +136,13 @@ export const MobileFeed: React.FC = () => {
       <div className="sticky top-0 z-10 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 px-4 py-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => navigate('/chat')}
+              className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+              title="返回聊天"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
             <h1 className="text-xl font-bold text-gray-900 dark:text-white">好友动态</h1>
           </div>
           <button
@@ -95,10 +153,44 @@ export const MobileFeed: React.FC = () => {
             <Bell className={`w-5 h-5 text-gray-500 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <p className="text-xs text-gray-400 mt-1">
-          只显示好友角色的最新动态
+        <p className="text-xs text-gray-400 mt-1 pl-9">
+          只显示当前角色好友的最新动态
         </p>
       </div>
+
+      {/* 快捷切换角色 */}
+      {personasList && personasList.length > 0 && (
+        <div className="bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 px-4 py-2.5 flex items-center gap-2">
+          <span className="text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-wider flex-shrink-0">
+            快捷切换:
+          </span>
+          <div className="flex gap-2 overflow-x-auto pb-0.5 scrollbar-none flex-1">
+            {personasList.map((p) => {
+              const isActive = p._id === currentPersona?._id;
+              return (
+                <button
+                  key={p._id}
+                  disabled={switchingId === p._id}
+                  onClick={() => handleSwitchPersona(p)}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold transition flex-shrink-0 relative active:scale-95 ${
+                    isActive
+                      ? 'bg-purple-500/10 border-purple-500 text-purple-600 dark:text-purple-400 shadow-sm'
+                      : 'bg-gray-50 dark:bg-gray-950 border-gray-200 dark:border-gray-800 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                  }`}
+                >
+                  <img src={p.avatar} alt={p.displayName || p.name} className="w-4 h-4 rounded-full object-cover border border-gray-300 dark:border-gray-700" />
+                  <span className="truncate max-w-[80px]">{p.displayName || p.name}</span>
+                  {switchingId === p._id && (
+                    <div className="absolute inset-0 bg-black/10 dark:bg-black/20 rounded-full flex items-center justify-center">
+                      <div className="w-3 h-3 border border-purple-500 border-t-transparent rounded-full animate-spin"></div>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 动态列表 */}
       <div className="divide-y divide-gray-100 dark:divide-gray-800">
@@ -121,7 +213,7 @@ export const MobileFeed: React.FC = () => {
               <div className="flex items-start gap-3">
                 <AvatarFrame
                   avatarUrl={post.personaId?.avatar || ''}
-                  frameName={null}
+                  frameName={post.personaId?.equipped?.avatarFrame?.image || post.personaId?.equipped?.avatarFrame?.name || null}
                   size="md"
                 />
                 <div className="flex-1 min-w-0">

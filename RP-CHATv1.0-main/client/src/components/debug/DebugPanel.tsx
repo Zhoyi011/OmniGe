@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const DebugPanel: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);

@@ -3,10 +3,9 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import OnboardingProfile from './OnboardingProfile';
 import OnboardingPersona from './OnboardingPersona';
-import OnboardingRoom from './OnboardingRoom';
 import OnboardingComplete from './OnboardingComplete';
 
-type Step = 'profile' | 'persona' | 'room' | 'complete';
+type Step = 'profile' | 'persona' | 'complete';
 
 interface OnboardingData {
   username: string;
@@ -29,7 +28,7 @@ const OnboardingWizard: React.FC = () => {
       }
       
       try {
-        const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+        const API_BASE = import.meta.env.VITE_API_BASE || '/api';
         const res = await fetch(`${API_BASE}/user/onboarding-status`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
@@ -53,15 +52,7 @@ const OnboardingWizard: React.FC = () => {
   };
 
   const handlePersonaComplete = () => {
-    setStep('room');
-  };
-
-  const handleRoomComplete = () => {
     setStep('complete');
-  };
-
-  const handleSkipPersona = () => {
-    setStep('room');
   };
 
   // 根据步骤渲染对应组件
@@ -69,9 +60,7 @@ const OnboardingWizard: React.FC = () => {
     case 'profile':
       return <OnboardingProfile onComplete={handleProfileComplete} />;
     case 'persona':
-      return <OnboardingPersona onComplete={handlePersonaComplete} onSkip={handleSkipPersona} />;
-    case 'room':
-      return <OnboardingRoom onComplete={handleRoomComplete} />;
+      return <OnboardingPersona onComplete={handlePersonaComplete} />;
     case 'complete':
       return <OnboardingComplete />;
     default:

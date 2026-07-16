@@ -366,9 +366,7 @@ router.post('/onboarding', authMiddleware, async (req, res) => {
       {
         username,
         displayName: displayName || '',
-        birthday: birthday || null,
-        onboarded: true,
-        onboardingCompletedAt: new Date()
+        birthday: birthday || null
       },
       { new: true }
     );

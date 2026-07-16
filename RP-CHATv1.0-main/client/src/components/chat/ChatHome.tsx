@@ -37,7 +37,7 @@ import { useAppData } from '../../contexts/AppDataContext';
 
 // [ChatHome] 组件模块加载
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 // ========== 动画变体 ==========
 const pageVariants = {
@@ -69,11 +69,19 @@ const patMessageVariants = {
 };
 
 // ========== 辅助函数 ==========
-const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
-  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
-  if (match) return match[1].toLowerCase();
-  return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    urlStr = url.image || url.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
 };
 
 // ========== 检查消息类型 ==========
@@ -2194,12 +2202,12 @@ const ChatHome = () => {
                 ref={personaSwitchPanelRef}
                 className="absolute"
                 style={{
-                  top: isMobile ? 'auto' : 'calc(4rem + 8px)',
-                  bottom: isMobile ? 'auto' : 'auto',
+                  top: isMobile ? '50%' : 'calc(4rem + 8px)',
+                  bottom: 'auto',
                   left: isMobile ? '50%' : '1rem',
-                  right: isMobile ? 'auto' : 'auto',
-                  transform: isMobile ? 'translateX(-50%)' : 'none',
-                  marginTop: isMobile ? '4rem' : '0'
+                  right: 'auto',
+                  transform: isMobile ? 'translate(-50%, -50%)' : 'none',
+                  marginTop: '0'
                 }}
               >
                 <PersonaSwitchPanel

@@ -15,21 +15,13 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:3001',
         changeOrigin: true,
-        secure: false,
-        headers: {
-          Origin: 'https://rp-chat-v1-0.vercel.app',
-          Referer: 'https://rp-chat-v1-0.vercel.app/'
-        }
+        secure: false
       },
       '/socket.io': {
         target: 'http://127.0.0.1:3001',
         ws: true,
         changeOrigin: true,
-        secure: false,
-        headers: {
-          Origin: 'https://rp-chat-v1-0.vercel.app',
-          Referer: 'https://rp-chat-v1-0.vercel.app/'
-        }
+        secure: false
       }
     }
   },

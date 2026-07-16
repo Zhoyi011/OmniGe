@@ -14,11 +14,19 @@ import { extractUrls } from '../../utils/linkParser';
 import toast from 'react-hot-toast';
 
 // ========== 辅助函数 ==========
-const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
-  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
-  if (match) return match[1].toLowerCase();
-  return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    urlStr = url.image || url.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
 };
 
 // ========== 检查消息类型 ==========
@@ -222,19 +230,27 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   // ========== 滑动回复 ==========
   const handleDrag = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    const maxOffset = 80;
+    // 跟踪并限制滑动偏移量，防止拉动过长
+    const offset = info.offset.x;
+    const maxDrag = 80;
     if (isSelf) {
-      const newOffset = Math.max(-maxOffset, Math.min(0, info.offset.x));
-      setSwipeOffset(newOffset);
+      // 自己的消息只能向左滑回复 (負值)
+      setSwipeOffset(offset < 0 ? Math.max(-maxDrag, offset) : 0);
     } else {
-      const newOffset = Math.min(maxOffset, Math.max(0, info.offset.x));
-      setSwipeOffset(newOffset);
+      // 别人的消息只能向右滑回复 (正值)
+      setSwipeOffset(offset > 0 ? Math.min(maxDrag, offset) : 0);
     }
   };
 
   const handleDragEnd = () => {
-    const threshold = 50;
-    if (Math.abs(swipeOffset) >= threshold) {
+    const threshold = 60; // 60px threshold
+    if (isSelf && swipeOffset <= -threshold) {
+      onReply(message);
+      if (window.navigator && window.navigator.vibrate) {
+        window.navigator.vibrate(50);
+      }
+      toast.success(`回复 ${getSenderDisplayName()}`, { icon: '💬', duration: 1500 });
+    } else if (!isSelf && swipeOffset >= threshold) {
       onReply(message);
       if (window.navigator && window.navigator.vibrate) {
         window.navigator.vibrate(50);
@@ -264,14 +280,9 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
   };
 
   const getBubbleStyle = (): React.CSSProperties => {
-    const style: React.CSSProperties = {
+    return {
       transformOrigin: isSelf ? 'bottom right' : 'bottom left',
     };
-    if (swipeOffset !== 0) {
-      style.transform = `translateX(${swipeOffset}px)`;
-      style.transition = 'transform 0.1s ease-out';
-    }
-    return style;
   };
 
   const replyButtonClasses = `absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
@@ -337,12 +348,31 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
             </div>
           )}
           
+          {/* 滑动回复指示器 (揭示效果) */}
+          {swipeOffset !== 0 && (
+            <div 
+              className="absolute top-1/2 -translate-y-1/2 flex items-center justify-center pointer-events-none z-0"
+              style={{
+                left: isSelf ? undefined : '-40px',
+                right: isSelf ? '-40px' : undefined,
+                opacity: Math.min(1, Math.abs(swipeOffset) / 50),
+                transform: `scale(${Math.min(1.1, 0.5 + Math.abs(swipeOffset) / 100)})`,
+              }}
+            >
+              <div className="w-8 h-8 rounded-full bg-blue-500/10 dark:bg-blue-400/20 flex items-center justify-center text-blue-500 dark:text-blue-400 shadow-sm border border-blue-500/20">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+                </svg>
+              </div>
+            </div>
+          )}
+
           {/* 消息气泡 */}
           <motion.div
             ref={dragRef}
             drag={isMobile ? "x" : false}
-            dragConstraints={{ left: isSelf ? -80 : 0, right: isSelf ? 0 : 80 }}
-            dragElastic={0.5}
+            dragConstraints={{ left: 0, right: 0 }}
+            dragElastic={0.15}
             dragMomentum={false}
             onDrag={handleDrag}
             onDragEnd={handleDragEnd}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 interface Props {
   avatarUrl: string;
@@ -30,6 +30,27 @@ const frameScaleAdjustments: Record<string, { frameScale: number; avatarScale: n
   'default': { frameScale: 1.18, avatarScale: 0.64 }, // 通用高质量比例，适配绝大多数 4000x4000 和 2000x2000 标准圆形头像框
 };
 
+// CSS Sprite 布局映射 (3x3 网格)
+const spriteFrames: Record<string, { x: number; y: number }> = {
+  'cat': { x: 0, y: 0 },
+  'demon': { x: 1, y: 0 },
+  'purple': { x: 2, y: 0 },
+  'star': { x: 0, y: 1 },
+  'frame_star': { x: 0, y: 1 },
+  'sakura': { x: 1, y: 1 },
+  'frame_sakura': { x: 1, y: 1 },
+  'simple': { x: 2, y: 1 },
+  'frame_simple': { x: 2, y: 1 },
+  'img_2659_qfxcil': { x: 0, y: 2 },
+  'cat_svf77h': { x: 1, y: 2 },
+  'default': { x: 2, y: 2 },
+};
+
+const frameUrlMap: Record<string, string> = {
+  'img_2659_qfxcil': 'https://res.cloudinary.com/dz8luzlsg/image/upload/v1784024102/IMG_2659_qfxcil.png',
+  'cat_svf77h': 'https://res.cloudinary.com/dz8luzlsg/image/upload/v1779520053/cat_svf77h.png',
+};
+
 const AvatarFrame: React.FC<Props> = ({ 
   avatarUrl, 
   frameName, 
@@ -43,15 +64,55 @@ const AvatarFrame: React.FC<Props> = ({
   offsetY: propOffsetY,
 }) => {
   const containerSize = sizeMap[size];
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(false);
+
+  // 1. Intersection Observer 延迟加载
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) {
+      setInView(true); // 降级：若 ref 没获取到则直接显示
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '80px' } // 提前 80px 像素开始加载，消除用户滚动时的白块感
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   
   // 智能提取精简头像框标识符，用于匹配自定义调整样式
-  const getCleanFrameKey = (nameOrUrl: string | null | undefined): string => {
+  const getCleanFrameKey = (nameOrUrl: any): string => {
     if (!nameOrUrl) return 'default';
-    if (nameOrUrl.includes('/') || nameOrUrl.includes('http')) {
-      const match = nameOrUrl.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
+    let str = '';
+    if (typeof nameOrUrl === 'string') {
+      str = nameOrUrl;
+    } else if (typeof nameOrUrl === 'object') {
+      str = nameOrUrl.image || nameOrUrl.name || '';
+    }
+    if (!str || typeof str !== 'string') return 'default';
+    
+    const lowerStr = str.toLowerCase();
+    if (lowerStr.includes('img_2659_qfxcil') || lowerStr.includes('小猫')) {
+      return 'img_2659_qfxcil';
+    }
+    if (lowerStr.includes('cat_svf77h') || lowerStr.includes('元老') || lowerStr.includes('authority')) {
+      return 'cat_svf77h';
+    }
+    
+    if (str.includes('/') || str.includes('http')) {
+      const match = str.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
       return match ? match[1].toLowerCase() : 'default';
     }
-    return nameOrUrl.toLowerCase();
+    return str.toLowerCase();
   };
 
   const frameKey = getCleanFrameKey(frameName);
@@ -70,21 +131,62 @@ const AvatarFrame: React.FC<Props> = ({
   const offsetX = propOffsetX ?? calculatedOffsetX;
   const offsetY = propOffsetY ?? calculatedOffsetY;
   
-  // 智能解析最终的头像框图片 URL 路径（兼容本地、Cloudinary等网络绝对路径、或仅含名称）
-  let frameUrl = null;
+  // 智能解析最终的头像框图片 URL 路径
+  let frameUrl: string | null = null;
+  let useSprite = false;
+  let spriteStyle: React.CSSProperties = {};
+
   if (frameName) {
-    if (frameName.includes('/') || frameName.includes('http')) {
-      frameUrl = frameName;
-    } else {
-      frameUrl = `/frames/${frameName}.png`;
+    let frameNameStr = '';
+    if (typeof frameName === 'string') {
+      frameNameStr = frameName;
+    } else if (typeof frameName === 'object') {
+      frameNameStr = frameName.image || frameName.name || '';
+    }
+
+    if (frameNameStr) {
+      if (frameKey === 'img_2659_qfxcil' || frameKey === 'cat_svf77h') {
+        useSprite = false;
+        frameUrl = frameUrlMap[frameKey];
+      } else if (spriteFrames[frameKey]) {
+        useSprite = true;
+        const sprite = spriteFrames[frameKey];
+        const posX = sprite.x === 0 ? 0 : sprite.x === 1 ? 50 : 100;
+        const posY = sprite.y === 0 ? 0 : sprite.y === 1 ? 50 : 100;
+        
+        spriteStyle = {
+          backgroundImage: `url('/frames/sprite.png')`,
+          backgroundPosition: `${posX}% ${posY}%`,
+          backgroundSize: '300% 300%', // 3x3 宫格
+          backgroundRepeat: 'no-repeat',
+        };
+      } else {
+        if (frameNameStr.includes('/') || frameNameStr.includes('http')) {
+          frameUrl = frameNameStr;
+        } else {
+          frameUrl = `/frames/${frameNameStr}.png`;
+        }
+      }
     }
   }
   
   const defaultAvatar = `https://ui-avatars.com/api/?name=U&background=3b82f6&color=fff&size=128`;
   
-  if (!frameUrl) {
+  // 未进入视图时的骨架占位，避免布局抖动 (CLS)
+  if (!inView) {
     return (
       <div 
+        ref={containerRef}
+        className={`rounded-full bg-zinc-800/40 border border-zinc-800 animate-pulse ${className}`}
+        style={{ width: containerSize, height: containerSize }}
+      />
+    );
+  }
+
+  if (!frameName && !frameUrl) {
+    return (
+      <div 
+        ref={containerRef}
         className={`rounded-full overflow-hidden ${className}`}
         style={{ width: containerSize, height: containerSize }}
         onClick={onClick}
@@ -97,6 +199,7 @@ const AvatarFrame: React.FC<Props> = ({
   
   return (
     <div 
+      ref={containerRef}
       className={`relative avatar-frame-container ${className}`}
       style={{ 
         width: containerSize, 
@@ -143,19 +246,33 @@ const AvatarFrame: React.FC<Props> = ({
           zIndex: 1,
         }}
       />
-      <img
-        src={frameUrl}
-        alt="头像框"
-        className="absolute avatar-frame-border"
-        style={{
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          zIndex: 2,
-          pointerEvents: 'none',
-          objectFit: 'contain',
-        }}
-      />
+      {useSprite ? (
+        <div
+          className="absolute avatar-frame-border"
+          style={{
+            top: '50%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            zIndex: 2,
+            pointerEvents: 'none',
+            ...spriteStyle
+          }}
+        />
+      ) : (
+        <img
+          src={frameUrl || ''}
+          alt="头像框"
+          className="absolute avatar-frame-border"
+          style={{
+            top: '50%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            zIndex: 2,
+            pointerEvents: 'none',
+            objectFit: 'contain',
+          }}
+        />
+      )}
     </div>
   );
 };

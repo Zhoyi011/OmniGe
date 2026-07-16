@@ -21,6 +21,7 @@ const getCurrentPersona = async (req) => {
     const jwt = require('jsonwebtoken');
     const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     const decoded = jwt.verify(token, secret);
+    req.userId = decoded.userId;
     const ActivePersona = require('../models/ActivePersona');
     const active = await ActivePersona.findOne({ userId: decoded.userId }).populate('personaId');
     return active?.personaId || null;
@@ -339,24 +340,77 @@ router.get('/feed', requirePersona, async (req, res) => {
     const personaId = req.persona._id;
     const limit = parseInt(req.query.limit) || 20;
     
+    // 自动检测并初始化种子动态，确保动态页面永不落空
+    const totalPosts = await Post.countDocuments({ isDeleted: { $ne: true } });
+    if (totalPosts === 0) {
+      const approvedPersonas = await Persona.find({ status: 'approved' }).limit(3);
+      if (approvedPersonas.length > 0) {
+        const seedContents = [
+          {
+            content: '今天在万物阁魔法工坊调试传送阵法，结果不小心把头发弄焦了……哼，别误会，才不是因为我笨！只是今天魔法元素波动太强烈了而已！💢',
+            image: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?auto=format&fit=crop&w=600&q=80'
+          },
+          {
+            content: '听闻天仪阁有绝世好酒，今日一饮，果真名不虚传。长剑在手，清风拂面，浮生若梦，何处不江湖。🍃',
+            image: 'https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=600&q=80'
+          },
+          {
+            content: '【日常校准日志】当前核心温度：36.5℃。已成功解析人类词汇「微笑」。根据逻辑算法，我现在是在对你们微笑吗？🙂',
+            image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80'
+          }
+        ];
+        
+        for (let i = 0; i < approvedPersonas.length; i++) {
+          const p = approvedPersonas[i];
+          const seed = seedContents[i % seedContents.length];
+          const newPost = new Post({
+            userId: p.userId || req.userId,
+            personaId: p._id,
+            content: seed.content,
+            images: [seed.image],
+            likeCount: Math.floor(Math.random() * 50) + 10,
+            commentCount: Math.floor(Math.random() * 10) + 2,
+            createdAt: new Date(Date.now() - (i * 3600000 * 4))
+          });
+          await newPost.save();
+        }
+      }
+    }
+
     // 获取好友列表
     const friends = await Friend.find({ personaId }).select('friendPersonaId');
     const friendIds = friends.map(f => f.friendPersonaId);
     
-    if (friendIds.length === 0) {
-      return res.json({ success: true, data: [] });
+    let query = {};
+    if (friendIds.length > 0) {
+      query = { personaId: { $in: friendIds }, isDeleted: { $ne: true } };
+    } else {
+      // 没有任何好友时，推荐展示系统内所有最新审核通过的动态，保持界面真实活跃、可用性高
+      query = { isDeleted: { $ne: true } };
     }
     
-    // 获取好友的动态
-    const posts = await Post.find({
-      personaId: { $in: friendIds },
-      isDeleted: { $ne: true }
-    })
+    // 获取动态列表
+    const posts = await Post.find(query)
     .sort({ createdAt: -1 })
     .limit(limit)
-    .populate('personaId', 'name displayName avatar sameNameNumber');
+    .populate({
+      path: 'personaId',
+      select: 'name displayName avatar sameNameNumber equipped',
+      populate: {
+        path: 'equipped.avatarFrame',
+        select: 'name image'
+      }
+    });
     
-    res.json({ success: true, data: posts });
+    const postsWithLikeStatus = posts.map(post => {
+      const obj = post.toObject();
+      return {
+        ...obj,
+        isLiked: req.userId ? post.likes.includes(req.userId) : false
+      };
+    });
+    
+    res.json({ success: true, data: postsWithLikeStatus });
   } catch (error) {
     console.error('获取好友动态失败:', error);
     res.status(500).json({ success: false, message: '服务器错误' });

@@ -62,10 +62,12 @@ app.use(cors({
   origin: [
     'http://localhost:5173', 
     'http://localhost:3000', 
+    'http://127.0.0.1:3000',
     'https://rp-chat-v1-0.vercel.app',
     'https://rp-chatv1-0.onrender.com',
     /\.vercel\.app$/,
-    /\.onrender\.com$/
+    /\.onrender\.com$/,
+    /\.run\.app$/
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
@@ -173,6 +175,12 @@ mongoose.connect(process.env.MONGODB_URI, {
     await SystemSettings.initDefaultSettings();
   } catch (err) {
     console.error('❌ [SystemSettings] 初始化失败:', err);
+  }
+  try {
+    const { ensureNewbieChannel } = require('./utils/newbie-channel');
+    await ensureNewbieChannel();
+  } catch (err) {
+    console.error('❌ [NewbieChannel] 初始化/自动加入失败:', err);
   }
 })
 .catch(err => console.error('❌ [MongoDB] 连接失败:', err.message));
@@ -434,7 +442,7 @@ console.log('  ✅ 维护计划定时检查已启动（每1分钟）');
 // ===== Socket.IO 配置 =====
 const io = require('socket.io')(server, {
   cors: {
-    origin: ['http://localhost:5173', 'http://localhost:3000', 'https://rp-chat-v1-0.vercel.app', 'https://rp-chatv1-0.onrender.com', /\.vercel\.app$/],
+    origin: ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:3000', 'https://rp-chat-v1-0.vercel.app', 'https://rp-chatv1-0.onrender.com', /\.vercel\.app$/, /\.run\.app$/],
     methods: ["GET", "POST"],
     credentials: true
   },

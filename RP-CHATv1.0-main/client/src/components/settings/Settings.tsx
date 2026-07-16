@@ -13,7 +13,7 @@ import CreateRedeemCode from '../admin/CreateRedeemCode';
 import MaintenanceScheduler from '../admin/MaintenanceScheduler';
 import GlassDatePicker from '../common/GlassDatePicker';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 // 星座列表
 const zodiacSigns = [

@@ -390,12 +390,16 @@ router.get('/me', authMiddleware, async (req, res) => {
       });
     }
     
+    const Persona = require('../models/Persona');
+    const hasApprovedPersona = (await Persona.exists({ userId: req.userId, status: 'approved' })) !== null;
+    
     res.json({
       ...user.toSafeObject(),
       birthday: user.birthday ? user.birthday.toISOString().split('T')[0] : null,
       zodiac: user.zodiac || '',
       hasAccess: user.hasAccess,
-      onboarded: user.onboarded || false
+      onboarded: user.onboarded || false,
+      hasApprovedPersona
     });
   } catch (error) {
     console.error('获取用户信息错误:', error);

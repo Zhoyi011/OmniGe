@@ -64,7 +64,7 @@ interface GiftRecord {
   createdAt: string;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const RARITY_CONFIG = {
   legendary: {
@@ -106,11 +106,19 @@ const TYPE_CONFIG: Record<string, { label: string; icon: React.ReactNode; color:
   badge: { label: '专属徽章', icon: <Award className="w-3.5 h-3.5" />, color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' }
 };
 
-const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
-  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
-  if (match) return match[1].toLowerCase();
-  return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    urlStr = url.image || url.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
 };
 
 const Inventory: React.FC = () => {
@@ -124,6 +132,10 @@ const Inventory: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'avatarFrame' | 'ring' | 'relationshipCard' | 'badge' | 'receivedGifts' | 'sentGifts'>('all');
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
+  
+  // 角色选择相关状态
+  const [myPersonas, setMyPersonas] = useState<any[]>([]);
+  const [selectedPersonaId, setSelectedPersonaId] = useState<string>('all');
   
   // Gifting Modal State
   const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
@@ -139,12 +151,33 @@ const Inventory: React.FC = () => {
       await Promise.all([
         loadInventory(),
         loadReceivedGifts(),
-        loadSentGifts()
+        loadSentGifts(),
+        loadMyPersonas()
       ]);
     } catch (err) {
       console.error('加载背包总数据失败:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadMyPersonas = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE}/persona/my`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (response.ok) {
+        const data = await response.json();
+        setMyPersonas(data || []);
+        if (data && data.length > 0) {
+          setSelectedPersonaId(data[0]._id);
+        } else {
+          setSelectedPersonaId('all');
+        }
+      }
+    } catch (error) {
+      console.error('加载化身失败:', error);
     }
   };
 
@@ -203,11 +236,15 @@ const Inventory: React.FC = () => {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ inventoryId: item._id, itemId: item.itemId })
+        body: JSON.stringify({ 
+          inventoryId: item._id, 
+          itemId: item.itemId,
+          personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
+        })
       });
       
       if (response.ok) {
-        toast.success(`已装备 ${item.itemName}`);
+        toast.success(selectedPersonaId === 'all' ? `已同步装备 ${item.itemName} 到所有角色` : `已装备 ${item.itemName}`);
         await loadInventory();
         // 重新获取选中状态以展示更新
         if (selectedItem && selectedItem._id === item._id) {
@@ -235,11 +272,16 @@ const Inventory: React.FC = () => {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ inventoryId: item._id, itemId: item.itemId, itemType: item.itemType })
+        body: JSON.stringify({ 
+          inventoryId: item._id, 
+          itemId: item.itemId, 
+          itemType: item.itemType,
+          personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
+        })
       });
       
       if (response.ok) {
-        toast.success(`已卸下 ${item.itemName}`);
+        toast.success(selectedPersonaId === 'all' ? `已从所有角色中卸下 ${item.itemName}` : `已卸下 ${item.itemName}`);
         await loadInventory();
         if (selectedItem && selectedItem._id === item._id) {
           setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
@@ -714,6 +756,42 @@ const Inventory: React.FC = () => {
                         </p>
                       </div>
                     </div>
+
+                    {/* 选择装备对象 / 动作对象 */}
+                    {selectedItem.itemType !== 'badge' && (
+                      <div className="space-y-2 bg-zinc-950/60 p-3.5 rounded-2xl border border-zinc-900/80 shadow-inner">
+                        <label className="text-[10px] text-zinc-500 font-black tracking-wider uppercase block">
+                          🎯 选择装备对象 (Select Target)
+                        </label>
+                        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin scrollbar-thumb-zinc-800 scrollbar-track-transparent">
+                          {myPersonas.map((p) => (
+                            <button
+                              key={p._id}
+                              onClick={() => setSelectedPersonaId(p._id)}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition flex-shrink-0 active:scale-95 ${
+                                selectedPersonaId === p._id
+                                  ? 'bg-blue-600/10 border-blue-500/80 text-blue-400'
+                                  : 'bg-zinc-900 border-zinc-800/80 text-zinc-400 hover:text-zinc-300'
+                              }`}
+                            >
+                              <img src={p.avatar} alt={p.displayName || p.name} className="w-5 h-5 rounded-full object-cover border border-zinc-700" />
+                              <span>{p.displayName || p.name}</span>
+                            </button>
+                          ))}
+                          <button
+                            onClick={() => setSelectedPersonaId('all')}
+                            className={`flex items-center gap-1 px-3 py-1.5 rounded-xl border text-xs font-bold transition flex-shrink-0 active:scale-95 ${
+                              selectedPersonaId === 'all'
+                                ? 'bg-purple-600/10 border-purple-500/80 text-purple-400'
+                                : 'bg-zinc-900 border-zinc-800/80 text-zinc-400 hover:text-zinc-300'
+                            }`}
+                          >
+                            <span>🌟</span>
+                            <span>同步全部角色</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* 动作按键组 */}
                     <div className="flex flex-col gap-2 pt-2">

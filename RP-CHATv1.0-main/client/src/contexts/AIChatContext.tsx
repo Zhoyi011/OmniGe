@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { type AIPersona, type UserPersonaForAI, type AIMessage } from '../types/ai';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 interface AIChatContextType {
   currentAI: AIPersona | null;

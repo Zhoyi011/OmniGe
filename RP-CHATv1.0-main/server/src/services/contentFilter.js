@@ -14,6 +14,21 @@ const badWords = [
 console.log(`📋 [contentFilter] 已加载 ${badWords.length} 个过滤词`);
 
 /**
+ * 获取过滤词的精确匹配正则（英文使用单词边界过滤，防止误判 hello, shell 等）
+ * @param {string} word 
+ * @returns {RegExp}
+ */
+function getRegexForWord(word) {
+    const isEnglish = /^[a-zA-Z]+$/.test(word);
+    if (isEnglish) {
+        // 使用 \b 匹配独立的英文单词
+        return new RegExp(`\\b${word}\\b`, 'gi');
+    } else {
+        return new RegExp(word, 'gi');
+    }
+}
+
+/**
  * 过滤消息中的脏话
  * @param {string} content - 原始消息内容
  * @returns {string} 过滤后的内容
@@ -30,8 +45,7 @@ function filterMessage(content) {
     let replacedCount = 0;
     
     badWords.forEach(word => {
-        // 使用正则替换，忽略大小写，全局匹配
-        const regex = new RegExp(word, 'gi');
+        const regex = getRegexForWord(word);
         const before = filtered;
         filtered = filtered.replace(regex, (match) => '【已屏蔽脏话】'.repeat(match.length));
         if (before !== filtered) {
@@ -60,7 +74,12 @@ function isClean(content) {
         return true;
     }
     
-    const isCleanResult = !badWords.some(word => content.toLowerCase().includes(word.toLowerCase()));
+    const isCleanResult = !badWords.some(word => {
+        const regex = getRegexForWord(word);
+        // 使用 regex.test 并在匹配后重置 lastIndex (由于 regex 是带 g 标志的)
+        regex.lastIndex = 0;
+        return regex.test(content);
+    });
     console.log(`🔍 [contentFilter] 消息${isCleanResult ? '干净✅' : '含脏话❌'}`);
     
     return isCleanResult;

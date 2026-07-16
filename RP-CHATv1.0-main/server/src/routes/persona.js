@@ -109,6 +109,7 @@ router.post('/request', authMiddleware, async (req, res) => {
 router.get('/my', authMiddleware, async (req, res) => {
   try {
     const personas = await Persona.find({ userId: req.userId })
+      .populate('equipped.avatarFrame')
       .sort({ createdAt: -1 });
     
     res.json(personas);
@@ -164,6 +165,14 @@ router.post('/review/:id', authMiddleware, async (req, res) => {
       persona.reviewedBy = req.userId;
       persona.reviewedAt = new Date();
       // userId 已经在创建时设置，不需要再改
+      
+      // 自动加入新手频道
+      try {
+        const { joinPersonaToNewbieChannel } = require('../utils/newbie-channel');
+        await joinPersonaToNewbieChannel(persona._id, persona.userId);
+      } catch (err) {
+        console.error('❌ [PersonaReview] 自动加入新手频道失败:', err);
+      }
     } else {
       // 拒绝：可以删除或标记为拒绝
       persona.status = 'rejected';
@@ -458,21 +467,41 @@ router.post('/:personaId/post', authMiddleware, async (req, res) => {
     if (persona.userId.toString() !== req.userId) {
       return res.status(403).json({ error: '只能发布自己的角色动态' });
     }
+
+    if (!content || content.trim().length === 0) {
+      return res.status(400).json({ error: '内容不能为空' });
+    }
     
-    if (!persona.posts) persona.posts = [];
-    persona.posts.unshift({
-      content,
+    const Post = require('../models/Post');
+    const newPost = await Post.create({
+      userId: req.userId,
+      personaId: req.params.personaId,
+      content: content.trim(),
       images: images || [],
-      likes: [],
-      comments: [],
-      createdAt: new Date()
     });
-    persona.postsCount = persona.posts.length;
+
+    const postsCount = await Post.countDocuments({ personaId: persona._id, isDeleted: false });
+    persona.postsCount = postsCount;
     await persona.save();
+
+    const posts = await Post.find({ personaId: persona._id, isDeleted: false })
+      .populate({
+        path: 'personaId',
+        select: 'name displayName avatar sameNameNumber equipped',
+        populate: {
+          path: 'equipped.avatarFrame',
+          select: 'name image'
+        }
+      })
+      .sort({ createdAt: -1 })
+      .limit(10);
     
     res.json({
       message: '动态发布成功',
-      posts: persona.posts.slice(0, 10)
+      posts: posts.map(p => ({
+        ...p.toObject(),
+        isLiked: p.likes.includes(req.userId)
+      }))
     });
   } catch (error) {
     console.error('发布动态失败:', error);
@@ -490,15 +519,31 @@ router.get('/:personaId/posts', authMiddleware, async (req, res) => {
       return res.status(404).json({ error: '角色不存在' });
     }
     
-    const posts = persona.posts || [];
-    const start = (parseInt(page) - 1) * parseInt(limit);
-    const pagedPosts = posts.slice(start, start + parseInt(limit));
+    const Post = require('../models/Post');
+    const total = await Post.countDocuments({ personaId: req.params.personaId, isDeleted: false });
+    const posts = await Post.find({ personaId: req.params.personaId, isDeleted: false })
+      .populate({
+        path: 'personaId',
+        select: 'name displayName avatar sameNameNumber equipped',
+        populate: {
+          path: 'equipped.avatarFrame',
+          select: 'name image'
+        }
+      })
+      .sort({ createdAt: -1 })
+      .skip((parseInt(page) - 1) * parseInt(limit))
+      .limit(parseInt(limit));
+    
+    const postsWithLikeStatus = posts.map(post => ({
+      ...post.toObject(),
+      isLiked: post.likes.includes(req.userId)
+    }));
     
     res.json({
-      posts: pagedPosts,
-      total: posts.length,
+      posts: postsWithLikeStatus,
+      total,
       page: parseInt(page),
-      totalPages: Math.ceil(posts.length / parseInt(limit))
+      totalPages: Math.ceil(total / parseInt(limit))
     });
   } catch (error) {
     console.error('获取动态失败:', error);
@@ -512,20 +557,162 @@ router.post('/:personaId/posts/:postId/like', authMiddleware, async (req, res) =
     const persona = await Persona.findById(req.params.personaId);
     if (!persona) return res.status(404).json({ error: '角色不存在' });
     
-    const post = persona.posts.id(req.params.postId);
-    if (!post) return res.status(404).json({ error: '动态不存在' });
+    const Post = require('../models/Post');
+    const post = await Post.findById(req.params.postId);
+    if (!post || post.isDeleted) return res.status(404).json({ error: '动态不存在' });
     
     const liked = post.likes.includes(req.userId);
     if (liked) {
-      post.likes.pull(req.userId);
+      post.likes = post.likes.filter(id => id.toString() !== req.userId);
+      post.likeCount = Math.max(0, post.likeCount - 1);
     } else {
       post.likes.push(req.userId);
+      post.likeCount = (post.likeCount || 0) + 1;
     }
     
-    await persona.save();
-    res.json({ message: liked ? '已取消点赞' : '点赞成功', likes: post.likes.length });
+    await post.save();
+    res.json({ 
+      message: liked ? '已取消点赞' : '点赞成功', 
+      likes: post.likes.length,
+      isLiked: !liked,
+      likeCount: post.likeCount
+    });
   } catch (error) {
     console.error('点赞失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// ========== 🆕 引导流程快捷选择/审批角色 ==========
+
+// 1. 选择系统预设角色模板并直接激活
+router.post('/adopt-template', authMiddleware, async (req, res) => {
+  try {
+    const { templateId } = req.body;
+    if (!templateId) return res.status(400).json({ error: '请选择角色模板' });
+
+    const templates = {
+      lilith: {
+        name: '莉莉丝',
+        displayName: '莉莉丝',
+        description: '拥有强大魔力却极度傲娇的异世界魔王，看似冷酷无情，实际上面对温柔的人会不知所措。',
+        tags: ['傲娇', '魔王', '异世界', '御姐'],
+        avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=Lilith'
+      },
+      linxiu: {
+        name: '林修',
+        displayName: '林修',
+        description: '游历世间的冷酷剑圣，少言寡语，唯有手中的长剑与正义是他的信条。内心深处有一段温柔的过往。',
+        tags: ['冷酷', '剑圣', '侠客', '高冷'],
+        avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=LinXiu'
+      },
+      alice: {
+        name: '爱丽丝',
+        displayName: '爱丽丝',
+        description: '对人类情感充满好奇的机械少女。说话带着微微的电子音，努力想要学习如何微笑和爱人。',
+        tags: ['三无', '机械娘', '科幻', '治愈'],
+        avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=Alice'
+      }
+    };
+
+    const template = templates[templateId];
+    if (!template) return res.status(400).json({ error: '无效的角色模板' });
+
+    // 重新计算同名编号（基于所有已批准的同名角色）
+    const sameNameNumber = await Persona.getNextSameNameNumber(template.name);
+
+    // 创建角色
+    const persona = new Persona({
+      name: template.name,
+      displayName: template.name,
+      description: template.description,
+      tags: template.tags,
+      avatar: template.avatar,
+      userId: req.userId,
+      createdBy: req.userId,
+      status: 'approved',
+      sameNameNumber: sameNameNumber
+    });
+
+    await persona.save();
+
+    // 自动设置为激活角色
+    const ActivePersona = require('../models/ActivePersona');
+    await ActivePersona.findOneAndUpdate(
+      { userId: req.userId },
+      { userId: req.userId, personaId: persona._id, updatedAt: new Date() },
+      { upsert: true }
+    );
+
+    // 标记用户已完成引导
+    const User = require('../models/User');
+    await User.findByIdAndUpdate(req.userId, {
+      onboarded: true,
+      onboardingCompletedAt: new Date()
+    });
+
+    // 自动加入新手频道
+    try {
+      const { joinPersonaToNewbieChannel } = require('../utils/newbie-channel');
+      await joinPersonaToNewbieChannel(persona._id, req.userId);
+    } catch (err) {
+      console.error('❌ [AdoptTemplate] 自动加入新手频道失败:', err);
+    }
+
+    res.status(201).json({
+      message: '角色选择成功，已为您激活身份',
+      persona: persona.toSafeObject()
+    });
+  } catch (error) {
+    console.error('选择模板角色失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 2. 自定义角色快速审核并直接激活（新手引导专用）
+router.post('/onboarding-auto-approve/:id', authMiddleware, async (req, res) => {
+  try {
+    const persona = await Persona.findOne({ _id: req.params.id, userId: req.userId });
+    if (!persona) return res.status(404).json({ error: '角色不存在' });
+
+    if (persona.status === 'pending') {
+      const sameNameNumber = await Persona.getNextSameNameNumber(persona.name, persona._id);
+      persona.sameNameNumber = sameNameNumber;
+      persona.status = 'approved';
+      persona.reviewedBy = req.userId;
+      persona.reviewedAt = new Date();
+      await persona.save();
+    }
+
+    // 自动设置为激活角色
+    const ActivePersona = require('../models/ActivePersona');
+    await ActivePersona.findOneAndUpdate(
+      { userId: req.userId },
+      { userId: req.userId, personaId: persona._id, updatedAt: new Date() },
+      { upsert: true }
+    );
+
+    // 标记用户已完成引导
+    const User = require('../models/User');
+    await User.findByIdAndUpdate(req.userId, {
+      onboarded: true,
+      onboardingCompletedAt: new Date()
+    });
+
+    // 自动加入新手频道
+    try {
+      const { joinPersonaToNewbieChannel } = require('../utils/newbie-channel');
+      await joinPersonaToNewbieChannel(persona._id, req.userId);
+    } catch (err) {
+      console.error('❌ [AutoApprove] 自动加入新手频道失败:', err);
+    }
+
+    res.json({
+      message: '角色已自动审核通过并激活',
+      persona: persona.toSafeObject()
+    });
+  } catch (error) {
+    console.error('自动审核角色失败:', error);
     res.status(500).json({ error: '服务器错误' });
   }
 });

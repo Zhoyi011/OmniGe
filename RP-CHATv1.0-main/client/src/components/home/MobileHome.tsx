@@ -13,13 +13,21 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
-const getFrameNameFromUrl = (url: string | null | undefined): string | null => {
+const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
-  const match = url.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
-  if (match) return match[1].toLowerCase();
-  return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    urlStr = url.image || url.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
 };
 
 const MobileHome: React.FC = () => {
@@ -144,32 +152,32 @@ const MobileHome: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-200 pb-12 flex flex-col font-sans select-none overflow-x-hidden">
+    <div className="min-h-screen bg-gray-50 dark:bg-zinc-950 text-gray-800 dark:text-zinc-200 pb-12 flex flex-col font-sans select-none overflow-x-hidden">
       
       {/* 1. 顶部通栏导航 */}
-      <div className="sticky top-0 z-30 bg-zinc-900/90 backdrop-blur-md border-b border-zinc-850 px-4 py-3 flex items-center justify-between">
+      <div className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-900/90 backdrop-blur-md border-b border-gray-200 dark:border-zinc-850 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
             onClick={() => navigate('/chat')}
-            className="p-2 hover:bg-zinc-800 rounded-2xl text-zinc-400 hover:text-zinc-100 transition active:scale-95 border border-zinc-800"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-2xl text-gray-500 dark:text-zinc-400 hover:text-gray-700 dark:hover:text-zinc-100 transition active:scale-95 border border-gray-200 dark:border-zinc-800"
             id="home-back-btn"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="text-base font-extrabold text-zinc-100 flex items-center gap-2">
+            <h1 className="text-base font-extrabold text-gray-900 dark:text-zinc-100 flex items-center gap-2">
               <span>时空阁楼</span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 font-bold border border-blue-500/20">
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/10 dark:bg-blue-500/15 text-blue-500 dark:text-blue-400 font-bold border border-blue-500/20">
                 {currentTime || '--:--'}
               </span>
             </h1>
-            <p className="text-[10px] text-zinc-500">万物大厅 • 全场景智能响应排版</p>
+            <p className="text-[10px] text-gray-400 dark:text-zinc-500">万物大厅 • 全场景智能响应排版</p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5">
           {/* 钻石数 */}
-          <div className="bg-zinc-900 px-3.5 py-1.5 rounded-xl border border-zinc-800 flex items-center gap-2">
+          <div className="bg-white dark:bg-zinc-900 px-3.5 py-1.5 rounded-xl border border-gray-200 dark:border-zinc-800 flex items-center gap-2">
             <span className="text-sm select-none">💎</span>
             <span className="font-black text-xs text-amber-500">{diamonds}</span>
           </div>
@@ -177,11 +185,11 @@ const MobileHome: React.FC = () => {
           {/* 反馈中心 */}
           <button
             onClick={() => navigate('/feedback')}
-            className="p-2 hover:bg-zinc-800 rounded-xl text-zinc-400 hover:text-zinc-100 transition border border-zinc-800 flex items-center justify-center"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-xl text-gray-500 dark:text-zinc-400 hover:text-gray-700 dark:hover:text-zinc-100 transition border border-gray-200 dark:border-zinc-800 flex items-center justify-center"
             title="问题反馈"
             id="feedback-navigation"
           >
-            <ShieldAlert className="w-4 h-4 text-zinc-400" />
+            <ShieldAlert className="w-4 h-4 text-gray-400 dark:text-zinc-400" />
           </button>
         </div>
       </div>
@@ -195,11 +203,11 @@ const MobileHome: React.FC = () => {
           <div className="flex flex-col gap-5 h-full">
             
             {/* 御主卡片 */}
-            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-5 shadow-lg relative overflow-hidden flex flex-col gap-4">
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-850 rounded-3xl p-5 shadow-lg relative overflow-hidden flex flex-col gap-4">
               <div className="absolute top-0 right-0 w-32 h-32 bg-radial-gradient from-blue-500/10 to-transparent pointer-events-none" />
               
               <div className="flex items-center gap-4">
-                <div className="flex-shrink-0 relative w-16 h-16 flex items-center justify-center bg-zinc-950 rounded-2xl border border-zinc-800 overflow-visible">
+                <div className="flex-shrink-0 relative w-16 h-16 flex items-center justify-center bg-gray-100 dark:bg-zinc-950 rounded-2xl border border-gray-200 dark:border-zinc-800 overflow-visible">
                   <AvatarFrame
                     avatarUrl={userInfo?.avatar || 'https://ui-avatars.com/api/?background=3b82f6&color=fff&size=128'}
                     frameName={getFrameNameFromUrl(userAvatarFrame)}
@@ -208,31 +216,31 @@ const MobileHome: React.FC = () => {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[9px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-black">
+                    <span className="text-[9px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-500 dark:text-blue-400 border border-blue-500/20 font-black">
                       宿主御主
                     </span>
-                    <h3 className="font-extrabold text-sm text-zinc-100 truncate" title={userInfo?.username}>
+                    <h3 className="font-extrabold text-sm text-gray-800 dark:text-zinc-100 truncate" title={userInfo?.username}>
                       {userInfo?.username || '星穹探索者'}
                     </h3>
                   </div>
-                  <p className="text-[10px] text-zinc-500 truncate mt-1 flex items-center gap-1">
-                    <Mail className="w-3.5 h-3.5 text-zinc-600 flex-shrink-0" />
+                  <p className="text-[10px] text-gray-400 dark:text-zinc-500 truncate mt-1 flex items-center gap-1">
+                    <Mail className="w-3.5 h-3.5 text-gray-400 dark:text-zinc-600 flex-shrink-0" />
                     <span className="font-mono">{userInfo?.email || '暂未绑定时空邮箱'}</span>
                   </p>
                 </div>
               </div>
 
               {/* 财产简报面板 */}
-              <div className="grid grid-cols-2 gap-2 bg-zinc-950/60 rounded-2xl p-3.5 border border-zinc-900">
+              <div className="grid grid-cols-2 gap-2 bg-gray-50 dark:bg-zinc-950/60 rounded-2xl p-3.5 border border-gray-200 dark:border-zinc-900">
                 <div className="text-center">
-                  <p className="text-[10px] text-zinc-500 font-bold">璀璨钻石</p>
+                  <p className="text-[10px] text-gray-400 dark:text-zinc-500 font-bold">璀璨钻石</p>
                   <p className="font-black text-base text-amber-500 mt-1 flex items-center justify-center gap-0.5">
                     <span>💎</span> {diamonds}
                   </p>
                 </div>
-                <div className="text-center border-l border-zinc-850/80">
-                  <p className="text-[10px] text-zinc-500 font-bold">古币存量</p>
-                  <p className="font-black text-base text-zinc-400 mt-1 flex items-center justify-center gap-0.5">
+                <div className="text-center border-l border-gray-200 dark:border-zinc-850/80">
+                  <p className="text-[10px] text-gray-400 dark:text-zinc-500 font-bold">古币存量</p>
+                  <p className="font-black text-base text-gray-500 dark:text-zinc-400 mt-1 flex items-center justify-center gap-0.5">
                     <span>🪙</span> {userInfo?.coins || 0}
                   </p>
                 </div>
@@ -241,15 +249,15 @@ const MobileHome: React.FC = () => {
               {/* 钱包充值快捷跳板 */}
               <button 
                 onClick={() => navigate('/wallet')}
-                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-750 border border-zinc-700/60 text-zinc-300 font-extrabold rounded-xl text-xs flex items-center justify-center gap-1 transition active:scale-[0.98]"
+                className="w-full py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 border border-gray-200 dark:border-zinc-700/60 text-gray-750 dark:text-zinc-300 font-extrabold rounded-xl text-xs flex items-center justify-center gap-1 transition active:scale-[0.98]"
               >
                 <span>前往金库充值</span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400" />
+                <ArrowUpRight className="w-3.5 h-3.5 text-gray-400 dark:text-zinc-400" />
               </button>
             </div>
 
             {/* 签到卡片 */}
-            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-1.5 shadow-lg relative">
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-850 rounded-3xl p-1.5 shadow-lg relative">
               <DailyDiamond onClaimSuccess={refreshAll} />
             </div>
 
@@ -258,17 +266,17 @@ const MobileHome: React.FC = () => {
           {/* ==================== 模块二：灵魂契约（当前及快速切换化身） ==================== */}
           <div className="flex flex-col gap-5 h-full">
             
-            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-5 shadow-lg flex flex-col gap-4 relative overflow-hidden">
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-850 rounded-3xl p-5 shadow-lg flex flex-col gap-4 relative overflow-hidden">
               <div className="absolute top-0 right-0 w-32 h-32 bg-radial-gradient from-purple-500/10 to-transparent pointer-events-none" />
               
-              <div className="flex items-center justify-between border-b border-zinc-850/60 pb-3">
-                <h2 className="font-extrabold text-xs text-zinc-400 flex items-center gap-1.5">
-                  <Compass className="w-4 h-4 text-purple-400" />
+              <div className="flex items-center justify-between border-b border-gray-200 dark:border-zinc-850/60 pb-3">
+                <h2 className="font-extrabold text-xs text-gray-500 dark:text-zinc-400 flex items-center gap-1.5">
+                  <Compass className="w-4 h-4 text-purple-500 dark:text-purple-400" />
                   <span>当前激活的灵魂</span>
                 </h2>
                 <button
                   onClick={() => navigate('/persona')}
-                  className="text-[10px] text-purple-400 hover:text-purple-300 font-extrabold transition flex items-center gap-0.5"
+                  className="text-[10px] text-purple-600 dark:text-purple-400 hover:text-purple-500 dark:hover:text-purple-300 font-extrabold transition flex items-center gap-0.5"
                 >
                   <span>角色管理</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -279,7 +287,7 @@ const MobileHome: React.FC = () => {
               {currentPersona ? (
                 <div className="flex flex-col gap-4">
                   <div className="flex items-center gap-4">
-                    <div className="flex-shrink-0 relative w-16 h-16 flex items-center justify-center bg-zinc-950 rounded-full border border-zinc-850">
+                    <div className="flex-shrink-0 relative w-16 h-16 flex items-center justify-center bg-gray-100 dark:bg-zinc-950 rounded-full border border-gray-200 dark:border-zinc-850">
                       <AvatarFrame
                         avatarUrl={currentPersona.avatar || ''}
                         frameName={getFrameNameFromUrl(currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame)}
@@ -288,26 +296,26 @@ const MobileHome: React.FC = () => {
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400 border border-purple-500/25 font-black">
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-500/10 dark:bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/25 font-black">
                           LV.{currentPersona.level || 1}
                         </span>
-                        <h3 className="font-extrabold text-sm text-zinc-100 truncate">
+                        <h3 className="font-extrabold text-sm text-gray-800 dark:text-zinc-100 truncate">
                           {currentPersona.displayName || currentPersona.name}
                         </h3>
                       </div>
-                      <p className="text-[10px] text-zinc-500 font-mono mt-1">
+                      <p className="text-[10px] text-gray-400 dark:text-zinc-500 font-mono mt-1">
                         修持识别码: #{currentPersona.sameNameNumber || 1}
                       </p>
                     </div>
                   </div>
 
                   {/* 等级修持条 */}
-                  <div className="bg-zinc-950/40 rounded-2xl p-3.5 border border-zinc-900/60 flex flex-col gap-1.5">
-                    <div className="flex justify-between text-[10px] text-zinc-500">
+                  <div className="bg-gray-50 dark:bg-zinc-950/40 rounded-2xl p-3.5 border border-gray-150 dark:border-zinc-900/60 flex flex-col gap-1.5">
+                    <div className="flex justify-between text-[10px] text-gray-400 dark:text-zinc-500">
                       <span>灵魂修持进度</span>
                       <span className="font-mono text-[9px]">{(currentPersona as any).exp || 0} / 100 XP</span>
                     </div>
-                    <div className="w-full h-1.5 bg-zinc-850 rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-gray-200 dark:bg-zinc-850 rounded-full overflow-hidden">
                       <div 
                         className="h-full bg-gradient-to-r from-purple-500 to-pink-500"
                         style={{ width: `${Math.min(100, (((currentPersona as any).exp || 0) / 100) * 100)}%` }}
@@ -316,16 +324,16 @@ const MobileHome: React.FC = () => {
                   </div>
 
                   {/* 签名 */}
-                  <div className="text-xs bg-zinc-950/30 rounded-2xl p-3.5 border border-zinc-900/40 min-h-[50px] flex flex-col justify-center">
-                    <p className="text-zinc-400 italic leading-relaxed text-center">
+                  <div className="text-xs bg-gray-50/50 dark:bg-zinc-950/30 rounded-2xl p-3.5 border border-gray-150 dark:border-zinc-900/40 min-h-[50px] flex flex-col justify-center">
+                    <p className="text-gray-500 dark:text-zinc-400 italic leading-relaxed text-center">
                       "{currentPersona.signature || '愿以此化身，游历太虚，遇诸天道友。可在设置页面自定义个性签名哦！'}"
                     </p>
                   </div>
 
-                  {/* 快捷灵魂切换列表 (重磅新增，展示所有可用化身，支持一键切换并支持头像框展示) */}
+                  {/* 快捷灵魂切换列表 */}
                   {personas.length > 1 && (
-                    <div className="space-y-2 pt-1 border-t border-zinc-850/60">
-                      <p className="text-[10px] text-zinc-500 font-bold">快速切换唤醒灵魂：</p>
+                    <div className="space-y-2 pt-1 border-t border-gray-200 dark:border-zinc-850/60">
+                      <p className="text-[10px] text-gray-400 dark:text-zinc-500 font-bold">快速切换唤醒灵魂：</p>
                       <div className="flex gap-2.5 overflow-x-auto py-1 scrollbar-none">
                         {personas.map((p) => {
                           const isActive = p._id === currentPersona._id;
@@ -334,10 +342,10 @@ const MobileHome: React.FC = () => {
                               key={p._id}
                               onClick={() => handleQuickSwitch(p)}
                               disabled={switchingId === p._id || isActive}
-                              className={`flex-shrink-0 w-11 h-11 rounded-full flex items-center justify-center bg-zinc-950 border transition relative overflow-visible ${
+                              className={`flex-shrink-0 w-11 h-11 rounded-full flex items-center justify-center bg-gray-100 dark:bg-zinc-950 border transition relative overflow-visible ${
                                 isActive 
                                   ? 'border-purple-500 ring-2 ring-purple-500/20' 
-                                  : 'border-zinc-850 hover:border-zinc-700'
+                                  : 'border-gray-200 dark:border-zinc-850 hover:border-gray-300 dark:hover:border-zinc-700'
                               }`}
                               title={p.displayName || p.name}
                             >
@@ -347,8 +355,8 @@ const MobileHome: React.FC = () => {
                                 size="sm"
                               />
                               {switchingId === p._id && (
-                                <div className="absolute inset-0 bg-black/60 rounded-full flex items-center justify-center">
-                                  <RefreshCw className="w-3.5 h-3.5 text-purple-400 animate-spin" />
+                                <div className="absolute inset-0 bg-black/40 rounded-full flex items-center justify-center">
+                                  <RefreshCw className="w-3.5 h-3.5 text-purple-500 dark:text-purple-400 animate-spin" />
                                 </div>
                               )}
                             </button>
@@ -361,19 +369,19 @@ const MobileHome: React.FC = () => {
                   {/* 进入详情 */}
                   <button
                     onClick={() => navigate(`/persona/${currentPersona._id}`)}
-                    className="w-full py-2.5 bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-90 text-white font-extrabold rounded-xl text-xs shadow-md shadow-purple-950/30 transition active:scale-[0.98]"
+                    className="w-full py-2.5 bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-90 text-white font-extrabold rounded-xl text-xs shadow-md transition active:scale-[0.98]"
                   >
                     查看灵魂主页
                   </button>
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center py-10 text-center gap-3">
-                  <div className="w-14 h-14 bg-zinc-950 rounded-full flex items-center justify-center text-zinc-600 text-xl border border-zinc-850 border-dashed animate-pulse">
+                  <div className="w-14 h-14 bg-gray-100 dark:bg-zinc-950 rounded-full flex items-center justify-center text-gray-400 dark:text-zinc-600 text-xl border border-gray-200 dark:border-zinc-850 border-dashed animate-pulse">
                     🎭
                   </div>
                   <div>
-                    <p className="text-xs font-bold text-zinc-400">暂无激活角色</p>
-                    <p className="text-[10px] text-zinc-600 mt-1 leading-normal max-w-[200px]">
+                    <p className="text-xs font-bold text-gray-500 dark:text-zinc-400">暂无激活角色</p>
+                    <p className="text-[10px] text-gray-400 dark:text-zinc-600 mt-1 leading-normal max-w-[200px]">
                       在大厅或房间中，您需要至少唤醒一个灵魂化身进行对话。
                     </p>
                   </div>
@@ -392,9 +400,9 @@ const MobileHome: React.FC = () => {
           {/* ==================== 模块三：核心功能通道与问题反馈 ==================== */}
           <div className="flex flex-col gap-5 h-full md:col-span-2 lg:col-span-1">
             
-            <div className="bg-zinc-900 border border-zinc-850 rounded-3xl p-5 shadow-lg flex flex-col gap-4">
-              <h2 className="font-extrabold text-xs text-zinc-400 flex items-center gap-1.5 border-b border-zinc-850/60 pb-3">
-                <Star className="w-4 h-4 text-amber-400" />
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-850 rounded-3xl p-5 shadow-lg flex flex-col gap-4">
+              <h2 className="font-extrabold text-xs text-gray-500 dark:text-zinc-400 flex items-center gap-1.5 border-b border-gray-200 dark:border-zinc-850/60 pb-3">
+                <Star className="w-4 h-4 text-amber-500 dark:text-amber-400" />
                 <span>时空阁通道路标</span>
               </h2>
 
@@ -404,15 +412,15 @@ const MobileHome: React.FC = () => {
                   <button
                     key={item.name}
                     onClick={() => navigate(item.path)}
-                    className="group bg-zinc-950/50 hover:bg-zinc-850/80 p-3 rounded-2xl border border-zinc-850/60 hover:border-zinc-700/60 text-left transition duration-200 active:scale-[0.97] flex flex-col gap-1 select-none"
+                    className="group bg-gray-50/50 dark:bg-zinc-950/50 hover:bg-gray-100 dark:hover:bg-zinc-850/80 p-3 rounded-2xl border border-gray-200/80 dark:border-zinc-850/60 hover:border-gray-300 dark:hover:border-zinc-700/60 text-left transition duration-200 active:scale-[0.97] flex flex-col gap-1 select-none"
                   >
                     <div className="text-xl group-hover:scale-110 transition-transform duration-300">
                       {item.icon}
                     </div>
-                    <p className="font-extrabold text-xs text-zinc-200 mt-1">
+                    <p className="font-extrabold text-xs text-gray-700 dark:text-zinc-200 mt-1">
                       {item.name}
                     </p>
-                    <p className="text-[9px] text-zinc-500 line-clamp-2 leading-tight mt-0.5">
+                    <p className="text-[9px] text-gray-400 dark:text-zinc-500 line-clamp-2 leading-tight mt-0.5">
                       {item.desc}
                     </p>
                   </button>
@@ -420,15 +428,15 @@ const MobileHome: React.FC = () => {
               </div>
 
               {/* 关于以及反馈引导 */}
-              <div className="text-center mt-2 border-t border-zinc-850/60 pt-3 flex flex-col gap-1.5">
-                <p className="text-[10px] text-zinc-500 leading-normal font-medium">
+              <div className="text-center mt-2 border-t border-gray-200 dark:border-zinc-850/60 pt-3 flex flex-col gap-1.5">
+                <p className="text-[10px] text-gray-400 dark:text-zinc-500 leading-normal font-medium">
                   万物阁阁楼 V1.0.0
                 </p>
-                <div className="flex items-center justify-center gap-4 text-[9px] text-zinc-600">
-                  <span className="flex items-center gap-1 cursor-pointer hover:text-zinc-400" onClick={() => navigate('/feedback')}>
+                <div className="flex items-center justify-center gap-4 text-[9px] text-gray-400 dark:text-zinc-600">
+                  <span className="flex items-center gap-1 cursor-pointer hover:text-gray-600 dark:hover:text-zinc-400" onClick={() => navigate('/feedback')}>
                     <ShieldAlert className="w-3 h-3 text-red-500/50" /> 故障申报反馈
                   </span>
-                  <span className="flex items-center gap-1 cursor-pointer hover:text-zinc-400" onClick={() => navigate('/changelog')}>
+                  <span className="flex items-center gap-1 cursor-pointer hover:text-gray-600 dark:hover:text-zinc-400" onClick={() => navigate('/changelog')}>
                     <Compass className="w-3 h-3" /> 时空日志
                   </span>
                 </div>

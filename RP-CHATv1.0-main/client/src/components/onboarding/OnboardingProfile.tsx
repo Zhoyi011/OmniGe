@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import GlassDatePicker from '../common/GlassDatePicker';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 interface OnboardingProfileProps {
   onComplete: (data: { username: string; displayName: string; birthday: string | null }) => void;

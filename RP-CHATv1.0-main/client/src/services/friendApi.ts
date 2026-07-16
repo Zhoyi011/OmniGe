@@ -68,6 +68,12 @@ export interface FeedPost {
     displayName?: string;
     avatar?: string;
     sameNameNumber?: number;
+    equipped?: {
+      avatarFrame?: {
+        name?: string;
+        image?: string;
+      } | null;
+    } | null;
   };
   likeCount: number;
   commentCount: number;

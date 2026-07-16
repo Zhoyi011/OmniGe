@@ -24,7 +24,7 @@ interface MusicSearchModalProps {
   onSelect: (music: MusicResult) => void;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://rp-chatv1-0.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const MusicSearchModal: React.FC<MusicSearchModalProps> = ({ isOpen, onClose, onSelect }) => {
   const [searchQuery, setSearchQuery] = useState('');

@@ -61,10 +61,12 @@ router.post('/buy', authMiddleware, async (req, res) => {
     if (!item) return res.status(404).json({ error: '商品不存在' });
     if (!item.isActive) return res.status(400).json({ error: '商品已下架' });
     
-    // 检查是否已拥有
-    const hasItem = user.inventory.some(i => i.itemId === itemId);
-    if (hasItem) {
-      return res.status(400).json({ error: '你已经拥有该物品' });
+    // 检查是否已拥有（非头像框才限制唯一拥有，头像框支持购买多个叠加）
+    if (item.type !== 'avatarFrame' && item.type !== 'avatar_frame') {
+      const hasItem = user.inventory.some(i => i.itemId === itemId);
+      if (hasItem) {
+        return res.status(400).json({ error: '你已经拥有该物品' });
+      }
     }
     
     // 扣除钻石
@@ -108,7 +110,7 @@ router.post('/buy', authMiddleware, async (req, res) => {
 // 装备物品
 router.post('/equip', authMiddleware, async (req, res) => {
   try {
-    const { itemId, inventoryId } = req.body;
+    const { itemId, inventoryId, personaId } = req.body;
     const userId = req.userId;
     
     const user = await User.findById(userId);
@@ -121,24 +123,55 @@ router.post('/equip', authMiddleware, async (req, res) => {
     );
     if (!item) return res.status(404).json({ error: '物品不存在' });
     
+    // 如果是头像框，属于一次性消耗道具，不执行全局装备，而是消耗道具并绑定到指定角色
+    if (item.itemType === 'avatarFrame' || item.itemType === 'avatar_frame') {
+      if (!personaId) {
+        return res.status(400).json({ error: '请选择要应用头像框的角色' });
+      }
+      if (item.quantity < 1) {
+        return res.status(400).json({ error: '该头像框道具数量不足' });
+      }
+      
+      // 消耗 1 个道具
+      item.quantity -= 1;
+      if (item.quantity <= 0) {
+        user.inventory = user.inventory.filter(i => i._id.toString() !== item._id.toString());
+      }
+      user.markModified('inventory');
+      await user.save();
+      
+      // 绑定到指定角色上 (直接覆盖，不退还道具)
+      const Persona = require('../models/Persona');
+      await Persona.updateOne({ _id: personaId, userId }, { $set: { 'equipped.avatarFrame': item.itemId } });
+      
+      return res.json({ 
+        success: true, 
+        message: '已对该角色成功使用头像框（消耗 1 个头像框道具）', 
+        equippedItems: user.equippedItems,
+        inventory: user.inventory
+      });
+    }
+    
     await user.equipItem(item.itemId);
     
-    // 同步到该用户的所有角色中
+    // 同步到选择的角色或所有角色中
     const Persona = require('../models/Persona');
     const updateObj = {};
-    if (item.itemType === 'avatarFrame' || item.itemType === 'avatar_frame') {
-      updateObj['equipped.avatarFrame'] = item.itemId;
-    } else if (item.itemType === 'ring') {
+    if (item.itemType === 'ring') {
       updateObj['equipped.ring'] = item.itemId;
     } else if (item.itemType === 'relationshipCard' || item.itemType === 'relationship_card') {
       updateObj['equipped.relationshipCard'] = item.itemId;
     }
     
     if (Object.keys(updateObj).length > 0) {
-      await Persona.updateMany({ userId }, { $set: updateObj });
+      if (personaId) {
+        await Persona.updateOne({ _id: personaId, userId }, { $set: updateObj });
+      } else {
+        await Persona.updateMany({ userId }, { $set: updateObj });
+      }
     }
     
-    res.json({ success: true, message: '装备成功', equippedItems: user.equippedItems });
+    res.json({ success: true, message: '装备成功', equippedItems: user.equippedItems, inventory: user.inventory });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -147,7 +180,7 @@ router.post('/equip', authMiddleware, async (req, res) => {
 // 卸下装备
 router.post('/unequip', authMiddleware, async (req, res) => {
   try {
-    const { itemType, inventoryId, itemId } = req.body;
+    const { itemType, inventoryId, itemId, personaId } = req.body;
     const userId = req.userId;
     
     const user = await User.findById(userId);
@@ -172,24 +205,29 @@ router.post('/unequip', authMiddleware, async (req, res) => {
     
     await user.save();
     
-    // 在该用户的所有角色中卸下
-    if (type) {
+    // 卸下指定角色或所有角色的装备（头像框一次性消耗，卸下后不退还，仅设置 null）
+    if (type || itemType) {
+      const activeType = type || itemType;
       const Persona = require('../models/Persona');
       const updateObj = {};
-      if (type === 'avatarFrame' || type === 'avatar_frame') {
+      if (activeType === 'avatarFrame' || activeType === 'avatar_frame') {
         updateObj['equipped.avatarFrame'] = null;
-      } else if (type === 'ring') {
+      } else if (activeType === 'ring') {
         updateObj['equipped.ring'] = null;
-      } else if (type === 'relationshipCard' || type === 'relationship_card') {
+      } else if (activeType === 'relationshipCard' || activeType === 'relationship_card') {
         updateObj['equipped.relationshipCard'] = null;
       }
       
       if (Object.keys(updateObj).length > 0) {
-        await Persona.updateMany({ userId }, { $set: updateObj });
+        if (personaId) {
+          await Persona.updateOne({ _id: personaId, userId }, { $set: updateObj });
+        } else {
+          await Persona.updateMany({ userId }, { $set: updateObj });
+        }
       }
     }
     
-    res.json({ success: true, message: '已卸下', equippedItems: user.equippedItems });
+    res.json({ success: true, message: '已卸下', equippedItems: user.equippedItems, inventory: user.inventory });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
