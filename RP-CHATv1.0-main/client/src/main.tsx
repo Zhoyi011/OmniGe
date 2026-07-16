@@ -1,4 +1,12 @@
 // client/src/main.tsx
+// 🚀 全局 PWA 安装事件监听
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  (window as any).deferredPrompt = e;
+  window.dispatchEvent(new CustomEvent('pwa-installable'));
+  console.log('📲 PWA beforeinstallprompt 事件已捕获，应用可安装');
+});
+
 try {
   const originalGetItem = localStorage.getItem;
   localStorage.getItem = function (key) {

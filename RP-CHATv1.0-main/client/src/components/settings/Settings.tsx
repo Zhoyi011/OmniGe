@@ -133,6 +133,58 @@ const Settings: React.FC = () => {
   const [exemptAdmin, setExemptAdmin] = useState(false);
   const [togglingExempt, setTogglingExempt] = useState(false);
 
+  // 🚀 PWA States & Effects
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+
+  useEffect(() => {
+    const checkStandalone = () => {
+      const isStandaloneMode = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
+      setIsStandalone(!!isStandaloneMode);
+    };
+
+    checkStandalone();
+
+    // Check if prompt is already stashed globally on window
+    if ((window as any).deferredPrompt) {
+      setDeferredPrompt((window as any).deferredPrompt);
+    }
+
+    // Listen to our custom event dispatched by main.tsx
+    const handleInstallable = () => {
+      if ((window as any).deferredPrompt) {
+        setDeferredPrompt((window as any).deferredPrompt);
+      }
+    };
+
+    window.addEventListener('pwa-installable', handleInstallable);
+    return () => {
+      window.removeEventListener('pwa-installable', handleInstallable);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!deferredPrompt) {
+      toast.error('当前浏览器环境无法触发安装引导，请使用浏览器自带的「安装/添加到主屏幕」菜单，或确认已完成安装。');
+      return;
+    }
+    try {
+      deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      console.log(`User response to install: ${outcome}`);
+      if (outcome === 'accepted') {
+        toast.success('🎉 感谢安装「万物阁」！我们将为您带来更完美的沉浸式聊天体验！');
+        (window as any).deferredPrompt = null;
+        setDeferredPrompt(null);
+      } else {
+        toast.error('已取消安装');
+      }
+    } catch (err) {
+      console.error('PWA installation error:', err);
+      toast.error('安装过程中出现错误');
+    }
+  };
+
   const canCreateAdmin = user?.role === 'owner' || user?.role === 'super_admin';
   const canCreateSuperAdmin = user?.role === 'owner';
   const isSuperAdmin = user?.role === 'owner' || user?.role === 'super_admin';
@@ -955,6 +1007,81 @@ const Settings: React.FC = () => {
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
                 <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">🔔 通知设置</h2>
                 <NotificationSettings />
+              </motion.div>
+
+              {/* 📥 PWA 客户端安装与离线应用配置 */}
+              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                    <span>📲</span> 客户端与应用安装 (PWA)
+                  </h2>
+                  <span className="text-xs font-mono bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 px-2.5 py-0.5 rounded-full font-medium">
+                    v1.1.0-PWA
+                  </span>
+                </div>
+                
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/40 border border-gray-100 dark:border-gray-700/50">
+                    <div className="flex items-start gap-3">
+                      <div className="text-2xl mt-0.5">
+                        {isStandalone ? '✨' : deferredPrompt ? '💡' : 'ℹ️'}
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                          {isStandalone ? '运行状态：已成功安装客户端' : '运行状态：网页浏览器模式'}
+                        </h3>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">
+                          {isStandalone 
+                            ? '您当前正在使用万物阁独立 PWA 客户端，享受沉浸式无边框界面、完美流畅度与系统级推送，体验堪比原生 App！'
+                            : '将万物阁添加到手机主屏幕或电脑桌面，即可获得全屏沉浸、无感刷新、桌面图标快速进入、更好的多任务管理等多重优质体验。'
+                          }
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!isStandalone && (
+                    <div className="space-y-3">
+                      {deferredPrompt ? (
+                        <button
+                          onClick={handleInstallApp}
+                          className="w-full py-3 px-4 bg-gradient-to-r from-cyan-500 via-blue-500 to-indigo-600 text-white font-medium rounded-xl hover:opacity-95 active:scale-95 transition-all shadow-md flex items-center justify-center gap-2"
+                        >
+                          <span>📥</span> 立即安装「万物阁」客户端
+                        </button>
+                      ) : (
+                        <div className="border border-dashed border-gray-200 dark:border-gray-700 rounded-xl p-4">
+                          <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2 flex items-center gap-1.5">
+                            <span>🍏</span> iOS (iPhone/iPad) 安装指南：
+                          </h4>
+                          <ol className="text-xs text-gray-500 dark:text-gray-400 space-y-1.5 list-decimal list-inside leading-relaxed pl-1">
+                            <li>点击 Safari 浏览器底部的分享按钮 <strong className="text-gray-700 dark:text-gray-300">「 📤 」</strong></li>
+                            <li>在菜单中向下滚动，选择 <strong className="text-gray-700 dark:text-gray-300">「 添加到主屏幕 ➕ 」</strong></li>
+                            <li>点击右上角的 <strong className="text-gray-700 dark:text-gray-300">「 添加 」</strong> 即可直接启动！</li>
+                          </ol>
+                          
+                          <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+                            <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1.5">
+                              <span>🤖</span> Android / PC (Chrome/Edge/Firefox)：
+                            </h4>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                              如果未能触发一键安装，请点击浏览器右上角菜单 <strong className="text-gray-700 dark:text-gray-300">「 ┇ 」</strong>，选择 <strong className="text-gray-700 dark:text-gray-300">「 安装应用 」</strong> 或 <strong className="text-gray-700 dark:text-gray-300">「 添加到主屏幕 」</strong>。
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {isStandalone && (
+                    <div className="flex items-center gap-2 p-3 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/30 rounded-xl">
+                      <span className="text-emerald-500 text-lg">✓</span>
+                      <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                        PWA 客户端运行正常，已启用离线缓存和推送通知接收。
+                      </p>
+                    </div>
+                  )}
+                </div>
               </motion.div>
             </motion.div>
           )}
