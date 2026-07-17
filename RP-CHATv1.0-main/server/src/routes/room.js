@@ -76,10 +76,14 @@ async function checkRoomPermission(userId, roomId) {
 // ========== 创建聊天室 ==========
 router.post('/create', authMiddleware, async (req, res) => {
   try {
-    const { name, description, personaId } = req.body;
+    const { name, description, personaId, avatar } = req.body;
     
     if (!name || name.trim().length < 2) {
       return res.status(400).json({ error: '房间名称至少需要2个字符' });
+    }
+
+    if (!avatar || !avatar.trim()) {
+      return res.status(400).json({ error: '创建房间必须上传群头像' });
     }
 
     let persona;
@@ -96,6 +100,7 @@ router.post('/create', authMiddleware, async (req, res) => {
     const room = new Room({
       name: name.trim(),
       description: description || '',
+      avatar: avatar.trim(),
       createdBy: persona._id,
       creatorUserId: req.userId,
       creatorName: persona.displayName || persona.name
@@ -427,6 +432,19 @@ router.get('/:roomId/messages', authMiddleware, async (req, res) => {
       .sort({ createdAt: -1 })
       .limit(limit + 1);
     
+    // 查询该群的所有角色关系，以提取群内头衔和群内角色
+    const PersonaRoom = require('../models/PersonaRoom');
+    const personaRooms = await PersonaRoom.find({ roomId });
+    const prMap = {};
+    personaRooms.forEach(pr => {
+      if (pr.personaId) {
+        prMap[pr.personaId.toString()] = {
+          role: pr.role || 'member',
+          title: pr.title || ''
+        };
+      }
+    });
+     
     let hasMore = rawMessages.length > limit;
     if (hasMore) {
       rawMessages = rawMessages.slice(0, limit);
@@ -461,7 +479,8 @@ router.get('/:roomId/messages', authMiddleware, async (req, res) => {
         avatarFrameUrl = persona.equipped.avatarFrame.image;
       }
       
-      // 🔥 关键：返回所有字段，包括表情和音频，以及等级和头衔
+      const prInfo = persona ? (prMap[persona._id.toString()] || { role: 'member', title: '' }) : { role: 'member', title: '' };
+
       return {
         _id: msg._id,
         content: msg.isRecalled ? `${senderName} 撤回了一条消息` : msg.content,
@@ -493,6 +512,8 @@ router.get('/:roomId/messages', authMiddleware, async (req, res) => {
           // 🆕 等级和头衔
           level: persona.level || 1,
           title: persona.title || '🌱 初入万物',
+          roomRole: prInfo.role,
+          roomTitle: prInfo.title || '',
         } : null,
         userId: { _id: req.userId }
       };

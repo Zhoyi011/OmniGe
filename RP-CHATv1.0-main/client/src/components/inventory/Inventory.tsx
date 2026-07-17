@@ -251,6 +251,9 @@ const Inventory: React.FC = () => {
           setSelectedItem(prev => prev ? { ...prev, isEquipped: true } : null);
         }
         window.dispatchEvent(new Event('personaChanged'));
+        setTimeout(() => {
+          window.location.reload();
+        }, 800);
       } else {
         const data = await response.json();
         toast.error(data.error || '装备失败');
@@ -287,6 +290,9 @@ const Inventory: React.FC = () => {
           setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
         }
         window.dispatchEvent(new Event('personaChanged'));
+        setTimeout(() => {
+          window.location.reload();
+        }, 800);
       } else {
         toast.error('卸下失败');
       }

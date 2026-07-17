@@ -258,9 +258,9 @@ const AvatarFrame: React.FC<Props> = ({
             ...spriteStyle
           }}
         />
-      ) : (
+      ) : frameUrl ? (
         <img
-          src={frameUrl || ''}
+          src={frameUrl}
           alt="头像框"
           className="absolute avatar-frame-border"
           style={{
@@ -272,7 +272,7 @@ const AvatarFrame: React.FC<Props> = ({
             objectFit: 'contain',
           }}
         />
-      )}
+      ) : null}
     </div>
   );
 };

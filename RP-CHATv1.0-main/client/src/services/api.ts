@@ -753,14 +753,29 @@ export const personaApi = {
     }),
 };
 
+// ========== 动态/帖子 API ==========
+export const postApi = {
+  createPost: (personaId: string, content: string, images?: string[]) =>
+    request<{ success: boolean; post: any }>('/post/create', {
+      method: 'POST',
+      body: JSON.stringify({ personaId, content, images }),
+    }),
+  getPopularTags: () =>
+    request<{ success: boolean; tags: Array<{ name: string; count: number }> }>('/post/tags/popular'),
+  getPostsByTag: (tagName: string, page = 1, limit = 20) =>
+    request<{ success: boolean; posts: any[]; total: number; page: number; totalPages: number }>(
+      `/post/tag/${encodeURIComponent(tagName)}?page=${page}&limit=${limit}`
+    ),
+};
+
 // ========== 聊天室 API ==========
 export const roomApi = {
   getRooms: () => request<Room[]>('/room/list'),
   
-  createRoom: (name: string, description?: string) =>
+  createRoom: (name: string, description?: string, avatar?: string) =>
     request<{ message: string; room: Room }>('/room/create', {
       method: 'POST',
-      body: JSON.stringify({ name, description }),
+      body: JSON.stringify({ name, description, avatar }),
     }),
     
   getMessages: (roomId: string) =>

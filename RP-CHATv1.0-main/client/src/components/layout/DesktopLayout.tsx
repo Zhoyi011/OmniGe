@@ -691,6 +691,20 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                     账号设置
                   </motion.button>
 
+                  {(userData?.role === 'admin' || userData?.role === 'super_admin' || userData?.role === 'owner') && (
+                    <motion.button
+                      whileHover={{ backgroundColor: "rgba(0,0,0,0.05)" }}
+                      onClick={() => { 
+                        navigate('/admin/dashboard');
+                        setShowUserMenu(false);
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-sm text-amber-600 dark:text-amber-400 hover:bg-amber-500/5 dark:hover:bg-amber-500/10 flex items-center gap-3 transition font-medium"
+                    >
+                      <Lock className="w-4 h-4 text-amber-500 animate-pulse" />
+                      管理员面板
+                    </motion.button>
+                  )}
+
                   <motion.button
                     whileHover={{ backgroundColor: "rgba(0,0,0,0.05)" }}
                     onClick={() => { 

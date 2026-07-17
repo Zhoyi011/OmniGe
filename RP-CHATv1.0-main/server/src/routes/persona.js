@@ -472,12 +472,30 @@ router.post('/:personaId/post', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: '内容不能为空' });
     }
     
+    const extractTags = (text) => {
+      if (!text) return [];
+      const regex = /#([^\s#.,，。！？!?()[\]{}<>;；:：'\"“”‘’`~@$%^&*+=\-\/\\|]+)/g;
+      const tags = [];
+      let match;
+      while ((match = regex.exec(text)) !== null) {
+        const tag = match[1].trim();
+        if (tag && !tags.includes(tag)) {
+          tags.push(tag);
+        }
+      }
+      return tags;
+    };
+
+    const trimmedContent = content.trim();
+    const tags = extractTags(trimmedContent);
+    
     const Post = require('../models/Post');
     const newPost = await Post.create({
       userId: req.userId,
       personaId: req.params.personaId,
-      content: content.trim(),
+      content: trimmedContent,
       images: images || [],
+      tags
     });
 
     const postsCount = await Post.countDocuments({ personaId: persona._id, isDeleted: false });

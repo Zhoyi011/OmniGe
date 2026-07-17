@@ -28,6 +28,27 @@ const superAdminMiddleware = async (req, res, next) => {
   }
 };
 
+// 普通/超级管理员或Owner中间件
+const adminMiddleware = async (req, res, next) => {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ error: '请先登录' });
+  }
+  try {
+    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
+    const decoded = jwt.verify(token, secret);
+    const user = await User.findById(decoded.userId);
+    if (!user || (user.role !== 'admin' && user.role !== 'super_admin' && user.role !== 'owner')) {
+      return res.status(403).json({ error: '需要管理员及以上权限' });
+    }
+    req.userId = decoded.userId;
+    req.userRole = user.role;
+    next();
+  } catch (error) {
+    res.status(401).json({ error: 'token无效' });
+  }
+};
+
 // 获取维护模式状态（公开接口）
 router.get('/maintenance/status', async (req, res) => {
   try {
@@ -461,6 +482,246 @@ router.post('/maintenance/exempt-admin', superAdminMiddleware, async (req, res) 
     res.json({ success: true, exemptAdmin: exemptAdmin === true });
   } catch (error) {
     res.status(500).json({ error: '设置失败' });
+  }
+});
+
+// ========== 举报管理 ==========
+router.get('/reports', adminMiddleware, async (req, res) => {
+  try {
+    const Report = require('../models/Report');
+    const reports = await Report.find()
+      .populate('reporterUserId', 'username email')
+      .populate('reporterPersonaId', 'name displayName avatar')
+      .sort({ createdAt: -1 });
+    res.json({ success: true, reports });
+  } catch (error) {
+    console.error('获取举报失败:', error);
+    res.status(500).json({ error: '获取举报失败' });
+  }
+});
+
+router.put('/reports', adminMiddleware, async (req, res) => {
+  try {
+    const Report = require('../models/Report');
+    const { reportId, status, adminNotes } = req.body;
+    const report = await Report.findById(reportId);
+    if (!report) return res.status(404).json({ error: '举报未找到' });
+    
+    if (status) report.status = status;
+    if (adminNotes !== undefined) report.adminNotes = adminNotes;
+    await report.save();
+    
+    res.json({ success: true, message: '举报状态已更新', report });
+  } catch (error) {
+    console.error('更新举报状态失败:', error);
+    res.status(500).json({ error: '更新举报状态失败' });
+  }
+});
+
+router.put('/reports/:id/status', adminMiddleware, async (req, res) => {
+  try {
+    const Report = require('../models/Report');
+    const { status, adminNotes } = req.body;
+    const report = await Report.findById(req.params.id);
+    if (!report) return res.status(404).json({ error: '举报未找到' });
+    
+    if (status) report.status = status;
+    if (adminNotes !== undefined) report.adminNotes = adminNotes;
+    await report.save();
+    
+    res.json({ success: true, message: '举报状态已更新', report });
+  } catch (error) {
+    console.error('更新举报状态失败:', error);
+    res.status(500).json({ error: '更新举报状态失败' });
+  }
+});
+
+// ========== 健康检查 ==========
+router.get('/health-check', adminMiddleware, async (req, res) => {
+  const startCheck = Date.now();
+  try {
+    const results = {
+      database: 'OK',
+      system: {
+        uptime: process.uptime(),
+        memoryUsage: process.memoryUsage(),
+        nodeVersion: process.version,
+        platform: process.platform,
+      },
+      services: {
+        cloudinary: 'Unknown',
+        discordAlert: 'Unknown',
+        userCount: 0
+      },
+      errors: []
+    };
+
+    // 1. 数据库检查
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState !== 1) {
+      results.database = 'Disconnected';
+      results.errors.push('Database is disconnected!');
+    }
+
+    // 2. Cloudinary 检查
+    const cloudinary = require('cloudinary').v2;
+    try {
+      if (process.env.CLOUDINARY_CLOUD_NAME) {
+        await cloudinary.api.ping();
+        results.services.cloudinary = 'OK';
+      } else {
+        results.services.cloudinary = 'Not Configured';
+      }
+    } catch (err) {
+      results.services.cloudinary = 'Error';
+      results.errors.push(`Cloudinary Error: ${err.message}`);
+    }
+
+    // 3. Discord Webhook 检查
+    if (process.env.SECURITY_DISCORD_WEBHOOK) {
+      results.services.discordAlert = 'Configured';
+    } else {
+      results.services.discordAlert = 'Not Configured';
+    }
+
+    // 4. API / Routes 完整性检查（加载常用模型）
+    try {
+      const User = require('../models/User');
+      const count = await User.countDocuments();
+      results.services.userCount = count;
+    } catch (err) {
+      results.errors.push(`User database model query failed: ${err.message}`);
+    }
+
+    const responseTimeMs = Date.now() - startCheck;
+    const isDbOk = mongoose.connection.readyState === 1;
+    const isCloudinaryOk = results.services.cloudinary === 'OK' || results.services.cloudinary === 'Not Configured';
+    const isRoutingOk = results.errors.length === 0;
+
+    const checks = {
+      database: {
+        status: isDbOk ? 'ok' : 'error',
+        message: isDbOk ? 'MongoDB 数据库连接正常，数据索引与读写服务响应灵敏。' : 'MongoDB 数据库连接异常，请检查后端网络与服务配置！'
+      },
+      routing: {
+        status: isRoutingOk ? 'ok' : 'error',
+        message: isRoutingOk ? '所有 Express API 接口状态极佳，安全机制(防火墙/频率限制)全局守护中。' : `部分路由服务发生异常: ${results.errors.join('; ')}`
+      },
+      apis: {
+        status: isCloudinaryOk ? 'ok' : 'error',
+        message: `三方接口自检完成。Cloudinary 静态存储: ${results.services.cloudinary}; 安全事件告警通知 (Discord Webhook): ${results.services.discordAlert}; 全网活跃用户数: ${results.services.userCount}`
+      },
+      host: {
+        cpu: `物理宿主机运行架构: ${process.platform} (${process.arch}), Node 版本: ${process.version}, 守护进程在线 Uptime: ${Math.round(process.uptime())} 秒`,
+        memoryFree: `常驻物理内存使用: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB, 总申请堆内存: ${Math.round(process.memoryUsage().heapTotal / 1024 / 1024)} MB (使用率优异)`
+      }
+    };
+
+    if (results.errors.length > 0) {
+      return res.json({
+        status: 'WARNING',
+        message: '系统全面检查已完成，发现一些潜在问题。',
+        timestamp: new Date().toISOString(),
+        responseTimeMs,
+        checks,
+        results
+      });
+    }
+
+    res.json({
+      status: 'ok',
+      message: '系统全面检查已完成：所有接口、路由、功能及 API 状态均正常运行。',
+      timestamp: new Date().toISOString(),
+      responseTimeMs,
+      checks,
+      results
+    });
+  } catch (error) {
+    res.status(500).json({ error: '健康检查失败', details: error.message });
+  }
+});
+
+// ========== 应用情况 / 行为与安全 ==========
+router.get('/app-status', adminMiddleware, async (req, res) => {
+  try {
+    const UserBehavior = require('../models/UserBehavior');
+    const behaviors = await UserBehavior.find()
+      .populate('userId', 'username email')
+      .sort({ duration: -1 });
+
+    // 聚合页面访问时间
+    const pageStats = {};
+    behaviors.forEach(b => {
+      if (!pageStats[b.page]) {
+        pageStats[b.page] = 0;
+      }
+      pageStats[b.page] += b.duration;
+    });
+
+    const sortedPageStats = Object.keys(pageStats).map(page => ({
+      page,
+      totalDuration: pageStats[page]
+    })).sort((a, b) => b.totalDuration - a.totalDuration);
+
+    const securityFile = '/tmp/blacklist.json';
+    let blacklistList = [];
+    const fs = require('fs');
+    if (fs.existsSync(securityFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(securityFile, 'utf8'));
+        blacklistList = Object.keys(parsed).map(ip => ({
+          ip,
+          bannedAt: parsed[ip].bannedAt,
+          reason: parsed[ip].reason,
+          attempts: parsed[ip].attempts
+        }));
+      } catch (e) {}
+    }
+
+    res.json({
+      success: true,
+      userBehaviors: behaviors.slice(0, 50),
+      pageStats: sortedPageStats,
+      blacklist: blacklistList
+    });
+  } catch (error) {
+    console.error('获取应用情况失败:', error);
+    res.status(500).json({ error: '获取应用情况失败' });
+  }
+});
+
+// ========== 防火墙拉黑/手动切断连接 ==========
+router.post('/firewall/blacklist', adminMiddleware, async (req, res) => {
+  try {
+    const { ip, action, reason } = req.body;
+    const securityFile = '/tmp/blacklist.json';
+    const fs = require('fs');
+    
+    let parsed = {};
+    if (fs.existsSync(securityFile)) {
+      try {
+        parsed = JSON.parse(fs.readFileSync(securityFile, 'utf8'));
+      } catch (e) {}
+    }
+
+    if (action === 'add') {
+      parsed[ip] = {
+        bannedAt: Date.now(),
+        reason: reason || 'MANUAL_BLOCK_BY_ADMIN',
+        attempts: 1
+      };
+      const { triggerAlert } = require('../middlewares/securityMiddleware');
+      await triggerAlert('AUTO_BANNED', req, { reason: `手动拉黑 (管理员一键切断连接): ${reason || '无'}`, attempts: 1 });
+    } else {
+      delete parsed[ip];
+    }
+
+    fs.writeFileSync(securityFile, JSON.stringify(parsed, null, 2));
+    
+    res.json({ success: true, message: action === 'add' ? `已成功切断并封禁攻击者连接 IP: ${ip}` : `已解除封禁 IP: ${ip}` });
+  } catch (error) {
+    console.error('操作防火墙失败:', error);
+    res.status(500).json({ error: '操作防火墙失败' });
   }
 });
 

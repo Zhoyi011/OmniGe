@@ -353,4 +353,68 @@ router.post('/novel-cover/:personaId', authMiddleware, upload.single('cover'), a
   }
 });
 
+// ========== 💬 聊天室/群头像上传 ==========
+router.post('/room/:roomId', authMiddleware, upload.single('avatar'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: '请选择图片' });
+    }
+    
+    const { roomId } = req.params;
+    const Room = require('../models/Room');
+    const PersonaRoom = require('../models/PersonaRoom');
+    const room = await Room.findById(roomId);
+    if (!room) {
+      return res.status(404).json({ error: '群不存在' });
+    }
+
+    const personaRooms = await PersonaRoom.find({ roomId, userId: req.userId });
+    const isAuthorized = personaRooms.some(pr => pr.role === 'owner' || pr.role === 'admin');
+    if (!isAuthorized && room.creatorUserId?.toString() !== req.userId) {
+      return res.status(403).json({ error: '没有权限，仅群主/管理员可修改群头像' });
+    }
+    
+    if (room.avatar) {
+      await deleteOldAvatar(room.avatar);
+    }
+    
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const publicId = `room-${roomId}-${uniqueSuffix}`;
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/room-avatars', publicId);
+    
+    await Room.updateOne(
+      { _id: roomId },
+      { $set: { avatar: result.secure_url } }
+    );
+    
+    res.json({ 
+      success: true, 
+      avatar: result.secure_url,
+      message: '群头像上传成功'
+    });
+  } catch (error) {
+    console.error('上传群头像失败:', error);
+    res.status(500).json({ error: error.message || '上传失败' });
+  }
+});
+
+router.post('/room-avatar-temp', authMiddleware, upload.single('avatar'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: '请选择图片' });
+    }
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const publicId = `room-temp-${req.userId}-${uniqueSuffix}`;
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/room-avatars', publicId);
+    res.json({ 
+      success: true, 
+      avatar: result.secure_url,
+      message: '临时群头像上传成功'
+    });
+  } catch (error) {
+    console.error('上传临时群头像失败:', error);
+    res.status(500).json({ error: error.message || '上传失败' });
+  }
+});
+
 module.exports = router;

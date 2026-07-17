@@ -61,14 +61,7 @@ router.post('/buy', authMiddleware, async (req, res) => {
     if (!item) return res.status(404).json({ error: '商品不存在' });
     if (!item.isActive) return res.status(400).json({ error: '商品已下架' });
     
-    // 检查是否已拥有（非头像框才限制唯一拥有，头像框支持购买多个叠加）
-    if (item.type !== 'avatarFrame' && item.type !== 'avatar_frame') {
-      const hasItem = user.inventory.some(i => i.itemId === itemId);
-      if (hasItem) {
-        return res.status(400).json({ error: '你已经拥有该物品' });
-      }
-    }
-    
+    // 支持购买多次物品，无需拥有性限制
     // 扣除钻石
     if (item.currency === 'diamonds') {
       // 购买商品优先扣除免费钻石

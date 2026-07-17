@@ -1,20 +1,65 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { roomApi } from '../../services/api';
+import { Camera, Loader2, Upload } from 'lucide-react';
+import toast from 'react-hot-toast';
 
 interface Props {
   onClose?: () => void;
   onSuccess?: () => void;
 }
 
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+
 const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
   const [formData, setFormData] = useState({
     name: '',
-    description: ''
+    description: '',
+    avatar: ''
   });
+  const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('图片大小不能超过 5MB');
+      return;
+    }
+
+    setUploading(true);
+    const toastId = toast.loading('正在上传头像...');
+    const body = new FormData();
+    body.append('avatar', file);
+
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_BASE}/upload/room-avatar-temp`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        },
+        body
+      });
+
+      if (!res.ok) {
+        throw new Error('上传头像失败');
+      }
+
+      const data = await res.json();
+      setFormData(prev => ({ ...prev, avatar: data.avatar }));
+      toast.success('头像上传成功', { id: toastId });
+    } catch (err: any) {
+      toast.error(err.message || '头像上传失败', { id: toastId });
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -22,12 +67,16 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
       setError('请输入房间名称');
       return;
     }
+    if (!formData.avatar) {
+      setError('创建房间必须上传群头像');
+      return;
+    }
     
     setLoading(true);
     setError('');
 
     try {
-      await roomApi.createRoom(formData.name.trim(), formData.description.trim());
+      await roomApi.createRoom(formData.name.trim(), formData.description.trim(), formData.avatar);
       if (onSuccess) onSuccess();
       if (onClose) onClose();
       navigate(0);
@@ -63,6 +112,51 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
           )}
 
           <form onSubmit={handleSubmit}>
+            {/* 头像上传区 */}
+            <div className="flex flex-col items-center mb-6">
+              <label className="block text-sm font-medium text-gray-700 mb-2 text-center w-full">
+                群头像 <span className="text-red-500">*</span>
+              </label>
+              
+              <div 
+                onClick={() => !uploading && fileInputRef.current?.click()}
+                className={`relative w-24 h-24 rounded-full border-2 border-dashed flex flex-col items-center justify-center cursor-pointer overflow-hidden group transition ${
+                  formData.avatar ? 'border-solid border-blue-500' : 'border-gray-300 hover:border-blue-500 bg-gray-50'
+                }`}
+              >
+                {formData.avatar ? (
+                  <>
+                    <img 
+                      src={formData.avatar} 
+                      alt="Room Avatar Preview" 
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition duration-200">
+                      <Camera className="w-6 h-6 text-white" />
+                    </div>
+                  </>
+                ) : uploading ? (
+                  <Loader2 className="w-6 h-6 text-blue-500 animate-spin" />
+                ) : (
+                  <div className="flex flex-col items-center text-gray-400 group-hover:text-blue-500 transition">
+                    <Camera className="w-6 h-6 mb-1" />
+                    <span className="text-[10px]">点击上传</span>
+                  </div>
+                )}
+              </div>
+              <input 
+                type="file" 
+                ref={fileInputRef} 
+                onChange={handleFileChange} 
+                accept="image/*" 
+                className="hidden" 
+              />
+              {!formData.avatar && !uploading && (
+                <p className="text-xs text-red-500 mt-1">创建房间前必须上传群头像</p>
+              )}
+            </div>
+
             <div className="mb-5">
               <label className="block text-sm font-medium text-gray-700 mb-2">
                 房间名称 <span className="text-red-500">*</span>
@@ -74,7 +168,6 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
                 className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition"
                 placeholder="例如：闲聊室"
                 maxLength={30}
-                autoFocus
                 required
               />
               <p className="text-xs text-gray-400 mt-1">最多30个字符</p>
@@ -105,8 +198,8 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
               </button>
               <button
                 type="submit"
-                disabled={loading}
-                className="flex-1 bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-3 rounded-xl font-medium hover:from-blue-600 hover:to-cyan-600 transition disabled:opacity-50 shadow-md"
+                disabled={loading || uploading || !formData.avatar}
+                className="flex-1 bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-3 rounded-xl font-medium hover:from-blue-600 hover:to-cyan-600 transition disabled:opacity-50 shadow-md flex items-center justify-center gap-2"
               >
                 {loading ? '创建中...' : '创建房间'}
               </button>

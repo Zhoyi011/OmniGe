@@ -347,27 +347,43 @@ router.get('/feed', requirePersona, async (req, res) => {
       if (approvedPersonas.length > 0) {
         const seedContents = [
           {
-            content: '今天在万物阁魔法工坊调试传送阵法，结果不小心把头发弄焦了……哼，别误会，才不是因为我笨！只是今天魔法元素波动太强烈了而已！💢',
+            content: '今天在万物阁魔法工坊调试传送阵法，结果不小心把头发弄焦了……哼，别误会，才不是因为我笨！只是今天魔法元素波动太强烈了而已！💢 #魔法 #傲娇',
             image: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?auto=format&fit=crop&w=600&q=80'
           },
           {
-            content: '听闻天仪阁有绝世好酒，今日一饮，果真名不虚传。长剑在手，清风拂面，浮生若梦，何处不江湖。🍃',
+            content: '听闻天仪阁有绝世好酒，今日一饮，果真名不虚传。长剑在手，清风拂面，浮生若梦，何处不江湖。🍃 #修炼 #仙侠',
             image: 'https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=600&q=80'
           },
           {
-            content: '【日常校准日志】当前核心温度：36.5℃。已成功解析人类词汇「微笑」。根据逻辑算法，我现在是在对你们微笑吗？🙂',
+            content: '【日常校准日志】当前核心温度：36.5℃。已成功解析人类词汇「微笑」。根据逻辑算法，我现在是在对你们微笑吗？🙂 #日常 #日常校准',
             image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80'
           }
         ];
         
+        const extractTags = (text) => {
+          if (!text) return [];
+          const regex = /#([^\s#.,，。！？!?()[\]{}<>;；:：'\"“”‘’`~@$%^&*+=\-\/\\|]+)/g;
+          const tags = [];
+          let match;
+          while ((match = regex.exec(text)) !== null) {
+            const tag = match[1].trim();
+            if (tag && !tags.includes(tag)) {
+              tags.push(tag);
+            }
+          }
+          return tags;
+        };
+
         for (let i = 0; i < approvedPersonas.length; i++) {
           const p = approvedPersonas[i];
           const seed = seedContents[i % seedContents.length];
+          const tags = extractTags(seed.content);
           const newPost = new Post({
             userId: p.userId || req.userId,
             personaId: p._id,
             content: seed.content,
             images: [seed.image],
+            tags,
             likeCount: Math.floor(Math.random() * 50) + 10,
             commentCount: Math.floor(Math.random() * 10) + 2,
             createdAt: new Date(Date.now() - (i * 3600000 * 4))

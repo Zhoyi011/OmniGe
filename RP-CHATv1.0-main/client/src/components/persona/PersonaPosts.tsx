@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useNavigate } from 'react-router-dom';
 import { personaApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { auth } from '../../firebase/config';
@@ -30,6 +31,7 @@ interface Props {
 }
 
 const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
+  const navigate = useNavigate();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [newPostContent, setNewPostContent] = useState('');
@@ -40,6 +42,29 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
   const currentUser = auth.currentUser;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const renderContentWithTags = (content: string) => {
+    if (!content) return null;
+    const parts = content.split(/(#[^\s#.,，。！？!?()[\]{}<>;；:：'\"“”‘’`~@$%^&*+=\-\/\\|]+)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('#')) {
+        const tagName = part.slice(1);
+        return (
+          <button
+            key={idx}
+            onClick={(e) => {
+              e.stopPropagation();
+              navigate('/feed', { state: { tag: tagName } });
+            }}
+            className="inline-flex items-center text-blue-500 hover:text-blue-600 font-bold bg-blue-500/5 hover:bg-blue-500/10 px-1.5 py-0.5 rounded transition mx-0.5 text-xs align-baseline border border-blue-500/10 active:scale-95"
+          >
+            #{tagName}
+          </button>
+        );
+      }
+      return <span key={idx}>{part}</span>;
+    });
+  };
 
   useEffect(() => {
     loadPosts();
@@ -143,7 +168,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
                 <div className="flex gap-2 mt-2">
                   {selectedImages.map((img, i) => (
                     <div key={i} className="relative">
-                      <img src={img} alt="" className="w-16 h-16 object-cover rounded-lg" />
+                      <img src={img || undefined} alt="" className="w-16 h-16 object-cover rounded-lg" />
                       <button
                         onClick={() => setSelectedImages(prev => prev.filter((_, idx) => idx !== i))}
                         className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center text-xs"
@@ -209,14 +234,14 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
                   </span>
                 </div>
                 <p className="text-gray-700 dark:text-gray-300 mt-2 whitespace-pre-wrap leading-relaxed">
-                  {post.content}
+                  {renderContentWithTags(post.content)}
                 </p>
-                {post.images && post.images.length > 0 && (
+                {post.images && post.images.filter(img => !!img).length > 0 && (
                   <div className="flex gap-2 mt-3">
-                    {post.images.map((img, i) => (
+                    {post.images.filter(img => !!img).map((img, i) => (
                       <img 
                         key={i} 
-                        src={img} 
+                        src={img || undefined} 
                         alt="" 
                         className="w-24 h-24 object-cover rounded-xl hover:opacity-90 transition cursor-pointer" 
                         onClick={() => window.open(img, '_blank')}

@@ -184,6 +184,27 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     return message.personaId?.title || '🌱 初入万物';
   };
 
+  const renderRoomTitle = () => {
+    const role = message.personaId?.roomRole;
+    const rTitle = message.personaId?.roomTitle;
+    if (!rTitle) return null;
+
+    let badgeClass = '';
+    if (role === 'owner') {
+      badgeClass = 'bg-amber-500/15 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border border-amber-500/30';
+    } else if (role === 'admin') {
+      badgeClass = 'bg-blue-500/15 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 border border-blue-500/30';
+    } else {
+      badgeClass = 'bg-teal-500/10 text-teal-600 dark:bg-teal-500/20 dark:text-teal-400 border border-teal-500/20';
+    }
+
+    return (
+      <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-bold tracking-tight uppercase ${badgeClass} shadow-sm`}>
+        {rTitle}
+      </span>
+    );
+  };
+
   // ========== 点击事件（单击跳转角色页，双击拍一拍） ==========
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -326,6 +347,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
               <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
                 {getSenderDisplayName()}
               </span>
+              {renderRoomTitle()}
               {/* 🆕 等级徽章 */}
               <LevelBadge level={getSenderLevel()} size="sm" />
               {/* 🆕 头衔 */}
@@ -342,6 +364,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
                 {getSenderTitle()}
               </span>
               <LevelBadge level={getSenderLevel()} size="sm" />
+              {renderRoomTitle()}
               <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
                 {getSenderDisplayName()}
               </span>

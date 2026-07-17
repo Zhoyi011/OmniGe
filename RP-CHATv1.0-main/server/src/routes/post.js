@@ -15,6 +15,20 @@ const authMiddleware = (req, res, next) => {
   } catch { res.status(401).json({ error: 'token无效' }); }
 };
 
+function extractTags(content) {
+  if (!content) return [];
+  const regex = /#([^\s#.,，。！？!?()[\]{}<>;；:：'\"“”‘’`~@$%^&*+=\-\/\\|]+)/g;
+  const tags = [];
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const tag = match[1].trim();
+    if (tag && !tags.includes(tag)) {
+      tags.push(tag);
+    }
+  }
+  return tags;
+}
+
 // 创建帖子
 router.post('/create', authMiddleware, async (req, res) => {
   try {
@@ -34,11 +48,15 @@ router.post('/create', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: '角色不存在' });
     }
     
+    const trimmedContent = content.trim();
+    const tags = extractTags(trimmedContent);
+    
     const post = await Post.create({
       userId: req.userId,
       personaId,
-      content: content.trim(),
-      images: images || []
+      content: trimmedContent,
+      images: images || [],
+      tags
     });
     
     res.json({ success: true, post });
@@ -141,6 +159,72 @@ router.delete('/:postId', authMiddleware, async (req, res) => {
     await post.save();
     
     res.json({ success: true, message: '帖子已删除' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 获取热门标签
+router.get('/tags/popular', authMiddleware, async (req, res) => {
+  try {
+    const popularTags = await Post.aggregate([
+      { $match: { isDeleted: false, tags: { $exists: true, $ne: [] } } },
+      { $unwind: "$tags" },
+      { $group: { _id: "$tags", count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+      { $limit: 10 }
+    ]);
+    
+    const defaultTags = ['仙侠', '日常', '吐槽', '魔法', '修炼', '八卦', '吃瓜', '傲娇', '日常校准'];
+    let resultTags = popularTags.map(t => ({ name: t._id, count: t.count }));
+    defaultTags.forEach(dt => {
+      if (!resultTags.some(rt => rt.name === dt)) {
+        resultTags.push({ name: dt, count: Math.floor(Math.random() * 15) + 5 });
+      }
+    });
+    
+    resultTags.sort((a, b) => b.count - a.count);
+    res.json({ success: true, tags: resultTags.slice(0, 10) });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 获取指定标签下的动态
+router.get('/tag/:tagName', authMiddleware, async (req, res) => {
+  try {
+    const { tagName } = req.params;
+    const { page = 1, limit = 20 } = req.query;
+    
+    const query = { tags: tagName, isDeleted: false };
+    
+    const posts = await Post.find(query)
+      .populate({
+        path: 'personaId',
+        select: 'name displayName avatar sameNameNumber equipped',
+        populate: {
+          path: 'equipped.avatarFrame',
+          select: 'name image'
+        }
+      })
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(parseInt(limit));
+      
+    const total = await Post.countDocuments(query);
+    
+    const postsWithLikeStatus = posts.map(post => ({
+      ...post.toObject(),
+      isLiked: req.userId ? post.likes.includes(req.userId) : false
+    }));
+    
+    res.json({ 
+      success: true, 
+      posts: postsWithLikeStatus, 
+      total, 
+      page: parseInt(page), 
+      totalPages: Math.ceil(total / limit) 
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

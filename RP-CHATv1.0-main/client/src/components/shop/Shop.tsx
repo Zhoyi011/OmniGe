@@ -26,6 +26,7 @@ const Shop: React.FC = () => {
   const navigate = useNavigate();
   const [items, setItems] = useState<ShopItem[]>([]);
   const [myItems, setMyItems] = useState<string[]>([]);
+  const [inventory, setInventory] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [buying, setBuying] = useState<string | null>(null);
   
@@ -64,7 +65,8 @@ const Shop: React.FC = () => {
       const inventoryData = await inventoryRes.json();
       
       setItems(itemsData);
-      setMyItems(inventoryData.map((i: any) => i.itemId));
+      setInventory(inventoryData || []);
+      setMyItems((inventoryData || []).map((i: any) => i.itemId));
     } catch (error) {
       console.error('加载失败:', error);
     } finally {
@@ -73,11 +75,6 @@ const Shop: React.FC = () => {
   };
 
   const handleBuy = async (item: ShopItem) => {
-    if (myItems.includes(item._id)) {
-      toast.error('已经拥有该物品');
-      return;
-    }
-    
     setBuying(item._id);
     try {
       const token = localStorage.getItem('token');
@@ -162,7 +159,9 @@ const Shop: React.FC = () => {
       <div className="max-w-4xl mx-auto px-4 py-6">
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
           {items.map((item) => {
-            const isOwned = myItems.includes(item._id);
+            const ownedItem = inventory.find(i => i.itemId === item._id);
+            const ownedCount = ownedItem ? (ownedItem.quantity || 1) : 0;
+            const isOwned = ownedCount > 0;
             const canGift = isOwned && item.isGiftable !== false;
             
             return (
@@ -171,7 +170,7 @@ const Shop: React.FC = () => {
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 className={`bg-white dark:bg-gray-800 rounded-2xl overflow-hidden shadow-md hover:shadow-lg transition-all ${
-                  isOwned ? 'opacity-80' : ''
+                  isOwned ? 'ring-2 ring-blue-500/30' : ''
                 }`}
               >
                 {/* 预览图 */}
@@ -187,9 +186,16 @@ const Shop: React.FC = () => {
                 <div className="p-4">
                   <div className="flex items-center justify-between mb-2">
                     <h3 className="font-semibold text-gray-800 dark:text-gray-200">{item.name}</h3>
-                    <span className={`text-xs px-2 py-0.5 rounded-full bg-${item.rarity === 'legendary' ? 'yellow' : item.rarity === 'epic' ? 'purple' : item.rarity === 'rare' ? 'blue' : 'gray'}-100 text-${item.rarity === 'legendary' ? 'yellow' : item.rarity === 'epic' ? 'purple' : item.rarity === 'rare' ? 'blue' : 'gray'}-700`}>
-                      {getRarityName(item.rarity)}
-                    </span>
+                    <div className="flex items-center gap-1">
+                      {isOwned && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400">
+                          x{ownedCount}
+                        </span>
+                      )}
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full bg-${item.rarity === 'legendary' ? 'yellow' : item.rarity === 'epic' ? 'purple' : item.rarity === 'rare' ? 'blue' : 'gray'}-100 text-${item.rarity === 'legendary' ? 'yellow' : item.rarity === 'epic' ? 'purple' : item.rarity === 'rare' ? 'blue' : 'gray'}-700`}>
+                        {getRarityName(item.rarity)}
+                      </span>
+                    </div>
                   </div>
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">{item.description}</p>
                   
@@ -214,19 +220,15 @@ const Shop: React.FC = () => {
                       {/* 购买按钮 */}
                       <button
                         onClick={() => handleBuy(item)}
-                        disabled={isOwned || buying === item._id}
-                        className={`px-4 py-2 rounded-xl text-sm font-medium transition flex items-center gap-1 ${
-                          isOwned
-                            ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
-                            : 'bg-gradient-to-r from-blue-500 to-cyan-600 text-white hover:shadow-md active:scale-95'
-                        }`}
+                        disabled={buying === item._id}
+                        className="px-4 py-2 rounded-xl text-sm font-medium transition flex items-center gap-1 bg-gradient-to-r from-blue-500 to-cyan-600 text-white hover:shadow-md active:scale-95 hover:opacity-95"
                       >
                         {buying === item._id ? (
                           '购买中...'
                         ) : isOwned ? (
                           <>
                             <ShoppingBag className="w-3 h-3" />
-                            已拥有
+                            再次购买
                           </>
                         ) : (
                           '购买'

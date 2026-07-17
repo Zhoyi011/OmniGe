@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useGroupPermission } from '../../hooks/useGroupPermission';
+import { ReportModal } from '../common/ReportModal';
 import toast from 'react-hot-toast';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -40,6 +41,7 @@ const GroupDetail = () => {
   const [showAllMembers, setShowAllMembers] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [activeTab, setActiveTab] = useState<'info' | 'members' | 'announcement'>('info');
+  const [showReportModal, setShowReportModal] = useState(false);
 
   // 加载房间信息
   useEffect(() => {
@@ -107,6 +109,15 @@ const GroupDetail = () => {
             </svg>
           </button>
           <h1 className="text-xl font-bold flex-1">群资料</h1>
+          <button
+            onClick={() => setShowReportModal(true)}
+            className="p-1.5 hover:bg-white/20 rounded-full transition text-red-200 hover:text-white mr-1"
+            title="举报该群"
+          >
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </button>
           {(isOwner || isAdmin) && (
             <button
               onClick={() => navigate(`/group/${roomId}/settings`)}
@@ -361,6 +372,14 @@ const GroupDetail = () => {
           )}
         </AnimatePresence>
       </div>
+
+      <ReportModal
+        isOpen={showReportModal}
+        onClose={() => setShowReportModal(false)}
+        targetType="room"
+        targetId={roomId!}
+        targetName={room?.name || '未知群聊'}
+      />
     </motion.div>
   );
 };

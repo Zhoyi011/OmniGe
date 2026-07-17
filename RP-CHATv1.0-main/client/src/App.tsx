@@ -45,6 +45,7 @@ import RoomMembers from './components/chat/RoomMembers';
 import PendingRequests from './components/chat/PendingRequests';
 import { useResponsive } from './hooks/useResponsive';
 import { socketService } from './services/socket';
+import { useUserBehaviorTracker } from './components/common/UserBehaviorTracker';
 
 // ============================================================
 // ✅ 墨香阁小说（直接导入）
@@ -60,6 +61,7 @@ import MyFavorites from './pages/novel/MyFavorites';
 import MyFollows from './pages/novel/MyFollows';
 import UserProfile from './pages/novel/UserProfile';
 import AdminApplications from './pages/admin/AdminApplications';
+import AdminDashboard from './pages/admin/AdminDashboard';
 
 // ============================================================
 // ✅ 语音房功能
@@ -426,6 +428,9 @@ function AppContent() {
   const location = useLocation();
   const isTianyiGe = location.pathname === '/tianyige';
   
+  // Track user behavior page duration
+  useUserBehaviorTracker();
+  
   const { isMaintenance, maintenanceMessage, maintenanceEndTime, checking } = useMaintenanceCheck();
   const { isMobile } = useResponsive();
   const [theme, setTheme] = React.useState(() => {
@@ -598,6 +603,12 @@ function AppContent() {
         <Route path="/admin/applications" element={
           <ProtectedRoute>
             <AdminApplications />
+          </ProtectedRoute>
+        } />
+
+        <Route path="/admin/dashboard" element={
+          <ProtectedRoute>
+            <AdminDashboard />
           </ProtectedRoute>
         } />
 

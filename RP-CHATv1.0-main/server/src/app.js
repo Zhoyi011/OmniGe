@@ -226,6 +226,8 @@ const novelRoutes = require('./routes/novel');
 const lyricsRoutes = require('./routes/lyrics');
 const statsRoutes = require('./routes/stats');
 const feedbackRoutes = require('./routes/feedback');
+const reportRoutes = require('./routes/report');
+const userBehaviorRoutes = require('./routes/userBehavior');
 console.log('  ✅ 主要路由加载完成');
 
 let voiceRoutes, linkPreviewRoutes;
@@ -361,6 +363,8 @@ app.use('/api/novel', novelRoutes);
 app.use('/api/lyrics', lyricsRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/feedback', standardLimit, feedbackRoutes);
+app.use('/api/report', standardLimit, reportRoutes);
+app.use('/api/user-behavior', standardLimit, userBehaviorRoutes);
 if (voiceRoutes) app.use('/api/voice', standardLimit, voiceRoutes);
 if (linkPreviewRoutes) app.use('/api/link-preview', standardLimit, linkPreviewRoutes);
 
@@ -623,6 +627,19 @@ try {
 }
 
 
+      let roomRole = 'member';
+      let roomTitle = '';
+      try {
+        const PersonaRoom = require('./models/PersonaRoom');
+        const prInfo = await PersonaRoom.findOne({ personaId, roomId });
+        if (prInfo) {
+          roomRole = prInfo.role || 'member';
+          roomTitle = prInfo.title || '';
+        }
+      } catch (prErr) {
+        console.error('获取群关系头衔失败:', prErr);
+      }
+
       io.in(roomId).emit('new-message', {
   _id: message._id,
   content: message.content,
@@ -649,6 +666,8 @@ try {
     equipped: { avatarFrame: avatarFrameUrl },
     level: persona.level || 1,
     title: persona.title || '🌱 初入万物',
+    roomRole: roomRole,
+    roomTitle: roomTitle,
   },
   userId: { _id: user._id, username: user.username, firebaseUid: user.firebaseUid }
 });
