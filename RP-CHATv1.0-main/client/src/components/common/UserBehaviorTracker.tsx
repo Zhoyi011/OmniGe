@@ -14,7 +14,7 @@ const getBaseUrl = () => {
   if (isCapacitor) {
     // 💡 提示：在这里填入你的 Render 后端网址（例如：https://rp-chat-backend.onrender.com）
     // 默认回退到当前的 AI Studio 开发服务器，这样无需配置即可在 App 中进行沙盒测试
-    return 'https://ais-dev-rplq4kdgskwmsfga77yzcg-1001959589862.asia-southeast1.run.app';
+    return 'https://rp-chatv1-0.onrender.com';
   }
   
   // 3. Web 网页版环境下，默认使用相对路径（即使用本地的反向代理）

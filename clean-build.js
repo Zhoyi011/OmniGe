@@ -36,9 +36,37 @@ try {
   if (fs.existsSync(pluginGradlePath)) {
     let content = fs.readFileSync(pluginGradlePath, 'utf8');
     
+    // Robust brace matching function to remove the buildscript { ... } block
+    function removeBraceBlock(str, keyword) {
+      const index = str.indexOf(keyword);
+      if (index === -1) return str;
+      
+      let braceCount = 0;
+      let started = false;
+      let endIndex = -1;
+      
+      for (let i = index; i < str.length; i++) {
+        if (str[i] === '{') {
+          braceCount++;
+          started = true;
+        } else if (str[i] === '}') {
+          braceCount--;
+        }
+        
+        if (started && braceCount === 0) {
+          endIndex = i;
+          break;
+        }
+      }
+      
+      if (endIndex !== -1) {
+        return str.substring(0, index) + str.substring(endIndex + 1);
+      }
+      return str;
+    }
+    
     // Remove the buildscript block entirely to prevent duplicate classpath conflicts in Gradle 8
-    const buildscriptRegex = /buildscript\s*\{[\s\S]*?\}\s*\n/g;
-    content = content.replace(buildscriptRegex, '');
+    content = removeBraceBlock(content, 'buildscript');
     
     // Replace any remaining jcenter() references with mavenCentral()
     content = content.replace(/jcenter\(\)/g, 'mavenCentral()');
