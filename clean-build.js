@@ -30,4 +30,26 @@ dirsToClean.forEach((dir) => {
   }
 });
 
+// 🔧 [Patch] Patching Capacitor Google Auth plugin build.gradle for Gradle 8/9 compatibility
+const pluginGradlePath = path.resolve('node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle');
+try {
+  if (fs.existsSync(pluginGradlePath)) {
+    let content = fs.readFileSync(pluginGradlePath, 'utf8');
+    
+    // Remove the buildscript block entirely to prevent duplicate classpath conflicts in Gradle 8
+    const buildscriptRegex = /buildscript\s*\{[\s\S]*?\}\s*\n/g;
+    content = content.replace(buildscriptRegex, '');
+    
+    // Replace any remaining jcenter() references with mavenCentral()
+    content = content.replace(/jcenter\(\)/g, 'mavenCentral()');
+    
+    fs.writeFileSync(pluginGradlePath, content, 'utf8');
+    console.log('✅ [Patch] Successfully patched capacitor-google-auth build.gradle for Gradle 8/9 compatibility!');
+  } else {
+    console.log('ℹ️ [Patch] capacitor-google-auth build.gradle not found, skipping patch.');
+  }
+} catch (err) {
+  console.error('❌ [Patch] Error patching capacitor-google-auth:', err.message);
+}
+
 console.log('✨ [Clean] Clean-up completed!');
