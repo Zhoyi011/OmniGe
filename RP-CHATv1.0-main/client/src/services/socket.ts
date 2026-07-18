@@ -9,8 +9,17 @@ class SocketService {
   connect(token: string, userId?: string) {
     console.log('🔌 [SocketService] Connecting socket...');
     
-    const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname.includes('run.app');
-    const socketUrl = isDev ? window.location.origin : 'window.location.origin';
+    const getBaseUrl = () => {
+      if (import.meta.env.VITE_SERVER_URL) {
+        return import.meta.env.VITE_SERVER_URL;
+      }
+      const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:' || (window.location.hostname === 'localhost' && !window.location.port);
+      if (isCapacitor) {
+        return 'https://ais-dev-rplq4kdgskwmsfga77yzcg-1001959589862.asia-southeast1.run.app';
+      }
+      return window.location.origin;
+    };
+    const socketUrl = getBaseUrl();
     
     this.socket = io(socketUrl, {
       auth: { 

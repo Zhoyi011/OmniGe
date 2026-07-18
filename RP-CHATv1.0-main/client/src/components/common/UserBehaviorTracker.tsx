@@ -1,7 +1,18 @@
 import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const getBaseUrl = () => {
+  if (import.meta.env.VITE_SERVER_URL) {
+    return import.meta.env.VITE_SERVER_URL;
+  }
+  const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:' || (window.location.hostname === 'localhost' && !window.location.port);
+  if (isCapacitor) {
+    return 'https://ais-dev-rplq4kdgskwmsfga77yzcg-1001959589862.asia-southeast1.run.app';
+  }
+  return '';
+};
+const SERVER_URL = getBaseUrl();
+const API_BASE = SERVER_URL ? `${SERVER_URL}/api` : '/api';
 
 export const useUserBehaviorTracker = () => {
   const location = useLocation();

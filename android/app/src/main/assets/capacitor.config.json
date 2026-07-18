@@ -1,0 +1,15 @@
+{
+	"appId": "com.rpchat.app",
+	"appName": "RP Chat",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": true,
+		"allowNavigation": [
+			"*"
+		]
+	},
+	"android": {
+		"allowMixedContent": true
+	}
+}
