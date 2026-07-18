@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.rpchat.app',
+  appId: 'com.omnige.app',
   appName: 'RP Chat',
   webDir: 'dist',
   server: {
@@ -16,6 +16,19 @@ const config: CapacitorConfig = {
     buildOptions: {
       keystorePath: undefined,
       keystoreAlias: undefined,
+    }
+  },
+  plugins: {
+    GoogleAuth: {
+      scopes: [
+        "profile",
+        "email"
+      ],
+      // 💡 提示：此处的 clientId 和 androidClientId 应当配置为您的 Firebase/Google Cloud 控制台中的“Web 客户端 ID”（Web Client ID）。
+      // 这里的示例 ID 是基于您的项目 ID 67446719459 生成的默认示例。打包时，Android 原生登录会自动调用它生成 idToken。
+      clientId: "67446719459-l6l4rqg0gogogchsoc33h5t0tnsupb2q.apps.googleusercontent.com",
+      androidClientId: "67446719459-l6l4rqg0gogogchsoc33h5t0tnsupb2q.apps.googleusercontent.com",
+      forceCodeForRefreshToken: true
     }
   }
 };

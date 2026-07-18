@@ -1,4 +1,4 @@
-package com.rpchat.app;
+package com.omnige.app;
 
 import com.getcapacitor.BridgeActivity;
 

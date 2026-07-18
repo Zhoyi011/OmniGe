@@ -1,10 +1,11 @@
 // client/src/components/auth/Login.tsx
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
+import { signInWithPopup, GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
 import HCaptcha from '@hcaptcha/react-hcaptcha';
 import { auth } from '../../firebase/config';
 import toast from 'react-hot-toast';
+import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -113,18 +114,45 @@ const handleGoogleLogin = async () => {
   setError('');
   setAuthDomainError(false);
   
+  const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:';
+  
   try {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    const result = await signInWithPopup(auth, provider);
+    let resultUser;
     
+    if (isCapacitor) {
+      // 📱 移动端 App 环境：使用 Capacitor 原生 Google 登录插件以绕过 WebView UserAgent 限制
+      try {
+        console.log('📱 [Google Login] 正在启动原生 Google 登录...');
+        const googleUser = await GoogleAuth.signIn();
+        const idToken = googleUser.authentication.idToken;
+        if (!idToken) {
+          throw new Error('未能从原生 Google 登录中获取 ID Token。');
+        }
+        
+        console.log('🔥 [Google Login] 已获取原生 ID Token，开始与 Firebase Auth 验证并登录...');
+        const credential = GoogleAuthProvider.credential(idToken);
+        const firebaseResult = await signInWithCredential(auth, credential);
+        resultUser = firebaseResult.user;
+      } catch (nativeErr: any) {
+        console.error('📱 [Google Login] 原生 Google 登录异常:', nativeErr);
+        throw new Error(nativeErr.message || '原生登录失败，请确认您的设备已配置 Google Play 框架且客户端 ID 正确。');
+      }
+    } else {
+      // 💻 网页浏览器环境：使用标准的 Firebase 网页弹窗登录
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      resultUser = result.user;
+    }
+    
+    // 统一将验证成功的 Firebase User 提交给后端服务，并生成 RP Chat 会话 Token
     const response = await fetch(`${API_BASE}/auth/firebase`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        firebaseUid: result.user.uid,
-        email: result.user.email,
-        displayName: result.user.displayName,
+        firebaseUid: resultUser.uid,
+        email: resultUser.email,
+        displayName: resultUser.displayName,
         captchaToken: token
       })
     });
@@ -152,13 +180,15 @@ const handleGoogleLogin = async () => {
     }
   } catch (err: any) {
     console.error('Google 登录失败:', err);
-    if (err.code === 'auth/unauthorized-domain' || (err.message && err.message.includes('unauthorized-domain'))) {
+    if (isCapacitor) {
+      setError(`💡 【移动 App 原生登录提示】\n\n原因：${err.message || '原生 Google 登录失败'}\n\n常见排查步骤：\n1. 请确认当前打包使用的 Keystore SHA-1 指纹已登记到您的 Firebase 项目中（在项目设置 -> 常规中添加 Android 应用）。\n2. 确认在 google-services.json 和 capacitor.config.ts 中已填入您 Firebase 项目正确的“Web 客户端 ID” (Web Client ID)。\n3. 如果以上依然不方便配置，点击下方“前往注册”，注册一个普通的邮箱账号。邮箱登录在移动端同样非常稳定！`);
+    } else if (err.code === 'auth/unauthorized-domain' || (err.message && err.message.includes('unauthorized-domain'))) {
       setError(`Google 登录在此网域未授权！由于 Firebase 安全策略限制，你需要在 Firebase 控制台将当前域名添加到“授权网域”。\n\n当前网域: ${window.location.hostname}\n\n步骤：\n1. 登录 Firebase 控制台 (console.firebase.google.com)\n2. 进入 Authentication -> Settings -> Authorized domains\n3. 点击“添加网域”，输入：${window.location.hostname} 并保存。`);
       setAuthDomainError(true);
     } else {
       setError(err.message || 'Google 登录失败');
     }
-    toast.error(err.message || 'Google 登录失败');
+    toast.error(isCapacitor ? '原生 Google 登录失败，推荐使用邮箱登录' : (err.message || 'Google 登录失败'));
     resetCaptcha();
   } finally {
     setLoading(false);
@@ -351,6 +381,14 @@ const handleSandboxBypassLogin = async () => {
                 </svg>
                 <span>继续使用 Google</span>
               </button>
+              
+              {(window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:') && (
+                <div className="mt-2 text-center">
+                  <span className="text-[11px] text-yellow-300/80 bg-yellow-500/10 px-2.5 py-1 rounded-full border border-yellow-500/20 font-medium select-none inline-block animate-pulse">
+                    💡 移动 App 推荐使用：邮箱账号登录
+                  </span>
+                </div>
+              )}
             </div>
           ) : (
             // 邮箱登录模式
