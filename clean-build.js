@@ -34,44 +34,56 @@ dirsToClean.forEach((dir) => {
 const pluginGradlePath = path.resolve('node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle');
 try {
   if (fs.existsSync(pluginGradlePath)) {
-    let content = fs.readFileSync(pluginGradlePath, 'utf8');
-    
-    // Robust brace matching function to remove the buildscript { ... } block
-    function removeBraceBlock(str, keyword) {
-      const index = str.indexOf(keyword);
-      if (index === -1) return str;
-      
-      let braceCount = 0;
-      let started = false;
-      let endIndex = -1;
-      
-      for (let i = index; i < str.length; i++) {
-        if (str[i] === '{') {
-          braceCount++;
-          started = true;
-        } else if (str[i] === '}') {
-          braceCount--;
-        }
-        
-        if (started && braceCount === 0) {
-          endIndex = i;
-          break;
-        }
-      }
-      
-      if (endIndex !== -1) {
-        return str.substring(0, index) + str.substring(endIndex + 1);
-      }
-      return str;
+    const correctContent = `ext {
+    junitVersion = project.hasProperty('junitVersion') ? rootProject.ext.junitVersion : '4.13.2'
+    androidxAppCompatVersion = project.hasProperty('androidxAppCompatVersion') ? rootProject.ext.androidxAppCompatVersion : '1.6.1'
+    androidxJunitVersion = project.hasProperty('androidxJunitVersion') ? rootProject.ext.androidxJunitVersion : '1.1.5'
+    androidxEspressoCoreVersion = project.hasProperty('androidxEspressoCoreVersion') ? rootProject.ext.androidxEspressoCoreVersion : '3.5.1'
+}
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace "com.codetrixstudio.capacitor.GoogleAuth.capacitorgoogleauth"
+    compileSdk project.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 34
+    defaultConfig {
+        minSdkVersion project.hasProperty('minSdkVersion') ? rootProject.ext.minSdkVersion : 22
+        targetSdkVersion project.hasProperty('targetSdkVersion') ? rootProject.ext.targetSdkVersion : 34
+        versionCode 1
+        versionName "1.0"
+        testInstrumentationRunner "android.support.test.runner.AndroidJUnitRunner"
     }
-    
-    // Remove the buildscript block entirely to prevent duplicate classpath conflicts in Gradle 8
-    content = removeBraceBlock(content, 'buildscript');
-    
-    // Replace any remaining jcenter() references with mavenCentral()
-    content = content.replace(/jcenter\(\)/g, 'mavenCentral()');
-    
-    fs.writeFileSync(pluginGradlePath, content, 'utf8');
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    lintOptions {
+        abortOnError false
+    }
+    compileOptions {
+        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility JavaVersion.VERSION_17
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+    implementation project(':capacitor-android')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation 'com.google.android.gms:play-services-auth:18.+'
+}
+`;
+    fs.writeFileSync(pluginGradlePath, correctContent, 'utf8');
     console.log('✅ [Patch] Successfully patched capacitor-google-auth build.gradle for Gradle 8/9 compatibility!');
   } else {
     console.log('ℹ️ [Patch] capacitor-google-auth build.gradle not found, skipping patch.');
