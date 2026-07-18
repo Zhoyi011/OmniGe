@@ -2,13 +2,22 @@ import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 
 const getBaseUrl = () => {
+  // 1. 如果你在打包或构建时设置了环境变量 VITE_SERVER_URL，则会优先使用该变量
+  // 例如：在打包命令行中运行 VITE_SERVER_URL=https://your-app.onrender.com npm run build
   if (import.meta.env.VITE_SERVER_URL) {
     return import.meta.env.VITE_SERVER_URL;
   }
+  
+  // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器或本地静态文件协议下
   const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:' || (window.location.hostname === 'localhost' && !window.location.port);
+  
   if (isCapacitor) {
+    // 💡 提示：在这里填入你的 Render 后端网址（例如：https://rp-chat-backend.onrender.com）
+    // 默认回退到当前的 AI Studio 开发服务器，这样无需配置即可在 App 中进行沙盒测试
     return 'https://ais-dev-rplq4kdgskwmsfga77yzcg-1001959589862.asia-southeast1.run.app';
   }
+  
+  // 3. Web 网页版环境下，默认使用相对路径（即使用本地的反向代理）
   return '';
 };
 const SERVER_URL = getBaseUrl();
