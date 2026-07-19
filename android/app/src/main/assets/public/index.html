@@ -8,7 +8,95 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <title>万物阁 - 角色扮演聊天室</title>
-  <script type="module" crossorigin src="./assets/index-Bq6QPPrr.js"></script>
+
+  <!-- 🛡️ 智能白屏检测与自动降级系统 (Failsafe Auto-Fallback to Web App) -->
+  <script>
+    (function() {
+      var hasError = false;
+      var redirectTriggered = false;
+      
+      // 1. 监听全局静态资源加载错误与未捕获的运行时 JS 异常
+      window.addEventListener('error', function(event) {
+        // 如果是 js 脚本加载失败（例如 main.tsx 或编译后的 chunk 资源因为路径/跨域被拦截），event.target 会是 HTMLScriptElement
+        if (event.target && (event.target.tagName === 'SCRIPT' || event.target.tagName === 'LINK')) {
+          console.error('🚨 关键资源加载失败:', event.target.src || event.target.href);
+          hasError = true;
+          triggerFallback('静态资源加载失败 (' + (event.target.src || '').split('/').pop() + ')');
+        } else {
+          console.error('❌ 未捕获的运行时异常:', event.message);
+          if (!window.__reactMounted) {
+            hasError = true;
+          }
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function(event) {
+        console.error('❌ 未处理的 Promise 拒绝异常:', event.reason);
+      });
+
+      // 2. 提供公共的安全降级跳转函数
+      function triggerFallback(reason) {
+        if (redirectTriggered) return;
+        redirectTriggered = true;
+        
+        console.warn('⚠️ 正在执行安全降级跳转，原因:', reason);
+        
+        // 创建一个极致美观、沉浸式的降级加载指示器 Overlay，防止跳转前页面有闪烁
+        var overlay = document.createElement('div');
+        overlay.id = 'failsafe-fallback-overlay';
+        overlay.style.position = 'fixed';
+        overlay.style.top = '0';
+        overlay.style.left = '0';
+        overlay.style.width = '100vw';
+        overlay.style.height = '100vh';
+        overlay.style.backgroundColor = '#111827'; // Tailwind slate-900
+        overlay.style.color = '#ffffff';
+        overlay.style.display = 'flex';
+        overlay.style.flexDirection = 'column';
+        overlay.style.alignItems = 'center';
+        overlay.style.justifyContent = 'center';
+        overlay.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+        overlay.style.zIndex = '2147483647'; // 绝对最顶层
+        overlay.style.padding = '24px';
+        overlay.style.textAlign = 'center';
+        overlay.style.boxSizing = 'border-box';
+        
+        overlay.innerHTML = [
+          '<div style="width: 44px; height: 44px; border: 3px solid rgba(6, 182, 212, 0.2); border-top-color: #06b6d4; border-radius: 50%; animation: failsafe-spin 1s linear infinite; margin-bottom: 24px;"></div>',
+          '<h2 style="font-size: 19px; font-weight: 600; margin: 0 0 8px 0; color: #f3f4f6; letter-spacing: -0.025em;">万物阁 OmniGe</h2>',
+          '<p style="font-size: 13.5px; color: #9ca3af; max-width: 290px; line-height: 1.6; margin: 0 0 16px 0;">由于当前设备 WebView 版本或离线缓存异常，正在为您安全载入官方云端网页版...</p>',
+          '<div style="font-size: 11.5px; color: #4b5563; font-family: monospace; background: rgba(0,0,0,0.2); padding: 6px 12px; border-radius: 6px;">即将跳转：omnige.vercel.app</div>',
+          '<style>',
+          '  @keyframes failsafe-spin { to { transform: rotate(360deg); } }',
+          '</style>'
+        ].join('');
+        
+        document.body.appendChild(overlay);
+        
+        // 延时 1.2 秒执行跳转，留足视觉反馈，提升用户体验
+        setTimeout(function() {
+          window.location.replace('https://omnige.vercel.app');
+        }, 1200);
+      }
+
+      // 3. 定时白屏检测：如果页面加载完毕后 3.5 秒，#root 依然是空的，说明 React 未成功挂载，立即启动自动降级
+      window.addEventListener('DOMContentLoaded', function() {
+        setTimeout(function() {
+          var root = document.getElementById('root');
+          var isPageEmpty = !root || !root.innerHTML || root.innerHTML.trim() === '';
+          
+          if (isPageEmpty) {
+            console.warn('🕒 [白屏检测] DOMContentLoaded 后 3.5 秒，#root 仍为空，启动降级。');
+            triggerFallback('页面超时未挂载 (React 挂载失败或白屏)');
+          } else {
+            console.log('💚 [白屏检测] #root 挂载检测正常，无需降级。');
+            window.__reactMounted = true;
+          }
+        }, 3500);
+      });
+    })();
+  </script>
+  <script type="module" crossorigin src="./assets/index-3lFKtBMS.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-CwxolqWm.css">
 </head>
 <body>

@@ -9,11 +9,20 @@ class SocketService {
   connect(token: string, userId?: string) {
     console.log('🔌 [SocketService] Connecting socket...');
     
+    const getImportMetaEnv = () => {
+      try {
+        return import.meta.env || {};
+      } catch (e) {
+        return {};
+      }
+    };
+
     const getBaseUrl = () => {
+      const env = getImportMetaEnv();
       // 1. 如果你在打包或构建时设置了环境变量 VITE_SERVER_URL，则会优先使用该变量
       // 例如：在打包命令行中运行 VITE_SERVER_URL=https://your-app.onrender.com npm run build
-      if (import.meta.env.VITE_SERVER_URL) {
-        return import.meta.env.VITE_SERVER_URL;
+      if (env && env.VITE_SERVER_URL) {
+        return env.VITE_SERVER_URL;
       }
       
       // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器或本地静态文件协议下

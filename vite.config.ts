@@ -2,7 +2,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const serverUrl = process.env.VITE_SERVER_URL || "https://ais-dev-rplq4kdgskwmsfga77yzcg-1001959589862.asia-southeast1.run.app";
+const serverUrl = process.env.VITE_SERVER_URL || "https://rp-chatv1-0.onrender.com";
 
 export default defineConfig({
   base: './',
