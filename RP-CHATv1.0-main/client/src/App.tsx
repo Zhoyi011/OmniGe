@@ -1,7 +1,16 @@
 // client/src/App.tsx
 
 import React, { useEffect, useState, useCallback, lazy, Suspense } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+
+// 💡 动态检测是否在 Capacitor APP 或本地 file:// 协议中运行，若是则使用 HashRouter，否则使用 BrowserRouter
+const isCapacitor = typeof window !== 'undefined' && (
+  (window as any).Capacitor !== undefined ||
+  window.hasOwnProperty('Capacitor') ||
+  window.location.protocol === 'file:'
+);
+
+const Router = isCapacitor ? HashRouter : BrowserRouter;
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AFKProvider } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';

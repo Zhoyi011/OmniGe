@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.omnige.app',
-  appName: 'RP Chat',
+  appName: '万物阁 OmniGe',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

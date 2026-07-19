@@ -1,0 +1,26 @@
+{
+	"appId": "com.omnige.app",
+	"appName": "万物阁 OmniGe",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": true,
+		"allowNavigation": [
+			"*"
+		]
+	},
+	"android": {
+		"allowMixedContent": true
+	},
+	"plugins": {
+		"GoogleAuth": {
+			"scopes": [
+				"profile",
+				"email"
+			],
+			"clientId": "67446719459-l6l4rqg0gogogchsoc33h5t0tnsupb2q.apps.googleusercontent.com",
+			"androidClientId": "67446719459-l6l4rqg0gogogchsoc33h5t0tnsupb2q.apps.googleusercontent.com",
+			"forceCodeForRefreshToken": true
+		}
+	}
+}

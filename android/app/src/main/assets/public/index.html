@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+  <!-- ✅ 关键：禁止页面缩放，解决 iOS 自动放大问题 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>万物阁 - 角色扮演聊天室</title>
+  <script type="module" crossorigin src="/assets/index-DLkPBWVS.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-BNTvzSJQ.css">
+</head>
+<body>
+  <div id="root"></div>
+  
+  <!-- 只禁用右键菜单，保留开发者工具快捷键 -->
+  <script>
+    document.addEventListener('contextmenu', function(e) {
+      e.preventDefault();
+      return false;
+    });
+  </script>
+</body>
+</html>
