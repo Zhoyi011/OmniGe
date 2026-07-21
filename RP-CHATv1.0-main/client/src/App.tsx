@@ -1,7 +1,7 @@
 // client/src/App.tsx
 
 import React, { useEffect, useState, useCallback, lazy, Suspense } from 'react';
-import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 // 💡 动态检测是否在 Capacitor APP 或本地 file:// 协议中运行，若是则使用 HashRouter，否则使用 BrowserRouter
 const isCapacitor = typeof window !== 'undefined' && (
@@ -38,6 +38,48 @@ import PersonaManager from './components/persona/PersonaManager';
 import PersonaDetail from './components/persona/PersonaDetail';
 import PersonaCreate from './components/persona/PersonaCreate';
 import Settings from './components/settings/Settings';
+
+// 🛡️ [Token & State Protection] Override localStorage to automatically sync critical session state to sessionStorage
+try {
+  const originalSetItem = localStorage.setItem;
+  const originalRemoveItem = localStorage.removeItem;
+  const originalClear = localStorage.clear;
+
+  const criticalKeys = ['token', 'lastUsedPersonaId', 'cached_current_persona', 'cached_user_info'];
+
+  localStorage.setItem = function(key, value) {
+    originalSetItem.call(localStorage, key, value);
+    if (criticalKeys.includes(key)) {
+      sessionStorage.setItem(key, value);
+    }
+  };
+
+  localStorage.removeItem = function(key) {
+    originalRemoveItem.call(localStorage, key);
+    if (criticalKeys.includes(key)) {
+      sessionStorage.removeItem(key);
+    }
+  };
+
+  localStorage.clear = function() {
+    originalClear.call(localStorage);
+    criticalKeys.forEach(k => sessionStorage.removeItem(k));
+  };
+
+  // On page load, restore critical keys from sessionStorage to localStorage if missing
+  criticalKeys.forEach(key => {
+    const localVal = localStorage.getItem(key);
+    const sessionVal = sessionStorage.getItem(key);
+    if (!localVal && sessionVal) {
+      originalSetItem.call(localStorage, key, sessionVal);
+      console.log(`🛡️ [State Protection] Restored ${key} from sessionStorage`);
+    } else if (localVal && !sessionVal) {
+      sessionStorage.setItem(key, localVal);
+    }
+  });
+} catch (e) {
+  console.warn('🛡️ State protection initialization failed:', e);
+}
 import SearchPage from './components/common/SearchPage';
 import Changelog from './components/common/Changelog';
 import FeedbackPage from './components/feedback/FeedbackPage';
@@ -435,10 +477,84 @@ const ProtectedRoute: React.FC<{
 // ============================================================
 function AppContent() {
   const location = useLocation();
+  const navigate = useNavigate();
   const isTianyiGe = location.pathname === '/tianyige';
   
   // Track user behavior page duration
   useUserBehaviorTracker();
+
+  // 📡 监听 Capacitor Deep Link 原生跳转
+  useEffect(() => {
+    if (!isCapacitor) return;
+
+    let activeListener: any = null;
+
+    const setupDeepLink = async () => {
+      try {
+        const { App: CapApp } = await import('@capacitor/app');
+        
+        // 应用程序接收到了 Deep Link URL 的事件
+        activeListener = await CapApp.addListener('appUrlOpen', (event: { url: string }) => {
+          console.log('📡 [DeepLink] 收到原生跳转 URL:', event.url);
+          
+          const urlStr = event.url;
+          if (!urlStr) return;
+          
+          // 强化解析：支持 custom-scheme://path?query 以及 universal link (https)
+          try {
+            let parsedPath = '';
+            let query = '';
+            
+            if (urlStr.includes('://')) {
+              const part = urlStr.split('://')[1] || '';
+              const firstSlashIdx = part.indexOf('/');
+              if (firstSlashIdx !== -1) {
+                const rest = part.substring(firstSlashIdx);
+                const [p, q] = rest.split('?');
+                parsedPath = p;
+                query = q || '';
+              } else {
+                const [p, q] = part.split('?');
+                parsedPath = p;
+                query = q || '';
+              }
+            } else {
+              const url = new URL(urlStr);
+              parsedPath = url.pathname;
+              query = url.search.substring(1);
+            }
+            
+            // 规范化路径
+            let cleanPath = parsedPath.startsWith('/') ? parsedPath : '/' + parsedPath;
+            // 如果是在 hash 路由模式下，移除多余的 /app 等宿主前缀
+            if (cleanPath.startsWith('/app/')) {
+              cleanPath = cleanPath.substring(4);
+            }
+            
+            console.log(`📡 [DeepLink] 解析完成 -> 目标路径: ${cleanPath} | 参数: ${query || '无'}`);
+            
+            if (query) {
+              navigate(`${cleanPath}?${query}`);
+            } else {
+              navigate(cleanPath);
+            }
+          } catch (err) {
+            console.error('📡 [DeepLink] 链接深度解析失败:', err);
+          }
+        });
+      } catch (err) {
+        console.error('📡 [DeepLink] 初始化失败:', err);
+      }
+    };
+
+    setupDeepLink();
+
+    return () => {
+      if (activeListener && activeListener.remove) {
+        activeListener.remove();
+      }
+    };
+  }, [navigate]);
   
   const { isMaintenance, maintenanceMessage, maintenanceEndTime, checking } = useMaintenanceCheck();
   const { isMobile } = useResponsive();
@@ -625,6 +741,16 @@ function AppContent() {
         万物阁核心功能 - 需要登录
         ========================================================== */}
         <Route path="/chat" element={
+          <ProtectedRoute>
+            <ChatHome />
+          </ProtectedRoute>
+        } />
+        <Route path="/chat/:roomId" element={
+          <ProtectedRoute>
+            <ChatHome />
+          </ProtectedRoute>
+        } />
+        <Route path="/private-chat/:targetPersonaId" element={
           <ProtectedRoute>
             <ChatHome />
           </ProtectedRoute>

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { personaApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { auth } from '../../firebase/config';
+import { openLink } from '../../utils/openLink';
 
 interface Post {
   _id: string;
@@ -244,7 +245,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
                         src={img || undefined} 
                         alt="" 
                         className="w-24 h-24 object-cover rounded-xl hover:opacity-90 transition cursor-pointer" 
-                        onClick={() => window.open(img, '_blank')}
+                        onClick={() => openLink(img)}
                       />
                     ))}
                   </div>

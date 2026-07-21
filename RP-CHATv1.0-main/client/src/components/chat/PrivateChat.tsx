@@ -1,12 +1,12 @@
 // client/src/components/chat/PrivateChat.tsx
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { auth } from '../../firebase/config';
 import { type Message } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { useFriend } from '../../contexts/FriendContext';
 import AvatarFrame from '../common/AvatarFrame';
 import LinkPreviewContainer from './LinkPreviewContainer';
-import { Send, X, UserPlus, Lock } from 'lucide-react';
+import { Send, X, UserPlus, Lock, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
 
@@ -31,6 +31,9 @@ const PrivateChat: React.FC<Props> = ({
 }) => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [isTargetTyping, setIsTargetTyping] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [isFriend, setIsFriend] = useState(false);
@@ -113,14 +116,56 @@ const PrivateChat: React.FC<Props> = ({
       setMessages(prev => prev.some(m => m._id === message._id) ? prev : [...prev, message]);
       notificationService.clearRoomUnread(privateRoomId);
     };
+
+    const handleTyping = (data: any) => {
+      if (data.roomId === privateRoomId && data.personaId === targetPersonaId) {
+        setIsTargetTyping(data.isTyping);
+      }
+    };
     
     socketService.onNewMessage(handleNewMessage);
+    socketService.on('user-typing', handleTyping);
     
     return () => {
       socketService.leaveRoom();
       socketService.offNewMessage(handleNewMessage);
+      socketService.off('user-typing', handleTyping);
     };
   }, [isOpen, isFriend, privateRoomId, targetPersonaId, user, currentPersona]);
+
+  // 监控本地输入框内容以触发 'typing' 事件
+  useEffect(() => {
+    if (!currentPersona || !privateRoomId) return;
+    
+    if (inputValue.trim().length > 0) {
+      socketService.emit('typing', {
+        roomId: privateRoomId,
+        personaId: currentPersona._id,
+        personaName: currentPersona.displayName || currentPersona.name,
+        isTyping: true
+      });
+      
+      const timer = setTimeout(() => {
+        socketService.emit('typing', {
+          roomId: privateRoomId,
+          personaId: currentPersona._id,
+          personaName: currentPersona.displayName || currentPersona.name,
+          isTyping: false
+        });
+      }, 2000);
+      
+      return () => {
+        clearTimeout(timer);
+      };
+    } else {
+      socketService.emit('typing', {
+        roomId: privateRoomId,
+        personaId: currentPersona._id,
+        personaName: currentPersona.displayName || currentPersona.name,
+        isTyping: false
+      });
+    }
+  }, [inputValue, currentPersona, privateRoomId]);
 
   // 滚动到底部
   useEffect(() => {
@@ -198,25 +243,63 @@ const PrivateChat: React.FC<Props> = ({
     );
   }
 
+  const filteredMessages = useMemo(() => {
+    if (!searchQuery.trim()) return messages;
+    const query = searchQuery.toLowerCase();
+    return messages.filter(msg => 
+      msg.content && typeof msg.content === 'string' && msg.content.toLowerCase().includes(query)
+    );
+  }, [messages, searchQuery]);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
       <div className="w-full max-w-md h-[500px] bg-white dark:bg-gray-900 rounded-2xl shadow-xl flex flex-col overflow-hidden">
         {/* 头部 - 只显示角色信息 */}
-        <div className="flex items-center gap-3 p-4 border-b border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-800/90">
+        <div className="flex items-center gap-3 p-4 border-b border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-800/90 flex-shrink-0">
           <button onClick={onClose} className="p-1 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700">
             <X className="w-5 h-5 text-gray-500" />
           </button>
           <AvatarFrame avatarUrl={targetPersonaAvatar || ''} frameName={null} size="md" />
-          <div>
+          <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1">
-              <h2 className="font-medium text-gray-900 dark:text-white">{targetPersonaName}</h2>
+              <h2 className="font-medium text-gray-900 dark:text-white truncate">{targetPersonaName}</h2>
               {targetPersonaNumber && (
                 <span className="text-xs text-gray-400">#{targetPersonaNumber}</span>
               )}
             </div>
             <p className="text-xs text-green-600 dark:text-green-400">好友 · 在线</p>
           </div>
+          <button 
+            onClick={() => {
+              setShowSearchBar(!showSearchBar);
+              if (showSearchBar) setSearchQuery('');
+            }} 
+            className={`p-1.5 rounded-full transition ${showSearchBar ? 'bg-purple-100 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400' : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400'}`}
+            title="搜索历史消息"
+          >
+            <Search className="w-5 h-5" />
+          </button>
         </div>
+
+        {/* 局部搜索栏 */}
+        {showSearchBar && (
+          <div className="px-4 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-150 dark:border-gray-800 flex items-center gap-2 flex-shrink-0 animate-fadeIn">
+            <Search className="w-4 h-4 text-gray-400 flex-shrink-0" />
+            <input 
+              type="text" 
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="在私聊记录中搜索..." 
+              className="flex-1 bg-transparent border-none outline-none text-xs text-gray-700 dark:text-gray-200"
+              autoFocus
+            />
+            {searchQuery && (
+              <button onClick={() => setSearchQuery('')} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 消息列表 */}
         <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-3 space-y-3">
@@ -224,16 +307,16 @@ const PrivateChat: React.FC<Props> = ({
             <div className="flex justify-center py-12">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-500" />
             </div>
-          ) : messages.length === 0 ? (
+          ) : filteredMessages.length === 0 ? (
             <div className="text-center py-12 text-gray-400 dark:text-gray-500">
               <svg className="w-16 h-16 mx-auto mb-3 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p>开始和 {targetPersonaName} 聊天吧</p>
+              <p>{searchQuery ? '没有找到匹配的历史消息' : `开始和 ${targetPersonaName} 聊天吧`}</p>
             </div>
           ) : (
             <>
-              {messages.map((msg) => {
+              {filteredMessages.map((msg) => {
                 const isSelf = msg.personaId?._id === currentPersona?._id;
                 const urls = msg.content.match(/https?:\/\/[^\s]+/g) || [];
                 return (
@@ -261,8 +344,18 @@ const PrivateChat: React.FC<Props> = ({
           )}
         </div>
 
-        {/* 输入框 */}
-        <div className="p-3 border-t border-gray-200 dark:border-gray-700 bg-white/95 dark:bg-gray-800/95">
+        {/* 正在输入状态 & 输入框 */}
+        {isTargetTyping && (
+          <div className="px-4 py-1.5 text-[11px] text-purple-600 dark:text-purple-400 flex items-center gap-1.5 bg-purple-500/5 dark:bg-purple-500/10 border-t border-purple-500/10 flex-shrink-0">
+            <div className="flex gap-1">
+              <span className="w-1.5 h-1.5 bg-purple-500 dark:bg-purple-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+              <span className="w-1.5 h-1.5 bg-purple-500 dark:bg-purple-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+              <span className="w-1.5 h-1.5 bg-purple-500 dark:bg-purple-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+            </div>
+            <span>{targetPersonaName} 正在输入...</span>
+          </div>
+        )}
+        <div className="p-3 border-t border-gray-200 dark:border-gray-700 bg-white/95 dark:bg-gray-800/95 flex-shrink-0">
           <div className="flex gap-2">
             <input
               ref={inputRef}

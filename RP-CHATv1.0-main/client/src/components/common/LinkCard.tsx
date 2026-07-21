@@ -1,6 +1,7 @@
 // client/src/components/common/LinkCard.tsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { openLink } from '../../utils/openLink';
 import { 
   Play, 
   Maximize2, 
@@ -412,7 +413,7 @@ const LinkCard: React.FC<LinkCardProps> = ({ url, isSelf = false, onClose }) => 
   };
 
   const handleOpenOriginal = () => {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    openLink(url);
   };
 
   const getConfig = () => {

@@ -1,6 +1,6 @@
 // client/src/components/chat/ChatHome.tsx
 import React, { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { motion, AnimatePresence, type PanInfo } from 'framer-motion';
 import { auth } from '../../firebase/config';
 import { useResponsive } from '../../hooks/useResponsive';
@@ -25,7 +25,7 @@ import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import TranslatableMessage from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Sparkles, Plus } from 'lucide-react';
+import { Users, MessageCircle, Sparkles, Plus, Search, X } from 'lucide-react';
 import MusicSearchModal from './MusicSearchModal';
 import { EmojiMessage } from '../emoji/EmojiMessage';
 import { GiftMessage } from '../gift/GiftMessage';
@@ -491,7 +491,12 @@ const MessageList: React.FC<{
   roomId?: string;
   initialUnreadCount?: number;
   messagesContainerRef: React.RefObject<HTMLDivElement | null>;
-}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef }) => {
+  pinnedMessages?: any[];
+  onPinMessage?: (messageId: string) => void;
+  onUnpinMessage?: (messageId: string) => void;
+  isRoomAdmin?: boolean;
+  isRoomOwner?: boolean;
+}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false }) => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -620,6 +625,15 @@ const MessageList: React.FC<{
       { key: 'share', label: '分享', onClick: () => handleShare(message) },
     ];
     
+    if (roomId && (isRoomAdmin || isRoomOwner)) {
+      const isPinned = pinnedMessages.some(pm => pm.messageId?.toString() === message._id?.toString());
+      if (isPinned) {
+        items.push({ key: 'unpin', label: '取消置顶', onClick: () => onUnpinMessage?.(message._id) });
+      } else {
+        items.push({ key: 'pin', label: '置顶消息', onClick: () => onPinMessage?.(message._id) });
+      }
+    }
+    
     if (canRecall) {
       items.push({ key: 'recall', label: '撤回消息', onClick: () => onRecall(message) });
     }
@@ -629,7 +643,7 @@ const MessageList: React.FC<{
     }
     
     return items;
-  }, [selectedPersona, onReply, handleShare, onRecall, onDeleteSelf]);
+  }, [selectedPersona, onReply, handleShare, onRecall, onDeleteSelf, roomId, isRoomAdmin, isRoomOwner, pinnedMessages, onPinMessage, onUnpinMessage]);
 
   const handleTranslate = useCallback(async (content: string, msgId: string) => {
     if (translatingMsgId === msgId) return;
@@ -922,9 +936,10 @@ const ChatHome = () => {
   const [searchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const { isMobile, isTablet, isDesktop } = useResponsive();
+  const { roomId, targetPersonaId } = useParams();
   
   // 🔥 从全局获取数据（自动轮询）
-  const { rooms, unreadTotal, switchPersona } = useAppData();
+  const { rooms, unreadTotal, switchPersona, friends } = useAppData();
   
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<any>(null);
@@ -947,6 +962,76 @@ const ChatHome = () => {
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
   
+  // 🆕 局部搜索、置顶、正在输入状态
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [pinnedMessages, setPinnedMessages] = useState<any[]>([]);
+  const [typingUsers, setTypingUsers] = useState<Record<string, { name: string; timestamp: number }>>({});
+
+  // 监听 typingUsers 定时清除过期状态
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      const updated = { ...typingUsers };
+      for (const [key, val] of Object.entries(updated)) {
+        if (now - val.timestamp > 4000) {
+          delete updated[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        setTypingUsers(updated);
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [typingUsers]);
+
+  // 同步当前聊天室的置顶消息列表，并在切换聊天室时重置搜索状态
+  useEffect(() => {
+    if (selectedRoom) {
+      setPinnedMessages(selectedRoom.pinnedMessages || []);
+      setSearchQuery('');
+      setShowSearchBar(false);
+      setTypingUsers({});
+    } else {
+      setPinnedMessages([]);
+      setTypingUsers({});
+    }
+  }, [selectedRoom]);
+
+  const handlePinMessage = useCallback(async (messageId: string) => {
+    if (!selectedRoom) return;
+    try {
+      const res = await roomApi.pinMessage(selectedRoom._id, messageId);
+      if (res.success) {
+        toast.success(res.message);
+        setPinnedMessages(res.pinnedMessages || []);
+        setSelectedRoom(prev => prev ? { ...prev, pinnedMessages: res.pinnedMessages } : null);
+      } else {
+        toast.error((res as any).error || '置顶失败');
+      }
+    } catch (err: any) {
+      toast.error(err.message || '置顶失败');
+    }
+  }, [selectedRoom]);
+
+  const handleUnpinMessage = useCallback(async (messageId: string) => {
+    if (!selectedRoom) return;
+    try {
+      const res = await roomApi.unpinMessage(selectedRoom._id, messageId);
+      if (res.success) {
+        toast.success(res.message);
+        setPinnedMessages(res.pinnedMessages || []);
+        setSelectedRoom(prev => prev ? { ...prev, pinnedMessages: res.pinnedMessages } : null);
+      } else {
+        toast.error((res as any).error || '取消置顶失败');
+      }
+    } catch (err: any) {
+      toast.error(err.message || '取消置顶失败');
+    }
+  }, [selectedRoom]);
+
   // 🎵 音乐搜索弹窗状态
   const [showMusicSearch, setShowMusicSearch] = useState(false);
   
@@ -997,6 +1082,12 @@ const ChatHome = () => {
       const element = document.getElementById(`msg-${firstUnread._id}`);
       if (element) {
         element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        
+        // 终极优化：点击新消息按钮跳转后，经过4秒阅读时间，自动消除红线和按钮
+        setTimeout(() => {
+          setInitialUnreadCount(0);
+          setLastSeenAt(null);
+        }, 4000);
       } else {
         toast.error('未找到消息位置');
       }
@@ -1473,6 +1564,14 @@ const ChatHome = () => {
       if (container.scrollTop <= 100 && hasMoreMessages && !isLoadingMore) {
         loadMoreMessages();
       }
+      
+      // 检测是否已读完最新消息 (已滚动到底部附近，距离底部小于 120px)
+      const isAtOrNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 120;
+      if (isAtOrNearBottom && initialUnreadCount > 0) {
+        setInitialUnreadCount(0);
+        setLastSeenAt(null);
+      }
+
       // 检测是否向上滚动偏离底部
       const isUp = container.scrollHeight - container.scrollTop - container.clientHeight > 300;
       setShowScrollBottomBtn(isUp);
@@ -1483,7 +1582,7 @@ const ChatHome = () => {
     return () => {
       container.removeEventListener('scroll', handleScroll);
     };
-  }, [hasMoreMessages, isLoadingMore, loadMoreMessages]);
+  }, [hasMoreMessages, isLoadingMore, loadMoreMessages, initialUnreadCount]);
 
   // ========== 认证和初始化 ==========
   useEffect(() => {
@@ -1553,6 +1652,83 @@ const ChatHome = () => {
     window.addEventListener('personaChanged', handlePersonaChanged as EventListener);
     return () => window.removeEventListener('personaChanged', handlePersonaChanged as EventListener);
   }, []);
+
+  // 监听 URL 参数 roomId，自动选择对应的群聊房间
+  useEffect(() => {
+    if (!rooms || rooms.length === 0) return;
+    if (roomId) {
+      const room = rooms.find(r => r._id === roomId);
+      if (room) {
+        if (!selectedRoom || selectedRoom._id !== roomId) {
+          // 保存进入房间前的最后阅读时间和未读消息数
+          setLastSeenAt((room as any).lastReadAt || null);
+          setInitialUnreadCount(room.unreadCount || 0);
+          setShowScrollBottomBtn(false);
+          
+          roomApi.markRead(room._id).catch(() => {});
+          
+          setSelectedRoom(room);
+          setSelectedPrivateChat(null);
+          setShowUserList(false);
+          setShowAIChat(false);
+          setReplyToMessage(null);
+          setAiSuggestion(null);
+          if (isMobile) setShowChatWindow(true);
+        }
+      }
+    }
+  }, [roomId, rooms, isMobile, selectedRoom]);
+
+  // 监听 URL 参数 targetPersonaId，自动加载/选择对应的私聊
+  useEffect(() => {
+    if (targetPersonaId) {
+      if (!selectedPrivateChat || selectedPrivateChat.id !== targetPersonaId) {
+        // 先看是不是在好友列表里
+        const friend = friends?.find(f => f.friend && (f.friend._id === targetPersonaId || f.friend.id === targetPersonaId));
+        if (friend && friend.friend) {
+          setSelectedPrivateChat({
+            id: targetPersonaId,
+            name: friend.friend.name,
+            avatar: friend.friend.avatar,
+            number: friend.friend.sameNameNumber
+          });
+          setSelectedRoom(null);
+          setShowUserList(false);
+          setShowAIChat(false);
+          setReplyToMessage(null);
+          setAiSuggestion(null);
+          if (isMobile) setShowChatWindow(true);
+        } else {
+          // 否则，从 API 加载该角色的公共信息
+          const fetchTargetPersona = async () => {
+            try {
+              const res = await fetch(`${API_BASE}/persona/${targetPersonaId}`, {
+                headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+              });
+              if (res.ok) {
+                const data = await res.json();
+                setSelectedPrivateChat({
+                  id: targetPersonaId,
+                  name: data.name,
+                  avatar: data.avatar,
+                  number: data.sameNameNumber
+                });
+                setSelectedRoom(null);
+                setShowUserList(false);
+                setShowAIChat(false);
+                setReplyToMessage(null);
+                setAiSuggestion(null);
+                if (isMobile) setShowChatWindow(true);
+              }
+            } catch (err) {
+              console.error('Failed to load target persona:', err);
+            }
+          };
+          fetchTargetPersona();
+        }
+      }
+    }
+  }, [targetPersonaId, friends, isMobile, selectedPrivateChat]);
 
   useEffect(() => {
     // 立即同步重置，防止切换房间时短暂使用旧权限引发 403 API 异常
@@ -1677,10 +1853,25 @@ const ChatHome = () => {
       loadInitialMessages();
     };
 
+    const handleUserTyping = (data: any) => {
+      if (data.roomId === selectedRoom?._id && data.personaId !== selectedPersona?._id) {
+        setTypingUsers(prev => {
+          const updated = { ...prev };
+          if (data.isTyping) {
+            updated[data.personaId] = { name: data.personaName, timestamp: Date.now() };
+          } else {
+            delete updated[data.personaId];
+          }
+          return updated;
+        });
+      }
+    };
+
     socketService.onNewMessage(handleNewMessage);
     socketService.on('message-recalled', handleMessageRecalled);
     socketService.on('message-deleted', handleMessageDeleted);
     socketService.on('reconnect', handleReconnect);
+    socketService.on('user-typing', handleUserTyping);
     socketService.onRoomOnlineCount((data) => {
       // 🔥 不再 setRooms，使用全局数据会自动更新
     });
@@ -1757,6 +1948,7 @@ const ChatHome = () => {
       socketService.off('message-recalled', handleMessageRecalled);
       socketService.off('message-deleted', handleMessageDeleted);
       socketService.off('reconnect', handleReconnect);
+      socketService.off('user-typing', handleUserTyping);
       socketService.off('redpacket-sent');
       socketService.off('redpacket-claimed');
       socketService.off('redpacket-finished');
@@ -1803,24 +1995,8 @@ const ChatHome = () => {
       return; 
     }
 
-    // 保存进入房间前的最后阅读时间和未读消息数
-    setLastSeenAt((room as any).lastReadAt || null);
-    setInitialUnreadCount(room.unreadCount || 0);
-    setShowScrollBottomBtn(false);
-    
-    try { 
-      await roomApi.markRead(room._id); 
-      // 🔥 不再 setRooms，使用全局数据会自动更新
-    } catch {}
-    
-    setSelectedRoom(room);
-    setSelectedPrivateChat(null);
-    setShowUserList(false);
-    setShowAIChat(false);
-    setReplyToMessage(null);
-    setAiSuggestion(null);
-    if (isMobile) setShowChatWindow(true);
-  }, [selectedPersona, personas, isMobile]);
+    navigate(`/chat/${room._id}`);
+  }, [selectedPersona, personas, switchPersona, navigate]);
 
   const handleBackToList = useCallback(() => { 
     setShowChatWindow(false); 
@@ -1829,7 +2005,8 @@ const ChatHome = () => {
     setShowAIChat(false);
     setReplyToMessage(null);
     setAiSuggestion(null);
-  }, []);
+    navigate('/chat');
+  }, [navigate]);
 
   const handleLeaveRoom = async () => {
     if (!selectedRoom) return;
@@ -1986,13 +2163,15 @@ const ChatHome = () => {
   };
 
   const renderChatWindow = () => {
-    if (isMobile && showUserList) {
+    if (showUserList) {
       return (
         <FriendList 
           onSelectFriend={(personaId, personaName, personaAvatar, personaNumber) => {
             setShowUserList(false);
-            setSelectedPrivateChat({ id: personaId, name: personaName, avatar: personaAvatar, number: personaNumber });
-            setShowChatWindow(true);
+            if (isMobile) {
+              setShowChatWindow(true);
+            }
+            navigate(`/private-chat/${personaId}`);
           }}
           onClose={() => setShowUserList(false)}
         />
@@ -2029,43 +2208,164 @@ const ChatHome = () => {
       );
     }
     
+    const headerStyle = (() => {
+      if (!selectedRoom?.headerBg) return {};
+      const bg = selectedRoom.headerBg;
+      if (bg.startsWith('#') || bg.startsWith('rgb') || bg.startsWith('linear-gradient')) {
+        return { background: bg };
+      }
+      if (bg.startsWith('http') || bg.startsWith('/')) {
+        return { backgroundImage: `url(${bg})`, backgroundSize: 'cover', backgroundPosition: 'center' };
+      }
+      return {};
+    })();
+
+    const hasCustomBg = !!selectedRoom?.headerBg;
+    const headerClass = (() => {
+      if (!selectedRoom?.headerBg) return 'bg-white/90 dark:bg-gray-800/90 border-b border-gray-100 dark:border-gray-700';
+      const bg = selectedRoom.headerBg;
+      if (bg.startsWith('#') || bg.startsWith('rgb') || bg.startsWith('linear-gradient') || bg.startsWith('http') || bg.startsWith('/')) {
+        return 'text-white border-b border-white/10 shadow-lg';
+      }
+      return `${bg} text-white border-b border-white/10 shadow-lg`; // e.g. Tailwind gradients
+    })();
+
+    const accentStyle = (() => {
+      if (!selectedRoom?.accentColor) return {};
+      return { color: selectedRoom.accentColor };
+    })();
+
+    const accentBgStyle = (() => {
+      if (!selectedRoom?.accentColor) return {};
+      return { backgroundColor: selectedRoom.accentColor };
+    })();
+
+    const filteredMessages = messages.filter(msg => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return msg.content && typeof msg.content === 'string' && msg.content.toLowerCase().includes(q);
+    });
+
     return (
       <div className="h-full flex flex-col bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
-        <div className="bg-white/90 dark:bg-gray-800/90 backdrop-blur-xl border-b border-gray-100 dark:border-gray-700 px-4 py-3 flex items-center gap-3 flex-shrink-0 shadow-sm">
-          {isMobile && <button onClick={handleBackToList} className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full transition"><svg className="w-5 h-5 text-gray-600 dark:text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg></button>}
+        <div style={headerStyle} className={`backdrop-blur-xl px-4 py-3 flex items-center gap-3 flex-shrink-0 shadow-sm transition-all duration-300 ${headerClass}`}>
+          {isMobile && <button onClick={handleBackToList} className={`p-1.5 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}><svg className={`w-5 h-5 ${hasCustomBg ? 'text-white' : 'text-gray-600 dark:text-gray-300'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg></button>}
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <div className="relative flex-shrink-0">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold shadow-md">{selectedRoom?.name?.charAt(0) || '?'}</div>
+              <div 
+                style={accentBgStyle} 
+                className={`w-10 h-10 rounded-full flex items-center justify-center text-white font-bold shadow-md ${!selectedRoom?.accentColor ? 'bg-gradient-to-br from-blue-400 to-cyan-500' : ''}`}
+              >
+                {selectedRoom?.name?.charAt(0) || '?'}
+              </div>
               {selectedRoom?.onlineCount ? <div className="absolute -bottom-1 -right-1 bg-green-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white">{selectedRoom.onlineCount}</div> : <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-gray-400 rounded-full border-2 border-white"></div>}
             </div>
-            <div className="min-w-0 flex-1"><h2 className="font-medium text-gray-800 dark:text-gray-200 truncate">{selectedRoom?.name || '请选择聊天室'}</h2><button 
-  onClick={() => setShowPersonaQuickSwitch(true)}
-  className="text-xs text-gray-500 dark:text-gray-400 truncate hover:text-blue-500 transition flex items-center gap-1"
->
-  {selectedPersona ? (
-    <>
-      发言: {selectedPersona.displayName || selectedPersona.name}
-      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-      </svg>
-    </>
-  ) : '请先选择角色'}
-</button></div>
+            <div className="min-w-0 flex-1">
+              <h2 className={`font-medium truncate ${hasCustomBg ? 'text-white font-bold' : 'text-gray-800 dark:text-gray-200'}`} style={!hasCustomBg ? accentStyle : {}}>
+                {selectedRoom?.name || '请选择聊天室'}
+              </h2>
+              <button 
+                onClick={() => setShowPersonaQuickSwitch(true)}
+                className={`text-xs truncate transition flex items-center gap-1 ${hasCustomBg ? 'text-white/80 hover:text-white' : 'text-gray-500 dark:text-gray-400 hover:text-blue-500'}`}
+              >
+                {selectedPersona ? (
+                  <>
+                    发言: {selectedPersona.displayName || selectedPersona.name}
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </>
+                ) : '请先选择角色'}
+              </button>
+            </div>
           </div>
           <div className="flex items-center gap-1">
+            {selectedRoom && (
+              <button 
+                onClick={() => {
+                  setShowSearchBar(!showSearchBar);
+                  if (showSearchBar) setSearchQuery('');
+                }} 
+                className={`p-2 rounded-full transition ${showSearchBar ? (hasCustomBg ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400') : (hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400')}`} 
+                title="搜索当前房间消息"
+              >
+                <Search className="w-5 h-5" />
+              </button>
+            )}
             {selectedRoom && (isRoomAdmin || isRoomOwner) && (
-              <button onClick={() => navigate(`/room/${selectedRoom._id}/pending`)} className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full transition relative" title="待审核申请">
-                <svg className="w-5 h-5 text-gray-600 dark:text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+              <button onClick={() => navigate(`/room/${selectedRoom._id}/pending`)} className={`p-2 rounded-full transition relative ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="待审核申请">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                 {pendingCount > 0 && <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse"></span>}
               </button>
             )}
             {selectedRoom && (
-              <button onClick={() => setShowRoomMenu(!showRoomMenu)} className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full transition" title="群菜单">
-                <svg className="w-5 h-5 text-gray-600 dark:text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
+              <button onClick={() => setShowRoomMenu(!showRoomMenu)} className={`p-2 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="群菜单">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
               </button>
             )}
           </div>
         </div>
+
+        {/*置顶消息 Banner */}
+        {selectedRoom && pinnedMessages.length > 0 && (
+          <div className="bg-amber-500/5 dark:bg-amber-500/10 border-b border-amber-500/10 px-4 py-2 flex items-center justify-between text-xs text-amber-700 dark:text-amber-400 gap-3 flex-shrink-0 animate-fadeIn select-none">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="bg-amber-100 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 p-1 rounded-md flex-shrink-0">
+                <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l5-1.429A1 1 0 009 15.571V11a1 1 0 112 0v4.571a1 1 0 00.725.962l5 1.428a1 1 0 001.17-1.408l-7-14z" /></svg>
+              </span>
+              <div className="truncate">
+                <span className="font-bold">置顶消息: </span>
+                <span>{pinnedMessages[pinnedMessages.length - 1].content}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <button 
+                onClick={() => {
+                  const pm = pinnedMessages[pinnedMessages.length - 1];
+                  const element = document.getElementById(`msg-${pm.messageId}`);
+                  if (element) {
+                    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    element.classList.add('ring-2', 'ring-amber-400', 'ring-offset-2');
+                    setTimeout(() => element.classList.remove('ring-2', 'ring-amber-400', 'ring-offset-2'), 2000);
+                  } else {
+                    toast.error('置顶消息太久远，无法在当前加载的记录中定位');
+                  }
+                }}
+                className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 px-2 py-0.5 rounded transition"
+              >
+                定位
+              </button>
+              {(isRoomAdmin || isRoomOwner) && (
+                <button 
+                  onClick={() => handleUnpinMessage(pinnedMessages[pinnedMessages.length - 1].messageId)} 
+                  className="text-[10px] text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 px-2 py-0.5 rounded transition"
+                >
+                  取消置顶
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 局部搜索区域 */}
+        {showSearchBar && (
+          <div className="px-4 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-150 dark:border-gray-700 flex items-center gap-2 flex-shrink-0 animate-fadeIn">
+            <Search className="w-4 h-4 text-gray-400 flex-shrink-0" />
+            <input 
+              type="text" 
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="在当前房间消息记录中搜索..." 
+              className="flex-1 bg-transparent border-none outline-none text-xs text-gray-700 dark:text-gray-200"
+              autoFocus
+            />
+            {searchQuery && (
+              <button onClick={() => setSearchQuery('')} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 relative flex flex-col min-h-0 overflow-hidden">
           <div 
@@ -2073,7 +2373,7 @@ const ChatHome = () => {
             className="flex-1 overflow-y-auto min-h-0 p-4 space-y-4 bg-inherit"
           >
             <MessageList 
-              messages={messages} 
+              messages={filteredMessages} 
               user={user} 
               selectedPersona={selectedPersona} 
               isMobile={isMobile} 
@@ -2087,6 +2387,11 @@ const ChatHome = () => {
               roomId={selectedRoom?._id}
               initialUnreadCount={initialUnreadCount}
               messagesContainerRef={messagesContainerRef}
+              pinnedMessages={pinnedMessages}
+              onPinMessage={handlePinMessage}
+              onUnpinMessage={handleUnpinMessage}
+              isRoomAdmin={isRoomAdmin}
+              isRoomOwner={isRoomOwner}
             />
             {isLoadingMore && (
               <div className="text-center py-2">
@@ -2143,6 +2448,20 @@ const ChatHome = () => {
           </div>
         )}
 
+        {/* 输入状态指示器 */}
+        {Object.keys(typingUsers).length > 0 && (
+          <div className="px-4 py-1 text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1.5 bg-blue-500/5 dark:bg-blue-500/10 border-t border-blue-500/10 flex-shrink-0">
+            <div className="flex gap-1">
+              <span className="w-1 h-1 bg-blue-500 dark:bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+              <span className="w-1 h-1 bg-blue-500 dark:bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+              <span className="w-1 h-1 bg-blue-500 dark:bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+            </div>
+            <span>
+              {Object.values(typingUsers).map(u => u.name).join(', ')} 正在输入...
+            </span>
+          </div>
+        )}
+
         <ChatInput
           onSendMessage={handleSendMessage}
           onSendAudio={handleSendAudio}
@@ -2157,6 +2476,16 @@ const ChatHome = () => {
           aiSuggestion={aiSuggestion}
           onUseSuggestion={handleClearSuggestion}
           onGetSuggest={handleGenerateSuggest}  
+          onTyping={(isTyping) => {
+            if (selectedRoom && selectedPersona) {
+              socketService.emit('typing', {
+                roomId: selectedRoom._id,
+                personaId: selectedPersona._id,
+                personaName: selectedPersona.displayName || selectedPersona.name,
+                isTyping
+              });
+            }
+          }}
         />
         
         <MusicSearchModal

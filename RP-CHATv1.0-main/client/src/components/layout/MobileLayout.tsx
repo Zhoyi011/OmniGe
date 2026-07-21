@@ -278,21 +278,41 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     return `${exp}/${expNeeded}`;
   }, [currentPersona?.exp, currentPersona?.level]);
 
-  // 侧边菜单项（使用 useMemo 缓存，依赖 friendUnreadCount）
-  const menuItems: MenuItemConfig[] = useMemo(() => [
-    { icon: <Settings className="w-4 h-4" />, label: '角色主页设置', action: 'personaSettings', color: 'from-indigo-500 to-blue-500' },
-    { icon: <Users className="w-4 h-4" />, label: '好友列表', action: 'friends', color: 'from-green-500 to-emerald-500' },
-    { icon: <UserPlus className="w-4 h-4" />, label: '添加好友', action: 'addFriend', color: 'from-purple-500 to-pink-500' },
-    { icon: <Mail className="w-4 h-4" />, label: '好友申请', action: 'requests', color: 'from-amber-500 to-orange-500', badge: friendUnreadCount },
-    { icon: <Search className="w-4 h-4" />, label: '搜索', action: 'search', color: 'from-blue-500 to-cyan-500' },
-    { icon: <UserIcon className="w-4 h-4" />, label: '角色管理', action: 'persona', color: 'from-purple-500 to-pink-500' },
-    { icon: <Mic className="w-4 h-4" />, label: '星海语音房', action: 'voiceRooms', color: 'from-violet-500 to-fuchsia-500' },
-    { icon: <BookOpen className="w-4 h-4" />, label: '墨香阁', action: 'novel', color: 'from-amber-500 to-orange-500' },
-    { icon: <Sparkles className="w-4 h-4" />, label: '天仪阁', action: 'tianyige', color: 'from-purple-500 to-indigo-500' },
-    { icon: <ShoppingBag className="w-4 h-4" />, label: '商城', action: 'shop', color: 'from-blue-500 to-cyan-500' },
-    { icon: <Wallet className="w-4 h-4" />, label: '钱包', action: 'wallet', color: 'from-amber-500 to-orange-500' },
-    { icon: <Settings className="w-4 h-4" />, label: '账号设置', action: 'settings', color: 'from-gray-500 to-gray-600' },
-    { icon: <MessageSquare className="w-4 h-4" />, label: '意见 & Bug反馈', action: 'feedback', color: 'from-cyan-500 to-blue-500' },
+  // 侧边菜单按功能分组（使用 useMemo 缓存，依赖 friendUnreadCount）
+  const menuGroups = useMemo(() => [
+    {
+      title: '皮角管理',
+      items: [
+        { icon: <Settings className="w-4 h-4" />, label: '角色主页设置', action: 'personaSettings', color: 'from-indigo-500 to-blue-500' },
+        { icon: <UserIcon className="w-4 h-4" />, label: '角色管理', action: 'persona', color: 'from-purple-500 to-pink-500' },
+      ]
+    },
+    {
+      title: '社交互动',
+      items: [
+        { icon: <Users className="w-4 h-4" />, label: '好友列表', action: 'friends', color: 'from-green-500 to-emerald-500' },
+        { icon: <UserPlus className="w-4 h-4" />, label: '添加好友', action: 'addFriend', color: 'from-purple-500 to-pink-500' },
+        { icon: <Mail className="w-4 h-4" />, label: '好友申请', action: 'requests', color: 'from-amber-500 to-orange-500', badge: friendUnreadCount },
+      ]
+    },
+    {
+      title: '奇妙世界',
+      items: [
+        { icon: <Mic className="w-4 h-4" />, label: '星海语音房', action: 'voiceRooms', color: 'from-violet-500 to-fuchsia-500' },
+        { icon: <BookOpen className="w-4 h-4" />, label: '墨香阁', action: 'novel', color: 'from-amber-500 to-orange-500' },
+        { icon: <Sparkles className="w-4 h-4" />, label: '天仪阁', action: 'tianyige', color: 'from-purple-500 to-indigo-500' },
+        { icon: <ShoppingBag className="w-4 h-4" />, label: '商城', action: 'shop', color: 'from-blue-500 to-cyan-500' },
+        { icon: <Wallet className="w-4 h-4" />, label: '钱包', action: 'wallet', color: 'from-amber-500 to-orange-500' },
+      ]
+    },
+    {
+      title: '系统服务',
+      items: [
+        { icon: <Search className="w-4 h-4" />, label: '搜索', action: 'search', color: 'from-blue-500 to-cyan-500' },
+        { icon: <Settings className="w-4 h-4" />, label: '账号设置', action: 'settings', color: 'from-gray-500 to-gray-600' },
+        { icon: <MessageSquare className="w-4 h-4" />, label: '意见 & Bug反馈', action: 'feedback', color: 'from-cyan-500 to-blue-500' },
+      ]
+    }
   ], [friendUnreadCount]);
 
   const handleMenuAction = useCallback((action: string) => {
@@ -639,37 +659,70 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
                 </motion.div>
               </motion.div>
 
-              {/* 菜单选项 */}
-              <div className="flex-1 py-2 overflow-y-auto">
-                {menuItems.map((item, index) => (
-                  <motion.button
-                    key={item.label}
-                    custom={index}
-                    variants={menuItemVariants}
-                    initial="hidden"
-                    animate="visible"
-                    whileTap="tap"
-                    onClick={() => handleMenuAction(item.action)}
-                    className="w-full px-5 py-3 flex items-center gap-3 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition group relative"
-                  >
-                    <motion.div 
-                      className={`w-8 h-8 rounded-xl bg-gradient-to-r ${item.color} flex items-center justify-center text-white shadow-md`}
-                      whileHover={{ scale: 1.1 }}
+              {/* 推荐返利卡片 */}
+              {userData?.myReferralCode && (
+                <div className="mx-4 my-2 p-3.5 bg-gradient-to-br from-emerald-500/10 to-teal-500/10 dark:from-emerald-900/10 dark:to-teal-900/10 rounded-2xl border border-emerald-500/20 dark:border-emerald-800/30 shadow-sm relative overflow-hidden group">
+                  <div className="absolute -right-2 -bottom-2 text-2xl opacity-15 rotate-12 transition-transform group-hover:scale-110">🎁</div>
+                  <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold tracking-wider uppercase mb-1">推荐新用户得钻石奖励</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[10px] text-gray-400">我的推荐码</p>
+                      <p className="text-base font-mono font-black text-emerald-600 dark:text-emerald-400 tracking-wider truncate">
+                        {userData.myReferralCode}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => {
+                        if (userData.myReferralCode) {
+                          navigator.clipboard.writeText(userData.myReferralCode);
+                          toast.success('推荐码已复制，快去分享给好友吧！');
+                        }
+                      }}
+                      className="px-2.5 py-1.5 bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-bold text-[10px] rounded-lg shadow-sm active:scale-95 transition-all flex-shrink-0"
                     >
-                      {item.icon}
-                    </motion.div>
-                    <span className="font-medium">{item.label}</span>
-                    {item.badge !== undefined && item.badge > 0 && (
-                      <motion.span
-                        initial={{ scale: 0 }}
-                        animate={{ scale: 1 }}
-                        className="ml-auto px-1.5 py-0.5 text-[10px] rounded-full bg-red-500 text-white font-medium shadow-sm"
-                      >
-                        {item.badge > 99 ? '99+' : item.badge}
-                      </motion.span>
-                    )}
-                    <ChevronRight className="w-4 h-4 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity ml-auto" />
-                  </motion.button>
+                      复制
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 菜单选项 */}
+              <div className="flex-1 py-1 overflow-y-auto overflow-x-hidden space-y-4">
+                {menuGroups.map((group) => (
+                  <div key={group.title} className="space-y-1">
+                    <div className="px-5 py-1 text-[10px] font-bold text-gray-400 uppercase tracking-widest border-l-2 border-indigo-500/50 bg-indigo-500/5">
+                      {group.title}
+                    </div>
+                    <div>
+                      {group.items.map((item, index) => (
+                        <motion.button
+                          key={item.label}
+                          custom={index}
+                          variants={menuItemVariants}
+                          initial="hidden"
+                          animate="visible"
+                          whileTap="tap"
+                          onClick={() => handleMenuAction(item.action)}
+                          className="w-full px-5 py-2.5 flex items-center gap-3 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition group relative"
+                        >
+                          <div className={`w-7.5 h-7.5 rounded-lg bg-gradient-to-r ${item.color} flex items-center justify-center text-white shadow-sm flex-shrink-0`}>
+                            {item.icon}
+                          </div>
+                          <span className="text-sm font-medium">{item.label}</span>
+                          {item.badge !== undefined && item.badge > 0 && (
+                            <motion.span
+                              initial={{ scale: 0 }}
+                              animate={{ scale: 1 }}
+                              className="ml-auto px-1.5 py-0.5 text-[9px] rounded-full bg-red-500 text-white font-medium shadow-sm"
+                            >
+                              {item.badge > 99 ? '99+' : item.badge}
+                            </motion.span>
+                          )}
+                          <ChevronRight className="w-3.5 h-3.5 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity ml-auto" />
+                        </motion.button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
 
@@ -717,7 +770,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
               <FriendList 
                 onSelectFriend={(id, name, avatar, number) => {
                   setShowFriendList(false);
-                  setSelectedPrivateChat({ id, name, avatar, number });
+                  navigate(`/private-chat/${id}`);
                 }}
                 onClose={() => setShowFriendList(false)}
               />

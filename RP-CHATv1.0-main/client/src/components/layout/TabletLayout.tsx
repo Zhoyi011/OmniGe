@@ -649,7 +649,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
               <FriendList 
                 onSelectFriend={(id, name, avatar, number) => {
                   setShowFriendList(false);
-                  setSelectedPrivateChat({ id, name, avatar, number });
+                  navigate(`/private-chat/${id}`);
                 }}
                 onClose={() => setShowFriendList(false)}
               />

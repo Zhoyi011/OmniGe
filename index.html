@@ -79,20 +79,20 @@
         }, 1200);
       }
 
-      // 3. 定时白屏检测：如果页面加载完毕后 3.5 秒，#root 依然是空的，说明 React 未成功挂载，立即启动自动降级
+      // 3. 定时白屏检测：如果页面加载完毕后 12 秒，#root 依然是空的，说明 React 未成功挂载，立即启动自动降级
       window.addEventListener('DOMContentLoaded', function() {
         setTimeout(function() {
           var root = document.getElementById('root');
           var isPageEmpty = !root || !root.innerHTML || root.innerHTML.trim() === '';
           
-          if (isPageEmpty) {
-            console.warn('🕒 [白屏检测] DOMContentLoaded 后 3.5 秒，#root 仍为空，启动降级。');
+          if (isPageEmpty && !window.__reactMounted) {
+            console.warn('🕒 [白屏检测] DOMContentLoaded 后 12 秒，#root 仍为空且 React 未运行，启动降级。');
             triggerFallback('页面超时未挂载 (React 挂载失败或白屏)');
           } else {
             console.log('💚 [白屏检测] #root 挂载检测正常，无需降级。');
             window.__reactMounted = true;
           }
-        }, 3500);
+        }, 12000);
       });
     })();
   </script>

@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAFK } from '../../contexts/AFKContext';
 import { socketService } from '../../services/socket';
+import { openLink } from '../../utils/openLink';
 
 interface ConnectionStatusProps {
   className?: string;
@@ -301,7 +302,7 @@ export const ConnectionStatus: React.FC<ConnectionStatusProps> = ({
                     const errorText = `时间: ${errorInfo.timestamp.toLocaleString()}\n${errorInfo.details.join('\n')}`;
                     navigator.clipboard.writeText(errorText);
                     // 触发 Discord 反馈（可以打开反馈链接）
-                    window.open('https://discord.gg/your-invite-code', '_blank');
+                    openLink('https://discord.gg/your-invite-code');
                   }}
                   className="mt-2 w-full py-1.5 bg-purple-600 hover:bg-purple-700 rounded-lg text-xs font-medium transition flex items-center justify-center gap-1"
                 >

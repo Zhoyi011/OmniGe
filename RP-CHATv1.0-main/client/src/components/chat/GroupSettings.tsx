@@ -56,7 +56,8 @@ const GroupSettings = () => {
   const [newTitle, setNewTitle] = useState('');
   const [formData, setFormData] = useState({ 
     name: '', description: '', announcement: '', 
-    isPublic: true, requireApproval: true 
+    isPublic: true, requireApproval: true,
+    headerBg: '', accentColor: ''
   });
 
   // 加载房间信息
@@ -74,7 +75,9 @@ const GroupSettings = () => {
           description: data.description || '',
           announcement: data.announcement || '',
           isPublic: data.isPublic !== false,
-          requireApproval: data.requireApproval !== false
+          requireApproval: data.requireApproval !== false,
+          headerBg: data.headerBg || '',
+          accentColor: data.accentColor || ''
         });
       } catch (error) {
         toast.error('加载失败');
@@ -98,6 +101,8 @@ const GroupSettings = () => {
       if (res.ok) { 
         toast.success('保存成功');
         setRoom({ ...room, ...formData });
+        // 触发全局重新加载房间数据以更新头部背景/辅助色等
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
       } else { 
         const data = await res.json(); 
         toast.error(data.error || '保存失败'); 
@@ -286,6 +291,55 @@ const GroupSettings = () => {
                 />
               </div>
               
+              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow p-5">
+                <h3 className="font-medium text-gray-800 dark:text-gray-200 mb-4 font-sans tracking-tight">群组高级定制</h3>
+                <div className="space-y-4">
+                  {/* 顶部横幅背景 */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">聊天头部背景 (CSS 颜色/渐变或图片 URL)</label>
+                    <input 
+                      type="text" 
+                      value={formData.headerBg} 
+                      onChange={(e) => setFormData({ ...formData, headerBg: e.target.value })} 
+                      placeholder="例: linear-gradient(135deg, #3B82F6, #1D4ED8) 或图片链接" 
+                      className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm" 
+                    />
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      <button type="button" onClick={() => setFormData({ ...formData, headerBg: 'linear-gradient(135deg, #3B82F6, #1D4ED8)' })} className="text-[11px] px-2.5 py-1 bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition shadow-sm">星空蓝</button>
+                      <button type="button" onClick={() => setFormData({ ...formData, headerBg: 'linear-gradient(135deg, #EC4899, #8B5CF6)' })} className="text-[11px] px-2.5 py-1 bg-purple-500 hover:bg-purple-600 text-white rounded-lg transition shadow-sm">幻境紫</button>
+                      <button type="button" onClick={() => setFormData({ ...formData, headerBg: 'linear-gradient(135deg, #1F2937, #111827)' })} className="text-[11px] px-2.5 py-1 bg-gray-800 hover:bg-gray-900 text-white rounded-lg transition shadow-sm">玄武黑</button>
+                      <button type="button" onClick={() => setFormData({ ...formData, headerBg: 'linear-gradient(135deg, #F59E0B, #EF4444)' })} className="text-[11px] px-2.5 py-1 bg-orange-500 hover:bg-orange-600 text-white rounded-lg transition shadow-sm">晨曦橙</button>
+                      <button type="button" onClick={() => setFormData({ ...formData, headerBg: 'linear-gradient(135deg, #10B981, #047857)' })} className="text-[11px] px-2.5 py-1 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg transition shadow-sm">翡翠绿</button>
+                    </div>
+                  </div>
+
+                  {/* 强调色/辅色 */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">群组主题辅色 (Accent Color)</label>
+                    <div className="flex items-center gap-3">
+                      <input 
+                        type="text" 
+                        value={formData.accentColor} 
+                        onChange={(e) => setFormData({ ...formData, accentColor: e.target.value })} 
+                        placeholder="#3B82F6" 
+                        className="w-32 px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm font-mono" 
+                      />
+                      <div className="flex gap-2">
+                        {['#3B82F6', '#EC4899', '#8B5CF6', '#10B981', '#F59E0B'].map((color) => (
+                          <button
+                            key={color}
+                            type="button"
+                            onClick={() => setFormData({ ...formData, accentColor: color })}
+                            className={`w-6 h-6 rounded-full border border-white/40 shadow-inner hover:scale-110 active:scale-95 transition-transform`}
+                            style={{ backgroundColor: color }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <div className="bg-white dark:bg-gray-800 rounded-2xl shadow p-5">
                 <h3 className="font-medium text-gray-800 dark:text-gray-200 mb-4">入群设置</h3>
                 <div className="space-y-4">

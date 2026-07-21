@@ -52,6 +52,23 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  myReferralCode: {
+    type: String,
+    unique: true,
+    sparse: true
+  },
+  referredBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
+  },
+  referralCount: {
+    type: Number,
+    default: 0
+  },
+  referralEarnings: {
+    type: Number,
+    default: 0
+  },
   registrationSource: {
     type: String,
     enum: ['direct', 'firebase', 'invite_code', 'sandbox_bypass', 'unknown'],
@@ -194,6 +211,25 @@ userSchema.pre('save', async function() {
   if (this.isModified('password') && this.password) {
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
+  }
+  
+  if (!this.myReferralCode) {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    let isUnique = false;
+    let code = '';
+    let attempts = 0;
+    while (!isUnique && attempts < 50) {
+      code = '';
+      for (let i = 0; i < 6; i++) {
+        code += chars.charAt(Math.floor(Math.random() * chars.length));
+      }
+      const existing = await this.constructor.findOne({ myReferralCode: code });
+      if (!existing) {
+        isUnique = true;
+      }
+      attempts++;
+    }
+    this.myReferralCode = code;
   }
 });
 
@@ -392,6 +428,9 @@ userSchema.methods.toSafeObject = function() {
     hasAccess: this.hasAccess,
     onboarded: this.onboarded || false,
     registrationSource: this.registrationSource || 'direct',
+    myReferralCode: this.myReferralCode || '',
+    referralCount: this.referralCount || 0,
+    referralEarnings: this.referralEarnings || 0,
     // 🔥 钻石字段
     diamonds: this.getTotalDiamonds(),
     paidDiamonds: this.paidDiamonds || 0,

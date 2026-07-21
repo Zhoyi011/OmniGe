@@ -388,4 +388,63 @@ router.get('/onboarding-status', authMiddleware, async (req, res) => {
   }
 });
 
+// 一键聚合同步接口 (Serverless 极速单请求轮询模式)
+router.get('/sync', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId).select('coins paidDiamonds freeDiamonds');
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    // 1. 获取用户所有的活跃角色 IDs
+    const Persona = require('../models/Persona');
+    const personas = await Persona.find({ userId: req.userId, status: 'approved' }).select('_id');
+    const personaIds = personas.map(p => p._id);
+
+    // 2. 并行获取未读消息总数
+    const PersonaRoom = require('../models/PersonaRoom');
+    const UserReadRecord = require('../models/UserReadRecord');
+    const Message = require('../models/Message');
+
+    const personaRooms = await PersonaRoom.find({ personaId: { $in: personaIds } }).select('roomId');
+    
+    let totalUnread = 0;
+    
+    // 使用 Promise.all 进行并发高性能统计
+    await Promise.all(personaRooms.map(async (pr) => {
+      const lastRead = await UserReadRecord.findOne({
+        userId: req.userId,
+        roomId: pr.roomId
+      }).select('lastReadAt');
+      
+      const unread = await Message.countDocuments({
+        roomId: pr.roomId,
+        personaId: { $nin: personaIds },
+        createdAt: { $gt: lastRead?.lastReadAt || new Date(0) }
+      });
+      totalUnread += unread;
+    }));
+
+    // 3. 获取待处理好友申请数量
+    const FriendRequest = require('../models/FriendRequest');
+    const friendRequestsCount = await FriendRequest.countDocuments({
+      toPersonaId: { $in: personaIds },
+      status: 'pending'
+    });
+
+    res.json({
+      success: true,
+      diamonds: user.coins || 0,
+      paidDiamonds: user.paidDiamonds || 0,
+      freeDiamonds: user.freeDiamonds || 0,
+      unreadTotal: totalUnread,
+      friendRequestsCount,
+      timestamp: Date.now()
+    });
+  } catch (error) {
+    console.error('一键快取数据同步出错:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
 module.exports = router;

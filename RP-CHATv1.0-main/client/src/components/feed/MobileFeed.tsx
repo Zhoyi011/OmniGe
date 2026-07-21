@@ -1,6 +1,7 @@
 // client/src/components/feed/MobileFeed.tsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { openLink } from '../../utils/openLink';
 import { 
   Heart, 
   MessageCircle, 
@@ -357,7 +358,7 @@ export const MobileFeed: React.FC = () => {
                       src={img || undefined}
                       alt=""
                       className="object-cover w-full aspect-square cursor-pointer hover:scale-105 transition-transform duration-300"
-                      onClick={() => window.open(img, '_blank')}
+                      onClick={() => openLink(img)}
                     />
                   </div>
                 ))}

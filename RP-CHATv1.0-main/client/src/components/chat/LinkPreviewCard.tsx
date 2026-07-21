@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { LinkPreview } from '../../services/linkPreviewApi';
+import { openLink } from '../../utils/openLink';
 
 interface Props {
   preview: LinkPreview;
@@ -56,7 +57,7 @@ const LinkPreviewCard: React.FC<Props> = ({ preview, isSelf, isCompact = false }
   // 确认跳转
   const handleConfirm = () => {
     setShowSafetyModal(false);
-    window.open(preview.url, '_blank', 'noopener,noreferrer');
+    openLink(preview.url);
   };
 
   // 取消

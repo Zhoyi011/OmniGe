@@ -17,6 +17,15 @@ const roomSchema = new mongoose.Schema({
   description: { type: String, default: '' },
   announcement: { type: String, default: '' },
   avatar: { type: String, default: '' },
+  headerBg: { type: String, default: '' },
+  accentColor: { type: String, default: '' },
+  pinnedMessages: [{
+    messageId: { type: mongoose.Schema.Types.ObjectId, ref: 'Message' },
+    content: { type: String },
+    pinnedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Persona' },
+    pinnedByUsername: { type: String },
+    pinnedAt: { type: Date, default: Date.now }
+  }],
   
   // ✅ 创建者（Persona ID）
   createdBy: { 

@@ -753,6 +753,10 @@ try {
       socket.to(userInfo.roomId).emit('persona-switched', { userId, newPersonaId });
     }
   });
+
+  socket.on('typing', ({ roomId, personaId, personaName, isTyping }) => {
+    socket.to(roomId).emit('user-typing', { roomId, personaId, personaName, isTyping });
+  });
   
   socket.on('leave-room', () => {
     const userInfo = onlineUsers.get(socket.id);

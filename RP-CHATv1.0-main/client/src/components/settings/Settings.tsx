@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { auth } from '../../firebase/config';
-import { authApi, type User, type UserSettings, adminApi } from '../../services/api';
+import { authApi, type User, type UserSettings, adminApi, type ReferralRecord } from '../../services/api';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -93,6 +93,8 @@ const Settings: React.FC = () => {
   const afkSettingsLoadedRef = useRef(false);
   
   const [user, setUser] = useState<User | null>(null);
+  const [referralRecords, setReferralRecords] = useState<ReferralRecord[]>([]);
+  const [loadingRecords, setLoadingRecords] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'account' | 'preferences' | 'admin'>('account');
   const [activeSection, setActiveSection] = useState<string>('maintenance');
@@ -279,6 +281,39 @@ const Settings: React.FC = () => {
     setLocalAfkPasswordEnabled(afkPasswordEnabled);
   }, [afkPasswordEnabled]);
 
+  const handleCopyReferral = () => {
+    if (user?.myReferralCode) {
+      navigator.clipboard.writeText(user.myReferralCode);
+      toast.success('推荐码已复制到剪贴板！');
+    } else {
+      toast.error('未获取到推荐码');
+    }
+  };
+
+  const handleCopyReferralLink = () => {
+    if (user?.myReferralCode) {
+      const inviteLink = `${window.location.origin}/register?code=${user.myReferralCode}`;
+      navigator.clipboard.writeText(inviteLink);
+      toast.success('邀请链接已复制，快去分享给好友吧！🎁');
+    } else {
+      toast.error('未获取到推荐码，生成链接失败');
+    }
+  };
+
+  const fetchReferralRecords = async () => {
+    try {
+      setLoadingRecords(true);
+      const res = await authApi.getReferrals();
+      if (res && res.success) {
+        setReferralRecords(res.referrals);
+      }
+    } catch (error) {
+      console.error('加载推荐记录失败:', error);
+    } finally {
+      setLoadingRecords(false);
+    }
+  };
+
   const loadUserData = async () => {
     try {
       setLoading(true);
@@ -306,6 +341,9 @@ const Settings: React.FC = () => {
         soundEnabled: userData.soundEnabled !== false,
         defaultTranslate
       });
+
+      // 获取邀请记录
+      fetchReferralRecords();
     } catch (error) {
       console.error('加载用户数据失败:', error);
       toast.error('加载失败');
@@ -762,6 +800,116 @@ const Settings: React.FC = () => {
                       <p className="text-xs text-gray-500 dark:text-gray-400">金币</p>
                       <p className="text-2xl font-bold text-amber-600 dark:text-amber-400">{user?.coins || 0}</p>
                     </div>
+                  </div>
+                </div>
+              </motion.div>
+
+              {/* 推荐好友与返利卡片 */}
+              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6 border border-emerald-500/10">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xl">🎁</span>
+                    <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">推荐返利</h2>
+                  </div>
+                  <span className="text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium px-2.5 py-1 rounded-full border border-emerald-500/20">
+                    邀请新用户得钻石奖励
+                  </span>
+                </div>
+                
+                <div className="space-y-4">
+                  {/* 推荐码展示与一键复制 */}
+                  <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/20 dark:to-teal-950/20 border border-emerald-100 dark:border-emerald-900/30">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs text-emerald-800 dark:text-emerald-400 font-medium mb-1">我的专属推荐码</p>
+                        <p className="text-2xl font-mono font-bold tracking-wider text-emerald-900 dark:text-emerald-300">
+                          {user?.myReferralCode || '------'}
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={handleCopyReferral}
+                          className="px-3.5 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-semibold text-xs rounded-xl transition duration-200 border border-emerald-500/20"
+                        >
+                          仅复制推荐码
+                        </button>
+                        <button
+                          onClick={handleCopyReferralLink}
+                          className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-semibold text-xs rounded-xl transition duration-200 shadow-sm"
+                        >
+                          一键复制专属链接
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* 推荐统计详情 */}
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl">
+                      <p className="text-xs text-gray-500 dark:text-gray-400">成功推荐人数</p>
+                      <p className="text-xl font-extrabold text-gray-800 dark:text-gray-200 mt-1">
+                        {user?.referralCount || 0} <span className="text-xs font-normal text-gray-400">人</span>
+                      </p>
+                    </div>
+                    <div className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl">
+                      <p className="text-xs text-gray-500 dark:text-gray-400">累计赚取钻石</p>
+                      <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
+                        +{user?.referralEarnings || 0} <span className="text-xs font-normal text-gray-400">💎</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* 我的邀请记录看板 */}
+                  <div className="pt-4 border-t border-dashed border-gray-100 dark:border-gray-700">
+                    <h3 className="text-xs font-bold text-gray-700 dark:text-gray-300 mb-3 flex items-center gap-1.5">
+                      <span>📋 我的邀请记录</span>
+                      <span className="text-[10px] font-normal text-gray-400">({referralRecords.length} 人已加入)</span>
+                    </h3>
+                    
+                    {loadingRecords ? (
+                      <div className="py-6 text-center text-xs text-gray-400 dark:text-gray-500">
+                        <div className="w-4 h-4 border border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+                        正在同步推荐记录...
+                      </div>
+                    ) : referralRecords.length === 0 ? (
+                      <div className="py-8 text-center rounded-xl bg-gray-50/50 dark:bg-gray-900/10 border border-dashed border-gray-200 dark:border-gray-800 text-xs text-gray-400 dark:text-gray-500 space-y-1">
+                        <p>暂无成功推荐记录 🥺</p>
+                        <p className="text-[10px] text-gray-400/85">复制专属链接邀请好友注册，立享钻石好礼！</p>
+                      </div>
+                    ) : (
+                      <div className="overflow-hidden rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50/30 dark:bg-gray-900/10 divide-y divide-gray-100 dark:divide-gray-800/60 max-h-56 overflow-y-auto">
+                        {referralRecords.map((rec) => (
+                          <div key={rec._id} className="p-3 flex items-center justify-between text-xs hover:bg-gray-100/30 dark:hover:bg-gray-800/10 transition">
+                            <div className="space-y-0.5 text-left">
+                              <p className="font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                {rec.username}
+                              </p>
+                              <p className="text-[10.5px] text-gray-400 font-mono pl-3">{rec.email || '未绑定密保'}</p>
+                            </div>
+                            <div className="text-right space-y-0.5">
+                              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded font-mono">
+                                +50 💎
+                              </span>
+                              <p className="text-[9.5px] text-gray-400 dark:text-gray-500 font-mono">
+                                {new Date(rec.createdAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  
+                  {/* 返利规则说明 */}
+                  <div className="text-xs text-gray-400 dark:text-gray-500 bg-gray-50/50 dark:bg-gray-900/20 p-3 rounded-lg border border-gray-100 dark:border-gray-800">
+                    <p className="font-medium text-gray-600 dark:text-gray-400 mb-1">💎 返利规则说明：</p>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li>推荐新用户注册时填写您的推荐码，即可达成绑定关系；</li>
+                      <li>推荐成功 1-4 人：每成功邀请一人，您将获得 <strong className="text-emerald-500">50</strong> 充值钻石；</li>
+                      <li>推荐成功 5-14 人：每成功邀请一人，您将获得 <strong className="text-emerald-500">75</strong> 充值钻石；</li>
+                      <li>推荐成功 15 人及以上：每成功邀请一人，您将获得 <strong className="text-emerald-500">100</strong> 充值钻石；</li>
+                    </ul>
                   </div>
                 </div>
               </motion.div>

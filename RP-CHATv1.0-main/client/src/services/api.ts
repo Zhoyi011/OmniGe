@@ -85,22 +85,33 @@ const refreshToken = async (): Promise<string> => {
     throw new Error('No token to refresh');
   }
   
-  const response = await fetch(`${API_BASE}/auth/refresh`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${oldToken}`,
-      'Content-Type': 'application/json'
+  try {
+    const response = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${oldToken}`,
+        'Content-Type': 'application/json'
+      }
+    });
+    
+    if (!response.ok) {
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        throw new Error('SESSION_EXPIRED');
+      } else {
+        throw new Error('NETWORK_OR_SERVER_ERROR');
+      }
     }
-  });
-  
-  if (!response.ok) {
-    throw new Error('Token refresh failed');
+    
+    const data = await response.json();
+    const newToken = data.token;
+    localStorage.setItem('token', newToken);
+    return newToken;
+  } catch (err: any) {
+    if (err.message === 'SESSION_EXPIRED') {
+      throw err;
+    }
+    throw new Error('NETWORK_OR_SERVER_ERROR');
   }
-  
-  const data = await response.json();
-  const newToken = data.token;
-  localStorage.setItem('token', newToken);
-  return newToken;
 };
 
 // ========== 核心请求函数 ==========
@@ -175,11 +186,26 @@ async function request<T>(
           const retryData = await retryResponse.json();
           isRefreshing = false;
           return retryData as T;
-        } catch (refreshError) {
-          processQueue(refreshError as Error, null);
+        } catch (refreshError: any) {
           isRefreshing = false;
           
-          // 刷新失败，清除本地存储并跳转
+          // 如果是网络连接失败，或者服务器返回 5xx (也就是不是 SESSION_EXPIRED)
+          // 那么我们不清除 token，也不跳转登录页，保持当前会话活跃，仅返回/抛出重试提示
+          const isNetworkOrServerError = 
+            refreshError?.message === 'NETWORK_OR_SERVER_ERROR' ||
+            refreshError instanceof TypeError ||
+            (refreshError?.message && refreshError.message.includes('Failed to fetch')) ||
+            (refreshError?.message && refreshError.message.includes('network'));
+            
+          if (isNetworkOrServerError) {
+            console.warn('📡 [API] 刷新 Token 遭遇网络或服务器临时故障，保持登录状态不注销。');
+            processQueue(new Error('网络连接异常，刷新 Token 失败'), null);
+            toast.error('网络连接不稳定，请稍后重试');
+            throw new Error('网络连接异常，请重试');
+          }
+          
+          // 真正的 Session 已经过期/被禁用，清除本地存储并跳转
+          processQueue(refreshError as Error, null);
           localStorage.removeItem('token');
           localStorage.removeItem('lastUsedPersonaId');
           
@@ -445,6 +471,13 @@ export const uploadApi = {
 };
 
 // ========== 类型定义 ==========
+export interface ReferralRecord {
+  _id: string;
+  username: string;
+  email: string;
+  createdAt: string;
+}
+
 export interface LoginResponse {
   message: string;
   token: string;
@@ -475,6 +508,10 @@ export interface User {
   dailyDiamondStreak?: number;
   birthday?: string | null;
   zodiac?: string;
+  myReferralCode?: string;
+  referredBy?: string;
+  referralCount?: number;
+  referralEarnings?: number;
   equippedItems?: {
     avatarFrame?: string;
     ring?: string;
@@ -725,6 +762,9 @@ export const authApi = {
     request<{ success: boolean; token: string; user: User }>('/auth/refresh', {
       method: 'POST',
     }),
+    
+  getReferrals: () =>
+    request<{ success: boolean; referrals: ReferralRecord[] }>('/auth/referrals'),
 };
 
 // ========== 角色 API ==========
@@ -844,6 +884,24 @@ export const roomApi = {
     
   deleteMessage: (messageId: string) =>
     request<{ success: boolean }>('/room/message/delete', {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    }),
+
+  updateSettings: (roomId: string, settings: any) =>
+    request<{ message: string; room: any }>(`/room/${roomId}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }),
+
+  pinMessage: (roomId: string, messageId: string) =>
+    request<{ success: boolean; message: string; pinnedMessages: any[] }>(`/room/${roomId}/pin`, {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    }),
+
+  unpinMessage: (roomId: string, messageId: string) =>
+    request<{ success: boolean; message: string; pinnedMessages: any[] }>(`/room/${roomId}/unpin`, {
       method: 'POST',
       body: JSON.stringify({ messageId }),
     }),

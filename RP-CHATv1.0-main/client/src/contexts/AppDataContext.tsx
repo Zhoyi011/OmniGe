@@ -7,6 +7,7 @@ import {
   roomApi, 
   novelApi, 
   redeemApi,
+  request,
   type Room,
   type Persona,
   type User,
@@ -97,6 +98,7 @@ export interface AppDataContextType extends AppData {
   refreshWallet: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
   refreshUserInfo: () => Promise<void>;
+  refreshQuickSync: () => Promise<any>;
   switchPersona: (persona: Persona) => Promise<boolean>;
   setRooms: React.Dispatch<React.SetStateAction<Room[]>>;
   setUnreadTotal: React.Dispatch<React.SetStateAction<number>>;
@@ -134,14 +136,24 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   // 1. 所有状态
   // ============================================================
 
-  const [userInfo, setUserInfo] = useState<User | null>(null);
+  const [userInfo, setUserInfo] = useState<User | null>(() => {
+    try {
+      const cached = localStorage.getItem('cached_user_info');
+      return cached ? JSON.parse(cached) : null;
+    } catch { return null; }
+  });
   const [diamonds, setDiamonds] = useState(0);
   const [paidDiamonds, setPaidDiamonds] = useState(0);
   const [freeDiamonds, setFreeDiamonds] = useState(0);
   const [userStats, setUserStats] = useState<any>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
-  const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
+  const [currentPersona, setCurrentPersona] = useState<Persona | null>(() => {
+    try {
+      const cached = localStorage.getItem('cached_current_persona');
+      return cached ? JSON.parse(cached) : null;
+    } catch { return null; }
+  });
+  const [activePersonaId, setActivePersonaId] = useState<string | null>(() => localStorage.getItem('lastUsedPersonaId'));
   const [rooms, setRooms] = useState<Room[]>([]);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [friends, setFriends] = useState<Friend[]>([]);
@@ -166,6 +178,22 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   // ============================================================
 
   const getToken = useCallback(() => localStorage.getItem('token'), []);
+
+  useEffect(() => {
+    if (userInfo) {
+      localStorage.setItem('cached_user_info', JSON.stringify(userInfo));
+    } else {
+      localStorage.removeItem('cached_user_info');
+    }
+  }, [userInfo]);
+
+  useEffect(() => {
+    if (currentPersona) {
+      localStorage.setItem('cached_current_persona', JSON.stringify(currentPersona));
+    } else {
+      localStorage.removeItem('cached_current_persona');
+    }
+  }, [currentPersona]);
 
   // 检测页面是否可见
   const [isPageVisible, setIsPageVisible] = useState(true);
@@ -486,6 +514,33 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     return { online };
   }, []);
 
+  // ----- 3.16 一键极速聚合作业 (Serverless-friendly, single request) -----
+  const loadQuickSync = useCallback(async () => {
+    const token = getToken();
+    if (!token) return null;
+
+    try {
+      const data = await request<any>('/user/sync');
+      if (data && data.success) {
+        setDiamonds(data.diamonds);
+        setPaidDiamonds(data.paidDiamonds);
+        setFreeDiamonds(data.freeDiamonds);
+        setUnreadTotal(data.unreadTotal);
+        
+        // 如果好友申请数量变化，我们才静默触发一次 loadFriendRequests()
+        if (data.friendRequestsCount !== friendRequests.length) {
+          loadFriendRequests();
+        }
+        
+        setLastUpdated(new Date());
+      }
+      return data;
+    } catch (error) {
+      console.error('一键快取数据同步失败:', error);
+      return null;
+    }
+  }, [getToken, friendRequests.length, loadFriendRequests]);
+
   // ============================================================
   // 4. 加载所有数据（未登录时只加载公开数据）
   // ============================================================
@@ -557,7 +612,14 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   // 5. 注册全局轮询 - 🔥🔥🔥 全部禁用，防止资源耗尽 🔥🔥🔥
   // ============================================================
 
-  // 🔥 所有轮询全部禁用，等系统稳定后再逐步恢复
+  // ⚡ 极速聚合单链接快取轮询 (Serverless 极速模式) - 唯一开启的极简轮询，彻底避免连接池爆满
+  usePolling(loadQuickSync, () => {}, { 
+    id: 'global_quick_sync', 
+    interval: 10000,
+    enabled: true
+  });
+
+  // 🔥 其它所有普通轮询全部禁用，等系统稳定后再逐步恢复
   // 轮询导致 ERR_INSUFFICIENT_RESOURCES 错误，浏览器连接池被占满
 
   usePolling(loadNovels, () => {}, { 
@@ -705,6 +767,10 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     await loadUserStats();
   }, [loadUserInfo, loadUserStats]);
 
+  const refreshQuickSync = useCallback(async () => {
+    return await loadQuickSync();
+  }, [loadQuickSync]);
+
   // ----- 统一全局角色切换方法 -----
   const switchPersona = useCallback(async (persona: Persona) => {
     try {
@@ -839,6 +905,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
         case 'wallet': refreshWallet(); break;
         case 'notifications': refreshNotifications(); break;
         case 'user': refreshUserInfo(); break;
+        case 'sync': refreshQuickSync(); break;
         case 'all':
         default: refreshAll(); break;
       }
@@ -848,7 +915,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     return () => {
       window.removeEventListener('refreshData', handleRefresh as EventListener);
     };
-  }, [refreshAll, refreshRooms, refreshFriends, refreshPersonas, refreshNovels, refreshWallet, refreshNotifications, refreshUserInfo]);
+  }, [refreshAll, refreshRooms, refreshFriends, refreshPersonas, refreshNovels, refreshWallet, refreshNotifications, refreshUserInfo, refreshQuickSync]);
 
   // ============================================================
   // 11. 暴露 Context
@@ -890,6 +957,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     refreshWallet,
     refreshNotifications,
     refreshUserInfo,
+    refreshQuickSync,
     switchPersona,
 
     setRooms,

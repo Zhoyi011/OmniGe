@@ -903,7 +903,7 @@ router.post('/:roomId/leave', authMiddleware, async (req, res) => {
 
 router.put('/:roomId/settings', authMiddleware, async (req, res) => {
   try {
-    const { name, description, announcement, isPublic, requireApproval } = req.body;
+    const { name, description, announcement, isPublic, requireApproval, headerBg, accentColor } = req.body;
     const room = await Room.findById(req.params.roomId);
     if (!room) return res.status(404).json({ error: '聊天室不存在' });
     
@@ -915,6 +915,8 @@ router.put('/:roomId/settings', authMiddleware, async (req, res) => {
     if (announcement !== undefined) room.announcement = announcement;
     if (isPublic !== undefined) room.isPublic = isPublic;
     if (requireApproval !== undefined) room.requireApproval = requireApproval;
+    if (headerBg !== undefined) room.headerBg = headerBg;
+    if (accentColor !== undefined) room.accentColor = accentColor;
     room.updatedAt = new Date();
     
     await room.save();
@@ -1255,6 +1257,68 @@ router.get('/:roomId/mentionable', authMiddleware, async (req, res) => {
     res.json(members);
   } catch (error) {
     console.error('获取可提及成员失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 钉置/置顶消息 (Pin Message)
+router.post('/:roomId/pin', authMiddleware, async (req, res) => {
+  try {
+    const { roomId } = req.params;
+    const { messageId } = req.body;
+    
+    const room = await Room.findById(roomId);
+    if (!room) return res.status(404).json({ error: '群聊不存在' });
+    
+    const { hasPermission, persona } = await checkRoomPermission(req.userId, roomId);
+    if (!hasPermission) return res.status(403).json({ error: '没有权限置顶消息' });
+    
+    const Message = require('../models/Message');
+    const msg = await Message.findById(messageId).populate('personaId', 'name displayName');
+    if (!msg) return res.status(404).json({ error: '消息不存在' });
+    if (msg.roomId.toString() !== roomId) return res.status(400).json({ error: '该消息不属于此群聊' });
+    
+    // Check if already pinned
+    if (room.pinnedMessages.some(pm => pm.messageId?.toString() === messageId)) {
+      return res.status(400).json({ error: '消息已被置顶' });
+    }
+    
+    const senderName = msg.personaId ? (msg.personaId.displayName || msg.personaId.name) : '用户';
+    const pinAuthorName = persona ? (persona.displayName || persona.name) : '管理员';
+    room.pinnedMessages.push({
+      messageId: msg._id,
+      content: `[${senderName}]: ${msg.content}`,
+      pinnedBy: persona ? persona._id : null,
+      pinnedByUsername: pinAuthorName,
+      pinnedAt: new Date()
+    });
+    
+    await room.save();
+    res.json({ success: true, message: '消息已成功置顶', pinnedMessages: room.pinnedMessages });
+  } catch (error) {
+    console.error('置顶消息失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 取消置顶 (Unpin Message)
+router.post('/:roomId/unpin', authMiddleware, async (req, res) => {
+  try {
+    const { roomId } = req.params;
+    const { messageId } = req.body;
+    
+    const room = await Room.findById(roomId);
+    if (!room) return res.status(404).json({ error: '群聊不存在' });
+    
+    const { hasPermission } = await checkRoomPermission(req.userId, roomId);
+    if (!hasPermission) return res.status(403).json({ error: '没有权限取消置顶' });
+    
+    room.pinnedMessages = room.pinnedMessages.filter(pm => pm.messageId?.toString() !== messageId);
+    await room.save();
+    
+    res.json({ success: true, message: '消息已取消置顶', pinnedMessages: room.pinnedMessages });
+  } catch (error) {
+    console.error('取消置顶消息失败:', error);
     res.status(500).json({ error: '服务器错误' });
   }
 });

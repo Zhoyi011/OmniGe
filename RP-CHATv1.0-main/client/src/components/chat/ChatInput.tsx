@@ -30,6 +30,7 @@ interface ChatInputProps {
   aiSuggestion?: string | null;
   onUseSuggestion?: () => void;
   onGetSuggest?: () => void;
+  onTyping?: (isTyping: boolean) => void;
 }
 
 interface MentionableMember {
@@ -69,9 +70,25 @@ const ChatInput: React.FC<ChatInputProps> = ({
   aiSuggestion,
   onUseSuggestion,
   onGetSuggest,
+  onTyping,
 }) => {
   const { isMobile } = useResponsive();
   const [inputValue, setInputValue] = useState('');
+  
+  // 监听输入内容，触发正在输入状态
+  useEffect(() => {
+    if (!onTyping || !roomId) return;
+    
+    if (inputValue.trim().length > 0) {
+      onTyping(true);
+      const timer = setTimeout(() => {
+        onTyping(false);
+      }, 2000);
+      return () => clearTimeout(timer);
+    } else {
+      onTyping(false);
+    }
+  }, [inputValue, onTyping, roomId]);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isFocused, setIsFocused] = useState(false);

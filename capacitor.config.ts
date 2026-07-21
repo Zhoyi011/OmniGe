@@ -4,6 +4,7 @@ const config: CapacitorConfig = {
   appId: 'com.omnige.app',
   appName: '万物阁 OmniGe',
   webDir: 'dist',
+  overrideUserAgent: 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36',
   server: {
     androidScheme: 'https',
     hostname: 'localhost',
@@ -13,6 +14,7 @@ const config: CapacitorConfig = {
     ]
   },
   android: {
+    overrideUserAgent: 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36',
     allowMixedContent: true,
     buildOptions: {
       keystorePath: undefined,

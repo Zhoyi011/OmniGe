@@ -321,12 +321,12 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
       <motion.aside 
         variants={sidebarVariants}
         animate={collapsed ? "collapsed" : "expanded"}
-        className="relative bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border-r border-gray-200/50 dark:border-gray-700/50 flex flex-col z-20"
+        className="relative bg-gradient-to-b from-white via-gray-50/90 to-white dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-950/90 backdrop-blur-xl border-r border-gray-200/60 dark:border-slate-800/80 flex flex-col z-20 shadow-lg"
       >
         {/* 折叠按钮 */}
         <motion.button
           onClick={() => setCollapsed(!collapsed)}
-          className="absolute -right-3 top-20 w-6 h-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full flex items-center justify-center shadow-md hover:shadow-lg transition-all duration-200 z-30"
+          className="absolute -right-3 top-20 w-6 h-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full flex items-center justify-center shadow-md hover:shadow-lg hover:border-blue-500/50 dark:hover:border-blue-400/50 transition-all duration-200 z-30"
           whileHover={{ scale: 1.1 }}
           whileTap={{ scale: 0.9 }}
         >
@@ -348,79 +348,84 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
           >
-            <img src="/favicon.svg" alt="Logo" className="w-8 h-8" />
+            <img src="/favicon.svg" alt="Logo" className="w-8 h-8 drop-shadow-md" />
             {!collapsed && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
               >
-                <span className="text-lg font-bold bg-gradient-to-r from-blue-600 to-cyan-600 bg-clip-text text-transparent" style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}>
+                <span className="text-lg font-bold bg-gradient-to-r from-blue-600 to-cyan-600 dark:from-blue-400 dark:to-cyan-400 bg-clip-text text-transparent" style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}>
                   万物阁
                 </span>
-                <p className="text-[10px] text-gray-400 dark:text-gray-500" style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}>角色扮演聊天室</p>
+                <p className="text-[10px] text-gray-400 dark:text-gray-500 font-medium" style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}>角色扮演聊天室</p>
               </motion.div>
             )}
           </motion.div>
         </div>
 
         {/* 导航菜单 */}
-        <nav className="flex-1 py-6 px-3 space-y-1 overflow-y-auto">
-          {navItems.map((item, index) => (
-            <motion.button
-              key={item.path}
-              custom={index}
-              variants={navItemVariants}
-              initial="hidden"
-              animate="visible"
-              whileTap="tap"
-              onClick={() => navigate(item.path)}
-              onMouseEnter={() => setHoveredItem(item.name)}
-              onMouseLeave={() => setHoveredItem(null)}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-200 relative overflow-hidden group
-                ${isActive(item.path) 
-                  ? 'text-white' 
-                  : 'text-gray-600 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-gray-100 dark:hover:bg-gray-800'
-                }`}
-            >
-              {isActive(item.path) && (
-                <motion.div
-                  layoutId="activeNav"
-                  className="absolute inset-0 bg-gradient-to-r from-blue-500 to-cyan-500 rounded-xl"
-                  transition={{ type: 'spring', duration: 0.5 }}
-                />
-              )}
-              
-              <div className="relative z-10 flex items-center gap-3 w-full">
-                <div className="relative">
-                  {item.name === '墨香阁' ? <BookOpen className="w-5 h-5" /> : item.icon}
-                  {item.badge !== undefined && item.badge > 0 && !isActive(item.path) && (
-                    <motion.span
-                      initial={{ scale: 0 }}
-                      animate={{ scale: 1 }}
-                      className="absolute -top-1 -right-2 min-w-[18px] h-[18px] bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center px-1 shadow-md"
-                    >
-                      {item.badge > 99 ? '99+' : item.badge}
-                    </motion.span>
+        <nav className="flex-1 py-6 px-3 space-y-1 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {navItems.map((item, index) => {
+            const active = isActive(item.path);
+            return (
+              <motion.button
+                key={item.path}
+                custom={index}
+                variants={navItemVariants}
+                initial="hidden"
+                animate="visible"
+                whileTap="tap"
+                onClick={() => navigate(item.path)}
+                onMouseEnter={() => setHoveredItem(item.name)}
+                onMouseLeave={() => setHoveredItem(null)}
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all duration-300 relative overflow-hidden group
+                  ${active 
+                    ? 'text-white shadow-md shadow-blue-500/15 dark:shadow-blue-500/10 font-semibold' 
+                    : 'text-gray-600 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-gray-100/80 dark:hover:bg-gray-800/80'
+                  }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="activeNav"
+                    className="absolute inset-0 bg-gradient-to-r from-blue-600 to-cyan-600 dark:from-blue-500 dark:to-cyan-500 rounded-xl"
+                    transition={{ type: 'spring', duration: 0.5, bounce: 0.15 }}
+                  />
+                )}
+                
+                <div className="relative z-10 flex items-center gap-3.5 w-full">
+                  <div className="relative flex items-center justify-center">
+                    <span className={`transition-transform duration-300 group-hover:scale-110 ${active ? 'text-white scale-105' : 'text-gray-500 dark:text-gray-400 group-hover:text-blue-500 dark:group-hover:text-blue-400'}`}>
+                      {item.name === '墨香阁' ? <BookOpen className="w-5 h-5" /> : item.icon}
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && !active && (
+                      <motion.span
+                        initial={{ scale: 0 }}
+                        animate={{ scale: 1 }}
+                        className="absolute -top-1.5 -right-2 min-w-[18px] h-[18px] bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center px-1 shadow-md border border-white dark:border-gray-900"
+                      >
+                        {item.badge > 99 ? '99+' : item.badge}
+                      </motion.span>
+                    )}
+                  </div>
+                  {!collapsed && (
+                    <span className="text-sm font-medium tracking-wide" style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}>{item.name}</span>
                   )}
                 </div>
-                {!collapsed && (
-                  <span className="text-sm font-medium" style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}>{item.name}</span>
+                
+                {collapsed && hoveredItem === item.name && (
+                  <motion.div
+                    variants={tooltipVariants}
+                    initial="hidden"
+                    animate="visible"
+                    className="absolute left-full ml-3 px-3 py-1.5 bg-gray-950/95 dark:bg-slate-950/95 text-white text-xs rounded-lg shadow-xl border border-gray-800 whitespace-nowrap z-[999]"
+                  >
+                    {item.name}
+                  </motion.div>
                 )}
-              </div>
-              
-              {collapsed && hoveredItem === item.name && (
-                <motion.div
-                  variants={tooltipVariants}
-                  initial="hidden"
-                  animate="visible"
-                  className="absolute left-full ml-2 px-2 py-1 bg-gray-900 text-white text-xs rounded shadow-lg whitespace-nowrap z-50"
-                >
-                  {item.name}
-                </motion.div>
-              )}
-            </motion.button>
-          ))}
+              </motion.button>
+            );
+          })}
         </nav>
 
         {/* ========== 底部区域 ========== */}
@@ -835,7 +840,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
               <FriendList 
                 onSelectFriend={(id, name, avatar, number) => {
                   setShowFriendList(false);
-                  setSelectedPrivateChat({ id, name, avatar, number });
+                  navigate(`/private-chat/${id}`);
                 }}
                 onClose={() => setShowFriendList(false)}
               />

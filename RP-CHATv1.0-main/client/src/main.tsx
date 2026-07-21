@@ -42,3 +42,6 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 );
+
+// 💚 标记 React 已成功运行，防止白屏自动降级系统误判
+(window as any).__reactMounted = true;

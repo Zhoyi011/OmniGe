@@ -46,8 +46,8 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 🔥 映射好友数据结构，基于复合唯一编号 (User_ID#Role_ID) 映射
   useEffect(() => {
     const map: Record<string, any> = {};
-    friends.forEach(f => {
-      if (f.friend) {
+    (friends || []).forEach(f => {
+      if (f && f.friend) {
         const compositeKey = getCompositeKey(f.friend.userId, f.friend.id);
         map[compositeKey] = f;
       }
@@ -62,7 +62,8 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // 🔥 直接使用全局数据并过滤掉自己发送的申请
   const requests = useMemo(() => {
-    return friendRequests.filter(r => 
+    return (friendRequests || []).filter(r => 
+      r &&
       r.fromPersona && 
       r.fromPersona.id !== currentPersona?._id && 
       r.fromPersona._id !== currentPersona?._id

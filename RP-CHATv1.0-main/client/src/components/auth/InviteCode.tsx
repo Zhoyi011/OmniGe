@@ -14,41 +14,46 @@ const InviteCode = () => {
   // 自动检测登录状态
   useEffect(() => {
     const checkAuth = async () => {
-      const user = auth.currentUser;
       const token = localStorage.getItem('token');
       
       // 没有登录，跳回首页
-      if (!user) {
+      if (!token) {
         navigate('/');
         return;
       }
-
+ 
       // 有 token，检查是否已有访问权限
-      if (token) {
-        try {
-          const response = await fetch(`${API_BASE}/auth/me`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-          });
-          
-          if (response.ok) {
-            const userData = await response.json();
-            if (userData.hasAccess) {
-              // 已有权限，直接跳转
-              navigate('/chat', { replace: true });
-              return;
-            }
+      try {
+        const response = await fetch(`${API_BASE}/auth/me`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        
+        if (response.ok) {
+          const userData = await response.json();
+          if (userData.hasAccess) {
+            // 已有权限，直接跳转
+            navigate('/chat', { replace: true });
+            return;
           }
-        } catch (err) {
-          console.error('检查用户状态失败:', err);
+        } else if (response.status === 401 || response.status === 403) {
+          // Token 无效或过期，跳回首页并清除 Token
+          const data = await response.json().catch(() => ({}));
+          if (data.code !== 'ACCESS_DENIED') {
+            localStorage.removeItem('token');
+            navigate('/');
+            return;
+          }
         }
+      } catch (err) {
+        console.error('检查用户状态失败:', err);
       }
       
       setChecking(false);
     };
-
+ 
     checkAuth();
   }, [navigate]);
-
+ 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
@@ -56,19 +61,18 @@ const InviteCode = () => {
       setError('请输入邀请码');
       return;
     }
-
+ 
     setLoading(true);
     setError('');
-
+ 
     try {
-      const user = auth.currentUser;
       const token = localStorage.getItem('token');
       
-      if (!user || !token) {
+      if (!token) {
         navigate('/');
         return;
       }
-
+ 
       const response = await fetch(`${API_BASE}/auth/verify-invite`, {
         method: 'POST',
         headers: { 
@@ -76,8 +80,7 @@ const InviteCode = () => {
           'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
-          inviteCode: inviteCode.toUpperCase().trim(),
-          firebaseUid: user.uid
+          inviteCode: inviteCode.toUpperCase().trim()
         })
       });
 

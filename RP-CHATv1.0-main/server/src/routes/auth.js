@@ -71,7 +71,7 @@ const adminMiddleware = (req, res, next) => {
 // ========== 邮箱密码注册 ==========
 router.post('/register', async (req, res) => {
   try {
-    const { username, email, password } = req.body;
+    const { username, email, password, inviteCode } = req.body;
     
     if (!username || username.length < 2) {
       return res.status(400).json({ error: '用户名至少需要2个字符' });
@@ -95,19 +95,91 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: '邮箱已被注册' });
     }
     
+    let userRole = 'user';
+    let userHasAccess = true;
+    let referredBy = undefined;
+    let inviteCodeUsed = '';
+    let adminCodeToSave = null;
+    let referrerToSave = null;
+    
+    if (inviteCode && inviteCode.trim()) {
+      const codeClean = inviteCode.toUpperCase().trim();
+      
+      // 1. 尝试查找管理员/超级管理员邀请码
+      const adminCode = await InviteCode.findOne({
+        code: codeClean,
+        isActive: true,
+        expiresAt: { $gt: new Date() }
+      });
+      
+      if (adminCode) {
+        if (adminCode.usesCount >= adminCode.maxUses) {
+          return res.status(400).json({ error: '邀请码已达到最大使用次数' });
+        }
+        if (adminCode.type === 'super_admin') {
+          userRole = 'super_admin';
+        } else if (adminCode.type === 'admin') {
+          userRole = 'admin';
+        }
+        inviteCodeUsed = codeClean;
+        adminCodeToSave = adminCode;
+      } else {
+        // 2. 尝试查找普通用户的推荐码
+        const referrer = await User.findOne({ myReferralCode: codeClean });
+        if (referrer) {
+          referredBy = referrer._id;
+          inviteCodeUsed = codeClean;
+          
+          // 计算返利钻石量
+          const count = referrer.referralCount || 0;
+          let reward = 50;
+          if (count >= 15) {
+            reward = 100;
+          } else if (count >= 5) {
+            reward = 75;
+          }
+          
+          referrer.referralCount = count + 1;
+          referrer.referralEarnings = (referrer.referralEarnings || 0) + reward;
+          referrer.paidDiamonds = (referrer.paidDiamonds || 0) + reward;
+          referrer.diamonds = (referrer.diamonds || 0) + reward;
+          referrerToSave = referrer;
+        } else {
+          return res.status(400).json({ error: '无效或已过期的邀请码。如果不确定，请留空继续注册。' });
+        }
+      }
+    }
+    
     const user = new User({
       username,
       email: normalizedEmail,
       password,
       displayName: username,
-      hasAccess: true,
-      registrationSource: 'direct',
-      role: 'user',
+      hasAccess: userHasAccess,
+      registrationSource: inviteCodeUsed ? 'invite_code' : 'direct',
+      role: userRole,
       status: 'active',
-      onboarded: false
+      onboarded: false,
+      inviteCode: inviteCodeUsed,
+      referredBy
     });
     
     await user.save();
+    
+    // 保存邀请码/推荐人更新
+    if (adminCodeToSave) {
+      adminCodeToSave.usedBy = user._id;
+      adminCodeToSave.usedAt = new Date();
+      adminCodeToSave.usesCount += 1;
+      if (adminCodeToSave.usesCount >= adminCodeToSave.maxUses) {
+        adminCodeToSave.isActive = false;
+      }
+      await adminCodeToSave.save();
+    }
+    
+    if (referrerToSave) {
+      await referrerToSave.save();
+    }
     
     const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     const token = jwt.sign(
@@ -116,9 +188,9 @@ router.post('/register', async (req, res) => {
       { expiresIn: '7d' }
     );
     
-    await logAction(req, 'USER_REGISTER', { email: user.email, username: user.username });
+    await logAction(req, 'USER_REGISTER', { email: user.email, username: user.username, inviteCode: inviteCodeUsed });
     
-    console.log(`✅ 新用户注册: ${username} (${email})`);
+    console.log(`✅ 新用户注册: ${username} (${email}), 角色: ${userRole}`);
     
     res.json({ 
       message: '注册成功！',
@@ -207,7 +279,7 @@ router.post('/login', async (req, res) => {
 // ========== Firebase 登录绑定 ==========
 router.post('/firebase', async (req, res) => {
   try {
-    const { firebaseUid, email, displayName } = req.body;
+    const { firebaseUid, email, displayName, inviteCode } = req.body;
     
     if (!firebaseUid || !email) {
       return res.status(400).json({ error: '缺少必要字段' });
@@ -238,22 +310,92 @@ router.post('/firebase', async (req, res) => {
       
       const isSandboxBypass = firebaseUid === 'sandbox_test_admin_uid_omnig';
       
+      let userRole = isSandboxBypass ? 'super_admin' : 'user';
+      let referredBy = undefined;
+      let inviteCodeUsed = '';
+      let adminCodeToSave = null;
+      let referrerToSave = null;
+
+      if (inviteCode && inviteCode.trim()) {
+        const codeClean = inviteCode.toUpperCase().trim();
+        
+        // 1. 尝试查找管理员/超级管理员邀请码
+        const adminCode = await InviteCode.findOne({
+          code: codeClean,
+          isActive: true,
+          expiresAt: { $gt: new Date() }
+        });
+        
+        if (adminCode) {
+          if (adminCode.usesCount >= adminCode.maxUses) {
+            return res.status(400).json({ error: '邀请码已达到最大使用次数' });
+          }
+          if (adminCode.type === 'super_admin') {
+            userRole = 'super_admin';
+          } else if (adminCode.type === 'admin') {
+            userRole = 'admin';
+          }
+          inviteCodeUsed = codeClean;
+          adminCodeToSave = adminCode;
+        } else {
+          // 2. 尝试查找普通用户的推荐码
+          const referrer = await User.findOne({ myReferralCode: codeClean });
+          if (referrer) {
+            referredBy = referrer._id;
+            inviteCodeUsed = codeClean;
+            
+            // 计算返利钻石量
+            const count = referrer.referralCount || 0;
+            let reward = 50;
+            if (count >= 15) {
+              reward = 100;
+            } else if (count >= 5) {
+              reward = 75;
+            }
+            
+            referrer.referralCount = count + 1;
+            referrer.referralEarnings = (referrer.referralEarnings || 0) + reward;
+            referrer.paidDiamonds = (referrer.paidDiamonds || 0) + reward;
+            referrer.diamonds = (referrer.diamonds || 0) + reward;
+            referrerToSave = referrer;
+          } else {
+            return res.status(400).json({ error: '无效或已过期的邀请码。如果不确定，请留空继续注册。' });
+          }
+        }
+      }
+
       user = new User({
         email,
         username,
         firebaseUid,
         displayName: displayName || username,
         hasAccess: true,
-        registrationSource: isSandboxBypass ? 'sandbox_bypass' : 'firebase',
-        role: isSandboxBypass ? 'super_admin' : 'user',
+        registrationSource: isSandboxBypass ? 'sandbox_bypass' : (inviteCodeUsed ? 'invite_code' : 'firebase'),
+        role: userRole,
         status: 'active',
-        onboarded: false
+        onboarded: false,
+        inviteCode: inviteCodeUsed,
+        referredBy
       });
       
       await user.save();
       isNewUser = true;
+
+      if (adminCodeToSave) {
+        adminCodeToSave.usedBy = user._id;
+        adminCodeToSave.usedAt = new Date();
+        adminCodeToSave.usesCount += 1;
+        if (adminCodeToSave.usesCount >= adminCodeToSave.maxUses) {
+          adminCodeToSave.isActive = false;
+        }
+        await adminCodeToSave.save();
+      }
       
-      await logAction(req, 'USER_REGISTER', { email: user.email, username: user.username, source: user.registrationSource });
+      if (referrerToSave) {
+        await referrerToSave.save();
+      }
+      
+      await logAction(req, 'USER_REGISTER', { email: user.email, username: user.username, source: user.registrationSource, inviteCode: inviteCodeUsed });
       await triggerAlert('USER_REGISTER', req, { userId: user._id, email: user.email, username: user.username });
       
     } else {
@@ -291,81 +433,108 @@ router.post('/firebase', async (req, res) => {
   }
 });
 
-// ========== 验证邀请码 ==========
+// ========== 验证并使用邀请码/推荐码 ==========
 router.post('/verify-invite', authMiddleware, async (req, res) => {
   try {
     const { inviteCode } = req.body;
-    
-    const code = await InviteCode.findOne({ 
-      code: inviteCode.toUpperCase(), 
-      isActive: true,
-      expiresAt: { $gt: new Date() }
-    });
-    
-    if (!code) {
-      return res.status(400).json({ error: '无效或已过期的邀请码' });
+    if (!inviteCode || !inviteCode.trim()) {
+      return res.status(400).json({ error: '请输入邀请码或推荐码' });
     }
-    
-    if (code.usesCount >= code.maxUses) {
-      return res.status(400).json({ error: '邀请码已达到最大使用次数' });
-    }
+    const codeClean = inviteCode.toUpperCase().trim();
     
     const user = await User.findById(req.userId);
     if (!user) {
       return res.status(404).json({ error: '用户不存在' });
     }
     
-    if (user.hasAccess) {
-      return res.status(400).json({ error: '你已经拥有访问权限，无需重复输入' });
-    }
-    
-    let newRole = 'user';
-    if (code.type === 'super_admin') {
-      newRole = 'super_admin';
-    } else if (code.type === 'admin') {
-      newRole = 'admin';
-    } else {
-      newRole = 'user';
-    }
-    
-    user.hasAccess = true;
-    user.role = newRole;
-    user.inviteCode = inviteCode.toUpperCase();
-    await user.save();
-    
-    code.usedBy = user._id;
-    code.usedAt = new Date();
-    code.usesCount += 1;
-    if (code.usesCount >= code.maxUses) {
-      code.isActive = false;
-    }
-    await code.save();
-    
-    await logAction(req, 'USE_INVITE_CODE', { inviteCode: code.code, inviteType: code.type, newRole });
-    await triggerAlert('INVITE_USED', req, { userId: user._id, username: user.username, inviteType: code.type });
-    
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const token = jwt.sign(
-      { 
-        userId: user._id, 
-        email: user.email, 
-        username: user.username,
-        role: newRole,
-        hasAccess: true 
-      },
-      secret,
-      { expiresIn: '7d' }
-    );
-    
-    res.json({
-      message: '邀请码验证成功',
-      token,
-      user: {
-        ...user.toSafeObject(),
-        onboarded: user.onboarded || false
-      }
+    // 1. 尝试查找管理员/超级管理员邀请码
+    const adminCode = await InviteCode.findOne({ 
+      code: codeClean, 
+      isActive: true,
+      expiresAt: { $gt: new Date() }
     });
-
+    
+    if (adminCode) {
+      if (adminCode.usesCount >= adminCode.maxUses) {
+        return res.status(400).json({ error: '该邀请码已达到最大使用次数' });
+      }
+      
+      let newRole = 'user';
+      if (adminCode.type === 'super_admin') {
+        newRole = 'super_admin';
+      } else if (adminCode.type === 'admin') {
+        newRole = 'admin';
+      }
+      
+      user.hasAccess = true;
+      user.role = newRole;
+      user.inviteCode = codeClean;
+      await user.save();
+      
+      adminCode.usedBy = user._id;
+      adminCode.usedAt = new Date();
+      adminCode.usesCount += 1;
+      if (adminCode.usesCount >= adminCode.maxUses) {
+        adminCode.isActive = false;
+      }
+      await adminCode.save();
+      
+      await logAction(req, 'USE_INVITE_CODE', { inviteCode: codeClean, inviteType: adminCode.type, newRole });
+      await triggerAlert('INVITE_USED', req, { userId: user._id, username: user.username, inviteType: adminCode.type });
+      
+      const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
+      const token = jwt.sign(
+        { userId: user._id, email: user.email, username: user.username, role: newRole, hasAccess: true },
+        secret,
+        { expiresIn: '7d' }
+      );
+      
+      return res.json({
+        message: `邀请码验证成功！您已成功升级为 ${newRole === 'super_admin' ? '超级管理员' : '管理员'}`,
+        token,
+        user: user.toSafeObject()
+      });
+    }
+    
+    // 2. 尝试查找普通用户的推荐码
+    if (user.referredBy || user.inviteCode) {
+      return res.status(400).json({ error: '您已经绑定过邀请码或推荐码，无需重复输入' });
+    }
+    
+    if (user.myReferralCode === codeClean) {
+      return res.status(400).json({ error: '不能填写自己的邀请码哦' });
+    }
+    
+    const referrer = await User.findOne({ myReferralCode: codeClean });
+    if (referrer) {
+      user.referredBy = referrer._id;
+      user.inviteCode = codeClean;
+      await user.save();
+      
+      const count = referrer.referralCount || 0;
+      let reward = 50;
+      if (count >= 15) {
+        reward = 100;
+      } else if (count >= 5) {
+        reward = 75;
+      }
+      
+      referrer.referralCount = count + 1;
+      referrer.referralEarnings = (referrer.referralEarnings || 0) + reward;
+      referrer.paidDiamonds = (referrer.paidDiamonds || 0) + reward;
+      referrer.diamonds = (referrer.diamonds || 0) + reward;
+      await referrer.save();
+      
+      await logAction(req, 'USE_REFERRAL_CODE', { inviteCode: codeClean, referrerId: referrer._id });
+      
+      return res.json({
+        message: '推荐码绑定成功！您的好友推荐人已获得充值钻石奖励！',
+        user: user.toSafeObject()
+      });
+    }
+    
+    return res.status(400).json({ error: '无效或已过期的邀请码/推荐码' });
+    
   } catch (error) {
     console.error('验证邀请码错误:', error);
     res.status(500).json({ error: '服务器错误' });
@@ -403,6 +572,54 @@ router.get('/me', authMiddleware, async (req, res) => {
     });
   } catch (error) {
     console.error('获取用户信息错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// ========== 获取成功邀请的记录 ==========
+router.get('/referrals', authMiddleware, async (req, res) => {
+  try {
+    const referrals = await User.find({ referredBy: req.userId })
+      .select('username email createdAt')
+      .sort({ createdAt: -1 });
+    
+    // 隐去邮箱和部分用户名，保护隐私但保持成就感
+    const formatted = referrals.map(ref => {
+      let maskedEmail = '';
+      if (ref.email) {
+        const parts = ref.email.split('@');
+        if (parts.length === 2) {
+          const name = parts[0];
+          const domain = parts[1];
+          if (name.length <= 2) {
+            maskedEmail = name[0] + '***@' + domain;
+          } else {
+            maskedEmail = name.substring(0, 2) + '***' + name.substring(name.length - 1) + '@' + domain;
+          }
+        }
+      }
+      
+      let maskedUsername = ref.username || '';
+      if (maskedUsername.length > 2) {
+        maskedUsername = maskedUsername.substring(0, 1) + '***' + maskedUsername.substring(maskedUsername.length - 1);
+      } else {
+        maskedUsername = maskedUsername + '*';
+      }
+
+      return {
+        _id: ref._id,
+        username: maskedUsername,
+        email: maskedEmail,
+        createdAt: ref.createdAt
+      };
+    });
+
+    res.json({
+      success: true,
+      referrals: formatted
+    });
+  } catch (error) {
+    console.error('获取推荐记录错误:', error);
     res.status(500).json({ error: '服务器错误' });
   }
 });
@@ -446,19 +663,23 @@ router.put('/settings', authMiddleware, async (req, res) => {
 router.post('/admin/create-invite', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const user = await User.findById(req.userId);
-    const { type = 'user', maxUses = 1, expiresInDays = 7, customCode } = req.body;
+    if (user.role !== 'owner' && user.role !== 'super_admin') {
+      return res.status(403).json({ error: '权限不足。只有超级管理员/Owner可以生成邀请码。' });
+    }
+    
+    const { type = 'admin', maxUses = 1, expiresInDays = 7, customCode } = req.body;
+    
+    if (type !== 'admin' && type !== 'super_admin') {
+      return res.status(400).json({ error: '系统只能创建管理员或超级管理员邀请码。普通用户邀请请使用推荐码功能。' });
+    }
     
     if (type === 'super_admin' && user.role !== 'owner' && user.role !== 'super_admin') {
       return res.status(403).json({ error: '只有超级管理员可以创建超级管理员邀请码' });
     }
     
-    if (type === 'admin' && user.role === 'admin') {
-      return res.status(403).json({ error: '管理员只能创建普通用户邀请码' });
-    }
-    
     let code = customCode;
     if (!code) {
-      const prefix = type === 'super_admin' ? 'SA' : type === 'admin' ? 'AD' : 'IN';
+      const prefix = type === 'super_admin' ? 'SA' : 'AD';
       code = InviteCode.generateCodeWithPrefix(prefix);
     } else {
       code = code.toUpperCase();
@@ -504,6 +725,11 @@ router.post('/admin/create-invite', authMiddleware, adminMiddleware, async (req,
 // ========== 管理员：查看所有邀请码 ==========
 router.get('/admin/invite-codes', authMiddleware, adminMiddleware, async (req, res) => {
   try {
+    const user = await User.findById(req.userId);
+    if (user.role !== 'owner' && user.role !== 'super_admin') {
+      return res.status(403).json({ error: '权限不足。只有超级管理员/Owner可以查看系统邀请码。' });
+    }
+
     const codes = await InviteCode.find()
       .populate('createdBy', 'username role')
       .populate('usedBy', 'username email')
@@ -527,6 +753,11 @@ router.get('/admin/invite-codes', authMiddleware, adminMiddleware, async (req, r
 // ========== 管理员：删除邀请码 ==========
 router.delete('/admin/invite-codes/:codeId', authMiddleware, adminMiddleware, async (req, res) => {
   try {
+    const user = await User.findById(req.userId);
+    if (user.role !== 'owner' && user.role !== 'super_admin') {
+      return res.status(403).json({ error: '权限不足。只有超级管理员/Owner可以删除系统邀请码。' });
+    }
+
     const code = await InviteCode.findById(req.params.codeId);
     if (!code) {
       return res.status(404).json({ error: '邀请码不存在' });

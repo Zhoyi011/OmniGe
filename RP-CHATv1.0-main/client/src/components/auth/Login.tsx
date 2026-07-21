@@ -65,6 +65,43 @@ const Login = () => {
 const handleEmailLogin = async (e: React.FormEvent) => {
   e.preventDefault();
   
+  const cleanEmail = email.trim();
+  const cleanPassword = password;
+  
+  // 1. 邮箱/用户名验证
+  if (!cleanEmail) {
+    setError('请输入邮箱或用户名');
+    toast.error('请输入邮箱或用户名');
+    return;
+  }
+  
+  if (cleanEmail.includes('@')) {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(cleanEmail)) {
+      setError('请输入有效的电子邮箱地址');
+      toast.error('请输入有效的电子邮箱地址');
+      return;
+    }
+  } else {
+    if (cleanEmail.length < 2) {
+      setError('用户名长度至少为2个字符');
+      toast.error('用户名长度至少为2个字符');
+      return;
+    }
+  }
+  
+  // 2. 密码长度验证
+  if (!cleanPassword) {
+    setError('请输入密码');
+    toast.error('请输入密码');
+    return;
+  }
+  if (cleanPassword.length < 6) {
+    setError('密码至少需要6位字符');
+    toast.error('密码至少需要6位字符');
+    return;
+  }
+  
   const token = captchaToken || 'BYPASS_CAPTCHA';
   
   setLoading(true);
@@ -75,7 +112,7 @@ const handleEmailLogin = async (e: React.FormEvent) => {
     const response = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, captchaToken: token })
+      body: JSON.stringify({ email: cleanEmail, password: cleanPassword, captchaToken: token })
     });
     
     const data = await response.json();
