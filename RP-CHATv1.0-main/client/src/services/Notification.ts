@@ -114,8 +114,53 @@ class NotificationService {
     });
   }
 
-  // 初始化通知权限与 Service Worker 注册 (完美兼容 PC / 手机 / PWA / Android)
+  // 判断是否处于 Capacitor 安卓/iOS 原生 APK 壳环境
+  private isCapacitorNative(): boolean {
+    return typeof window !== 'undefined' &&
+      !!(window as any).Capacitor &&
+      (window as any).Capacitor?.getPlatform &&
+      (window as any).Capacitor.getPlatform() !== 'web';
+  }
+
+  // 初始化通知权限与 Service Worker 注册 (双轨兼容：PC Web / 手机 PWA + 安卓 Capacitor FCM 原生通知)
   async initNotification() {
+    // 1. 📱 检查并注册 Capacitor 安卓原生级 Push/Local 通知 (FCM)
+    if (this.isCapacitorNative()) {
+      try {
+        const Capacitor = (window as any).Capacitor;
+        const PushNotifications = Capacitor?.Plugins?.PushNotifications;
+        const LocalNotifications = Capacitor?.Plugins?.LocalNotifications;
+
+        if (PushNotifications) {
+          const permResult = await PushNotifications.requestPermissions();
+          if (permResult.receive === 'granted') {
+            await PushNotifications.register();
+            this.notificationPermission = true;
+            console.log('📱 [Capacitor FCM Push] 成功初始化安卓原生推送服务');
+
+            PushNotifications.addListener('registration', (token: any) => {
+              console.log('📱 [Capacitor FCM Token]:', token.value);
+            });
+
+            PushNotifications.addListener('pushNotificationReceived', (notification: any) => {
+              console.log('📱 [Capacitor FCM Received]:', notification);
+            });
+          }
+        }
+        
+        if (LocalNotifications) {
+          const localPermResult = await LocalNotifications.requestPermissions();
+          if (localPermResult.display === 'granted') {
+            this.notificationPermission = true;
+            console.log('📱 [Capacitor Local] 成功注册本地原生通知权限');
+          }
+        }
+      } catch (err) {
+        console.warn('⚠️ [Capacitor Notification Init Error]:', err);
+      }
+    }
+
+    // 2. 💻 电脑浏览器 (网页版) / PWA 标准 Service Worker & Web Notification API
     if ("serviceWorker" in navigator) {
       try {
         await navigator.serviceWorker.register('/sw.js');
@@ -179,7 +224,7 @@ class NotificationService {
     }
   }
 
-  // 显示系统通知（具有 Service Worker 与普通 API 混合兼容模式，适配 PC / 手机 / PWA / Android Native）
+  // 显示系统通知（具有 Capacitor 原生通知 + Web Service Worker / 普通 API 混合兼容模式，完美适配 PC / 手机 / PWA / Android Native）
   showSystemNotification(title: string, body: string, onClick?: () => void, options?: {
     icon?: string;
     tag?: string;
@@ -190,6 +235,35 @@ class NotificationService {
     if (!this.notificationPermission) return;
 
     try {
+      // 1. 📱 如果在 Capacitor APK 原生容器中，调用 Capacitor 原生本地/推送通知插件发送系统原生通知
+      if (this.isCapacitorNative()) {
+        try {
+          const Capacitor = (window as any).Capacitor;
+          const LocalNotifications = Capacitor?.Plugins?.LocalNotifications;
+          if (LocalNotifications) {
+            LocalNotifications.schedule({
+              notifications: [
+                {
+                  title,
+                  body,
+                  id: Math.floor(Math.random() * 100000) + 1,
+                  schedule: { at: new Date(Date.now() + 100) },
+                  sound: undefined,
+                  attachments: undefined,
+                  actionTypeId: '',
+                  extra: { roomId: options?.roomId }
+                }
+              ]
+            });
+            console.log('📱 [Capacitor Native Notification] 已成功发送安卓原生级通知');
+            return;
+          }
+        } catch (nativeErr) {
+          console.warn('📱 [Capacitor Native Notification Error], 回退到 Web Notification API:', nativeErr);
+        }
+      }
+
+      // 2. 💻 电脑网页版 / PWA 标准 Web Notification
       const notificationOptions: any = {
         body,
         icon: options?.icon || '/favicon.svg',
@@ -207,7 +281,7 @@ class NotificationService {
         }, 100);
       }
 
-      // 1. 优先尝试使用 Service Worker 触发，以完美兼容 PWA、手机浏览器、安卓 Native（PWA 形式）
+      // 优先尝试使用 Service Worker 触发，以完美兼容 PWA、手机浏览器、电脑浏览器
       if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
         navigator.serviceWorker.ready.then((registration) => {
           registration.showNotification(title, notificationOptions);
@@ -222,7 +296,7 @@ class NotificationService {
           setTimeout(() => notification.close(), this.config.autoCloseDelay);
         });
       } else {
-        // 2. 否则使用普通 API
+        // 使用普通 Notification API
         const notification = new Notification(title, notificationOptions);
         notification.onclick = () => {
           window.focus();

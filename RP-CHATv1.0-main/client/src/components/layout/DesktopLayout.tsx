@@ -365,7 +365,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         </div>
 
         {/* 导航菜单 */}
-        <nav className="flex-1 py-6 px-3 space-y-1 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <nav className="tour-desktop-sidebar flex-1 py-6 px-3 space-y-1 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {navItems.map((item, index) => {
             const active = isActive(item.path);
             return (
@@ -534,7 +534,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
           </motion.button>
 
           {/* ✅ 角色切换区域（侧边栏底部 - 唯一入口） */}
-          <div className="relative" ref={personaMenuRef}>
+          <div className="tour-desktop-user-card relative" ref={personaMenuRef}>
             <motion.button
               onClick={() => setShowPersonaMenu(!showPersonaMenu)}
               onMouseEnter={() => setHoveredItem('persona')}

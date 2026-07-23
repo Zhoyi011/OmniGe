@@ -32,8 +32,16 @@ const upload = multer({
   }
 });
 
-const uploadToCloudinary = (fileBuffer, folder, publicId, transformation = [{ width: 300, height: 300, crop: 'limit' }]) => {
+const uploadToCloudinary = (fileBuffer, folder, publicId, transformation = [{ width: 300, height: 300, crop: 'limit' }], mimetype = 'image/png') => {
   return new Promise((resolve, reject) => {
+    const hasCloudinary = (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) || process.env.CLOUDINARY_URL;
+    if (!hasCloudinary) {
+      console.warn('⚠️ Cloudinary 未配置或密钥不足，自动启动 Base64 Data URL 存储模式');
+      const base64 = fileBuffer.toString('base64');
+      const dataUrl = `data:${mimetype || 'image/png'};base64,${base64}`;
+      return resolve({ secure_url: dataUrl, public_id: publicId });
+    }
+
     const uploadStream = cloudinary.uploader.upload_stream(
       {
         folder: folder,
@@ -41,8 +49,14 @@ const uploadToCloudinary = (fileBuffer, folder, publicId, transformation = [{ wi
         transformation: transformation
       },
       (error, result) => {
-        if (error) reject(error);
-        else resolve(result);
+        if (error) {
+          console.warn('⚠️ Cloudinary 上传失败，自动降级为 Base64 Data URL 存储:', error.message);
+          const base64 = fileBuffer.toString('base64');
+          const dataUrl = `data:${mimetype || 'image/png'};base64,${base64}`;
+          resolve({ secure_url: dataUrl, public_id: publicId });
+        } else {
+          resolve(result);
+        }
       }
     );
     

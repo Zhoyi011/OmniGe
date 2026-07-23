@@ -433,7 +433,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
             <motion.button
               whileTap={{ scale: 0.95 }}
               onClick={() => setShowSideMenu(true)}
-              className="menu-trigger p-1.5 text-gray-500 hover:text-blue-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200 relative"
+              className="menu-trigger tour-mobile-menu-btn p-1.5 text-gray-500 hover:text-blue-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200 relative"
               title="菜单"
             >
               <Menu className="w-4 h-4" />
@@ -535,7 +535,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         variants={tabBarVariants}
         initial="hidden"
         animate="visible"
-        className="fixed left-0 right-0 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl border-t border-gray-100 dark:border-gray-800 z-20 transition-all duration-300"
+        className="fixed left-0 right-0 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl border-t border-gray-100 dark:border-gray-800 z-20 transition-all duration-300 tour-mobile-tabs"
         style={{ bottom: 'env(safe-area-inset-bottom, 0px)', height: '56px' }}
       >
         <div className="flex justify-around items-center h-full">

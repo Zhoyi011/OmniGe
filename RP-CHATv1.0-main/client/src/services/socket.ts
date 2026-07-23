@@ -26,7 +26,11 @@ class SocketService {
       }
       
       // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器或本地静态文件协议下
-      const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:' || (window.location.hostname === 'localhost' && !window.location.port);
+      const isCapacitor = (
+        ((window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined) && 
+         (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') || 
+        window.location.protocol === 'file:'
+      );
       
       if (isCapacitor) {
         // 💡 提示：在这里填入你的 Render 后端网址（例如：https://rp-chat-backend.onrender.com）

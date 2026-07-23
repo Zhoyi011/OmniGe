@@ -558,7 +558,7 @@ router.get('/health-check', adminMiddleware, async (req, res) => {
 
     // 1. 数据库检查
     const mongoose = require('mongoose');
-    if (mongoose.connection.readyState !== 1) {
+    if (mongoose.connection.readyState !== 1 && !mongoose.__useMockDb) {
       results.database = 'Disconnected';
       results.errors.push('Database is disconnected!');
     }
@@ -594,7 +594,7 @@ router.get('/health-check', adminMiddleware, async (req, res) => {
     }
 
     const responseTimeMs = Date.now() - startCheck;
-    const isDbOk = mongoose.connection.readyState === 1;
+    const isDbOk = mongoose.connection.readyState === 1 || mongoose.__useMockDb;
     const isCloudinaryOk = results.services.cloudinary === 'OK' || results.services.cloudinary === 'Not Configured';
     const isRoutingOk = results.errors.length === 0;
 

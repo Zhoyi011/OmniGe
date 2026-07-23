@@ -5,8 +5,8 @@ import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNav
 
 // 💡 动态检测是否在 Capacitor APP 或本地 file:// 协议中运行，若是则使用 HashRouter，否则使用 BrowserRouter
 const isCapacitor = typeof window !== 'undefined' && (
-  (window as any).Capacitor !== undefined ||
-  window.hasOwnProperty('Capacitor') ||
+  (((window as any).Capacitor !== undefined || window.hasOwnProperty('Capacitor')) && 
+   (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') ||
   window.location.protocol === 'file:'
 );
 

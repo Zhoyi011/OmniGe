@@ -21,6 +21,7 @@ import { voiceApi, type VoiceRoom, type Persona } from '../../services/api';
 import { agoraService } from '../../services/agoraService';
 import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
 import { socketService } from '../../services/socket';
+import { detectEnvironment, getEnvPolicy } from '../../utils/uaHelper';
 import { 
   Mic, 
   MicOff, 
@@ -111,6 +112,18 @@ export const VoiceRoomDetail: React.FC = () => {
   const navigate = useNavigate();
   const { currentPersona, userInfo, personas: allMyPersonas } = useAppData();
   
+  // 静默解析用户的环境 (使用 ua-parser-js)
+  const [envPolicy] = useState(() => getEnvPolicy());
+  // 高内聚的策略开关（是否根据 WebView 环境限制或替换特定的音视频接口/投屏行为）
+  const restrictScreenShareInWebView = envPolicy.recommendRestrictScreenShare;
+
+  useEffect(() => {
+    const env = detectEnvironment();
+    if (env.isAndroidWebView) {
+      console.warn('⚠️ [VoiceRoom] 静默侦测：检测到 Android WebView (APK壳环境)，某些音视频/投屏API在此环境下可能会受限。');
+    }
+  }, []);
+
   const [room, setRoom] = useState<VoiceRoom | null>(null);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [agoraAppId, setAgoraAppId] = useState<string>('');

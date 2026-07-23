@@ -20,7 +20,11 @@ const getBaseUrl = () => {
   }
   
   // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器或本地静态文件协议下
-  const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:' || (window.location.hostname === 'localhost' && !window.location.port);
+  const isCapacitor = (
+    ((window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined) && 
+     (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') || 
+    window.location.protocol === 'file:'
+  );
   
   if (isCapacitor) {
     // 💡 提示：在这里填入你的 Render 后端网址（例如：https://rp-chat-backend.onrender.com）
@@ -272,6 +276,10 @@ async function request<T>(
       }
     }
 
+    if (response.status === 429) {
+      throw new Error('请求过于频繁，请稍后再试');
+    }
+
     let data: any = null;
     const contentType = response.headers.get('content-type');
     
@@ -323,6 +331,9 @@ async function request<T>(
         // 尝试兜底解析
         data = JSON.parse(text);
       } catch (e) {
+        if (!response.ok) {
+          throw new Error(text.trim() || `请求失败 (${response.status})`);
+        }
         throw new Error(`无法识别的响应格式 (HTTP ${response.status})`);
       }
     }

@@ -13,7 +13,7 @@ export default defineConfig({
   define: {
     // 自动检测当前是否在 Capacitor 移动 App 或本地 file:// 协议中运行，若是则使用 VITE_SERVER_URL 或者是默认的 AI Studio 服务器作为后端，否则在网页中默认使用相对路径 /api
     'import.meta.env.VITE_SERVER_URL': JSON.stringify(serverUrl),
-    'import.meta.env.VITE_API_BASE': `((window.hasOwnProperty("Capacitor") || (window && window.Capacitor !== undefined) || window.location.protocol === "file:" || (window.location.hostname === "localhost" && !window.location.port)) ? "${serverUrl}/api" : "/api")`
+    'import.meta.env.VITE_API_BASE': `(((window.hasOwnProperty("Capacitor") && window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() !== "web") || window.location.protocol === "file:") ? "${serverUrl}/api" : "/api")`
   },
   server: {
     host: '0.0.0.0',

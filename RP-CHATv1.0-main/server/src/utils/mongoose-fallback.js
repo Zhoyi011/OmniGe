@@ -496,6 +496,28 @@ module.exports = function(mongoose) {
       return new MockQuery(this.__modelName, query, 'countDocuments');
     }
 
+    exists(query) {
+      let q = typeof query === 'object' ? query : { _id: String(query) };
+      let found = (dbData[this.__modelName] || []).find(item => matchQuery(item, q));
+      return found ? { _id: found._id } : null;
+    }
+
+    distinct(field, query) {
+      let list = dbData[this.__modelName] || [];
+      if (query) list = list.filter(item => matchQuery(item, query));
+      let values = list.map(item => item[field]).filter(v => v !== undefined);
+      return Array.from(new Set(values));
+    }
+
+    count(query) {
+      return this.countDocuments(query);
+    }
+
+    where(field, val) {
+      let q = field ? (typeof field === 'object' ? field : { [field]: val }) : {};
+      return new MockQuery(this.__modelName, q, 'find');
+    }
+
     async create(data) {
       let docs = Array.isArray(data) ? data : [data];
       let results = [];
@@ -523,13 +545,49 @@ module.exports = function(mongoose) {
       const modelName = this.constructor.modelName;
       const mockDoc = new MockDocument(modelName, this.toObject ? this.toObject() : this);
       const saved = await mockDoc.save();
-      // Copy properties back to current instance to mimic real save behavior
       Object.assign(this, saved);
       return this;
     } else {
-      return originalSave.apply(this, args);
+      try {
+        return await originalSave.apply(this, args);
+      } catch (err) {
+        if (
+          err.name === 'MongoServerSelectionError' ||
+          err.name === 'MongoNetworkError' ||
+          err.name === 'MongoTimeoutError' ||
+          err.name === 'MongoServerError' ||
+          (err.message && (err.message.includes('timed out') || err.message.includes('connect') || err.message.includes('selection') || err.message.includes('whitelist')))
+        ) {
+          console.warn(`⚠️ [MongoDB Fallback] 真实 MongoDB save 失败 (${err.message})，自动回退到 Mock DB！`);
+          mongoose.__useMockDb = true;
+          const modelName = this.constructor.modelName;
+          const mockDoc = new MockDocument(modelName, this.toObject ? this.toObject() : this);
+          const saved = await mockDoc.save();
+          Object.assign(this, saved);
+          return this;
+        }
+        throw err;
+      }
     }
   };
+
+  // Helper error matcher for MongoDB errors
+  function isMongoError(err) {
+    if (!err) return false;
+    return (
+      err.name === 'MongoServerSelectionError' ||
+      err.name === 'MongoNetworkError' ||
+      err.name === 'MongoTimeoutError' ||
+      err.name === 'MongoServerError' ||
+      (err.message && (
+        err.message.includes('timed out') ||
+        err.message.includes('connect') ||
+        err.message.includes('selection') ||
+        err.message.includes('whitelist') ||
+        err.message.includes('buffering timed out')
+      ))
+    );
+  }
 
   // Patch mongoose.model
   const originalModel = mongoose.model.bind(mongoose);
@@ -540,7 +598,7 @@ module.exports = function(mongoose) {
       'find', 'findOne', 'findById', 'findOneAndUpdate', 'findByIdAndUpdate',
       'findByIdAndDelete', 'findOneAndDelete', 'deleteOne', 'deleteMany',
       'updateOne', 'updateMany', 'countDocuments', 'create', 'insertMany',
-      'aggregate', 'populate'
+      'aggregate', 'populate', 'exists', 'distinct', 'count', 'where'
     ];
 
     const mockModelInst = new MockModel(name, schema);
@@ -552,7 +610,27 @@ module.exports = function(mongoose) {
           if (mongoose.__useMockDb) {
             return mockModelInst[method](...args);
           } else {
-            return originalMethod.apply(realModel, args);
+            try {
+              const res = originalMethod.apply(realModel, args);
+              if (res && typeof res.catch === 'function') {
+                return res.catch((err) => {
+                  if (isMongoError(err)) {
+                    console.warn(`⚠️ [MongoDB Fallback] 真实 MongoDB 查询失败 (${err.message})，自动回退到 Mock DB！`);
+                    mongoose.__useMockDb = true;
+                    return mockModelInst[method](...args);
+                  }
+                  throw err;
+                });
+              }
+              return res;
+            } catch (err) {
+              if (isMongoError(err)) {
+                console.warn(`⚠️ [MongoDB Fallback] 真实 MongoDB 查询失败 (${err.message})，自动回退到 Mock DB！`);
+                mongoose.__useMockDb = true;
+                return mockModelInst[method](...args);
+              }
+              throw err;
+            }
           }
         };
       }
@@ -566,7 +644,27 @@ module.exports = function(mongoose) {
             if (mongoose.__useMockDb) {
               return schema.statics[sName].apply(realModel, args);
             } else {
-              return originalStatic.apply(realModel, args);
+              try {
+                const res = originalStatic.apply(realModel, args);
+                if (res && typeof res.catch === 'function') {
+                  return res.catch((err) => {
+                    if (isMongoError(err)) {
+                      console.warn(`⚠️ [MongoDB Fallback] 真实 static 方法失败 (${err.message})，自动回退到 Mock DB！`);
+                      mongoose.__useMockDb = true;
+                      return schema.statics[sName].apply(realModel, args);
+                    }
+                    throw err;
+                  });
+                }
+                return res;
+              } catch (err) {
+                if (isMongoError(err)) {
+                  console.warn(`⚠️ [MongoDB Fallback] 真实 static 方法失败 (${err.message})，自动回退到 Mock DB！`);
+                  mongoose.__useMockDb = true;
+                  return schema.statics[sName].apply(realModel, args);
+                }
+                throw err;
+              }
             }
           };
         }

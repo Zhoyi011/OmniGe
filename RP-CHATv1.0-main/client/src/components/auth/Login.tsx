@@ -1,11 +1,12 @@
 // client/src/components/auth/Login.tsx
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { signInWithPopup, GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
 import HCaptcha from '@hcaptcha/react-hcaptcha';
 import { auth } from '../../firebase/config';
 import toast from 'react-hot-toast';
 import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
+import { detectEnvironment, isAndroidOrEmulatorEnv } from '../../utils/uaHelper';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -16,6 +17,10 @@ const Login = () => {
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [hoveredButton, setHoveredButton] = useState<string | null>(null);
+  
+  // UA 静默解析与平台侦测（由 ua-parser-js 提供技术支持）
+  const [currentEnv] = useState(() => detectEnvironment());
+  const [isAndroidOrEmulator] = useState(() => isAndroidOrEmulatorEnv());
   
   // 登录表单
   const [email, setEmail] = useState('');
@@ -143,94 +148,119 @@ const handleEmailLogin = async (e: React.FormEvent) => {
     setLoading(false);
   }
 };
-  // Google 登录
-const handleGoogleLogin = async () => {
-  const token = captchaToken || 'BYPASS_CAPTCHA';
-  
-  setLoading(true);
-  setError('');
-  setAuthDomainError(false);
-  
-  const isCapacitor = window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:';
-  
-  try {
-    let resultUser;
+  // Google 登录（使用 ua-parser-js 双模式自动适配：安卓/模拟器原生弹窗 vs 网页版 OAuth）
+  const handleGoogleLogin = async () => {
+    const token = captchaToken || 'BYPASS_CAPTCHA';
     
-    if (isCapacitor) {
-      // 📱 移动端 App 环境：使用 Capacitor 原生 Google 登录插件以绕过 WebView UserAgent 限制
-      try {
-        console.log('📱 [Google Login] 正在启动原生 Google 登录...');
-        const googleUser = await GoogleAuth.signIn();
-        const idToken = googleUser.authentication.idToken;
-        if (!idToken) {
-          throw new Error('未能从原生 Google 登录中获取 ID Token。');
-        }
-        
-        console.log('🔥 [Google Login] 已获取原生 ID Token，开始与 Firebase Auth 验证并登录...');
-        const credential = GoogleAuthProvider.credential(idToken);
-        const firebaseResult = await signInWithCredential(auth, credential);
-        resultUser = firebaseResult.user;
-      } catch (nativeErr: any) {
-        console.error('📱 [Google Login] 原生 Google 登录异常:', nativeErr);
-        throw new Error(nativeErr.message || '原生登录失败，请确认您的设备已配置 Google Play 框架且客户端 ID 正确。');
-      }
-    } else {
-      // 💻 网页浏览器环境：使用标准的 Firebase 网页弹窗登录
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const result = await signInWithPopup(auth, provider);
-      resultUser = result.user;
-    }
+    setLoading(true);
+    setError('');
+    setAuthDomainError(false);
     
-    // 统一将验证成功的 Firebase User 提交给后端服务，并生成 RP Chat 会话 Token
-    const response = await fetch(`${API_BASE}/auth/firebase`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        firebaseUid: resultUser.uid,
-        email: resultUser.email,
-        displayName: resultUser.displayName,
-        captchaToken: token
-      })
-    });
+    const env = detectEnvironment();
+    const isCapacitorNative = typeof window !== 'undefined' && (
+      (('Capacitor' in window || (window as unknown as { Capacitor?: unknown }).Capacitor !== undefined) && 
+       (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform && 
+       (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor.getPlatform() !== 'web') || 
+      window.location.protocol === 'file:'
+    );
+
+    const isAndroidApkOrEmulator = env.isAndroid || env.isAndroidWebView || isCapacitorNative;
     
-    const data = await response.json();
-    
-    if (response.ok) {
-      localStorage.setItem('token', data.token);
-      localStorage.setItem('userId', data.user._id);
-      window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
-      toast.success('登录成功');
+    try {
+      let resultUser;
       
-      // 👇 修改跳转逻辑
-      if (data.needsInvite) {
-        navigate('/invite');
-      } else if (data.user?.onboarded) {
-        navigate('/chat');
+      if (isAndroidApkOrEmulator) {
+        // 📱 模式 1：安卓 APK / 雷电/夜神等模拟器 / Capacitor 原生环境 OAuth 策略
+        console.log('📱 [Google OAuth - Android/APK/Emulator] 正在通过 ua-parser-js 解析环境并启动安卓原生 OAuth 流程...');
+        let idToken: string | null = null;
+
+        // 尝试调用 Capacitor 原生 GoogleAuth 插件 (适配 Android APK & 模拟器)
+        try {
+          const googleUser = await GoogleAuth.signIn();
+          idToken = googleUser?.authentication?.idToken || null;
+        } catch (nativeErr: any) {
+          console.warn('📱 [Google OAuth] 原生 GoogleAuth 插件未成功调用，降级为 Firebase 网页 OAuth:', nativeErr);
+        }
+
+        if (idToken) {
+          console.log('🔥 [Google OAuth] 已获取原生 ID Token，开始与 Firebase Auth 验证并登录...');
+          const credential = GoogleAuthProvider.credential(idToken);
+          const firebaseResult = await signInWithCredential(auth, credential);
+          resultUser = firebaseResult.user;
+        } else {
+          // 在部分模拟器或未打原生产包的测试环境下，回退使用 Firebase Web 弹窗/重定向登录
+          console.log('🌐 [Google OAuth] 尝试使用 Firebase 网页 OAuth 弹窗...');
+          const provider = new GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: 'select_account' });
+          try {
+            const result = await signInWithPopup(auth, provider);
+            resultUser = result.user;
+          } catch (popupErr: any) {
+            if (popupErr?.code === 'auth/popup-blocked' || popupErr?.code === 'auth/cancelled-popup-request') {
+              throw popupErr;
+            }
+            console.log('🔄 [Google OAuth] 弹窗受限，尝试 Redirect 重定向 OAuth 登录...');
+            await signInWithRedirect(auth, provider);
+            return;
+          }
+        }
       } else {
-        navigate('/onboarding');
+        // 💻 模式 2：电脑 / 桌面网页浏览器 OAuth 策略
+        console.log('💻 [Google OAuth - PC Web Browser] 正在通过 ua-parser-js 启动桌面网页 OAuth 流程...');
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        const result = await signInWithPopup(auth, provider);
+        resultUser = result.user;
       }
-    } else {
-      setError(data.error || '登录失败');
-      toast.error(data.error || '登录失败');
+      
+      // 统一将验证成功的 Firebase User 提交给后端服务，并生成 RP Chat 会话 Token
+      const response = await fetch(`${API_BASE}/auth/firebase`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firebaseUid: resultUser.uid,
+          email: resultUser.email,
+          displayName: resultUser.displayName,
+          captchaToken: token
+        })
+      });
+      
+      const data = await response.json();
+      
+      if (response.ok) {
+        localStorage.setItem('token', data.token);
+        localStorage.setItem('userId', data.user._id);
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
+        toast.success('登录成功');
+        
+        if (data.needsInvite) {
+          navigate('/invite');
+        } else if (data.user?.onboarded) {
+          navigate('/chat');
+        } else {
+          navigate('/onboarding');
+        }
+      } else {
+        setError(data.error || '登录失败');
+        toast.error(data.error || '登录失败');
+        resetCaptcha();
+      }
+    } catch (err: any) {
+      console.error('Google 登录失败:', err);
+      if (isAndroidApkOrEmulator) {
+        setError(`💡 【安卓 APK / 模拟器 Google 登录提示】\n\n原因：${err.message || '登录异常'}\n\n排查建议：\n1. 请确认 APK 已绑定 Firebase Web Client ID 并在 Firebase 中挂载测试设备的 SHA-1 指纹。\n2. 若在免框架模拟器（如部分雷电/夜神镜像）中，亦可使用【邮箱登录】。`);
+      } else if (err.code === 'auth/unauthorized-domain' || (err.message && err.message.includes('unauthorized-domain'))) {
+        setError(`Google 登录在此网域未授权！由于 Firebase 安全策略限制，你需要在 Firebase 控制台将当前域名添加到“授权网域”。\n\n当前网域: ${window.location.hostname}\n\n步骤：\n1. 登录 Firebase 控制台 (console.firebase.google.com)\n2. 进入 Authentication -> Settings -> Authorized domains\n3. 点击“添加网域”，输入：${window.location.hostname} 并保存。`);
+        setAuthDomainError(true);
+      } else {
+        setError(err.message || 'Google 登录失败');
+      }
+      toast.error(err.message || 'Google 登录失败');
       resetCaptcha();
+    } finally {
+      setLoading(false);
     }
-  } catch (err: any) {
-    console.error('Google 登录失败:', err);
-    if (isCapacitor) {
-      setError(`💡 【移动 App 原生登录提示】\n\n原因：${err.message || '原生 Google 登录失败'}\n\n常见排查步骤：\n1. 请确认当前打包使用的 Keystore SHA-1 指纹已登记到您的 Firebase 项目中（在项目设置 -> 常规中添加 Android 应用）。\n2. 确认在 google-services.json 和 capacitor.config.ts 中已填入您 Firebase 项目正确的“Web 客户端 ID” (Web Client ID)。\n3. 如果以上依然不方便配置，点击下方“前往注册”，注册一个普通的邮箱账号。邮箱登录在移动端同样非常稳定！`);
-    } else if (err.code === 'auth/unauthorized-domain' || (err.message && err.message.includes('unauthorized-domain'))) {
-      setError(`Google 登录在此网域未授权！由于 Firebase 安全策略限制，你需要在 Firebase 控制台将当前域名添加到“授权网域”。\n\n当前网域: ${window.location.hostname}\n\n步骤：\n1. 登录 Firebase 控制台 (console.firebase.google.com)\n2. 进入 Authentication -> Settings -> Authorized domains\n3. 点击“添加网域”，输入：${window.location.hostname} 并保存。`);
-      setAuthDomainError(true);
-    } else {
-      setError(err.message || 'Google 登录失败');
-    }
-    toast.error(isCapacitor ? '原生 Google 登录失败，推荐使用邮箱登录' : (err.message || 'Google 登录失败'));
-    resetCaptcha();
-  } finally {
-    setLoading(false);
-  }
-};
+  };
 
 // 一键沙箱特权登录 Bypass
 const handleSandboxBypassLogin = async () => {
@@ -400,7 +430,7 @@ const handleSandboxBypassLogin = async () => {
                 <span>使用邮箱登录</span>
               </button>
 
-              {/* Google 登录按钮 */}
+              {/* Google 登录按钮 (由 ua-parser-js 双通道 OAuth 驱动) */}
               <button
                 onClick={handleGoogleLogin}
                 disabled={loading}
@@ -418,11 +448,11 @@ const handleSandboxBypassLogin = async () => {
                 </svg>
                 <span>继续使用 Google</span>
               </button>
-              
-              {(window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined || window.location.protocol === 'file:') && (
-                <div className="mt-2 text-center">
-                  <span className="text-[11px] text-yellow-300/80 bg-yellow-500/10 px-2.5 py-1 rounded-full border border-yellow-500/20 font-medium select-none inline-block animate-pulse">
-                    💡 移动 App 推荐使用：邮箱账号登录
+
+              {isAndroidOrEmulator && (
+                <div className="mt-1 text-center">
+                  <span className="text-[11px] text-blue-300/90 bg-blue-500/10 px-2.5 py-1 rounded-full border border-blue-500/20 font-medium select-none inline-block">
+                    🤖 安卓/模拟器 APK：已激活原生 Android OAuth 模式 ({currentEnv.browserName || 'WebView'})
                   </span>
                 </div>
               )}

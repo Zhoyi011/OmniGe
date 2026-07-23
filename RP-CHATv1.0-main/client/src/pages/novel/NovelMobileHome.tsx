@@ -1106,8 +1106,8 @@ const NovelMobileHome: React.FC = () => {
                       }}
                       style={{ padding: '2px 6px', borderRadius: '8px', fontSize: '0.75rem', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-color)', maxWidth: '90px' }}
                     >
-                      {tts.availableVoices.map(v => (
-                        <option key={v.name} value={v.name}>
+                      {tts.availableVoices.map((v, idx) => (
+                        <option key={`${v.voiceURI || v.name}-${v.lang}-${idx}`} value={v.name}>
                           {v.name.replace('Microsoft', '').replace('Google', '').replace('Desktop', '').trim()}
                         </option>
                       ))}

@@ -2,6 +2,7 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { motion, AnimatePresence, type PanInfo } from 'framer-motion';
+import { Joyride, type Step as JoyrideStep } from 'react-joyride';
 import { auth } from '../../firebase/config';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useLongPress } from '../../hooks/useLongPress';
@@ -939,7 +940,7 @@ const ChatHome = () => {
   const { roomId, targetPersonaId } = useParams();
   
   // 🔥 从全局获取数据（自动轮询）
-  const { rooms, unreadTotal, switchPersona, friends } = useAppData();
+  const { rooms, unreadTotal, switchPersona, friends, userInfo } = useAppData();
   
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<any>(null);
@@ -961,6 +962,278 @@ const ChatHome = () => {
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
+
+  // 🧭 react-joyride 双阶段 Onboarding 导览系统状态（一用户只需引导一次）
+  const [runLobbyTour, setRunLobbyTour] = useState(false);
+  const [runRoomTour, setRunRoomTour] = useState(false);
+
+  const uKey = user?._id || user?.uid || userInfo?._id || 'guest';
+
+  // 1. 大厅/导航引导 (当不在聊群 roomId 时触发)
+  useEffect(() => {
+    if (!roomId) {
+      const hasSeenLobby = localStorage.getItem(`hasSeenLobbyTour_${uKey}`) || localStorage.getItem('hasSeenLobbyTour') || localStorage.getItem('hasSeenChatTour');
+      if (!hasSeenLobby) {
+        const timer = setTimeout(() => {
+          setRunLobbyTour(true);
+        }, 1000);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [roomId, uKey]);
+
+  // 2. 群内功能引导 (当用户真正进入聊群即 roomId 存在时触发)
+  useEffect(() => {
+    if (roomId) {
+      const hasSeenRoom = localStorage.getItem(`hasSeenRoomTour_${uKey}`) || localStorage.getItem('hasSeenRoomTour') || localStorage.getItem('hasSeenChatTour');
+      if (!hasSeenRoom) {
+        const timer = setTimeout(() => {
+          setRunRoomTour(true);
+        }, 1200);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [roomId, uKey]);
+
+  // 大厅引导步骤 (区分手机版与电脑端)
+  const lobbyTourSteps: JoyrideStep[] = useMemo(() => {
+    if (isMobile) {
+      return [
+        {
+          target: 'body',
+          placement: 'center',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
+                ✨ 欢迎来到万物阁 RP Chat 移动版！
+              </h3>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                在开始剧本演绎之前，先为您介绍系统菜单与控制面板的使用方式。
+              </p>
+            </div>
+          ),
+          locale: { skip: <strong aria-label="skip" className="cursor-pointer hover:text-red-500">跳过</strong> },
+          disableBeacon: true,
+        },
+        {
+          target: '.tour-mobile-menu-btn',
+          placement: 'bottom',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+                ☰ 顶部系统菜单
+              </h4>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                点击左上角/右上角的菜单按钮，可随时查看角色主页设置、好友互动、墨香阁小说、天仪阁、商城以及系统设置。
+              </p>
+            </div>
+          ),
+        },
+        {
+          target: '.tour-mobile-tabs',
+          placement: 'top',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+                📱 底部功能导航栏
+              </h4>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                底部导航栏方便您在【聊天大厅】、【动态广场】、【主页/探索】、【墨香阁】之间一键快速切换。
+              </p>
+            </div>
+          ),
+        },
+        {
+          target: '.tour-room-list',
+          placement: 'top',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+                💬 角色扮演聊群列表
+              </h4>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                点击列表中任意公开聊天室即可加入，开启专属的角色扮演与互动衍生之旅！
+              </p>
+            </div>
+          ),
+        },
+      ];
+    } else {
+      return [
+        {
+          target: 'body',
+          placement: 'center',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
+                ✨ 欢迎来到万物阁 RP Chat 电脑版！
+              </h3>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                在进入聊群前，先为您介绍桌面端高效的导航与功能控制区。
+              </p>
+            </div>
+          ),
+          locale: { skip: <strong aria-label="skip" className="cursor-pointer hover:text-red-500">跳过</strong> },
+          disableBeacon: true,
+        },
+        {
+          target: '.tour-desktop-sidebar',
+          placement: 'right',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+                🖥️ 左侧导航栏
+              </h4>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                包含聊天、动态、角色管理、商城、墨香阁小说、天仪阁、搜索与钱包等核心板块，可自由展开或折叠。
+              </p>
+            </div>
+          ),
+        },
+        {
+          target: '.tour-desktop-user-card',
+          placement: 'right',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+                🎭 当前角色与身份切换
+              </h4>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                底部显示您当前操作的角色等级与经验值，点击卡片可快速无缝切换至您的其他角色身份。
+              </p>
+            </div>
+          ),
+        },
+        {
+          target: '.tour-room-list',
+          placement: 'right',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+                💬 聊群与对戏列表
+              </h4>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                中央列表展现了所有的公开聊群与私聊，点击任意群组即可在右侧大屏展开聊天与演绎窗口！
+              </p>
+            </div>
+          ),
+        },
+      ];
+    }
+  }, [isMobile]);
+
+  // 群内功能引导步骤
+  const roomTourSteps: JoyrideStep[] = useMemo(() => [
+    {
+      target: 'body',
+      placement: 'center',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
+            🎉 成功进入角色扮演聊群！
+          </h3>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            接下来为您介绍群内专属的 5 大演绎与互动辅助功能：
+          </p>
+        </div>
+      ),
+      locale: { skip: <strong aria-label="skip" className="cursor-pointer hover:text-red-500">跳过</strong> },
+      disableBeacon: true,
+    },
+    {
+      target: '.tour-persona-btn',
+      placement: 'top',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+            🎭 自由切换发言角色
+          </h4>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            点击头像，即可在您创建的所有【角色（Persona）】身份间无缝切换，用不同的背景和人设参与演艺对话。
+          </p>
+        </div>
+      ),
+    },
+    {
+      target: '.tour-ai-suggest-btn',
+      placement: 'top',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+            💡 AI 扮演辅助建议
+          </h4>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            想不出绝妙的台词？点击这个智力灯泡，AI 就会读取当前的上下文及您角色的人设，生成最贴切的扮演词供您采用！
+          </p>
+        </div>
+      ),
+    },
+    {
+      target: '.tour-emoji-standard-btn',
+      placement: 'top',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+            😊 文本表情选择
+          </h4>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            点击这里选择并插入标准的 Unicode 表情字符。
+          </p>
+        </div>
+      ),
+    },
+    {
+      target: '.tour-emoji-custom-btn',
+      placement: 'top',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+            🖼️ 贴纸与表情包
+          </h4>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            点击这里浏览和发送您收藏、购买或上传的精美角色自定义贴纸与 GIF 表情包。
+          </p>
+        </div>
+      ),
+    },
+    {
+      target: '.tour-chat-input-container',
+      placement: 'top',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+            ✍️ 聊天输入与动作扮演
+          </h4>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            在此输入消息。友情提示：输入 <code>/me 轻轻摇了摇头</code> 即可进入专属<strong>动作扮演模式</strong>，展示个性化动作描写！
+          </p>
+        </div>
+      ),
+    },
+  ], []);
+
+  const handleLobbyTourCallback = useCallback((data: any) => {
+    const { status } = data;
+    const finishedStatuses: string[] = ['finished', 'skipped'];
+    if (finishedStatuses.includes(status)) {
+      setRunLobbyTour(false);
+      localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
+      localStorage.setItem('hasSeenLobbyTour', 'true');
+      toast.success('🧭 完成大厅导航介绍！点击任意聊群即可进入对戏~', { icon: '✨' });
+    }
+  }, [uKey]);
+
+  const handleRoomTourCallback = useCallback((data: any) => {
+    const { status } = data;
+    const finishedStatuses: string[] = ['finished', 'skipped'];
+    if (finishedStatuses.includes(status)) {
+      setRunRoomTour(false);
+      localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
+      localStorage.setItem('hasSeenRoomTour', 'true');
+      localStorage.setItem('hasSeenChatTour', 'true');
+      toast.success('🎉 恭喜完成全套新手导览！尽情体验角色扮演吧！', { icon: '✨' });
+    }
+  }, [uKey]);
   
   // 🆕 局部搜索、置顶、正在输入状态
   const [searchQuery, setSearchQuery] = useState('');
@@ -2091,7 +2364,7 @@ const ChatHome = () => {
           </button>
         </div>
         
-        <div className="flex-1 overflow-y-auto">
+        <div className="tour-room-list flex-1 overflow-y-auto">
           {showCreateRoom && <CreateRoom onClose={() => setShowCreateRoom(false)} onSuccess={() => window.location.reload()} />}
           {!showUserList && !showAIChat && !loading && roomList.length === 0 && (
             <div className="text-center py-12 flex flex-col items-center gap-3 px-4">
@@ -2608,6 +2881,64 @@ const ChatHome = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* 阶段 1：大厅/导航引导 */}
+      <Joyride
+        steps={lobbyTourSteps}
+        run={runLobbyTour}
+        continuous={true}
+        showSkipButton={true}
+        showProgress={true}
+        callback={handleLobbyTourCallback}
+        styles={{
+          options: {
+            primaryColor: '#3b82f6',
+            backgroundColor: '#ffffff',
+            arrowColor: '#ffffff',
+            textColor: '#1f2937',
+            overlayColor: 'rgba(0, 0, 0, 0.45)',
+            zIndex: 10000,
+          },
+          buttonClose: { display: 'none' },
+          tooltipContainer: { textAlign: 'left' },
+        }}
+        locale={{
+          back: '上一步',
+          close: '我知道了',
+          last: '完成大厅引导',
+          next: '下一步',
+          skip: '跳过',
+        }}
+      />
+
+      {/* 阶段 2：群内功能引导 */}
+      <Joyride
+        steps={roomTourSteps}
+        run={runRoomTour}
+        continuous={true}
+        showSkipButton={true}
+        showProgress={true}
+        callback={handleRoomTourCallback}
+        styles={{
+          options: {
+            primaryColor: '#3b82f6',
+            backgroundColor: '#ffffff',
+            arrowColor: '#ffffff',
+            textColor: '#1f2937',
+            overlayColor: 'rgba(0, 0, 0, 0.45)',
+            zIndex: 10000,
+          },
+          buttonClose: { display: 'none' },
+          tooltipContainer: { textAlign: 'left' },
+        }}
+        locale={{
+          back: '上一步',
+          close: '我知道了',
+          last: '完成全套引导',
+          next: '下一步',
+          skip: '跳过',
+        }}
+      />
     </div>
   );
 };

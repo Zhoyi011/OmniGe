@@ -10,7 +10,8 @@ import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import toast from 'react-hot-toast';
-import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages } from 'lucide-react';
+import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile } from 'lucide-react';
+import EmojiPickerReact from 'emoji-picker-react';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -90,6 +91,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [inputValue, onTyping, roomId]);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showTextEmojiPicker, setShowTextEmojiPicker] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const [sendAnimation, setSendAnimation] = useState(false);
@@ -120,12 +122,27 @@ const ChatInput: React.FC<ChatInputProps> = ({
   
   const inputRef = useRef<HTMLInputElement>(null);
   const emojiContainerRef = useRef<HTMLDivElement>(null);
+  const textEmojiContainerRef = useRef<HTMLDivElement>(null);
   const personaSwitchRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mentionPanelRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const { keyboardHeight, isKeyboardOpen } = useKeyboardHeight();
+
+  // 点击外部关闭标准表情选择器及自定义表情选择器
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (emojiContainerRef.current && !emojiContainerRef.current.contains(e.target as Node)) {
+        setShowEmojiPicker(false);
+      }
+      if (textEmojiContainerRef.current && !textEmojiContainerRef.current.contains(e.target as Node)) {
+        setShowTextEmojiPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const hasContent = inputValue.trim().length > 0;
   const canSwitchPersona = roomPersonas.length > 1;
@@ -442,6 +459,25 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }, 50);
   };
 
+  // 选择标准 Unicode 表情并追加到输入框光标位置 (使用 emoji-picker-react)
+  const handleSelectTextEmoji = (emojiData: any) => {
+    const emoji = emojiData.emoji;
+    const start = inputRef.current?.selectionStart ?? inputValue.length;
+    const end = inputRef.current?.selectionEnd ?? inputValue.length;
+    const nextValue = inputValue.slice(0, start) + emoji + inputValue.slice(end);
+    setInputValue(nextValue);
+    
+    setShowTextEmojiPicker(false);
+    
+    setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        const nextPos = start + emoji.length;
+        inputRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    }, 50);
+  };
+
   const handleSwitchPersona = (persona: Persona) => {
     onSwitchPersona?.(persona);
     setShowPersonaSwitch(false);
@@ -484,7 +520,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     const frameName = getFrameNameFromUrl(selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame);
     
     return (
-      <div className="relative flex-shrink-0" ref={personaSwitchRef}>
+      <div className="relative flex-shrink-0 tour-persona-btn" ref={personaSwitchRef}>
         <motion.button
           type="button"
           onClick={() => setShowPersonaSwitch(!showPersonaSwitch)}
@@ -511,12 +547,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 <p className="text-xs font-medium text-gray-600 dark:text-gray-400">切换发言角色</p>
               </div>
               <div className="max-h-60 overflow-y-auto">
-                {roomPersonas.map(persona => {
+                {roomPersonas.map((persona, idx) => {
                   const isActive = selectedPersona?._id === persona._id;
                   const pFrameName = getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame);
                   return (
                     <button
-                      key={persona._id}
+                      key={persona._id ? `${persona._id}-${idx}` : `p-${idx}`}
                       onClick={() => handleSwitchPersona(persona)}
                       className={`w-full px-3 py-2.5 flex items-center gap-3 text-left ${isActive ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                     >
@@ -543,7 +579,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
         ref={containerRef}
         className={`
           bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 
-          flex-shrink-0 transition-all duration-300
+          flex-shrink-0 transition-all duration-300 tour-chat-input-container
           ${isFocused ? 'shadow-lg' : 'shadow-sm'}
         `}
         animate={{ paddingBottom: isKeyboardOpen ? Math.max(keyboardHeight - 40, 0) : 12 }}
@@ -613,7 +649,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             type="button"
             onClick={handleGetSuggest}
             whileTap={{ scale: 0.9 }}
-            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
+            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition tour-ai-suggest-btn ${
               aiSuggestion 
                 ? 'text-yellow-500 bg-yellow-50 dark:bg-yellow-900/30' 
                 : 'text-gray-400 hover:text-yellow-500 hover:bg-yellow-50 dark:hover:bg-yellow-900/30'
@@ -623,8 +659,37 @@ const ChatInput: React.FC<ChatInputProps> = ({
             <Sparkles className="w-5 h-5" />
           </motion.button>
 
-          {/* 4. 表情按钮（😊） */}
-          <div className="relative flex-shrink-0" ref={emojiContainerRef}>
+          {/* 4. 标准表情按钮（😊）- emoji-picker-react */}
+          <div className="relative flex-shrink-0" ref={textEmojiContainerRef}>
+            <motion.button
+              type="button"
+              onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
+              whileTap={{ scale: 0.9 }}
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${showTextEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+              title="文本表情"
+            >
+              <Smile className="w-5 h-5" />
+            </motion.button>
+
+            <AnimatePresence>
+              {showTextEmojiPicker && (
+                <motion.div 
+                  initial={{ opacity: 0, y: 20, scale: 0.95 }} 
+                  animate={{ opacity: 1, y: 0, scale: 1 }} 
+                  exit={{ opacity: 0, y: 20, scale: 0.95 }} 
+                  className="absolute bottom-full right-0 mb-2 z-50 shadow-2xl rounded-2xl overflow-hidden"
+                >
+                  <EmojiPickerReact 
+                    onEmojiClick={handleSelectTextEmoji}
+                    theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* 4.5. 贴纸/表情包按钮（😊） */}
+          <div className="relative flex-shrink-0 tour-emoji-custom-btn" ref={emojiContainerRef}>
             <motion.button
               type="button"
               onClick={() => setShowEmojiPicker(!showEmojiPicker)}
@@ -736,7 +801,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   <div className="max-h-48 overflow-y-auto">
                     {mentionList.map((member, index) => (
                       <button
-                        key={member._id}
+                        key={member._id ? `${member._id}-${index}` : `m-${index}`}
                         onClick={() => insertMention(member)}
                         onMouseEnter={() => setSelectedMentionIndex(index)}
                         className={`w-full px-3 py-2 text-left flex items-center gap-2 transition ${index === selectedMentionIndex ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}

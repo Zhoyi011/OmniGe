@@ -2,7 +2,7 @@
 import { Browser } from '@capacitor/browser';
 
 const isCapacitor = typeof window !== 'undefined' && (
-  'Capacitor' in window ||
+  ('Capacitor' in window && (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') ||
   window.location.protocol === 'file:'
 );
 

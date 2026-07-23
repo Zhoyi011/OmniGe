@@ -73,10 +73,10 @@ const AvatarUpload: React.FC<Props> = ({
       if (response.ok) {
         toast.success('头像上传成功');
         onUpload(data.avatar);
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         setTimeout(() => {
           onClose();
-          window.location.reload();
-        }, 500);
+        }, 300);
       } else {
         toast.error(data.error || '上传失败');
       }
@@ -110,10 +110,10 @@ const AvatarUpload: React.FC<Props> = ({
       if (response.ok) {
         toast.success('已恢复默认头像');
         onUpload('');
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         setTimeout(() => {
           onClose();
-          window.location.reload();
-        }, 500);
+        }, 300);
       } else {
         toast.error(data.error || '删除失败');
       }

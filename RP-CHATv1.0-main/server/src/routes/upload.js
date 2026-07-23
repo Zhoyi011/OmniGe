@@ -49,7 +49,7 @@ router.post('/user', authMiddleware, upload.single('avatar'), async (req, res) =
     
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const publicId = `user-${req.userId}-${uniqueSuffix}`;
-    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/avatars', publicId);
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/avatars', publicId, [{ width: 300, height: 300, crop: 'limit' }], req.file.mimetype);
     
     await User.updateOne(
       { _id: req.userId },
@@ -89,6 +89,26 @@ router.delete('/user', authMiddleware, async (req, res) => {
 
 // ========== 角色头像 ==========
 
+// 新建角色时的临时/预上传头像
+router.post('/persona', authMiddleware, upload.single('avatar'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: '请选择图片' });
+    }
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    const publicId = `persona-temp-${req.userId}-${uniqueSuffix}`;
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/avatars', publicId, [{ width: 300, height: 300, crop: 'limit' }], req.file.mimetype);
+    res.json({ 
+      success: true, 
+      avatar: result.secure_url,
+      message: '角色头像上传成功'
+    });
+  } catch (error) {
+    console.error('上传角色头像失败:', error);
+    res.status(500).json({ error: error.message || '上传失败' });
+  }
+});
+
 router.post('/persona/:personaId', authMiddleware, upload.single('avatar'), async (req, res) => {
   try {
     if (!req.file) {
@@ -108,7 +128,7 @@ router.post('/persona/:personaId', authMiddleware, upload.single('avatar'), asyn
     
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const publicId = `persona-${personaId}-${uniqueSuffix}`;
-    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/avatars', publicId);
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/avatars', publicId, [{ width: 300, height: 300, crop: 'limit' }], req.file.mimetype);
     
     await Persona.updateOne(
       { _id: personaId },
@@ -274,8 +294,21 @@ router.post('/emoji', authMiddleware, upload.single('image'), async (req, res) =
     // 根据文件类型选择转换参数
     const transformation = isGif ? EMOJI_CONFIG.transformation.gif : EMOJI_CONFIG.transformation.static;
     
-    // 上传到 Cloudinary 并优化
-    const result = await new Promise((resolve, reject) => {
+    // 上传到 Cloudinary 并优化（支持自动降级 Data URL）
+    const result = await new Promise((resolve) => {
+      const hasCloudinary = (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) || process.env.CLOUDINARY_URL;
+      if (!hasCloudinary) {
+        const base64 = req.file.buffer.toString('base64');
+        return resolve({
+          width: 256,
+          height: 256,
+          bytes: req.file.buffer.length,
+          format: isGif ? 'gif' : 'png',
+          secure_url: `data:${req.file.mimetype || 'image/png'};base64,${base64}`,
+          public_id: `emoji-${Date.now()}`
+        });
+      }
+
       const uploadStream = cloudinary.uploader.upload_stream({
         folder: EMOJI_CONFIG.folder,
         transformation: transformation,
@@ -283,13 +316,23 @@ router.post('/emoji', authMiddleware, upload.single('image'), async (req, res) =
         use_filename: true,
         unique_filename: true,
         overwrite: true,
-        // 启用响应式图片标记
         responsive: true,
-        // 自动去除元数据（减小文件大小）
         auto_tagging: 0.7
       }, (error, result) => {
-        if (error) reject(error);
-        else resolve(result);
+        if (error) {
+          console.warn('⚠️ Cloudinary 表情上传失败，降级为 Data URL:', error.message);
+          const base64 = req.file.buffer.toString('base64');
+          resolve({
+            width: 256,
+            height: 256,
+            bytes: req.file.buffer.length,
+            format: isGif ? 'gif' : 'png',
+            secure_url: `data:${req.file.mimetype || 'image/png'};base64,${base64}`,
+            public_id: `emoji-${Date.now()}`
+          });
+        } else {
+          resolve(result);
+        }
       });
       
       uploadStream.end(req.file.buffer);
@@ -340,7 +383,7 @@ router.post('/novel-cover/:personaId', authMiddleware, upload.single('cover'), a
       { width: 300, height: 400, crop: 'limit' },
       { quality: 'auto:good' }
     ];
-    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/novel-covers', publicId, novelCoverTransformation);
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/novel-covers', publicId, novelCoverTransformation, req.file.mimetype);
     
     res.json({ 
       success: true, 
@@ -380,7 +423,7 @@ router.post('/room/:roomId', authMiddleware, upload.single('avatar'), async (req
     
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const publicId = `room-${roomId}-${uniqueSuffix}`;
-    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/room-avatars', publicId);
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/room-avatars', publicId, [{ width: 300, height: 300, crop: 'limit' }], req.file.mimetype);
     
     await Room.updateOne(
       { _id: roomId },
@@ -405,7 +448,7 @@ router.post('/room-avatar-temp', authMiddleware, upload.single('avatar'), async 
     }
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const publicId = `room-temp-${req.userId}-${uniqueSuffix}`;
-    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/room-avatars', publicId);
+    const result = await uploadToCloudinary(req.file.buffer, 'rp-chat/room-avatars', publicId, [{ width: 300, height: 300, crop: 'limit' }], req.file.mimetype);
     res.json({ 
       success: true, 
       avatar: result.secure_url,

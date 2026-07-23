@@ -327,11 +327,20 @@ app.post('/api/debug/revoke', async (req, res) => {
 // ========== API 路由（应用频率限制）==========
 console.log('🔧 [app] 注册 API 路由...');
 
-// 调大限制
-const standardLimit = rateLimit({ windowMs: 60 * 1000, max: 200, keyGenerator: (req) => getClientIp(req) });
-const strictLimit = rateLimit({ windowMs: 60 * 1000, max: 60, keyGenerator: (req) => getClientIp(req) });
-const uploadLimit = rateLimit({ windowMs: 60 * 1000, max: 30, keyGenerator: (req) => getClientIp(req) });
-const adminLimit = rateLimit({ windowMs: 60 * 1000, max: 300, keyGenerator: (req) => getClientIp(req) });
+// 调大限制并增加 JSON 格式响应
+const createRateLimit = (max, windowMs = 60 * 1000) => rateLimit({
+  windowMs,
+  max,
+  keyGenerator: (req) => getClientIp(req),
+  message: { error: '请求过于频繁，请稍后再试', code: 'RATE_LIMIT_EXCEEDED' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const standardLimit = createRateLimit(600);
+const strictLimit = createRateLimit(120);
+const uploadLimit = createRateLimit(60);
+const adminLimit = createRateLimit(600);
 
 app.use('/api/auth', strictLimit, authRoutes);
 app.use('/api/persona', standardLimit, personaRoutes);
