@@ -12,6 +12,7 @@ const aiRoutes = require('./routes/ai');
 const path = require('path');
 const fs = require('fs');
 const { sendDeploymentNotification } = require('./services/discordAlert');
+const { verifyToken } = require('./middlewares/authMiddleware');
 console.log('📦 [app] 依赖模块加载完成');
 
 require('dotenv').config();
@@ -79,6 +80,16 @@ app.options('*', cors());
 app.use(express.json({ limit: '10mb' }));
 console.log('  ✅ JSON 解析中间件配置完成');
 
+// ========== mongo-sanitize 防注入与脱裤安全防护 ==========
+const mongoSanitize = require('mongo-sanitize');
+app.use((req, res, next) => {
+  if (req.body) req.body = mongoSanitize(req.body);
+  if (req.query) req.query = mongoSanitize(req.query);
+  if (req.params) req.params = mongoSanitize(req.params);
+  next();
+});
+console.log('  ✅ mongo-sanitize 防注入中间件配置完成');
+
 // ========== 安全中间件注册（顺序很重要！）==========
 console.log('🔒 [app] 注册安全中间件...');
 
@@ -119,9 +130,7 @@ const maintenanceInterceptor = async (req, res, next) => {
       
       if (token) {
         try {
-          const jwt = require('jsonwebtoken');
-          const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-          const decoded = jwt.verify(token, secret);
+          const decoded = verifyToken(token);
           const User = require('./models/User');
           const user = await User.findById(decoded.userId);
           
@@ -243,10 +252,8 @@ app.post('/api/debug/request', async (req, res) => {
     const token = authHeader?.split(' ')[1];
     if (!token) return res.status(401).json({ error: '请先登录' });
     
-    const jwt = require('jsonwebtoken');
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     let decoded;
-    try { decoded = jwt.verify(token, secret); } catch (e) { return res.status(401).json({ error: 'token无效' }); }
+    try { decoded = verifyToken(token); } catch (e) { return res.status(401).json({ error: 'token无效' }); }
     
     const User = require('./models/User');
     const user = await User.findById(decoded.userId);
@@ -285,10 +292,8 @@ app.post('/api/debug/verify', async (req, res) => {
     const token = authHeader?.split(' ')[1];
     if (!token) return res.status(401).json({ error: '请先登录' });
     
-    const jwt = require('jsonwebtoken');
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     let decoded;
-    try { decoded = jwt.verify(token, secret); } catch (e) { return res.status(401).json({ error: 'token无效' }); }
+    try { decoded = verifyToken(token); } catch (e) { return res.status(401).json({ error: 'token无效' }); }
     
     const debugAuth = await DebugAuth.findOne({ code, userId: decoded.userId, isUsed: false, expiresAt: { $gt: new Date() } });
     if (!debugAuth) return res.status(403).json({ error: '验证码无效或已过期' });
@@ -386,10 +391,8 @@ app.get('/api/admin/security/report', async (req, res) => {
     const token = authHeader?.split(' ')[1];
     if (!token) return res.status(401).json({ error: '请先登录' });
     
-    const jwt = require('jsonwebtoken');
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     let decoded;
-    try { decoded = jwt.verify(token, secret); } catch (e) { return res.status(401).json({ error: 'token无效' }); }
+    try { decoded = verifyToken(token); } catch (e) { return res.status(401).json({ error: 'token无效' }); }
     
     const User = require('./models/User');
     const user = await User.findById(decoded.userId);
@@ -488,9 +491,7 @@ const socketMaintenanceMiddleware = async (socket, next) => {
       const token = socket.handshake.auth.token;
       if (token) {
         try {
-          const jwt = require('jsonwebtoken');
-          const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-          const decoded = jwt.verify(token, secret);
+          const decoded = verifyToken(token);
           const User = require('./models/User');
           const user = await User.findById(decoded.userId);
           

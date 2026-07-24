@@ -25,16 +25,20 @@ class SocketService {
         return env.VITE_SERVER_URL;
       }
       
-      // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器或本地静态文件协议下
+      // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器、Vercel 或静态托管平台下
       const isCapacitor = (
         ((window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined) && 
          (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') || 
         window.location.protocol === 'file:'
       );
       
-      if (isCapacitor) {
-        // 💡 提示：在这里填入你的 Render 后端网址（例如：https://rp-chat-backend.onrender.com）
-        // 默认回退到当前的 AI Studio 开发服务器，这样无需配置即可在 App 中进行沙盒测试
+      const isVercelOrStatic = typeof window !== 'undefined' && (
+        window.location.hostname.includes('vercel.app') ||
+        window.location.hostname.includes('netlify.app') ||
+        window.location.hostname.includes('github.io')
+      );
+      
+      if (isCapacitor || isVercelOrStatic) {
         return 'https://rp-chatv1-0.onrender.com';
       }
       

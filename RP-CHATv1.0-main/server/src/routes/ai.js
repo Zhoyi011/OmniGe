@@ -7,17 +7,7 @@ const UserPersonaForAI = require('../models/UserPersonaForAI');
 const aiService = require('../services/aiService');
 const Message = require('../models/Message');
 
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: '请先登录' });
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    next();
-  } catch { 
-    res.status(401).json({ error: 'token无效' }); 
-  }
-};
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 // ========== 旧版 AI 聊天（兼容 Persona）==========
 router.post('/chat', authMiddleware, async (req, res) => {

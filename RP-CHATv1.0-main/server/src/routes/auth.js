@@ -34,23 +34,8 @@ async function verifyHCaptcha(token) {
   }
 }
 
-// ===== 中间件 =====
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) {
-    return res.status(401).json({ error: '请先登录' });
-  }
-  
-  try {
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const decoded = jwt.verify(token, secret);
-    req.userId = decoded.userId;
-    req.userRole = decoded.role;
-    next();
-  } catch (error) {
-    res.status(401).json({ error: 'token无效' });
-  }
-};
+const { authMiddleware, verifyToken } = require('../middlewares/authMiddleware');
+const verifyTokenHelper = verifyToken;
 
 // ✅ 超级管理员中间件
 const superAdminMiddleware = (req, res, next) => {
@@ -819,9 +804,25 @@ router.put('/admin/users/:userId/role', authMiddleware, superAdminMiddleware, as
 });
 
 // ========== Token 刷新接口 ==========
-router.post('/refresh', authMiddleware, async (req, res) => {
+router.post('/refresh', async (req, res) => {
   try {
-    const user = await User.findById(req.userId);
+    const token = req.headers.authorization?.split(' ')[1];
+    if (!token) {
+      return res.status(401).json({ error: '请先登录' });
+    }
+
+    let decoded;
+    try {
+      decoded = verifyTokenHelper(token, { ignoreExpiration: true });
+    } catch (e) {
+      return res.status(401).json({ error: 'token无效' });
+    }
+
+    if (!decoded || !decoded.userId) {
+      return res.status(401).json({ error: 'token无效' });
+    }
+
+    const user = await User.findById(decoded.userId);
     if (!user) {
       return res.status(401).json({ error: '用户不存在' });
     }

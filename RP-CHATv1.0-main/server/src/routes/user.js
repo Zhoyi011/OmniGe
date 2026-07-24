@@ -7,22 +7,7 @@ const bcrypt = require('bcrypt');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
 const { logAction } = require('../middlewares/auditLog');
 
-// 验证token中间件
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) {
-    return res.status(401).json({ error: '请先登录' });
-  }
-  
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    req.userRole = decoded.role;
-    next();
-  } catch (error) {
-    res.status(401).json({ error: 'token无效' });
-  }
-};
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 // 获取当前用户信息
 router.get('/me', authMiddleware, async (req, res) => {

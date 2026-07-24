@@ -17,14 +17,21 @@
       
       // 1. 监听全局静态资源加载错误与未捕获的运行时 JS 异常
       window.addEventListener('error', function(event) {
-        // 如果是 js 脚本加载失败（例如 main.tsx 或编译后的 chunk 资源因为路径/跨域被拦截），event.target 会是 HTMLScriptElement
+        // 开发/预览模式下不拦截或触发自动降级重定向
+        var isDevEnv = window.location.hostname === 'localhost' || 
+                       window.location.hostname === '127.0.0.1' || 
+                       window.location.hostname.includes('ais-dev') || 
+                       window.location.hostname.includes('run.app');
+
         if (event.target && (event.target.tagName === 'SCRIPT' || event.target.tagName === 'LINK')) {
-          console.error('🚨 关键资源加载失败:', event.target.src || event.target.href);
-          hasError = true;
-          triggerFallback('静态资源加载失败 (' + (event.target.src || '').split('/').pop() + ')');
+          console.warn('⚠️ 静态资源加载提示:', event.target.src || event.target.href);
+          if (!isDevEnv) {
+            hasError = true;
+            triggerFallback('静态资源加载失败 (' + (event.target.src || '').split('/').pop() + ')');
+          }
         } else {
-          console.error('❌ 未捕获的运行时异常:', event.message);
-          if (!window.__reactMounted) {
+          console.error('❌ 运行时异常:', event.message);
+          if (!window.__reactMounted && !isDevEnv) {
             hasError = true;
           }
         }
@@ -79,13 +86,17 @@
         }, 1200);
       }
 
-      // 3. 定时白屏检测：如果页面加载完毕后 12 秒，#root 依然是空的，说明 React 未成功挂载，立即启动自动降级
+      // 3. 定时白屏检测：如果页面加载完毕后 12 秒，#root 依然是空的，说明 React 未成功挂载，启动自动降级
       window.addEventListener('DOMContentLoaded', function() {
         setTimeout(function() {
+          var isDevEnv = window.location.hostname === 'localhost' || 
+                         window.location.hostname === '127.0.0.1' || 
+                         window.location.hostname.includes('ais-dev') || 
+                         window.location.hostname.includes('run.app');
           var root = document.getElementById('root');
           var isPageEmpty = !root || !root.innerHTML || root.innerHTML.trim() === '';
           
-          if (isPageEmpty && !window.__reactMounted) {
+          if (isPageEmpty && !window.__reactMounted && !isDevEnv) {
             console.warn('🕒 [白屏检测] DOMContentLoaded 后 12 秒，#root 仍为空且 React 未运行，启动降级。');
             triggerFallback('页面超时未挂载 (React 挂载失败或白屏)');
           } else {

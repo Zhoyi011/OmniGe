@@ -19,18 +19,7 @@ function generateMessageId() {
 }
 
 // ===== 中间件 =====
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: '请先登录' });
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    req.userRole = decoded.role;
-    next();
-  } catch (error) {
-    res.status(401).json({ error: 'token无效' });
-  }
-};
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 // ===== 辅助函数 =====
 async function getActivePersona(userId) {

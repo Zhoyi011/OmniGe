@@ -11,22 +11,7 @@ const GITHUB_REPO = 'RP-CHATv1.0';
 const GITHUB_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/commits`;
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN; // 从环境变量读取
 
-// 验证token中间件
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) {
-    return res.status(401).json({ error: '请先登录' });
-  }
-  
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    req.userRole = decoded.role;
-    next();
-  } catch (error) {
-    res.status(401).json({ error: 'token无效' });
-  }
-};
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 // 获取 GitHub 请求头
 const getGitHubHeaders = () => {

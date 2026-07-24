@@ -314,4 +314,9 @@ personaSchema.methods.toSafeObject = function() {
   };
 };
 
+personaSchema.index({ userId: 1, status: 1 });
+personaSchema.index({ name: 'text', description: 'text' });
+personaSchema.index({ status: 1, usageCount: -1 });
+personaSchema.index({ friendCode: 1 }, { sparse: true });
+
 module.exports = mongoose.model('Persona', personaSchema);

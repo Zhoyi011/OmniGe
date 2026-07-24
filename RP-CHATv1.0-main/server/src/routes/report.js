@@ -5,21 +5,7 @@ const ActivePersona = require('../models/ActivePersona');
 const Persona = require('../models/Persona');
 const jwt = require('jsonwebtoken');
 
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) {
-    return res.status(401).json({ error: '请先登录' });
-  }
-  
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    req.userRole = decoded.role;
-    next();
-  } catch (error) {
-    res.status(401).json({ error: 'token无效' });
-  }
-};
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 async function getActivePersona(userId) {
   const active = await ActivePersona.findOne({ userId });

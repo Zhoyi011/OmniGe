@@ -1,4 +1,4 @@
-const jwt = require('jsonwebtoken');
+const { verifyToken } = require('./authMiddleware');
 const Friend = require('../models/Friend');
 const ActivePersona = require('../models/ActivePersona');
 
@@ -9,11 +9,10 @@ const friendAuthMiddleware = async (req, res, next) => {
       return res.status(401).json({ success: false, error: '请先登录' });
     }
     const token = authHeader.split(' ')[1];
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     
     let decoded;
     try {
-      decoded = jwt.verify(token, secret);
+      decoded = verifyToken(token);
     } catch (err) {
       return res.status(401).json({ success: false, error: 'token无效，请重新登录' });
     }

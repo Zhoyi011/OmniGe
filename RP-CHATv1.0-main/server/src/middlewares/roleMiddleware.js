@@ -1,5 +1,5 @@
 // server/src/middleware/roleMiddleware.js
-const jwt = require('jsonwebtoken');
+const { verifyToken } = require('./authMiddleware');
 const User = require('../models/User');
 
 const getCurrentUser = async (req) => {
@@ -10,7 +10,7 @@ const getCurrentUser = async (req) => {
   if (!token) return null;
   
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifyToken(token);
     const user = await User.findById(decoded.userId);
     return user;
   } catch (error) {

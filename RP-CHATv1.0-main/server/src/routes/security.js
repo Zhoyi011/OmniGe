@@ -11,9 +11,8 @@ router.get('/report', async (req, res) => {
     const token = authHeader?.split(' ')[1];
     if (!token) return res.status(401).json({ error: '请先登录' });
     
-    const jwt = require('jsonwebtoken');
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const decoded = jwt.verify(token, secret);
+    const { verifyToken } = require('../middlewares/authMiddleware');
+    const decoded = verifyToken(token);
     
     const User = require('../models/User');
     const user = await User.findById(decoded.userId);

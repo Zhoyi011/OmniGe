@@ -4,26 +4,11 @@ const Feedback = require('../models/Feedback');
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 
+const { authMiddleware, verifyToken } = require('../middlewares/authMiddleware');
+
 // 统一解析客户端IP
 const getClientIp = (req) => {
   return req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
-};
-
-// 验证Token中间件 (严格限制必须登录)
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) {
-    return res.status(401).json({ error: '请先登录' });
-  }
-  
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    req.userRole = decoded.role;
-    next();
-  } catch (error) {
-    res.status(401).json({ error: 'token无效' });
-  }
 };
 
 // 宽松解析Token中间件 (登录则记录用户，未登录作为游客)
@@ -34,7 +19,7 @@ const optionalAuthMiddleware = (req, res, next) => {
   }
   
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
+    const decoded = verifyToken(token);
     req.userId = decoded.userId;
     req.userRole = decoded.role;
     next();

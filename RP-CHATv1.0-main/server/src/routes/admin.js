@@ -7,6 +7,8 @@ const User = require('../models/User');
 const { logAction } = require('../middlewares/auditLog');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
 
+const { verifyToken } = require('../middlewares/authMiddleware');
+
 // 超级管理员中间件
 const superAdminMiddleware = async (req, res, next) => {
   const token = req.headers.authorization?.split(' ')[1];
@@ -14,8 +16,7 @@ const superAdminMiddleware = async (req, res, next) => {
     return res.status(401).json({ error: '请先登录' });
   }
   try {
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const decoded = jwt.verify(token, secret);
+    const decoded = verifyToken(token);
     const user = await User.findById(decoded.userId);
     if (!user || (user.role !== 'super_admin' && user.role !== 'owner')) {
       return res.status(403).json({ error: '需要超级管理员权限' });
@@ -35,8 +36,7 @@ const adminMiddleware = async (req, res, next) => {
     return res.status(401).json({ error: '请先登录' });
   }
   try {
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const decoded = jwt.verify(token, secret);
+    const decoded = verifyToken(token);
     const user = await User.findById(decoded.userId);
     if (!user || (user.role !== 'admin' && user.role !== 'super_admin' && user.role !== 'owner')) {
       return res.status(403).json({ error: '需要管理员及以上权限' });

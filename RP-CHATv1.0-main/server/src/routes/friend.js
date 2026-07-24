@@ -18,9 +18,8 @@ const getCurrentPersona = async (req) => {
   }
   const token = authHeader.split(' ')[1];
   try {
-    const jwt = require('jsonwebtoken');
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const decoded = jwt.verify(token, secret);
+    const { verifyToken } = require('../middlewares/authMiddleware');
+    const decoded = verifyToken(token);
     req.userId = decoded.userId;
     const ActivePersona = require('../models/ActivePersona');
     const active = await ActivePersona.findOne({ userId: decoded.userId }).populate('personaId');

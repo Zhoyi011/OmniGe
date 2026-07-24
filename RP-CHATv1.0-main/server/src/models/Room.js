@@ -83,4 +83,8 @@ roomSchema.methods.getPersonaRole = async function(personaId) {
   return null;
 };
 
+roomSchema.index({ creatorUserId: 1 });
+roomSchema.index({ createdBy: 1 });
+roomSchema.index({ isPublic: 1, isActive: 1 });
+
 module.exports = mongoose.model('Room', roomSchema);

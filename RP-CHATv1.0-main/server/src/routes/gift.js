@@ -9,16 +9,7 @@ const GiftRecord = require('../models/GiftRecord');
 const DiamondService = require('../services/diamondService');
 const { emitToUser } = require('../utils/socketHelper');
 
-// 认证中间件
-const authMiddleware = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: '请先登录' });
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
-    req.userId = decoded.userId;
-    next();
-  } catch { res.status(401).json({ error: 'token无效' }); }
-};
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 /**
  * 赠送礼物
