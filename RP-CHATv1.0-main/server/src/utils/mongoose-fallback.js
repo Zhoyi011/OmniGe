@@ -612,7 +612,27 @@ module.exports = function(mongoose) {
           } else {
             try {
               const res = originalMethod.apply(realModel, args);
-              if (res && typeof res.catch === 'function') {
+              if (res && typeof res.exec === 'function') {
+                const origExec = res.exec.bind(res);
+                res.exec = function(...eArgs) {
+                  return origExec(...eArgs).catch((err) => {
+                    if (isMongoError(err)) {
+                      console.warn(`⚠️ [MongoDB Fallback] 真实 MongoDB 查询失败 (${err.message})，自动回退到 Mock DB！`);
+                      mongoose.__useMockDb = true;
+                      const mockQuery = mockModelInst[method](...args);
+                      return typeof mockQuery.exec === 'function' ? mockQuery.exec() : mockQuery;
+                    }
+                    throw err;
+                  });
+                };
+                res.then = function(onFulfilled, onRejected) {
+                  return res.exec().then(onFulfilled, onRejected);
+                };
+                res.catch = function(onRejected) {
+                  return res.exec().catch(onRejected);
+                };
+                return res;
+              } else if (res && typeof res.catch === 'function') {
                 return res.catch((err) => {
                   if (isMongoError(err)) {
                     console.warn(`⚠️ [MongoDB Fallback] 真实 MongoDB 查询失败 (${err.message})，自动回退到 Mock DB！`);
@@ -646,7 +666,26 @@ module.exports = function(mongoose) {
             } else {
               try {
                 const res = originalStatic.apply(realModel, args);
-                if (res && typeof res.catch === 'function') {
+                if (res && typeof res.exec === 'function') {
+                  const origExec = res.exec.bind(res);
+                  res.exec = function(...eArgs) {
+                    return origExec(...eArgs).catch((err) => {
+                      if (isMongoError(err)) {
+                        console.warn(`⚠️ [MongoDB Fallback] 真实 static 方法失败 (${err.message})，自动回退到 Mock DB！`);
+                        mongoose.__useMockDb = true;
+                        return schema.statics[sName].apply(realModel, args);
+                      }
+                      throw err;
+                    });
+                  };
+                  res.then = function(onFulfilled, onRejected) {
+                    return res.exec().then(onFulfilled, onRejected);
+                  };
+                  res.catch = function(onRejected) {
+                    return res.exec().catch(onRejected);
+                  };
+                  return res;
+                } else if (res && typeof res.catch === 'function') {
                   return res.catch((err) => {
                     if (isMongoError(err)) {
                       console.warn(`⚠️ [MongoDB Fallback] 真实 static 方法失败 (${err.message})，自动回退到 Mock DB！`);

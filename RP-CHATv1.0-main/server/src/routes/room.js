@@ -368,6 +368,9 @@ router.post('/active-persona', authMiddleware, async (req, res) => {
 // ========== 群详情 ==========
 router.get('/:roomId', authMiddleware, async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.roomId) && !req.params.roomId.startsWith('mock_')) {
+      return res.status(404).json({ error: '聊天室不存在' });
+    }
     const room = await Room.findById(req.params.roomId);
     if (!room) return res.status(404).json({ error: '聊天室不存在' });
     

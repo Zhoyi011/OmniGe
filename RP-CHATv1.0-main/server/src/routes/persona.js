@@ -234,6 +234,9 @@ router.get('/search', authMiddleware, async (req, res) => {
 // 获取角色详情
 router.get('/:personaId', authMiddleware, async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.personaId) && !req.params.personaId.startsWith('mock_')) {
+      return res.status(404).json({ error: '角色不存在' });
+    }
     const persona = await Persona.findById(req.params.personaId)
       .populate('createdBy', 'username')
       .populate('guardians.userId', 'username avatar')

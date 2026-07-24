@@ -81,7 +81,20 @@ app.use(express.json({ limit: '10mb' }));
 console.log('  ✅ JSON 解析中间件配置完成');
 
 // ========== mongo-sanitize 防注入与脱裤安全防护 ==========
-const mongoSanitize = require('mongo-sanitize');
+let mongoSanitize;
+try {
+  mongoSanitize = require('mongo-sanitize');
+} catch (e) {
+  mongoSanitize = function sanitize(v) {
+    if (v && typeof v === 'object') {
+      for (const k in v) {
+        if (/^\$/.test(k)) delete v[k];
+        else sanitize(v[k]);
+      }
+    }
+    return v;
+  };
+}
 app.use((req, res, next) => {
   if (req.body) req.body = mongoSanitize(req.body);
   if (req.query) req.query = mongoSanitize(req.query);
