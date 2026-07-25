@@ -24,29 +24,48 @@ class PollingService {
   private isPageVisible: boolean = true;
   private globalInterval: number = 3000; // 全局基础间隔
 
-  // ========== 默认配置 ==========
+  // ========== 默认配置（大幅调优间隔，避免蜂窝网络频繁后台轮询耗费流量） ==========
   private defaultConfig: PollingConfig = {
-    // 高频（重要数据，变化频繁）
-    rooms: { interval: 3000, enabled: true },
-    unreadCount: { interval: 5000, enabled: true },
+    // 聊天房与未读数（在 Socket 正常连接时主要是备用同步）
+    rooms: { interval: 15000, enabled: true },
+    unreadCount: { interval: 20000, enabled: true },
     
-    // 中频（变化中等）
-    friends: { interval: 5000, enabled: true },
-    friendRequests: { interval: 5000, enabled: true },
+    // 中频数据（好友列表、好友申请）
+    friends: { interval: 30000, enabled: true },
+    friendRequests: { interval: 30000, enabled: true },
     
-    // 低频（变化较少）
-    novels: { interval: 10000, enabled: true },
-    notifications: { interval: 10000, enabled: true },
+    // 低频数据（小说列表、系统通知）
+    novels: { interval: 120000, enabled: true },
+    notifications: { interval: 60000, enabled: true },
     
-    // 极低频（几乎不变）
-    userInfo: { interval: 30000, enabled: true },
-    changelog: { interval: 60000, enabled: false },
+    // 极低频数据（用户信息）
+    userInfo: { interval: 300000, enabled: true },
+    changelog: { interval: 600000, enabled: false },
   };
 
-  constructor() {
-    // 监听页面可见性变化
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+  private isDataSaver: boolean = false;
+
+  setDataSaverMode(enabled: boolean): void {
+    this.isDataSaver = enabled;
+    console.log(`📶 [PollingService] 省流量模式 (Data Saver): ${enabled ? '已开启 (拉长轮询间隔/暂停次要轮询)' : '已关闭'}`);
+    
+    // 重新校准所有已注册任务的间隔
+    for (const [id, task] of this.tasks) {
+      const baseConfig = this.defaultConfig[id];
+      if (baseConfig) {
+        if (enabled) {
+          // 省流量模式：基础轮询间隔扩展为 3 倍，且非核心后台任务暂停
+          task.interval = baseConfig.interval * 3;
+          if (['novels', 'changelog', 'notifications'].includes(id)) {
+            task.enabled = false;
+          }
+        } else {
+          task.interval = baseConfig.interval;
+          task.enabled = baseConfig.enabled;
+        }
+      } else if (enabled) {
+        task.interval = Math.max(task.interval, 60000);
+      }
     }
   }
 
@@ -184,7 +203,7 @@ class PollingService {
 
   // ========== 暂停所有 ==========
   pauseAll(): void {
-    for (const [id, task] of this.tasks) {
+    for (const task of this.tasks.values()) {
       if (task.timeoutId) {
         clearTimeout(task.timeoutId);
         task.timeoutId = null;

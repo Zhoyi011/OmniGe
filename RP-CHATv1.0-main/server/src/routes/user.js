@@ -373,6 +373,24 @@ router.get('/onboarding-status', authMiddleware, async (req, res) => {
   }
 });
 
+// 完成引导标记写入数据库
+router.post('/complete-onboarding', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.userId,
+      {
+        onboarded: true,
+        onboardingCompletedAt: new Date()
+      },
+      { new: true }
+    );
+    res.json({ success: true, onboarded: true, user });
+  } catch (error) {
+    console.error('更新引导完成状态失败:', error);
+    res.status(500).json({ error: '更新失败' });
+  }
+});
+
 // 一键聚合同步接口 (Serverless 极速单请求轮询模式)
 router.get('/sync', authMiddleware, async (req, res) => {
   try {

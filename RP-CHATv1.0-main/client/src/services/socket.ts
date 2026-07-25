@@ -112,8 +112,18 @@ class SocketService {
     }
   }
 
+  private lastTypingEmitted = 0;
+
   emit(event: string, ...args: any[]) {
-    console.log(`📤 [SocketService] 发射事件: ${event}`, args);
+    if (event === 'typing') {
+      const now = Date.now();
+      if (now - this.lastTypingEmitted < 3000) {
+        return; // 防抖降频：3秒内重复输入不重复向服务端与控制台刷屏
+      }
+      this.lastTypingEmitted = now;
+    } else {
+      console.log(`📤 [SocketService] 发射事件: ${event}`, args);
+    }
     this.socket?.emit(event, ...args);
   }
 

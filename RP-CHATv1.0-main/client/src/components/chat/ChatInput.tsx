@@ -602,18 +602,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
           )}
         </AnimatePresence>
 
-        <div className="flex items-center gap-2 relative">
+        <div className="flex items-center gap-1.5 sm:gap-2 relative">
           {/* 1. 角色切换按钮（头像） */}
           {renderPersonaButton()}
 
-          {/* 2. 更多菜单按钮（+） */}
+          {/* 📱 手机端模式下的“+”拓展功能面板按键（包含 AI建议、简繁转换、贴纸、发红包、送礼物、分享音乐） */}
           <div className="relative flex-shrink-0" ref={moreMenuRef}>
             <motion.button
               type="button"
               onClick={() => setShowMoreMenu(!showMoreMenu)}
               whileTap={{ scale: 0.9 }}
-              className={`w-9 h-9 rounded-full flex items-center justify-center transition ${showMoreMenu ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-              title="更多功能"
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-mobile-more-btn ${showMoreMenu ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30 ring-2 ring-blue-400/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+              title="更多功能菜单"
             >
               {showMoreMenu ? <X className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
             </motion.button>
@@ -624,118 +624,192 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   initial={{ opacity: 0, y: 10, scale: 0.95 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                  className="absolute bottom-full left-0 mb-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-2 z-50 overflow-hidden"
+                  className={`${isMobile ? 'fixed inset-x-3 bottom-20 bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border border-gray-200/80 dark:border-gray-700/80 shadow-2xl rounded-2xl p-3 z-[999]' : 'absolute bottom-full left-0 mb-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-2 z-50 overflow-hidden'}`}
                 >
-                  {moreMenuItems.map((item, idx) => (
-                    <button
-                      key={idx}
-                      onClick={item.onClick}
-                      disabled={item.disabled}
-                      className={`w-full px-4 py-2.5 flex items-center gap-3 transition text-left ${item.disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
-                    >
-                      <div className={`w-7 h-7 rounded-lg bg-gradient-to-r ${item.color} flex items-center justify-center text-white`}>
-                        {item.icon}
+                  {isMobile ? (
+                    <div>
+                      <div className="text-xs font-semibold text-gray-400 dark:text-gray-500 mb-2.5 px-1 flex items-center justify-between">
+                        <span>✨ 互动与快捷功能</span>
+                        <button onClick={() => setShowMoreMenu(false)} className="text-gray-400 hover:text-gray-600"><X className="w-4 h-4" /></button>
                       </div>
-                      <span className="text-sm text-gray-700 dark:text-gray-300">{item.label}</span>
-                    </button>
-                  ))}
+                      <div className="grid grid-cols-4 sm:grid-cols-4 gap-2">
+                        <button
+                          onClick={() => { 
+                            setShowMoreMenu(false); 
+                            if (inputValue.startsWith('/me ')) {
+                              setInputValue(inputValue.replace('/me ', ''));
+                            } else {
+                              setInputValue('/me ' + inputValue);
+                            }
+                            inputRef.current?.focus();
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-400 hover:bg-purple-100 transition border border-purple-200/50 dark:border-purple-700/30"
+                        >
+                          <span className="text-lg">🎭</span>
+                          <span className="text-[11px] font-medium">动作演绎</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); handleGetSuggest(); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-yellow-50 dark:bg-yellow-900/20 text-yellow-700 dark:text-yellow-400 hover:bg-yellow-100 transition border border-yellow-200/50 dark:border-yellow-700/30"
+                        >
+                          <Sparkles className="w-5 h-5 text-amber-500" />
+                          <span className="text-[11px] font-medium">AI 台词</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); setShowEmojiPicker(!showEmojiPicker); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 transition border border-indigo-200/50 dark:border-indigo-700/30"
+                        >
+                          <Smile className="w-5 h-5 text-indigo-500" />
+                          <span className="text-[11px] font-medium">角色贴纸</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); handleTranslate(); }}
+                          disabled={!hasContent || isTranslating}
+                          className={`flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 hover:bg-green-100 transition border border-green-200/50 dark:border-green-700/30 ${!hasContent ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        >
+                          <Languages className="w-5 h-5 text-emerald-500" />
+                          <span className="text-[11px] font-medium">简繁转换</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); setShowGiftModal(true); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-pink-50 dark:bg-pink-900/20 text-pink-700 dark:text-pink-400 hover:bg-pink-100 transition border border-pink-200/50 dark:border-pink-700/30"
+                        >
+                          <Gift className="w-5 h-5 text-pink-500" />
+                          <span className="text-[11px] font-medium">送礼物</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); setShowRedPacketModal(true); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 hover:bg-red-100 transition border border-red-200/50 dark:border-red-700/30"
+                        >
+                          <Coins className="w-5 h-5 text-red-500" />
+                          <span className="text-[11px] font-medium">塞红包</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); onOpenMusicSearch?.(); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 hover:bg-blue-100 transition border border-blue-200/50 dark:border-blue-700/30"
+                        >
+                          <Music2 className="w-5 h-5 text-blue-500" />
+                          <span className="text-[11px] font-medium">点音乐</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    moreMenuItems.map((item, idx) => (
+                      <button
+                        key={idx}
+                        onClick={item.onClick}
+                        disabled={item.disabled}
+                        className={`w-full px-4 py-2.5 flex items-center gap-3 transition text-left ${item.disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                      >
+                        <div className={`w-7 h-7 rounded-lg bg-gradient-to-r ${item.color} flex items-center justify-center text-white`}>
+                          {item.icon}
+                        </div>
+                        <span className="text-sm text-gray-700 dark:text-gray-300">{item.label}</span>
+                      </button>
+                    ))
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
 
-          {/* 3. AI 建议按钮（💡）- 点击生成建议 */}
-          <motion.button
-            type="button"
-            onClick={handleGetSuggest}
-            whileTap={{ scale: 0.9 }}
-            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition tour-ai-suggest-btn ${
-              aiSuggestion 
-                ? 'text-yellow-500 bg-yellow-50 dark:bg-yellow-900/30' 
-                : 'text-gray-400 hover:text-yellow-500 hover:bg-yellow-50 dark:hover:bg-yellow-900/30'
-            }`}
-            title="AI 建议回复"
-          >
-            <Sparkles className="w-5 h-5" />
-          </motion.button>
+          {/* 💻 电脑端模式特有的快捷按钮（手机端收纳至“+”工具盘） */}
+          {!isMobile && (
+            <>
+              {/* 3. AI 建议按钮（💡） */}
+              <motion.button
+                type="button"
+                onClick={handleGetSuggest}
+                whileTap={{ scale: 0.9 }}
+                className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition tour-ai-suggest-btn ${
+                  aiSuggestion 
+                    ? 'text-yellow-500 bg-yellow-50 dark:bg-yellow-900/30' 
+                    : 'text-gray-400 hover:text-yellow-500 hover:bg-yellow-50 dark:hover:bg-yellow-900/30'
+                }`}
+                title="AI 建议回复"
+              >
+                <Sparkles className="w-5 h-5" />
+              </motion.button>
 
-          {/* 4. 标准表情按钮（😊）- emoji-picker-react */}
-          <div className="relative flex-shrink-0" ref={textEmojiContainerRef}>
-            <motion.button
-              type="button"
-              onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
-              whileTap={{ scale: 0.9 }}
-              className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${showTextEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-              title="文本表情"
-            >
-              <Smile className="w-5 h-5" />
-            </motion.button>
-
-            <AnimatePresence>
-              {showTextEmojiPicker && (
-                <motion.div 
-                  initial={{ opacity: 0, y: 20, scale: 0.95 }} 
-                  animate={{ opacity: 1, y: 0, scale: 1 }} 
-                  exit={{ opacity: 0, y: 20, scale: 0.95 }} 
-                  className="absolute bottom-full right-0 mb-2 z-50 shadow-2xl rounded-2xl overflow-hidden"
+              {/* 4. 标准 Unicode 表情按钮（😊） */}
+              <div className="relative flex-shrink-0" ref={textEmojiContainerRef}>
+                <motion.button
+                  type="button"
+                  onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
+                  whileTap={{ scale: 0.9 }}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${showTextEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                  title="文本表情"
                 >
-                  <EmojiPickerReact 
-                    onEmojiClick={handleSelectTextEmoji}
-                    theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+                  <Smile className="w-5 h-5" />
+                </motion.button>
 
-          {/* 4.5. 贴纸/表情包按钮（😊） */}
-          <div className="relative flex-shrink-0 tour-emoji-custom-btn" ref={emojiContainerRef}>
-            <motion.button
-              type="button"
-              onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-              whileTap={{ scale: 0.9 }}
-              className={`w-9 h-9 rounded-full flex items-center justify-center transition ${showEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-              title="表情"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </motion.button>
+                <AnimatePresence>
+                  {showTextEmojiPicker && (
+                    <motion.div 
+                      initial={{ opacity: 0, y: 20, scale: 0.95 }} 
+                      animate={{ opacity: 1, y: 0, scale: 1 }} 
+                      exit={{ opacity: 0, y: 20, scale: 0.95 }} 
+                      className="absolute bottom-full right-0 mb-2 z-50 shadow-2xl rounded-2xl overflow-hidden"
+                    >
+                      <EmojiPickerReact 
+                        onEmojiClick={handleSelectTextEmoji}
+                        theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
-            <AnimatePresence>
-              {showEmojiPicker && (
-                <motion.div initial={{ opacity: 0, y: 20, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 20, scale: 0.95 }} className="absolute bottom-full left-0 mb-2 z-50">
-                  <EmojiPicker onSelect={handleSelectEmoji} onClose={() => setShowEmojiPicker(false)} />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+              {/* 4.5. 角色专属贴纸包按钮 */}
+              <div className="relative flex-shrink-0 tour-emoji-custom-btn" ref={emojiContainerRef}>
+                <motion.button
+                  type="button"
+                  onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                  whileTap={{ scale: 0.9 }}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition ${showEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                  title="角色贴纸包"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </motion.button>
 
-          {/* 4.5. 简繁转换按钮 */}
-          <motion.button
-            type="button"
-            onClick={handleTranslate}
-            disabled={!hasContent || isTranslating}
-            whileTap={{ scale: 0.9 }}
-            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
-              isTranslating 
-                ? 'opacity-40 cursor-not-allowed text-green-500 bg-green-50 dark:bg-green-900/30' 
-                : !hasContent 
-                  ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
-                  : 'text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-900/30'
-            }`}
-            title="简繁转换"
-          >
-            {isTranslating ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <Languages className="w-5 h-5" />
-            )}
-          </motion.button>
+                <AnimatePresence>
+                  {showEmojiPicker && (
+                    <motion.div initial={{ opacity: 0, y: 20, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 20, scale: 0.95 }} className="absolute bottom-full left-0 mb-2 z-50">
+                      <EmojiPicker onSelect={handleSelectEmoji} onClose={() => setShowEmojiPicker(false)} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
-          {/* 5. 输入框 */}
+              {/* 4.6. 简繁转换 */}
+              <motion.button
+                type="button"
+                onClick={handleTranslate}
+                disabled={!hasContent || isTranslating}
+                whileTap={{ scale: 0.9 }}
+                className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
+                  isTranslating 
+                    ? 'opacity-40 cursor-not-allowed text-green-500 bg-green-50 dark:bg-green-900/30' 
+                    : !hasContent 
+                      ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
+                      : 'text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-900/30'
+                }`}
+                title="简繁转换"
+              >
+                {isTranslating ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Languages className="w-5 h-5" />
+                )}
+              </motion.button>
+            </>
+          )}
+
+          {/* 5. 核心消息输入框（宽阔自适应） */}
           <div className="flex-1 min-w-0 relative">
-            <div className="relative">
+            <div className="relative flex items-center">
               <input 
                 ref={inputRef}
                 type="text" 
@@ -750,7 +824,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 }}
                 onBlur={() => setIsFocused(false)}
                 placeholder={finalPlaceholder}
-                className={`w-full rounded-2xl px-4 py-2.5 text-sm transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
+                className={`w-full rounded-2xl ${isMobile ? 'pl-3.5 pr-9 py-2 text-sm' : 'px-4 py-2.5 text-sm'} transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
                 disabled={disabled}
                 maxLength={2000}
                 autoComplete="off"
@@ -759,6 +833,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 spellCheck={false}
                 enterKeyHint="send"
               />
+
+              {/* 手机端输入框内部自带的快速 Emoji 按钮 */}
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
+                  className="absolute right-2.5 text-gray-400 hover:text-yellow-500 transition p-1"
+                  title="选择表情"
+                >
+                  <Smile className="w-4 h-4" />
+                </button>
+              )}
               
               {/* AI 建议按钮组（有建议时显示） */}
               {aiSuggestion && (
@@ -784,6 +870,22 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 </div>
               )}
             </div>
+
+            {/* 手机端下的 Emoji 弹出框 */}
+            {isMobile && showTextEmojiPicker && (
+              <div className="fixed inset-x-2 bottom-20 z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                <div className="p-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-500">
+                  <span>表情符号</span>
+                  <button onClick={() => setShowTextEmojiPicker(false)}><X className="w-4 h-4" /></button>
+                </div>
+                <EmojiPickerReact 
+                  onEmojiClick={handleSelectTextEmoji}
+                  width="100%"
+                  height={320}
+                  theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+                />
+              </div>
+            )}
             
             {/* @ 提及面板 */}
             <AnimatePresence>

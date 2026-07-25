@@ -12,9 +12,18 @@ const getImportMetaEnv = () => {
 };
 
 const getBaseUrl = () => {
+  const isLocalOrDevServer = typeof window !== 'undefined' && (
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname.includes('run.app')
+  );
+
+  if (isLocalOrDevServer) {
+    return '';
+  }
+
   const env = getImportMetaEnv();
   // 1. 如果你在打包或构建时设置了环境变量 VITE_SERVER_URL，则会优先使用该变量
-  // 例如：在打包命令行中运行 VITE_SERVER_URL=https://your-app.onrender.com npm run build
   if (env && env.VITE_SERVER_URL) {
     return env.VITE_SERVER_URL;
   }

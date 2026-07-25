@@ -96,6 +96,7 @@ import RoomMembers from './components/chat/RoomMembers';
 import PendingRequests from './components/chat/PendingRequests';
 import { useResponsive } from './hooks/useResponsive';
 import { socketService } from './services/socket';
+import { pollingService } from './services/pollingService';
 import { useUserBehaviorTracker } from './components/common/UserBehaviorTracker';
 
 // ============================================================
@@ -572,6 +573,32 @@ function AppContent() {
     }
     localStorage.setItem('theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const checkDataSaver = () => {
+      const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+      const isSaveData = conn?.saveData === true;
+      const isCellular = conn?.type === 'cellular' || ['2g', '3g', '4g'].includes(conn?.effectiveType);
+      const userPreference = localStorage.getItem('dataSaverEnabled') === 'true';
+      const enableDataSaver = isSaveData || userPreference || (isMobile && isCellular);
+
+      pollingService.setDataSaverMode(enableDataSaver);
+
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'SET_DATA_SAVER',
+          enabled: enableDataSaver
+        });
+      }
+    };
+
+    checkDataSaver();
+    const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+    if (conn) {
+      conn.addEventListener('change', checkDataSaver);
+      return () => conn.removeEventListener('change', checkDataSaver);
+    }
+  }, [isMobile]);
 
   useEffect(() => {
     const handleShowToast = (e: CustomEvent) => {

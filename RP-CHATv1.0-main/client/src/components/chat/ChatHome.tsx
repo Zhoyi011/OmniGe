@@ -967,16 +967,22 @@ const ChatHome = () => {
   const [runLobbyTour, setRunLobbyTour] = useState(false);
   const [runRoomTour, setRunRoomTour] = useState(false);
 
-  const uKey = user?._id || user?.uid || userInfo?._id || 'guest';
+  const uKey = user?._id || user?.uid || userInfo?._id;
 
-  // 1. 大厅/导航引导 (当不在聊群 roomId 时触发)
+  // 1. 大厅/导航引导 (当不在聊群 roomId 且用户账号已确认为有效非 guest 时触发)
   useEffect(() => {
-    if (!roomId) {
-      const hasSeenLobby = localStorage.getItem(`hasSeenLobbyTour_${uKey}`) || localStorage.getItem('hasSeenLobbyTour') || localStorage.getItem('hasSeenChatTour');
+    if (!roomId && uKey && uKey !== 'guest') {
+      const hasSeenLobby = 
+        localStorage.getItem(`hasSeenLobbyTour_${uKey}`) || 
+        localStorage.getItem('hasSeenLobbyTour') || 
+        localStorage.getItem('hasSeenChatTour');
       if (!hasSeenLobby) {
+        // 关键修复：一旦判定未看过，立即先写入 localStorage 锁定，防止重复拉起/刷新重新弹出
+        localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
+        localStorage.setItem('hasSeenLobbyTour', 'true');
         const timer = setTimeout(() => {
           setRunLobbyTour(true);
-        }, 1000);
+        }, 1200);
         return () => clearTimeout(timer);
       }
     }
@@ -984,12 +990,19 @@ const ChatHome = () => {
 
   // 2. 群内功能引导 (当用户真正进入聊群即 roomId 存在时触发)
   useEffect(() => {
-    if (roomId) {
-      const hasSeenRoom = localStorage.getItem(`hasSeenRoomTour_${uKey}`) || localStorage.getItem('hasSeenRoomTour') || localStorage.getItem('hasSeenChatTour');
+    if (roomId && uKey && uKey !== 'guest') {
+      const hasSeenRoom = 
+        localStorage.getItem(`hasSeenRoomTour_${uKey}`) || 
+        localStorage.getItem('hasSeenRoomTour') || 
+        localStorage.getItem('hasSeenChatTour');
       if (!hasSeenRoom) {
+        // 关键修复：写入 localStorage 锁定
+        localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
+        localStorage.setItem('hasSeenRoomTour', 'true');
+        localStorage.setItem('hasSeenChatTour', 'true');
         const timer = setTimeout(() => {
           setRunRoomTour(true);
-        }, 1200);
+        }, 1500);
         return () => clearTimeout(timer);
       }
     }
@@ -1024,7 +1037,7 @@ const ChatHome = () => {
                 ☰ 顶部系统菜单
               </h4>
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                点击左上角/右上角的菜单按钮，可随时查看角色主页设置、好友互动、墨香阁小说、天仪阁、商城以及系统设置。
+                点击顶部菜单按钮，可随时查看角色主页设置、好友互动、墨香阁小说、天仪阁、商城以及系统设置。
               </p>
             </div>
           ),
@@ -1066,10 +1079,13 @@ const ChatHome = () => {
           content: (
             <div className="text-left leading-relaxed">
               <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
-                ✨ 欢迎来到万物阁 RP Chat 电脑版！
+                ✨ 欢迎来到万物阁 RP Chat 电脑大屏版！
               </h3>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                在进入聊群前，先为您介绍桌面端高效的导航与功能控制区。
+              <p className="text-xs text-gray-600 dark:text-gray-300 mb-2">
+                专门为桌面端对戏玩家打造的高效且沉浸的角色扮演大厅。
+              </p>
+              <p className="text-[11px] text-blue-600 dark:text-blue-400 font-medium bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1.5 rounded-lg border border-blue-100 dark:border-blue-800/40">
+                💡 桌面快捷键技巧：随时按下 <code className="font-bold bg-white dark:bg-gray-800 px-1 py-0.5 rounded shadow-sm">Alt + S</code> (Mac 上为 <code className="font-bold bg-white dark:bg-gray-800 px-1 py-0.5 rounded shadow-sm">Option + S</code>) 可召唤无缝角色快捷切换悬浮面板！
               </p>
             </div>
           ),
@@ -1082,10 +1098,10 @@ const ChatHome = () => {
           content: (
             <div className="text-left leading-relaxed">
               <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                🖥️ 左侧导航栏
+                🖥️ 桌面端多功能导航栏
               </h4>
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                包含聊天、动态、角色管理、商城、墨香阁小说、天仪阁、搜索与钱包等核心板块，可自由展开或折叠。
+                一键通达聊天大厅、动态广场、角色中心、万物商城、墨香阁小说创作、天仪阁、钻石钱包及系统设置，支持自由收缩展开。
               </p>
             </div>
           ),
@@ -1096,10 +1112,10 @@ const ChatHome = () => {
           content: (
             <div className="text-left leading-relaxed">
               <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                🎭 当前角色与身份切换
+                🎭 个人账号与主控角色卡
               </h4>
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                底部显示您当前操作的角色等级与经验值，点击卡片可快速无缝切换至您的其他角色身份。
+                显示您当前激活角色的人设名、守护者勋章与经验等级。点击卡片可快速切换至您的其他角色身份！
               </p>
             </div>
           ),
@@ -1113,7 +1129,7 @@ const ChatHome = () => {
                 💬 聊群与对戏列表
               </h4>
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                中央列表展现了所有的公开聊群与私聊，点击任意群组即可在右侧大屏展开聊天与演绎窗口！
+                支持按“群聊”、“私聊”或“AI 对戏”分类过滤，点击任意聊群即可在右侧宽屏展示实时对戏窗口！
               </p>
             </div>
           ),
@@ -1141,6 +1157,20 @@ const ChatHome = () => {
       disableBeacon: true,
     },
     {
+      target: '.tour-room-header',
+      placement: 'bottom',
+      content: (
+        <div className="text-left leading-relaxed">
+          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
+            📌 聊群顶栏与对戏看板
+          </h4>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            顶栏展示聊天室名称、在线人数与置顶消息规则。您还可在此搜索群内历史消息，或打开群成员面板。
+          </p>
+        </div>
+      ),
+    },
+    {
       target: '.tour-persona-btn',
       placement: 'top',
       content: (
@@ -1149,7 +1179,7 @@ const ChatHome = () => {
             🎭 自由切换发言角色
           </h4>
           <p className="text-xs text-gray-600 dark:text-gray-300">
-            点击头像，即可在您创建的所有【角色（Persona）】身份间无缝切换，用不同的背景和人设参与演艺对话。
+            点击输入框旁边的角色头像，即可在您创建的所有【角色（Persona）】身份间无缝切换，以不同人设参与对戏！
           </p>
         </div>
       ),
@@ -1160,10 +1190,10 @@ const ChatHome = () => {
       content: (
         <div className="text-left leading-relaxed">
           <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            💡 AI 扮演辅助建议
+            💡 AI 剧情与台词辅助
           </h4>
           <p className="text-xs text-gray-600 dark:text-gray-300">
-            想不出绝妙的台词？点击这个智力灯泡，AI 就会读取当前的上下文及您角色的人设，生成最贴切的扮演词供您采用！
+            卡文或想不到好台词？点击此按钮，AI 将结合聊群上下文及您角色的人设，生成最贴切的台词供您一键采纳！
           </p>
         </div>
       ),
@@ -1174,24 +1204,10 @@ const ChatHome = () => {
       content: (
         <div className="text-left leading-relaxed">
           <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            😊 文本表情选择
+            😊 表情与角色贴纸
           </h4>
           <p className="text-xs text-gray-600 dark:text-gray-300">
-            点击这里选择并插入标准的 Unicode 表情字符。
-          </p>
-        </div>
-      ),
-    },
-    {
-      target: '.tour-emoji-custom-btn',
-      placement: 'top',
-      content: (
-        <div className="text-left leading-relaxed">
-          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            🖼️ 贴纸与表情包
-          </h4>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            点击这里浏览和发送您收藏、购买或上传的精美角色自定义贴纸与 GIF 表情包。
+            插入标准 Unicode 表情，或快速发送您解锁的精美角色专属贴纸包与动画 GIF。
           </p>
         </div>
       ),
@@ -1202,10 +1218,10 @@ const ChatHome = () => {
       content: (
         <div className="text-left leading-relaxed">
           <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            ✍️ 聊天输入与动作扮演
+            ✍️ 剧本输入与动作模式 (/me)
           </h4>
           <p className="text-xs text-gray-600 dark:text-gray-300">
-            在此输入消息。友情提示：输入 <code>/me 轻轻摇了摇头</code> 即可进入专属<strong>动作扮演模式</strong>，展示个性化动作描写！
+            在此输入消息。输入 <code>/me 眼神冷冽地看向对方...</code> 即可进入专属<strong>动作描写模式</strong>，大幅提升语感与剧情沉浸度！
           </p>
         </div>
       ),
@@ -1213,25 +1229,32 @@ const ChatHome = () => {
   ], []);
 
   const handleLobbyTourCallback = useCallback((data: any) => {
-    const { status } = data;
-    const finishedStatuses: string[] = ['finished', 'skipped'];
-    if (finishedStatuses.includes(status)) {
+    const { status, type } = data;
+    // 无论是 finished, skipped, close, reset 还是 tour:end，均安全关闭引导并彻底持久化
+    if (['finished', 'skipped', 'close', 'closed', 'reset'].includes(status) || type === 'tour:end') {
       setRunLobbyTour(false);
-      localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
+      if (uKey && uKey !== 'guest') {
+        localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
+      }
       localStorage.setItem('hasSeenLobbyTour', 'true');
-      toast.success('🧭 完成大厅导航介绍！点击任意聊群即可进入对戏~', { icon: '✨' });
+      if (status === 'finished') {
+        toast.success('🧭 完成大厅导航介绍！点击任意聊群即可进入对戏~', { icon: '✨' });
+      }
     }
   }, [uKey]);
 
   const handleRoomTourCallback = useCallback((data: any) => {
-    const { status } = data;
-    const finishedStatuses: string[] = ['finished', 'skipped'];
-    if (finishedStatuses.includes(status)) {
+    const { status, type } = data;
+    if (['finished', 'skipped', 'close', 'closed', 'reset'].includes(status) || type === 'tour:end') {
       setRunRoomTour(false);
-      localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
+      if (uKey && uKey !== 'guest') {
+        localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
+      }
       localStorage.setItem('hasSeenRoomTour', 'true');
       localStorage.setItem('hasSeenChatTour', 'true');
-      toast.success('🎉 恭喜完成全套新手导览！尽情体验角色扮演吧！', { icon: '✨' });
+      if (status === 'finished') {
+        toast.success('🎉 恭喜完成新手导览！尽情体验角色扮演吧！', { icon: '✨' });
+      }
     }
   }, [uKey]);
   

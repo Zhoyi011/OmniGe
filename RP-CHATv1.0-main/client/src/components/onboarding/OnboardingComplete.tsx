@@ -6,7 +6,22 @@ import { motion } from 'framer-motion';
 const OnboardingComplete: React.FC = () => {
   const navigate = useNavigate();
 
-  const handleFinish = () => {
+  const handleFinish = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      if (token) {
+        const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+        await fetch(`${API_BASE}/user/complete-onboarding`, {
+          method: 'POST',
+          headers: { 
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          }
+        });
+      }
+    } catch (e) {
+      console.error('保存引导完成状态失败:', e);
+    }
     navigate('/chat', { replace: true });
   };
 
