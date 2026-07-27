@@ -8,9 +8,11 @@ import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAFK } from '../../contexts/AFKContext';
+import { useLogout } from '../../contexts/LogoutContext';
 import NotificationSettings from '../common/NotificationSettings';
 import CreateRedeemCode from '../admin/CreateRedeemCode';
 import MaintenanceScheduler from '../admin/MaintenanceScheduler';
+import { ActivityAdmin } from '../admin/ActivityAdmin';
 import GlassDatePicker from '../common/GlassDatePicker';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -77,6 +79,7 @@ const itemVariants = {
 
 const Settings: React.FC = () => {
   const navigate = useNavigate();
+  const { logoutWithTransition } = useLogout();
   const { isAdmin, isOwner } = usePermissions();
   const { theme: currentTheme, setTheme: setCurrentTheme, toggleTheme } = useTheme();
   const { 
@@ -194,6 +197,7 @@ const Settings: React.FC = () => {
   const adminNavItems: NavItem[] = [
     { id: 'maintenance', label: '维护模式', icon: '🔧', color: 'from-blue-500 to-cyan-500' },
     { id: 'schedule', label: '定时维护', icon: '📅', color: 'from-purple-500 to-pink-500' },
+    { id: 'activity', label: '活动与小游戏', icon: '🎮', color: 'from-indigo-500 to-purple-500' },
     { id: 'redeem', label: '充值码管理', icon: '💎', color: 'from-amber-500 to-orange-500' },
     { id: 'invite', label: '创建邀请码', icon: '📨', color: 'from-emerald-500 to-teal-500' },
     { id: 'inviteList', label: '邀请码列表', icon: '📋', color: 'from-indigo-500 to-purple-500' },
@@ -958,11 +962,9 @@ const Settings: React.FC = () => {
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={async () => {
+                onClick={() => {
                   if (confirm('确定要退出登录吗？')) {
-                    localStorage.removeItem('token');
-                    await auth.signOut();
-                    navigate('/');
+                    logoutWithTransition();
                   }
                 }}
                 className="w-full bg-gradient-to-r from-red-500 to-rose-600 text-white py-3 rounded-xl font-medium hover:from-red-600 hover:to-rose-700 transition shadow-md"
@@ -1489,6 +1491,17 @@ const Settings: React.FC = () => {
                       </div>
                       <div className="p-6">
                         <MaintenanceScheduler />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 活动与小游戏管理 */}
+                {isSuperAdmin && (
+                  <div id="admin-section-activity" className="scroll-mt-20">
+                    <div className="bg-slate-900 rounded-2xl shadow-lg overflow-hidden border border-slate-800">
+                      <div className="p-2 sm:p-4">
+                        <ActivityAdmin />
                       </div>
                     </div>
                   </div>

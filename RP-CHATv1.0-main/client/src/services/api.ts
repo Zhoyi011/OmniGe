@@ -135,11 +135,12 @@ const refreshToken = async (): Promise<string> => {
 // ========== 核心请求函数 ==========
 async function request<T>(
   endpoint: string,
-  options: RequestInit = {},
+  options: RequestInit & { silent?: boolean } = {},
   retryCount = 0
 ): Promise<T> {
   const token = getToken();
   const maxRetries = 2;
+  const isSilent = options.silent || false;
   
   // 为 GET 请求添加时间戳参数，彻底防止缓存
   const method = options.method || 'GET';
@@ -168,11 +169,11 @@ async function request<T>(
 
     // 处理 401 未授权错误
     if (response.status === 401) {
-      console.warn('⚠️ token 无效或已过期', endpoint);
+      if (!isSilent) console.warn('⚠️ token 无效或已过期', endpoint);
       
       // 🆕 如果在公开页面（墨香阁/天仪阁），不跳转登录，直接抛出错误
       if (isPublicPage()) {
-        console.log('🔓 公开页面，401 不跳转登录');
+        if (!isSilent) console.log('🔓 公开页面，401 不跳转登录');
         throw new Error('请登录后操作');
       }
       
@@ -207,8 +208,6 @@ async function request<T>(
         } catch (refreshError: any) {
           isRefreshing = false;
           
-          // 如果是网络连接失败，或者服务器返回 5xx (也就是不是 SESSION_EXPIRED)
-          // 那么我们不清除 token，也不跳转登录页，保持当前会话活跃，仅返回/抛出重试提示
           const isNetworkOrServerError = 
             refreshError?.message === 'NETWORK_OR_SERVER_ERROR' ||
             refreshError instanceof TypeError ||
@@ -216,9 +215,9 @@ async function request<T>(
             (refreshError?.message && refreshError.message.includes('network'));
             
           if (isNetworkOrServerError) {
-            console.warn('📡 [API] 刷新 Token 遭遇网络或服务器临时故障，保持登录状态不注销。');
+            if (!isSilent) console.warn('📡 [API] 刷新 Token 遭遇网络或服务器临时故障，保持登录状态不注销。');
             processQueue(new Error('网络连接异常，刷新 Token 失败'), null);
-            toast.error('网络连接不稳定，请稍后重试');
+            if (!isSilent) toast.error('网络连接不稳定，请稍后重试');
             throw new Error('网络连接异常，请重试');
           }
           
@@ -229,7 +228,7 @@ async function request<T>(
           
           if (!isAuthPage() && !isRedirecting) {
             isRedirecting = true;
-            toast.error('登录已过期，请重新登录');
+            if (!isSilent) toast.error('登录已过期，请重新登录');
             if (redirectTimer) clearTimeout(redirectTimer);
             redirectTimer = setTimeout(() => {
               window.location.href = '/';
@@ -260,7 +259,7 @@ async function request<T>(
             try {
               retryData = await retryResponse.json();
             } catch (e) {
-              console.error('解析队列重试 JSON 失败:', e);
+              if (!isSilent) console.error('解析队列重试 JSON 失败:', e);
             }
           }
           
@@ -277,7 +276,7 @@ async function request<T>(
         
         if (!isAuthPage() && !isRedirecting) {
           isRedirecting = true;
-          toast.error('登录已过期，请重新登录');
+          if (!isSilent) toast.error('登录已过期，请重新登录');
           if (redirectTimer) clearTimeout(redirectTimer);
           redirectTimer = setTimeout(() => {
             window.location.href = '/';
@@ -291,7 +290,11 @@ async function request<T>(
     }
 
     if (response.status === 429) {
-      throw new Error('请求过于频繁，请稍后再试');
+      if (isSilent) {
+        console.warn('⚠️ [API] 静默后台请求触发频率限制 (429)，已自动避让');
+        return null as unknown as T;
+      }
+      throw new Error('系统繁忙，请求过于频繁，请稍后再试');
     }
 
     let data: any = null;
@@ -301,39 +304,28 @@ async function request<T>(
       try {
         data = await response.json();
       } catch (jsonErr) {
-        console.error('解析响应 JSON 失败:', jsonErr);
+        if (!isSilent) console.error('解析响应 JSON 失败:', jsonErr);
         throw new Error('服务器响应数据格式异常');
       }
     } else {
-      // 拦截非 JSON 的 HTML 等格式，防止 parse 报错 Unexpected token '<'
       const text = await response.text();
       if (text.trim().startsWith('<')) {
-        console.warn('⚠️ 拦截到 HTML 模板而非 JSON 响应:', {
-          url: response.url,
-          status: response.status,
-          headers: Array.from(response.headers.entries()),
-          textSample: text.substring(0, 500)
-        });
+        if (!isSilent) {
+          console.warn('⚠️ 拦截到 HTML 模板而非 JSON 响应:', {
+            url: response.url,
+            status: response.status,
+            textSample: text.substring(0, 300)
+          });
+        }
         
-        // 尝试从 HTML 中提取错误信息
         let extractedMsg = '';
         try {
           const titleMatch = text.match(/<title>([\s\S]*?)<\/title>/i);
           if (titleMatch && titleMatch[1]) {
             extractedMsg = titleMatch[1].trim();
-          } else {
-            const h1Match = text.match(/<h1>([\s\S]*?)<\/h1>/i);
-            if (h1Match && h1Match[1]) {
-              extractedMsg = h1Match[1].trim();
-            } else {
-              const preMatch = text.match(/<pre>([\s\S]*?)<\/pre>/i);
-              if (preMatch && preMatch[1]) {
-                extractedMsg = preMatch[1].trim();
-              }
-            }
           }
         } catch (matchErr) {
-          console.error('提取 HTML 错误信息失败:', matchErr);
+          // ignore
         }
 
         if (extractedMsg) {
@@ -342,7 +334,6 @@ async function request<T>(
         throw new Error(`服务器路由配置异常 (HTTP ${response.status})`);
       }
       try {
-        // 尝试兜底解析
         data = JSON.parse(text);
       } catch (e) {
         if (!response.ok) {
@@ -359,9 +350,13 @@ async function request<T>(
 
     return data as T;
   } catch (error) {
-    console.error('❌ [API] 错误:', error);
+    if (!isSilent) {
+      console.error('❌ [API] 错误:', error);
+    }
     if (error instanceof TypeError && error.message === 'Failed to fetch') {
-      toast.error('网络连接失败，请检查网络');
+      if (!isSilent) {
+        toast.error('网络连接失败，请检查网络');
+      }
       throw new Error('网络连接失败');
     }
     throw error;
@@ -772,6 +767,9 @@ export const authApi = {
     }),
     
   getCurrentUser: () =>
+    request<User>('/auth/me'),
+    
+  getMe: () =>
     request<User>('/auth/me'),
     
   getSettings: () =>

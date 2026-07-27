@@ -24,9 +24,10 @@ let redirectTimer: ReturnType<typeof setTimeout> | null = null;
 // ========== 通用请求函数 ==========
 async function request<T>(
   endpoint: string,
-  options: RequestInit = {}
+  options: RequestInit & { silent?: boolean } = {}
 ): Promise<T> {
   const token = getToken();
+  const isSilent = options.silent || false;
   
   const method = options.method || 'GET';
   let finalEndpoint = endpoint;
@@ -60,7 +61,7 @@ async function request<T>(
       if (!isAuthPage() && !isRedirecting && typeof window !== 'undefined') {
         isRedirecting = true;
         if (redirectTimer) clearTimeout(redirectTimer);
-        toast.error('登录已过期，请重新登录');
+        if (!isSilent) toast.error('登录已过期，请重新登录');
         redirectTimer = setTimeout(() => {
           window.location.href = '/';
           isRedirecting = false;
@@ -78,9 +79,9 @@ async function request<T>(
 
     return data as T;
   } catch (error) {
-    console.error('❌ [EmojiAPI] 错误:', error);
+    if (!isSilent) console.error('❌ [EmojiAPI] 错误:', error);
     if (error instanceof TypeError && error.message === 'Failed to fetch') {
-      toast.error('网络连接失败，请检查网络');
+      if (!isSilent) toast.error('网络连接失败，请检查网络');
       throw new Error('网络连接失败');
     }
     throw error;

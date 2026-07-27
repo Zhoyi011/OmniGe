@@ -16,8 +16,7 @@ const redPacketSchema = new mongoose.Schema({
   
   // 所在群聊
   roomId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'Room',
+    type: mongoose.Schema.Types.Mixed,
     required: true
   },
   

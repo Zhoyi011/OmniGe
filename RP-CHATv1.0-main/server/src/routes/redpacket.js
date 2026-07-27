@@ -87,7 +87,7 @@ router.post('/send', authMiddleware, async (req, res) => {
       count: type !== 'personal' ? count : 1,
       remainingCount: type !== 'personal' ? count : 1,
       targetPersonaId: type === 'personal' ? targetPersonaId : null,
-      targetUserId: type === 'personal' ? (await Persona.findById(targetPersonaId)).userId : null,
+      targetUserId: type === 'personal' ? (await Persona.findById(targetPersonaId))?.userId || null : null,
       status: 'active',
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
     });

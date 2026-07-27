@@ -2026,6 +2026,30 @@ const ChatHome = () => {
     }
   }, [targetPersonaId, friends, isMobile, selectedPrivateChat]);
 
+  // 当 URL 中既没有 roomId 也没有 targetPersonaId 时，根据 tabParam 同步 Tab 视图状态
+  useEffect(() => {
+    if (!roomId && !targetPersonaId) {
+      if (tabParam === 'ai') {
+        setShowAIChat(true);
+        setShowUserList(false);
+        setSelectedRoom(null);
+        setSelectedPrivateChat(null);
+        if (isMobile) setShowChatWindow(true);
+      } else if (tabParam === 'private') {
+        setShowUserList(true);
+        setShowAIChat(false);
+        setSelectedRoom(null);
+        setSelectedPrivateChat(null);
+        if (isMobile) setShowChatWindow(true);
+      } else {
+        setShowAIChat(false);
+        setShowUserList(false);
+        setSelectedRoom(null);
+        setSelectedPrivateChat(null);
+      }
+    }
+  }, [roomId, targetPersonaId, tabParam, isMobile]);
+
   useEffect(() => {
     // 立即同步重置，防止切换房间时短暂使用旧权限引发 403 API 异常
     setIsRoomAdmin(false);
@@ -2362,7 +2386,14 @@ const ChatHome = () => {
         
         <div className="flex border-b border-gray-200 dark:border-gray-800 flex-shrink-0">
           <button 
-            onClick={() => { setShowAIChat(true); setShowUserList(false); setSelectedRoom(null); setSelectedPrivateChat(null); setShowChatWindow(isMobile); }} 
+            onClick={() => { 
+              setShowAIChat(true); 
+              setShowUserList(false); 
+              setSelectedRoom(null); 
+              setSelectedPrivateChat(null); 
+              if (isMobile) setShowChatWindow(true);
+              navigate('/chat?tab=ai');
+            }} 
             className={`flex-1 py-2.5 text-sm font-medium transition relative ${showAIChat ? 'text-purple-600 dark:text-purple-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
           >
             <Sparkles className="w-4 h-4 inline mr-1" />
@@ -2370,7 +2401,14 @@ const ChatHome = () => {
             {showAIChat && <div className="absolute bottom-0 left-1/4 right-1/4 h-0.5 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full" />}
           </button>
           <button 
-            onClick={() => { setShowAIChat(false); setShowUserList(false); setSelectedRoom(null); setSelectedPrivateChat(null); setShowChatWindow(isMobile); }} 
+            onClick={() => { 
+              setShowAIChat(false); 
+              setShowUserList(false); 
+              setSelectedRoom(null); 
+              setSelectedPrivateChat(null); 
+              if (isMobile) setShowChatWindow(true);
+              navigate('/chat');
+            }} 
             className={`flex-1 py-2.5 text-sm font-medium transition relative ${!showUserList && !showAIChat ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
           >
             <MessageCircle className="w-4 h-4 inline mr-1" />
@@ -2378,7 +2416,14 @@ const ChatHome = () => {
             {!showUserList && !showAIChat && <div className="absolute bottom-0 left-1/4 right-1/4 h-0.5 bg-gradient-to-r from-blue-500 to-cyan-500 rounded-full" />}
           </button>
           <button 
-            onClick={() => { setShowUserList(true); setShowAIChat(false); setSelectedRoom(null); setSelectedPrivateChat(null); setShowChatWindow(isMobile); }} 
+            onClick={() => { 
+              setShowUserList(true); 
+              setShowAIChat(false); 
+              setSelectedRoom(null); 
+              setSelectedPrivateChat(null); 
+              if (isMobile) setShowChatWindow(true);
+              navigate('/chat?tab=private');
+            }} 
             className={`flex-1 py-2.5 text-sm font-medium transition relative ${showUserList ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
           >
             <Users className="w-4 h-4 inline mr-1" />

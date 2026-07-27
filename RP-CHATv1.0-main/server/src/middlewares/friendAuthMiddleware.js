@@ -17,9 +17,18 @@ const friendAuthMiddleware = async (req, res, next) => {
       return res.status(401).json({ success: false, error: 'token无效，请重新登录' });
     }
 
-    const active = await ActivePersona.findOne({ userId: decoded.userId }).populate('personaId');
+    let active = await ActivePersona.findOne({ userId: decoded.userId }).populate('personaId');
     if (!active || !active.personaId) {
-      return res.status(400).json({ success: false, error: '请先选择角色' });
+      const Persona = require('../models/Persona');
+      const persona = await Persona.findOne({ userId: decoded.userId, status: 'approved' });
+      if (!persona) {
+        return res.status(400).json({ success: false, error: '请先创建并选择角色' });
+      }
+      active = await ActivePersona.findOneAndUpdate(
+        { userId: decoded.userId },
+        { personaId: persona._id, lastActiveAt: new Date() },
+        { upsert: true, new: true }
+      ).populate('personaId');
     }
     
     req.userId = decoded.userId;

@@ -13,6 +13,7 @@ import { ConnectionStatus } from '../common/ConnectionStatus';
 import { useAFK } from '../../contexts/AFKContext';
 import { useFriend } from '../../contexts/FriendContext';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useLogout } from '../../contexts/LogoutContext';
 import AddFriendModal from '../friends/AddFriendModal';
 import FriendList from '../friends/FriendList';
 import FriendRequests from '../friends/FriendRequests';
@@ -20,7 +21,7 @@ import PrivateChat from '../chat/PrivateChat';
 import DesktopOnboardingModal from '../onboarding/DesktopOnboardingModal';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
-  BookOpen, ChevronDown, Lock, Mic, MessageSquare, Sparkles
+  BookOpen, ChevronDown, Lock, Mic, MessageSquare, Sparkles, Gamepad2
 } from 'lucide-react';
 
 interface Props {
@@ -248,6 +249,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         </svg>
       ),
     },
+    {
+      name: '活动中心',
+      path: '/activity',
+      icon: <Gamepad2 className="w-5 h-5 text-indigo-400" />,
+    },
   ], [unreadTotal]);
 
   // 加载用户数据
@@ -289,16 +295,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const { logoutWithTransition } = useLogout();
+
   const handleLogout = useCallback(async () => {
-    try {
-      await auth.signOut();
-      localStorage.removeItem('token');
-      localStorage.removeItem('lastUsedPersonaId');
-      navigate('/');
-    } catch (error) {
-      console.error('登出失败:', error);
-    }
-  }, [navigate]);
+    await logoutWithTransition();
+  }, [logoutWithTransition]);
 
   const isActive = useCallback((path: string) => {
     if (path === '/chat') return location.pathname === '/chat' || location.pathname.startsWith('/chat?');

@@ -4,8 +4,8 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { auth } from '../../firebase/config';
 import { authApi, type User, type Persona } from '../../services/api';
-import { roomApi } from '../../services/api';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useLogout } from '../../contexts/LogoutContext';
 import DiamondBalance from '../diamond/DiamondBalance';
 import { ConnectionStatus } from '../common/ConnectionStatus';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
@@ -20,21 +20,13 @@ import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
   Home, MessageCircle, Newspaper, Search, ShoppingBag, Wallet,
-  Menu, Lock, BookOpen, ChevronDown, ChevronRight, Mic, MessageSquare
+  Menu, Lock, BookOpen, ChevronDown, Mic, MessageSquare, Gamepad2, Sparkles
 } from 'lucide-react';
 
 interface Props {
   children: React.ReactNode;
 }
 
-interface NavItem {
-  name: string;
-  path: string;
-  icon: React.ReactNode;
-  badge?: number;
-}
-
-// 辅助函数
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
   let urlStr = '';
@@ -67,11 +59,10 @@ const drawerVariants: Variants = {
 
 const menuItemVariants: Variants = {
   hidden: (i: number) => ({ x: -20, opacity: 0 }),
-  visible: (i: number) => ({ x: 0, opacity: 1, transition: { delay: i * 0.05, duration: 0.3 } }),
+  visible: (i: number) => ({ x: 0, opacity: 1, transition: { delay: i * 0.04, duration: 0.25 } }),
   tap: { scale: 0.97 }
 };
 
-// 🆕 计算经验条百分比
 const getExpPercentage = (persona: Persona | null): number => {
   const exp = persona?.exp || 0;
   const level = persona?.level || 1;
@@ -79,7 +70,6 @@ const getExpPercentage = (persona: Persona | null): number => {
   return Math.min((exp / expNeeded) * 100, 100);
 };
 
-// 🆕 计算经验值文本
 const getExpText = (persona: Persona | null): string => {
   const exp = persona?.exp || 0;
   const level = persona?.level || 1;
@@ -93,9 +83,8 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const { enterAFKManually } = useAFK();
   const { unreadCount: friendUnreadCount } = useFriend();
   
-  // 🔥 从全局获取状态与接口
   const { unreadTotal, currentPersona, switchPersona, personas: personasList } = useAppData();
-  const myPersonas = personasList; // 统一使用全局角色列表
+  const myPersonas = personasList;
   
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [userData, setUserData] = useState<User | null>(null);
@@ -109,65 +98,6 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const [showFriendList, setShowFriendList] = useState(false);
   const [showFriendRequests, setShowFriendRequests] = useState(false);
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
-
-  // 导航项（使用 useMemo 缓存，依赖 unreadTotal）
-  const navItems: NavItem[] = useMemo(() => [
-    {
-      name: '聊天',
-      path: '/chat',
-      icon: <MessageCircle className="w-5 h-5" />,
-      badge: unreadTotal,
-    },
-    {
-      name: '动态',
-      path: '/feed',
-      icon: <Newspaper className="w-5 h-5" />,
-    },
-    {
-      name: '主页',
-      path: '/home',
-      icon: <Home className="w-5 h-5" />,
-    },
-    {
-      name: '角色',
-      path: '/persona',
-      icon: <UserIcon className="w-5 h-5" />,
-    },
-    {
-      name: '商城',
-      path: '/shop',
-      icon: <ShoppingBag className="w-5 h-5" />,
-    },
-    {
-      name: '墨香阁',
-      path: '/moxiangge',
-      icon: <BookOpen className="w-5 h-5" />,
-    },
-    {
-      name: '天仪阁',
-      path: '/tianyige',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
-        </svg>
-      ),
-    },
-    {
-      name: '语音房',
-      path: '/voice-rooms',
-      icon: <Mic className="w-5 h-5" />,
-    },
-    {
-      name: '搜索',
-      path: '/search',
-      icon: <Search className="w-5 h-5" />,
-    },
-    {
-      name: '钱包',
-      path: '/wallet',
-      icon: <Wallet className="w-5 h-5" />,
-    },
-  ], [unreadTotal]);
 
   // 加载用户数据
   useEffect(() => {
@@ -213,16 +143,11 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
     setSidebarOpen(false);
   }, [navigate]);
 
+  const { logoutWithTransition } = useLogout();
+
   const handleLogout = useCallback(async () => {
-    try {
-      await auth.signOut();
-      localStorage.removeItem('token');
-      localStorage.removeItem('lastUsedPersonaId');
-      navigate('/');
-    } catch (error) {
-      console.error('登出失败:', error);
-    }
-  }, [navigate]);
+    await logoutWithTransition();
+  }, [logoutWithTransition]);
 
   const isActive = useCallback((path: string) => {
     if (path === '/chat') return location.pathname === '/chat' || location.pathname.startsWith('/chat?');
@@ -235,7 +160,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const frameName = getFrameNameFromUrl(currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame);
   const displayName = currentPersona?.displayName || currentPersona?.name || '选择角色';
 
-  // 页面标题映射（使用 useMemo 缓存）
+  // 页面标题映射
   const pageTitle = useMemo(() => {
     const path = location.pathname;
     if (path === '/chat' || path.startsWith('/chat?')) return '聊天室';
@@ -249,6 +174,9 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/changelog') return '更新日志';
     if (path === '/wallet') return '我的钱包';
     if (path === '/moxiangge') return '墨香阁';
+    if (path === '/activity') return '活动中心';
+    if (path === '/voice-rooms' || path.startsWith('/voice-room/')) return '星海语音房';
+    if (path === '/tianyige') return '天仪阁';
     if (path === '/author/dashboard') return '作者控制台';
     return '万物阁';
   }, [location.pathname]);
@@ -256,137 +184,170 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   // 计算经验值文本
   const expText = useMemo(() => getExpText(currentPersona), [currentPersona]);
 
+  // 统一分组菜单（统一集中在侧边菜单 drawer）
+  const menuGroups = useMemo(() => [
+    {
+      title: '皮角管理',
+      items: [
+        { icon: <Settings className="w-4.5 h-4.5 text-indigo-500" />, label: '角色主页设置', action: 'personaSettings' },
+        { icon: <UserIcon className="w-4.5 h-4.5 text-purple-500" />, label: '角色管理', action: 'persona' },
+      ]
+    },
+    {
+      title: '社交互动',
+      items: [
+        { icon: <Users className="w-4.5 h-4.5 text-emerald-500" />, label: '好友列表', action: 'friends' },
+        { icon: <UserPlus className="w-4.5 h-4.5 text-pink-500" />, label: '添加好友', action: 'addFriend' },
+        { icon: <Mail className="w-4.5 h-4.5 text-amber-500" />, label: '好友申请', action: 'requests', badge: friendUnreadCount },
+      ]
+    },
+    {
+      title: '奇妙世界',
+      items: [
+        { icon: <MessageCircle className="w-4.5 h-4.5 text-blue-500" />, label: '聊天室', action: 'chat', badge: unreadTotal },
+        { icon: <Newspaper className="w-4.5 h-4.5 text-cyan-500" />, label: '动态广场', action: 'feed' },
+        { icon: <Home className="w-4.5 h-4.5 text-indigo-500" />, label: '个人主页', action: 'home' },
+        { icon: <Gamepad2 className="w-4.5 h-4.5 text-purple-500" />, label: '活动中心 (小游戏)', action: 'activityCenter' },
+        { icon: <Mic className="w-4.5 h-4.5 text-violet-500" />, label: '星海语音房', action: 'voiceRooms' },
+        { icon: <BookOpen className="w-4.5 h-4.5 text-amber-500" />, label: '墨香阁', action: 'novel' },
+        { icon: <Sparkles className="w-4.5 h-4.5 text-indigo-400" />, label: '天仪阁', action: 'tianyige' },
+        { icon: <ShoppingBag className="w-4.5 h-4.5 text-sky-500" />, label: '奇妙商城', action: 'shop' },
+        { icon: <Wallet className="w-4.5 h-4.5 text-emerald-500" />, label: '我的钱包', action: 'wallet' },
+      ]
+    },
+    {
+      title: '系统服务',
+      items: [
+        { icon: <Search className="w-4.5 h-4.5 text-sky-500" />, label: '全局搜索', action: 'search' },
+        { icon: <Lock className="w-4.5 h-4.5 text-indigo-500" />, label: '隐私模式', action: 'afk' },
+        { icon: <Settings className="w-4.5 h-4.5 text-slate-500" />, label: '账号设置', action: 'settings' },
+        { icon: <MessageSquare className="w-4.5 h-4.5 text-cyan-500" />, label: '意见 & Bug反馈', action: 'feedback' },
+      ]
+    }
+  ], [friendUnreadCount, unreadTotal]);
+
+  const handleMenuAction = useCallback((action: string) => {
+    setSidebarOpen(false);
+    switch (action) {
+      case 'personaSettings':
+        if (currentPersona) {
+          navigate(`/persona/${currentPersona._id}`);
+        } else {
+          toast.error('您还没有选择角色');
+        }
+        break;
+      case 'persona':
+        navigate('/persona');
+        break;
+      case 'friends':
+        setShowFriendList(true);
+        break;
+      case 'addFriend':
+        setShowAddFriendModal(true);
+        break;
+      case 'requests':
+        setShowFriendRequests(true);
+        break;
+      case 'chat':
+        navigate('/chat');
+        break;
+      case 'feed':
+        navigate('/feed');
+        break;
+      case 'home':
+        navigate('/home');
+        break;
+      case 'activityCenter':
+        navigate('/activity');
+        break;
+      case 'voiceRooms':
+        navigate('/voice-rooms');
+        break;
+      case 'novel':
+        navigate('/moxiangge');
+        break;
+      case 'tianyige':
+        navigate('/tianyige');
+        break;
+      case 'shop':
+        navigate('/shop');
+        break;
+      case 'wallet':
+        navigate('/wallet');
+        break;
+      case 'search':
+        navigate('/search');
+        break;
+      case 'afk':
+        enterAFKManually();
+        break;
+      case 'settings':
+        navigate('/settings');
+        break;
+      case 'feedback':
+        navigate('/feedback');
+        break;
+    }
+  }, [currentPersona, navigate, enterAFKManually]);
+
   return (
-    <div className="h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800 flex flex-col overflow-hidden">
-      {/* 顶部导航栏（固定） */}
-      <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border-b border-gray-100 dark:border-gray-800 px-4 py-3 flex items-center justify-between sticky top-0 z-10 shadow-sm safe-top">
+    <div className="h-screen bg-gradient-to-br from-gray-50 via-gray-100 to-gray-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col overflow-hidden">
+      {/* 顶部导航栏 (平板专属：干净简约，仅保留菜单、标题、状态、角色切换) */}
+      <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-b border-gray-200/80 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between sticky top-0 z-20 shadow-sm safe-top">
         <div className="flex items-center gap-3">
           <motion.button
             onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="menu-trigger p-2 text-gray-500 hover:text-blue-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
+            className="menu-trigger p-2 text-gray-600 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-xl hover:bg-indigo-50 dark:hover:bg-slate-800/80 transition-all duration-200 relative"
             whileTap={{ scale: 0.95 }}
+            title="打开菜单"
           >
             <Menu className="w-5 h-5" />
-          </motion.button>
-          
-          <img src="/favicon.svg" alt="Logo" className="w-8 h-8" />
-          <h1 className="text-lg font-semibold bg-gradient-to-r from-blue-600 to-cyan-600 bg-clip-text text-transparent hidden sm:inline">
-            万物阁
-          </h1>
-          <span className="text-xs text-gray-400 hidden sm:inline">| 角色扮演</span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => navigate('/moxiangge')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-200 ${
-              location.pathname === '/moxiangge' || location.pathname.startsWith('/moxiangge/')
-                ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md'
-                : 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/30'
-            }`}
-            title="墨香阁"
-          >
-            <BookOpen className="w-4 h-4" />
-            <span className="text-sm font-medium hidden md:inline">墨香阁</span>
-          </motion.button>
-
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => navigate('/voice-rooms')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-200 ${
-              location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/')
-                ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-md'
-                : 'bg-violet-50 dark:bg-violet-900/20 text-violet-600 dark:text-violet-400 hover:bg-violet-100 dark:hover:bg-violet-900/30'
-            }`}
-            title="星海语音房"
-          >
-            <Mic className="w-4 h-4" />
-            <span className="text-sm font-medium hidden md:inline">语音房</span>
-          </motion.button>
-
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => setShowFriendList(true)}
-            className="relative p-2 text-gray-500 hover:text-green-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
-            title="好友列表"
-          >
-            <Users className="w-4 h-4" />
-          </motion.button>
-
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => setShowAddFriendModal(true)}
-            className="p-2 text-gray-500 hover:text-purple-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
-            title="添加好友"
-          >
-            <UserPlus className="w-4 h-4" />
-          </motion.button>
-
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => setShowFriendRequests(true)}
-            className="relative p-2 text-gray-500 hover:text-yellow-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
-            title="好友申请"
-          >
-            <Mail className="w-4 h-4" />
-            {friendUnreadCount > 0 && (
-              <motion.span
-                initial={{ scale: 0 }}
-                animate={{ scale: [1, 1.2, 1] }}
-                transition={{ repeat: Infinity, duration: 1.5 }}
-                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-red-500 rounded-full shadow-md"
-              />
+            {(friendUnreadCount > 0 || unreadTotal > 0) && (
+              <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
             )}
           </motion.button>
+          
+          <div className="flex items-center gap-2 cursor-pointer" onClick={() => navigate('/chat')}>
+            <img src="/favicon.svg" alt="Logo" className="w-8 h-8 drop-shadow-sm" />
+            <div>
+              <h1 className="text-base font-bold bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 bg-clip-text text-transparent">
+                万物阁
+              </h1>
+              <p className="text-[10px] text-gray-400 dark:text-gray-500 font-medium -mt-0.5">
+                {pageTitle}
+              </p>
+            </div>
+          </div>
+        </div>
 
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={enterAFKManually}
-            className="p-2 text-gray-500 hover:text-blue-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
-            title="隐私模式"
-          >
-            <Lock className="w-4 h-4" />
-          </motion.button>
-
+        {/* 右侧统一控件：网络状态、钻石、角色 */}
+        <div className="flex items-center gap-3">
           <ConnectionStatus showText={false} />
-          
           <DiamondBalance size="sm" />
-          
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => navigate('/search')}
-            className="p-2 text-gray-500 hover:text-blue-600 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
-          >
-            <Search className="w-5 h-5" />
-          </motion.button>
 
-          {/* 🆕 角色切换区域（顶部栏右侧） */}
+          {/* 角色切换面板 trigger */}
           <div className="relative" ref={personaMenuRef}>
             <motion.button
               whileTap={{ scale: 0.95 }}
               onClick={() => setShowPersonaMenu(!showPersonaMenu)}
-              className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200"
+              className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-gray-100/80 dark:bg-slate-800/80 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-all duration-200 border border-gray-200/50 dark:border-slate-700/50"
             >
               <AvatarFrame
                 avatarUrl={currentPersona?.avatar || ''}
                 frameName={frameName}
                 size="sm"
               />
-              <div className="hidden lg:block text-left">
+              <div className="text-left hidden sm:block">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm text-gray-700 dark:text-gray-300">
+                  <span className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate max-w-[100px]">
                     {displayName}
                   </span>
-                  <span className="text-[8px] px-1 py-0.5 rounded-full bg-gradient-to-r from-blue-500 to-cyan-500 text-white font-bold">
+                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold flex-shrink-0">
                     Lv.{currentPersona?.level || 1}
                   </span>
                 </div>
-                <p className="text-[10px] text-gray-400 dark:text-gray-500">
-                  {currentPersona?.title || '🌱 初入万物'}
-                </p>
               </div>
-              <ChevronDown className={`w-3 h-3 text-gray-400 transition-transform duration-200 ${showPersonaMenu ? 'rotate-180' : ''}`} />
+              <ChevronDown className={`w-3.5 h-3.5 text-gray-400 transition-transform duration-200 ${showPersonaMenu ? 'rotate-180' : ''}`} />
             </motion.button>
 
             <AnimatePresence>
@@ -407,7 +368,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         </div>
       </div>
 
-      {/* 侧边栏抽屉 */}
+      {/* 侧边栏抽屉 (菜单分离统一架构) */}
       <AnimatePresence>
         {sidebarOpen && (
           <>
@@ -416,7 +377,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="fixed inset-0 bg-black/40 backdrop-blur-sm z-20"
+              className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-30"
               onClick={() => setSidebarOpen(false)}
             />
             <motion.div
@@ -425,19 +386,9 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="fixed left-0 top-0 bottom-0 w-80 bg-white dark:bg-gray-900 shadow-2xl z-30 flex flex-col safe-top"
+              className="fixed left-0 top-0 bottom-0 w-80 bg-white dark:bg-slate-900 shadow-2xl z-40 flex flex-col"
             >
-              <div className="p-6 border-b border-gray-100 dark:border-gray-800 bg-gradient-to-r from-blue-50 to-cyan-50 dark:from-blue-900/20 dark:to-cyan-900/20">
-                <div className="flex items-center gap-3">
-                  <img src="/favicon.svg" alt="Logo" className="w-12 h-12" />
-                  <div>
-                    <h2 className="text-lg font-bold text-gray-800 dark:text-gray-200">万物阁</h2>
-                    <p className="text-xs text-gray-400">角色扮演聊天室</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* 当前角色信息 */}
+              {/* 头部角色名片 */}
               <div 
                 onClick={() => {
                   if (currentPersona) {
@@ -445,10 +396,10 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
                     navigate(`/persona/${currentPersona._id}`);
                   }
                 }}
-                className="p-4 mx-4 mt-4 bg-gradient-to-r from-blue-50 to-cyan-50 dark:from-blue-900/20 dark:to-cyan-900/20 rounded-xl cursor-pointer hover:opacity-90 active:scale-[0.98] transition-all"
+                className="p-5 border-b border-gray-100 dark:border-slate-800/80 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10 cursor-pointer hover:opacity-95 active:scale-[0.98] transition-all"
                 title="点击进入角色主页设置"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3.5">
                   <AvatarFrame
                     avatarUrl={currentPersona?.avatar || ''}
                     frameName={frameName}
@@ -456,21 +407,21 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
                   />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <p className="font-semibold text-gray-800 dark:text-gray-200 truncate">
+                      <p className="font-bold text-gray-800 dark:text-gray-100 text-base truncate">
                         {displayName}
                       </p>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-gradient-to-r from-blue-500 to-cyan-500 text-white font-bold flex-shrink-0">
+                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold flex-shrink-0">
                         Lv.{currentPersona?.level || 1}
                       </span>
                     </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                       {currentPersona?.title || '🌱 初入万物'}
                     </p>
-                    <div className="mt-1.5 w-full">
+                    <div className="mt-2 w-full">
                       <div className="flex items-center gap-2">
-                        <div className="flex-1 h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                        <div className="flex-1 h-2 bg-gray-200 dark:bg-slate-800 rounded-full overflow-hidden">
                           <motion.div 
-                            className="h-full rounded-full bg-gradient-to-r from-blue-500 to-cyan-500"
+                            className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500"
                             initial={{ width: 0 }}
                             animate={{ width: `${getExpPercentage(currentPersona)}%` }}
                             transition={{ duration: 0.5 }}
@@ -481,144 +432,55 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
                         </span>
                       </div>
                     </div>
-                    {currentPersona?.sameNameNumber && (
-                      <p className="text-xs text-gray-500 mt-0.5">#{currentPersona.sameNameNumber}</p>
-                    )}
                   </div>
                 </div>
               </div>
 
-              {/* 导航菜单 */}
-              <nav className="flex-1 px-4 py-4 space-y-1 overflow-y-auto">
-                {navItems.map((item, index) => (
-                  <motion.button
-                    key={item.path}
-                    custom={index}
-                    variants={menuItemVariants}
-                    initial="hidden"
-                    animate="visible"
-                    whileTap="tap"
-                    onClick={() => handleNavigate(item.path)}
-                    className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 ${
-                      isActive(item.path)
-                        ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-md'
-                        : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400'
-                    }`}
-                  >
-                    {item.icon}
-                    <span className="font-medium">{item.name}</span>
-                    {item.badge !== undefined && item.badge > 0 && !isActive(item.path) && (
-                      <motion.span
-                        initial={{ scale: 0 }}
-                        animate={{ scale: 1 }}
-                        className="ml-auto bg-red-500 text-white text-xs px-2 py-0.5 rounded-full"
-                      >
-                        {item.badge > 99 ? '99+' : item.badge}
-                      </motion.span>
-                    )}
-                  </motion.button>
+              {/* 分组菜单列表 */}
+              <div className="flex-1 py-3 overflow-y-auto overflow-x-hidden space-y-4 px-3">
+                {menuGroups.map((group) => (
+                  <div key={group.title} className="space-y-1">
+                    <div className="px-3 py-1 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-widest border-l-2 border-indigo-500/80 bg-indigo-500/5 dark:bg-indigo-500/10 rounded-r-md">
+                      {group.title}
+                    </div>
+                    <div className="space-y-0.5">
+                      {group.items.map((item, index) => (
+                        <motion.button
+                          key={item.label}
+                          custom={index}
+                          variants={menuItemVariants}
+                          initial="hidden"
+                          animate="visible"
+                          whileTap="tap"
+                          onClick={() => handleMenuAction(item.action)}
+                          className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-gray-700 dark:text-slate-300 hover:bg-indigo-50/80 dark:hover:bg-slate-800/80 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all text-sm font-medium"
+                        >
+                          <div className="flex items-center gap-3">
+                            {item.icon}
+                            <span>{item.label}</span>
+                          </div>
+                          {item.badge !== undefined && item.badge > 0 && (
+                            <span className="px-2 py-0.5 text-xs rounded-full bg-rose-500 text-white font-bold shadow-sm">
+                              {item.badge > 99 ? '99+' : item.badge}
+                            </span>
+                          )}
+                        </motion.button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
+              </div>
 
-                <div className="border-t border-gray-100 dark:border-gray-800 my-2"></div>
-
-                <motion.button
-                  custom={navItems.length}
-                  variants={menuItemVariants}
-                  initial="hidden"
-                  animate="visible"
-                  whileTap="tap"
-                  onClick={() => {
-                    setSidebarOpen(false);
-                    setShowFriendList(true);
-                  }}
-                  className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-green-600 dark:hover:text-green-400 transition-all duration-200"
-                >
-                  <Users className="w-5 h-5" />
-                  <span className="font-medium">好友列表</span>
-                </motion.button>
-
-                <motion.button
-                  custom={navItems.length + 1}
-                  variants={menuItemVariants}
-                  initial="hidden"
-                  animate="visible"
-                  whileTap="tap"
-                  onClick={() => {
-                    setSidebarOpen(false);
-                    setShowAddFriendModal(true);
-                  }}
-                  className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-purple-600 dark:hover:text-purple-400 transition-all duration-200"
-                >
-                  <UserPlus className="w-5 h-5" />
-                  <span className="font-medium">添加好友</span>
-                </motion.button>
-
-                <motion.button
-                  custom={navItems.length + 2}
-                  variants={menuItemVariants}
-                  initial="hidden"
-                  animate="visible"
-                  whileTap="tap"
-                  onClick={() => {
-                    setSidebarOpen(false);
-                    setShowFriendRequests(true);
-                  }}
-                  className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-yellow-600 dark:hover:text-yellow-400 transition-all duration-200 relative"
-                >
-                  <Mail className="w-5 h-5" />
-                  <span className="font-medium flex-1 text-left">好友申请</span>
-                  {friendUnreadCount > 0 && (
-                    <motion.span
-                      initial={{ scale: 0 }}
-                      animate={{ scale: 1 }}
-                      className="px-2 py-0.5 text-xs rounded-full bg-red-500 text-white"
-                    >
-                      {friendUnreadCount > 99 ? '99+' : friendUnreadCount}
-                    </motion.span>
-                  )}
-                </motion.button>
-              </nav>
-
-              <div className="p-4 border-t border-gray-100 dark:border-gray-800 space-y-2 safe-bottom">
-                {currentPersona && (
-                  <motion.button
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => handleNavigate(`/persona/${currentPersona._id}`)}
-                    className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400 transition-all duration-200 font-medium"
-                  >
-                    <Settings className="w-4 h-4 text-blue-500" />
-                    <span>角色主页设置</span>
-                  </motion.button>
-                )}
-
-                <motion.button
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => handleNavigate('/settings')}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400 transition-all duration-200"
-                >
-                  <Settings className="w-4 h-4" />
-                  <span>账号设置</span>
-                </motion.button>
-
-                <motion.button
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => handleNavigate('/feedback')}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400 transition-all duration-200"
-                >
-                  <MessageSquare className="w-4 h-4 text-cyan-500" />
-                  <span>意见 & Bug反馈</span>
-                </motion.button>
-
+              {/* 底部退出组 */}
+              <div className="p-4 border-t border-gray-100 dark:border-slate-800/80 bg-gray-50/50 dark:bg-slate-900/50">
                 <motion.button
                   whileTap={{ scale: 0.98 }}
                   onClick={handleLogout}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 transition-all duration-200"
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-all font-semibold text-sm"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>退出登录</span>
                 </motion.button>
-                
-                <p className="text-[10px] text-gray-400 text-center mt-3">v1.0.0 | 万物阁</p>
               </div>
             </motion.div>
           </>
@@ -639,12 +501,12 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
 
       <AnimatePresence>
         {showFriendList && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
             <motion.div 
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md h-[500px] bg-white dark:bg-gray-900 rounded-2xl shadow-xl overflow-hidden"
+              className="w-full max-w-md h-[500px] bg-white dark:bg-slate-900 rounded-2xl shadow-xl overflow-hidden border border-gray-200 dark:border-slate-800"
             >
               <FriendList 
                 onSelectFriend={(id, name, avatar, number) => {
@@ -660,12 +522,12 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
 
       <AnimatePresence>
         {showFriendRequests && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
             <motion.div 
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md h-[500px] bg-white dark:bg-gray-900 rounded-2xl shadow-xl overflow-hidden"
+              className="w-full max-w-md h-[500px] bg-white dark:bg-slate-900 rounded-2xl shadow-xl overflow-hidden border border-gray-200 dark:border-slate-800"
             >
               <FriendRequests 
                 onClose={() => setShowFriendRequests(false)}

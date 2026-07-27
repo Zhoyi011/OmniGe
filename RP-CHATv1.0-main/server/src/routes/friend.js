@@ -232,7 +232,7 @@ router.post('/request', requirePersona, async (req, res) => {
     await request.save();
     
     // 发送 Socket 通知
-    const targetUser = await User.findById(targetPersona.userId);
+    const targetUser = targetPersona ? await User.findById(targetPersona.userId) : null;
     const io = req.app.get('io');
     if (targetUser && io) {
       io.to(`user:${targetUser._id}`).emit('friend-request-received', {
@@ -289,7 +289,7 @@ router.post('/request/:requestId/handle', requirePersona, async (req, res) => {
       
       // 通知申请者
       const fromPersona = await Persona.findById(request.fromPersonaId);
-      const fromUser = await User.findById(fromPersona.userId);
+      const fromUser = fromPersona ? await User.findById(fromPersona.userId) : null;
       const io = req.app.get('io');
       
       if (fromUser && io) {

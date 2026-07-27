@@ -87,9 +87,19 @@ class AgoraService {
       await this.init(appId);
     }
     
-    if (this.isJoined) {
+    if (this.isJoined && this.client?.connectionState === 'CONNECTED') {
       console.log('🎙️ [Agora] 已经加入频道，跳过 join');
       return true;
+    }
+
+    if (this.client && this.client.connectionState !== 'DISCONNECTED') {
+      try {
+        console.log(`🔌 [Agora] 客户端处于非断开状态 (${this.client.connectionState})，先执行 leave...`);
+        await this.client.leave();
+      } catch (e) {
+        console.warn('🔌 [Agora] 离开旧频道时异常:', e);
+      }
+      this.isJoined = false;
     }
     
     try {
@@ -104,16 +114,17 @@ class AgoraService {
       this.isJoined = true;
       console.log('✅ [Agora] 成功作为观众加入语音频道:', channelName);
       return true;
-    } catch (error) {
+    } catch (error: any) {
       console.error('[Agora] 加入频道失败:', error);
-      return false;
+      this.isJoined = false;
+      throw error;
     }
   }
 
   // 2. 上麦发言：申请麦克风权限并发布本地音频
   async publishMicrophone() {
-    if (!this.client || !this.isJoined) {
-      console.error('[Agora] 尚未加入频道，无法发布麦克风');
+    if (!this.client || !this.isJoined || this.client.connectionState !== 'CONNECTED') {
+      console.warn('[Agora] 尚未加入频道，跳过发布麦克风');
       return false;
     }
 

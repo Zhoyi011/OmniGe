@@ -6,6 +6,7 @@ import { auth } from '../../firebase/config';
 import { authApi, type User, type Persona } from '../../services/api';
 import { roomApi } from '../../services/api';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useLogout } from '../../contexts/LogoutContext';
 import DiamondBalance from '../diamond/DiamondBalance';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
@@ -20,7 +21,7 @@ import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, Menu, Home, MessageCircle, Newspaper, 
   Lock, Search, LogOut, Settings, User as UserIcon, ShoppingBag, Wallet,
-  ChevronRight, BookOpen, Sparkles, Mic, MessageSquare
+  ChevronRight, BookOpen, Sparkles, Mic, MessageSquare, Gamepad2
 } from 'lucide-react';
 
 interface Props {
@@ -248,16 +249,11 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     navigate(path);
   }, [navigate]);
 
+  const { logoutWithTransition } = useLogout();
+
   const handleLogout = useCallback(async () => {
-    try {
-      await auth.signOut();
-      localStorage.removeItem('token');
-      localStorage.removeItem('lastUsedPersonaId');
-      navigate('/');
-    } catch (error) {
-      console.error('登出失败:', error);
-    }
-  }, [navigate]);
+    await logoutWithTransition();
+  }, [logoutWithTransition]);
 
   const frameName = getFrameNameFromUrl(currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame);
   const displayName = currentPersona?.displayName || currentPersona?.name || '未选择角色';
@@ -298,6 +294,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
     {
       title: '奇妙世界',
       items: [
+        { icon: <Gamepad2 className="w-4 h-4" />, label: '活动中心 (小游戏)', action: 'activityCenter', color: 'from-indigo-500 to-purple-500' },
         { icon: <Mic className="w-4 h-4" />, label: '星海语音房', action: 'voiceRooms', color: 'from-violet-500 to-fuchsia-500' },
         { icon: <BookOpen className="w-4 h-4" />, label: '墨香阁', action: 'novel', color: 'from-amber-500 to-orange-500' },
         { icon: <Sparkles className="w-4 h-4" />, label: '天仪阁', action: 'tianyige', color: 'from-purple-500 to-indigo-500' },
@@ -342,6 +339,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         break;
       case 'novel':
         navigate('/moxiangge');
+        break;
+      case 'activityCenter':
+        navigate('/activity');
         break;
       case 'tianyige':
         navigate('/tianyige');

@@ -40,7 +40,7 @@ router.post('/chat', authMiddleware, async (req, res) => {
 
     // 获取私聊好友关系类型 (friend, couple, soulmate, master, apprentice)
     let relationshipType = 'friend';
-    const rel = userPersona.relationships?.find(r => r.targetPersonaId?.toString() === personaId._id.toString());
+    const rel = userPersona.relationships?.find(r => r.targetPersonaId?.toString() === persona._id.toString());
     if (rel) {
       relationshipType = rel.type;
     } else {

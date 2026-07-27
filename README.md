@@ -1,73 +1,44 @@
-# React + TypeScript + Vite
+# 🎮 万物阁 (OmniGe) H5 小游戏 & 活动中心
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+项目已成功整合 **H5 小游戏与动态活动中心系统**，支持外部 H5 小游戏（如 GitHub Pages、Vercel 部署）通过安全 `postMessage` 机制接入万物阁，实现通关自动发放 💎 钻石与限定头像框。
 
-Currently, two official plugins are available:
+---
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## 📖 小游戏 AI & 开发者接入指南 (Mini-Game Developer Integration)
 
-## React Compiler
+小游戏开发者或 AI 在制作可嵌入万物阁的小游戏时，请遵循以下规范：
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+### 1. 发送通关信号 (postMessage)
 
-## Expanding the ESLint configuration
+当玩家在 H5 小游戏中通关时，小游戏代码中调用：
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
+```javascript
+if (window.parent && window.parent !== window) {
+  window.parent.postMessage(
+    {
+      type: 'OMNIGE_GAME_OVER', // 必须: 约定暗号
+      pass: true,               // 必须: 标识通关成功
+      score: 100                // 可选: 分数
     },
-  },
-])
+    '*'                         // 允许跨域 postMessage
+  );
+}
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+### 2. 沙箱权限配置 (Iframe Sandbox)
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+万物阁客户端在嵌入游戏时提供以下 `sandbox` 规则：
+```html
+<iframe
+  src="https://your-game-url.github.io/"
+  sandbox="allow-scripts allow-same-origin allow-popups"
+/>
 ```
+
+---
+
+## 🛠️ 三设备响应式支持 (Responsive Support)
+
+- **桌面端 (Desktop)**：高质感毛玻璃全屏体验，3列卡片展示与管理。
+- **平板端 (Tablet)**：平滑网格拉伸与无缝预览。
+- **移动端 (Mobile)**：触控友好，单列大图与快速游戏启动。

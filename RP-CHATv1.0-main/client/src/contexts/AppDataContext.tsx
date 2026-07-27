@@ -520,7 +520,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     if (!token) return null;
 
     try {
-      const data = await request<any>('/user/sync');
+      const data = await request<any>('/user/sync', { silent: true } as any);
       if (data && data.success) {
         setDiamonds(data.diamonds);
         setPaidDiamonds(data.paidDiamonds);
@@ -536,7 +536,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       }
       return data;
     } catch (error) {
-      console.error('一键快取数据同步失败:', error);
+      // 静默轮询错误无需在控制台高亮抛框
       return null;
     }
   }, [getToken, friendRequests.length, loadFriendRequests]);
@@ -616,7 +616,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   usePolling(loadQuickSync, () => {}, { 
     id: 'global_quick_sync', 
     interval: 10000,
-    enabled: true
+    enabled: !!getToken()
   });
 
   // 🔥 其它所有普通轮询全部禁用，等系统稳定后再逐步恢复

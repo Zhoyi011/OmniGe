@@ -247,12 +247,28 @@ export const VoiceRoomDetail: React.FC = () => {
       // 4. 作为观众加入频道 (传入整型 UID，完美提升连接稳定性和解析性能)
       setVoiceStateName('正在打通星波语音轨道...');
       addVoiceLog(`正在打通语音通道: 频道[${roomId}]，UID[${numericUid}]...`);
-      const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, numericUid);
-      if (joined) {
-        setVoiceStateName('已连接');
-        addVoiceLog('✅ 星波语音轨道打通成功！当前作为观众模式监听。');
-      } else {
-        throw new Error('Agora 引擎加入语音信道被拒绝，可能因为 Token 无效或证书配置有误。');
+      try {
+        const joined = await agoraService.joinChannel(currentAppId, roomId, appToken, numericUid);
+        if (joined) {
+          setVoiceStateName('已连接');
+          addVoiceLog('✅ 星波语音轨道打通成功！当前作为观众模式监听。');
+        } else {
+          throw new Error('Agora 引擎加入语音信道被拒绝，可能因为 Token 无效或证书配置有误。');
+        }
+      } catch (joinErr: any) {
+        if (joinErr?.code === 'UID_CONFLICT' || joinErr?.message?.includes('UID_CONFLICT')) {
+          addVoiceLog('⚠️ 检测到 UID 冲突，正在重新生成随机 UID 重试...');
+          const retryUid = (numericUid + Math.floor(Math.random() * 89999) + 10000) % 2147483647;
+          setAgoraUid(retryUid);
+          const retryConfig = await voiceApi.getConfig(roomId, retryUid);
+          const retryJoined = await agoraService.joinChannel(currentAppId, roomId, retryConfig.token, retryUid);
+          if (retryJoined) {
+            setVoiceStateName('已连接');
+            addVoiceLog('✅ 重试成功，星波语音轨道已打通！');
+            return;
+          }
+        }
+        throw joinErr;
       }
     } catch (err: any) {
       console.error('[VoiceRoom] 初始化 Agora 失败:', err);

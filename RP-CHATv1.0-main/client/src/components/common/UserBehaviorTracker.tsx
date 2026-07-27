@@ -10,9 +10,18 @@ const getImportMetaEnv = () => {
 };
 
 const getBaseUrl = () => {
+  const isLocalOrDevServer = typeof window !== 'undefined' && (
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname.includes('run.app')
+  );
+
+  if (isLocalOrDevServer) {
+    return '';
+  }
+
   const env = getImportMetaEnv();
   // 1. 如果你在打包或构建时设置了环境变量 VITE_SERVER_URL，则会优先使用该变量
-  // 例如：在打包命令行中运行 VITE_SERVER_URL=https://your-app.onrender.com npm run build
   if (env && env.VITE_SERVER_URL) {
     return env.VITE_SERVER_URL;
   }
@@ -25,8 +34,6 @@ const getBaseUrl = () => {
   );
   
   if (isCapacitor) {
-    // 💡 提示：在这里填入你的 Render 后端网址（例如：https://rp-chat-backend.onrender.com）
-    // 默认回退到当前的 AI Studio 开发服务器，这样无需配置即可在 App 中进行沙盒测试
     return 'https://rp-chatv1-0.onrender.com';
   }
   
@@ -59,7 +66,7 @@ export const useUserBehaviorTracker = () => {
         })
       });
     } catch (error) {
-      console.error('[Behavior Tracker] Failed to report duration:', error);
+      console.warn('[Behavior Tracker] Failed to report duration:', error);
     }
   };
 

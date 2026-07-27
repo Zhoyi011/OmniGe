@@ -37,3 +37,4 @@
 {"type":"API_ACCESS_DENIED","statusCode":401,"method":"GET","url":"/list","ip":"::ffff:127.0.0.1","userAgent":"Python-urllib/3.10","userId":"unknown","timestamp":"2026-07-24T12:08:04.359Z","error":"请先登录"}
 {"type":"API_ACCESS_DENIED","statusCode":403,"method":"GET","url":"/list","ip":"::ffff:127.0.0.1","userAgent":"Python-urllib/3.10","userId":"unknown","timestamp":"2026-07-24T12:08:14.696Z","error":"权限不足，需要超级管理员或所有者权限"}
 {"type":"API_ACCESS_DENIED","statusCode":401,"method":"GET","url":"/list","ip":"::ffff:127.0.0.1","userAgent":"Python-urllib/3.10","userId":"6a6355aa6ce006485a79d4cb","timestamp":"2026-07-24T12:08:14.768Z"}
+{"type":"API_ACCESS_DENIED","statusCode":401,"method":"GET","url":"/sync","ip":"::ffff:127.0.0.1","userAgent":"curl/7.88.1","userId":"unknown","timestamp":"2026-07-25T07:54:21.281Z","error":"请先登录"}

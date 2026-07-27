@@ -6,7 +6,7 @@ const titleSchema = new mongoose.Schema({
   color: { type: String, default: '#6b7280' },
   icon: { type: String, default: '🏷️' },
   permission: { type: String, enum: ['member', 'admin', 'owner'], default: 'member' },
-  roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room', required: true },
+  roomId: { type: mongoose.Schema.Types.Mixed, required: true },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   isActive: { type: Boolean, default: true },
   createdAt: { type: Date, default: Date.now }

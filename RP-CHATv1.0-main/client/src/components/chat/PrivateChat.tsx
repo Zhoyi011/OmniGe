@@ -70,42 +70,69 @@ const PrivateChat: React.FC<Props> = ({
     fetchCurrentPersona();
   }, [isOpen]);
 
-  // 检查好友关系 (基于复合唯一编号的映射进行严格校验)
+  // 检查好友关系并加载消息 (利用服务端 API 权威校验)
   useEffect(() => {
-    if (!isOpen) return;
-    const foundFriend = friends.find(f => f.friend && f.friend.id === targetPersonaId);
-    if (foundFriend && foundFriend.friend) {
-      const targetUserId = foundFriend.friend.userId;
-      const isFriendNow = checkFriendship(targetUserId, targetPersonaId);
-      setIsFriend(isFriendNow);
-    } else {
-      setIsFriend(false);
-    }
-    setIsChecking(false);
-  }, [friends, targetPersonaId, isOpen, checkFriendship]);
+    if (!isOpen || !targetPersonaId) return;
 
-  // 加载消息
-  useEffect(() => {
-    if (!isOpen || !isFriend || !privateRoomId || !currentPersona) return;
+    let isMounted = true;
+    setIsChecking(true);
     
-    const loadMessages = async () => {
-      setLoading(true);
+    const verifyAndLoad = async () => {
       try {
         const token = localStorage.getItem('token');
         const response = await fetch(`${API_BASE}/private-chat/${targetPersonaId}/messages`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
-        const data = await response.json();
-        setMessages(data.messages || []);
-        notificationService.clearRoomUnread(privateRoomId);
+
+        if (response.ok) {
+          const data = await response.json();
+          if (isMounted) {
+            setIsFriend(true);
+            setMessages(data.messages || []);
+            setIsChecking(false);
+            setLoading(false);
+          }
+        } else if (response.status === 403 || response.status === 401) {
+          if (isMounted) {
+            setIsFriend(false);
+            setIsChecking(false);
+            setLoading(false);
+          }
+        } else {
+          // 备用客户端列表校验
+          const isF = (friends || []).some(f => f.friend && (
+            String(f.friend.id || f.friend._id) === String(targetPersonaId)
+          ));
+          if (isMounted) {
+            setIsFriend(isF);
+            setIsChecking(false);
+            setLoading(false);
+          }
+        }
       } catch (error) {
-        console.error('加载消息失败:', error);
-      } finally {
-        setLoading(false);
+        console.warn('获取私聊消息失败:', error);
+        if (isMounted) {
+          const isF = (friends || []).some(f => f.friend && (
+            String(f.friend.id || f.friend._id) === String(targetPersonaId)
+          ));
+          setIsFriend(isF);
+          setIsChecking(false);
+          setLoading(false);
+        }
       }
     };
-    
-    loadMessages();
+
+    verifyAndLoad();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, targetPersonaId, friends]);
+
+  // Socket 订阅与进入私聊房间
+  useEffect(() => {
+    if (!isOpen || !isFriend || !privateRoomId || !currentPersona) return;
+
     notificationService.clearRoomUnread(privateRoomId);
     
     if (user) {
@@ -175,9 +202,10 @@ const PrivateChat: React.FC<Props> = ({
   }, [messages]);
 
   const sendMessage = useCallback(() => {
-    if (!inputValue.trim() || !isFriend || !currentPersona || !user) return;
+    const uid = user?.uid || currentPersona?.userId;
+    if (!inputValue.trim() || !isFriend || !currentPersona || !uid) return;
     setIsSending(true);
-    socketService.sendMessage(privateRoomId, user.uid, currentPersona._id, inputValue.trim(), false);
+    socketService.sendMessage(privateRoomId, uid, currentPersona._id, inputValue.trim(), false);
     setInputValue('');
     setTimeout(() => setIsSending(false), 300);
   }, [inputValue, isFriend, currentPersona, user, privateRoomId]);
@@ -193,6 +221,14 @@ const PrivateChat: React.FC<Props> = ({
       sendMessage();
     }
   };
+
+  const filteredMessages = useMemo(() => {
+    if (!searchQuery.trim()) return messages;
+    const query = searchQuery.toLowerCase();
+    return messages.filter(msg => 
+      msg.content && typeof msg.content === 'string' && msg.content.toLowerCase().includes(query)
+    );
+  }, [messages, searchQuery]);
 
   if (!isOpen) return null;
 
@@ -242,14 +278,6 @@ const PrivateChat: React.FC<Props> = ({
       </div>
     );
   }
-
-  const filteredMessages = useMemo(() => {
-    if (!searchQuery.trim()) return messages;
-    const query = searchQuery.toLowerCase();
-    return messages.filter(msg => 
-      msg.content && typeof msg.content === 'string' && msg.content.toLowerCase().includes(query)
-    );
-  }, [messages, searchQuery]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
@@ -317,8 +345,12 @@ const PrivateChat: React.FC<Props> = ({
           ) : (
             <>
               {filteredMessages.map((msg) => {
-                const isSelf = msg.personaId?._id === currentPersona?._id;
-                const urls = msg.content.match(/https?:\/\/[^\s]+/g) || [];
+                const senderPersonaId = typeof msg.personaId === 'object' && msg.personaId !== null
+                  ? (msg.personaId._id || msg.personaId.id)
+                  : msg.personaId;
+                const myPersonaId = currentPersona?._id || currentPersona?.id;
+                const isSelf = !!(senderPersonaId && myPersonaId && String(senderPersonaId) === String(myPersonaId));
+                const urls = (msg.content && typeof msg.content === 'string') ? (msg.content.match(/https?:\/\/[^\s]+/g) || []) : [];
                 return (
                   <div key={msg._id} className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
                     <div className={`max-w-[75%] px-3 py-2 rounded-2xl ${

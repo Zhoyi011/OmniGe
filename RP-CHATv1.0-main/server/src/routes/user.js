@@ -399,41 +399,67 @@ router.get('/sync', authMiddleware, async (req, res) => {
       return res.status(404).json({ error: '用户不存在' });
     }
 
-    // 1. 获取用户所有的活跃角色 IDs
-    const Persona = require('../models/Persona');
-    const personas = await Persona.find({ userId: req.userId, status: 'approved' }).select('_id');
-    const personaIds = personas.map(p => p._id);
-
-    // 2. 并行获取未读消息总数
-    const PersonaRoom = require('../models/PersonaRoom');
-    const UserReadRecord = require('../models/UserReadRecord');
-    const Message = require('../models/Message');
-
-    const personaRooms = await PersonaRoom.find({ personaId: { $in: personaIds } }).select('roomId');
-    
     let totalUnread = 0;
-    
-    // 使用 Promise.all 进行并发高性能统计
-    await Promise.all(personaRooms.map(async (pr) => {
-      const lastRead = await UserReadRecord.findOne({
-        userId: req.userId,
-        roomId: pr.roomId
-      }).select('lastReadAt');
-      
-      const unread = await Message.countDocuments({
-        roomId: pr.roomId,
-        personaId: { $nin: personaIds },
-        createdAt: { $gt: lastRead?.lastReadAt || new Date(0) }
-      });
-      totalUnread += unread;
-    }));
+    let friendRequestsCount = 0;
 
-    // 3. 获取待处理好友申请数量
-    const FriendRequest = require('../models/FriendRequest');
-    const friendRequestsCount = await FriendRequest.countDocuments({
-      toPersonaId: { $in: personaIds },
-      status: 'pending'
-    });
+    // 1. 获取用户所有的活跃角色 IDs
+    let personaIds = [];
+    try {
+      const Persona = require('../models/Persona');
+      const personas = await Persona.find({ userId: req.userId, status: 'approved' }).select('_id');
+      personaIds = personas.map(p => p._id);
+    } catch (e) {
+      console.warn('⚠️ 获取用户角色列表失败:', e.message);
+    }
+
+    // 2. 高性能批量计算未读消息总数（增加容错）
+    if (personaIds.length > 0) {
+      try {
+        const PersonaRoom = require('../models/PersonaRoom');
+        const UserReadRecord = require('../models/UserReadRecord');
+        const Message = require('../models/Message');
+
+        const personaRooms = await PersonaRoom.find({ personaId: { $in: personaIds } }).select('roomId');
+        const roomIds = personaRooms.map(pr => pr.roomId);
+
+        if (roomIds.length > 0) {
+          // 批量获取阅读记录，避免循环查询 DB
+          const readRecords = await UserReadRecord.find({
+            userId: req.userId,
+            roomId: { $in: roomIds }
+          }).select('roomId lastReadAt');
+
+          const readMap = new Map();
+          readRecords.forEach(rr => readMap.set(rr.roomId.toString(), rr.lastReadAt));
+
+          // 单条 MongoDB 条件查询计算未读消息总数，大幅降低 DB 压力
+          const orConditions = roomIds.map(roomId => ({
+            roomId,
+            createdAt: { $gt: readMap.get(roomId.toString()) || new Date(0) }
+          }));
+
+          if (orConditions.length > 0) {
+            totalUnread = await Message.countDocuments({
+              personaId: { $nin: personaIds },
+              $or: orConditions
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('⚠️ 计算未读消息总数失败:', err.message);
+      }
+
+      // 3. 获取待处理好友申请数量（增加容错）
+      try {
+        const FriendRequest = require('../models/FriendRequest');
+        friendRequestsCount = await FriendRequest.countDocuments({
+          toPersonaId: { $in: personaIds },
+          status: 'pending'
+        });
+      } catch (err) {
+        console.warn('⚠️ 获取好友申请数量失败:', err.message);
+      }
+    }
 
     res.json({
       success: true,

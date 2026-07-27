@@ -248,6 +248,7 @@ const novelRoutes = require('./routes/novel');
 const lyricsRoutes = require('./routes/lyrics');
 const statsRoutes = require('./routes/stats');
 const feedbackRoutes = require('./routes/feedback');
+const activityRoutes = require('./routes/activity');
 const reportRoutes = require('./routes/report');
 const userBehaviorRoutes = require('./routes/userBehavior');
 console.log('  ✅ 主要路由加载完成');
@@ -355,10 +356,10 @@ const createRateLimit = (max, windowMs = 60 * 1000) => rateLimit({
   legacyHeaders: false,
 });
 
-const standardLimit = createRateLimit(600);
-const strictLimit = createRateLimit(120);
-const uploadLimit = createRateLimit(60);
-const adminLimit = createRateLimit(600);
+const standardLimit = createRateLimit(3000);
+const strictLimit = createRateLimit(1000);
+const uploadLimit = createRateLimit(300);
+const adminLimit = createRateLimit(3000);
 
 app.use('/api/auth', strictLimit, authRoutes);
 app.use('/api/persona', standardLimit, personaRoutes);
@@ -390,6 +391,7 @@ app.use('/api/novel', novelRoutes);
 app.use('/api/lyrics', lyricsRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/feedback', standardLimit, feedbackRoutes);
+app.use('/api/activity', standardLimit, activityRoutes);
 app.use('/api/report', standardLimit, reportRoutes);
 app.use('/api/user-behavior', standardLimit, userBehaviorRoutes);
 if (voiceRoutes) app.use('/api/voice', standardLimit, voiceRoutes);

@@ -11,10 +11,13 @@ const isCapacitor = typeof window !== 'undefined' && (
 );
 
 const Router = isCapacitor ? HashRouter : BrowserRouter;
+import { motion, AnimatePresence } from 'framer-motion';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AFKProvider } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';
 import { AIChatProvider } from './contexts/AIChatContext';
+import { LogoutProvider } from './contexts/LogoutContext';
+import { WaveTransitionProvider } from './components/common/WaveTransition';
 import { AFKScreen } from './components/common/AFKScreen';
 import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider } from './contexts/AppDataContext';
@@ -89,6 +92,7 @@ import Shop from './components/shop/Shop';
 import Inventory from './components/inventory/Inventory';
 import Wallet from './components/wallet/Wallet';
 import OnboardingWizard from './components/onboarding/OnboardingWizard';
+import ActivityPage from './components/activity/ActivityPage';
 import { EmojiManager } from './components/emoji/EmojiManager';
 import GroupDetail from './components/chat/GroupDetail';
 import GroupSettings from './components/chat/GroupSettings';
@@ -189,7 +193,7 @@ const useMaintenanceCheck = () => {
         setIsMaintenance(false);
       }
     } catch (error) {
-      console.error('检查维护状态失败:', error);
+      console.warn('检查维护状态失败:', error);
       setIsMaintenance(false);
     } finally {
       setChecking(false);
@@ -224,13 +228,28 @@ const useMaintenanceCheck = () => {
 // ============================================================
 // ✅ 受保护路由组件（天仪阁跳过额外请求）
 // ============================================================
+let cachedAuthState: {
+  token: string;
+  isAuthenticated: boolean;
+  hasAccess: boolean;
+  onboarded: boolean;
+  hasApprovedPersona: boolean;
+} | null = null;
+
 const ProtectedRoute: React.FC<{ 
   children: React.ReactNode;
   skipExtra?: boolean;
 }> = ({ children, skipExtra = false }) => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
-  const [hasAccess, setHasAccess] = useState<boolean | null>(null);
-  const [loading, setLoading] = useState(true);
+  const currentToken = localStorage.getItem('token');
+  const hasValidCache = !!(cachedAuthState && currentToken && cachedAuthState.token === currentToken && cachedAuthState.isAuthenticated);
+
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(
+    hasValidCache ? cachedAuthState!.isAuthenticated : null
+  );
+  const [hasAccess, setHasAccess] = useState<boolean | null>(
+    hasValidCache ? cachedAuthState!.hasAccess : null
+  );
+  const [loading, setLoading] = useState(!hasValidCache);
   const [connectionError, setConnectionError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [needOnboardingRedirect, setNeedOnboardingRedirect] = useState(false);
@@ -240,30 +259,35 @@ const ProtectedRoute: React.FC<{
     let isMounted = true;
     
     const checkAuth = async () => {
-      if (isMounted) {
-        setLoading(true);
-        setConnectionError(false);
-      }
-      try {
-        const token = localStorage.getItem('token');
-        
-        if (!token) {
-          if (isMounted) {
-            setIsAuthenticated(false);
-            setHasAccess(false);
-            setLoading(false);
-          }
-          return;
+      const token = localStorage.getItem('token');
+      
+      if (!token) {
+        cachedAuthState = null;
+        if (isMounted) {
+          setIsAuthenticated(false);
+          setHasAccess(false);
+          setLoading(false);
         }
+        return;
+      }
 
+      // 仅在完全没有缓存时才开启全屏 loading，防止路由切换闪烁“验证中...”
+      if (!cachedAuthState || cachedAuthState.token !== token) {
+        if (isMounted) {
+          setLoading(true);
+          setConnectionError(false);
+        }
+      }
+
+      try {
         let response;
         try {
           response = await fetch(`${API_BASE}/auth/me`, {
             headers: { 'Authorization': `Bearer ${token}` }
           });
         } catch (fetchError) {
-          console.error('连接服务器失败:', fetchError);
-          if (isMounted) {
+          console.warn('连接服务器失败:', fetchError);
+          if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
             setConnectionError(true);
             setLoading(false);
           }
@@ -273,7 +297,7 @@ const ProtectedRoute: React.FC<{
         if (!response.ok) {
           if (response.status >= 500) {
             console.warn('❌ 服务器返回 5xx 错误，可能是临时故障');
-            if (isMounted) {
+            if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
               setConnectionError(true);
               setLoading(false);
             }
@@ -289,8 +313,8 @@ const ProtectedRoute: React.FC<{
                 headers: { 'Authorization': `Bearer ${token}` }
               });
             } catch (refreshFetchError) {
-              console.error('刷新 Token 时连接服务器失败:', refreshFetchError);
-              if (isMounted) {
+              console.warn('刷新 Token 时连接服务器失败:', refreshFetchError);
+              if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
                 setConnectionError(true);
                 setLoading(false);
               }
@@ -308,8 +332,8 @@ const ProtectedRoute: React.FC<{
                   headers: { 'Authorization': `Bearer ${refreshData.token}` }
                 });
               } catch (retryFetchError) {
-                console.error('重试验证时连接服务器失败:', retryFetchError);
-                if (isMounted) {
+                console.warn('重试验证时连接服务器失败:', retryFetchError);
+                if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
                   setConnectionError(true);
                   setLoading(false);
                 }
@@ -319,6 +343,13 @@ const ProtectedRoute: React.FC<{
               if (retryRes.ok) {
                 const userData = await retryRes.json();
                 if (userData.hasAccess && isMounted) {
+                  cachedAuthState = {
+                    token: refreshData.token,
+                    isAuthenticated: true,
+                    hasAccess: true,
+                    onboarded: !!userData.onboarded,
+                    hasApprovedPersona: !!userData.hasApprovedPersona
+                  };
                   setIsAuthenticated(true);
                   setHasAccess(true);
                   
@@ -333,23 +364,24 @@ const ProtectedRoute: React.FC<{
                   return;
                 }
               } else if (retryRes.status >= 500) {
-                if (isMounted) {
+                if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
                   setConnectionError(true);
                   setLoading(false);
                 }
                 return;
               }
             } else if (refreshRes.status >= 500) {
-              if (isMounted) {
+              if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
                 setConnectionError(true);
                 setLoading(false);
               }
               return;
             }
           } catch (refreshError) {
-            console.error('Token 刷新失败:', refreshError);
+            console.warn('Token 刷新失败:', refreshError);
           }
           
+          cachedAuthState = null;
           localStorage.removeItem('token');
           localStorage.removeItem('lastUsedPersonaId');
           if (isMounted) {
@@ -364,6 +396,7 @@ const ProtectedRoute: React.FC<{
         
         if (!userData.hasAccess) {
           console.warn('⚠️ 用户没有访问权限');
+          cachedAuthState = null;
           localStorage.removeItem('token');
           localStorage.removeItem('lastUsedPersonaId');
           if (isMounted) {
@@ -375,6 +408,13 @@ const ProtectedRoute: React.FC<{
         }
 
         if (isMounted) {
+          cachedAuthState = {
+            token,
+            isAuthenticated: true,
+            hasAccess: true,
+            onboarded: !!userData.onboarded,
+            hasApprovedPersona: !!userData.hasApprovedPersona
+          };
           setIsAuthenticated(true);
           setHasAccess(true);
           
@@ -386,8 +426,8 @@ const ProtectedRoute: React.FC<{
           }
         }
       } catch (error) {
-        console.error('认证检查失败:', error);
-        if (isMounted) {
+        console.warn('认证检查失败:', error);
+        if (isMounted && (!cachedAuthState || cachedAuthState.token !== token)) {
           setIsAuthenticated(false);
           setHasAccess(false);
         }
@@ -403,7 +443,7 @@ const ProtectedRoute: React.FC<{
     return () => {
       isMounted = false;
     };
-  }, [retryCount, location.pathname]);
+  }, [retryCount]);
 
   if (connectionError) {
     return (
@@ -670,7 +710,16 @@ function AppContent() {
         )}
       </Toaster>
       
-      <Routes>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={location.pathname}
+          initial={{ opacity: 0, y: 6, scale: 0.995 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -6, scale: 0.995 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full h-full min-h-screen"
+        >
+          <Routes location={location}>
         {/* ==========================================================
         公开页面
         ========================================================== */}
@@ -867,6 +916,12 @@ function AppContent() {
           </ProtectedRoute>
         } />
 
+        <Route path="/activity" element={
+          <ProtectedRoute>
+            <ActivityPage />
+          </ProtectedRoute>
+        } />
+
         <Route path="/emojis" element={
           <ProtectedRoute>
             <EmojiManager />
@@ -906,6 +961,8 @@ function AppContent() {
         {/* 404 重定向 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+        </motion.div>
+      </AnimatePresence>
     </AFKScreen>
   );
 }
@@ -921,7 +978,11 @@ function App() {
           <FriendProvider>    
             <AIChatProvider>
               <Router>
-                <AppContent />
+                <WaveTransitionProvider>
+                  <LogoutProvider>
+                    <AppContent />
+                  </LogoutProvider>
+                </WaveTransitionProvider>
               </Router>
             </AIChatProvider>
           </FriendProvider>

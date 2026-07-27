@@ -23,7 +23,8 @@ const transactionRecordSchema = new mongoose.Schema({
       // 🆕 小说相关交易类型
       'author_application', // 申请作者（支出，10钻石）
       'donation',           // 赞赏作者（支出，仅付费钻石）
-      'expand_novel_slot'   // 扩展创作名额（支出）
+      'expand_novel_slot',  // 扩展创作名额（支出）
+      'activity_reward'     // 活动游戏通关领奖（收入）
     ],
     required: true
   },
