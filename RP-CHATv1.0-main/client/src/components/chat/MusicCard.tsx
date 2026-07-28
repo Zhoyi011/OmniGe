@@ -1,6 +1,7 @@
 // client/src/components/chat/MusicCard.tsx
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { musicApi } from '../../services/musicApi';
 
 interface MusicCardProps {
   title: string;
@@ -124,18 +125,7 @@ const MusicCard: React.FC<MusicCardProps> = ({
     
     try {
       const durationSec = videoDuration > 0 ? Math.floor(videoDuration) : (propDurationSeconds || 180);
-      
-      const response = await fetch('/api/lyrics', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: title,
-          artist: artist,
-          durationSeconds: durationSec
-        })
-      });
-      
-      const data = await response.json();
+      const data = await musicApi.fetchLyrics(title, artist, durationSec);
       
       if (data.success && (data.synced || data.plain)) {
         const lrcContent = data.synced || data.plain;

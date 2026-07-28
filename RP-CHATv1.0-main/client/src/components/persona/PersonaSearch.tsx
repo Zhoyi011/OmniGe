@@ -1,5 +1,5 @@
 // client/src/components/persona/PersonaSearch.tsx
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { personaApi, type Persona } from '../../services/api';
@@ -22,6 +22,18 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
   
   const navigate = useNavigate();
   const debouncedSearch = useDebounce(searchTerm, 500);
+  const isMountedRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
 
   // 简繁转换函数
   const normalizeSearchTerm = useCallback(async (term: string): Promise<string> => {
@@ -50,17 +62,26 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
 
   const search = useCallback(async () => {
     if (!debouncedSearch.trim()) {
-      setPersonas([]);
+      if (isMountedRef.current) {
+        setPersonas([]);
+      }
       return;
     }
     
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      setLoading(true);
+      if (isMountedRef.current) setLoading(true);
       const searchVariants = await getSearchVariants(debouncedSearch);
-      console.log(`🔍 [PersonaSearch] 搜索变体:`, searchVariants);
       
-      const data = await personaApi.searchPersonas(debouncedSearch, page);
+      const data = await personaApi.searchPersonas(debouncedSearch, page, 20, controller.signal);
       
+      if (!isMountedRef.current) return;
+
       let filteredPersonas = data.personas;
       if (searchVariants.length > 1) {
         const lowerSearchTerms = searchVariants.map(v => v.toLowerCase());
@@ -76,10 +97,13 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
       
       setPersonas(filteredPersonas);
       setTotalPages(data.totalPages);
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
       console.error('搜索失败:', error);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [debouncedSearch, page, getSearchVariants]);
 
@@ -203,7 +227,7 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
                 <div className="flex items-start gap-4">
                   {/* 头像 */}
                   <div className={`w-14 h-14 rounded-full bg-gradient-to-br ${getAvatarColor(persona.name)} flex items-center justify-center text-white font-bold text-lg flex-shrink-0 shadow-md`}>
-                    {persona.name.charAt(0).toUpperCase()}
+                    {(persona?.displayName || persona?.name || '?').charAt(0).toUpperCase()}
                   </div>
                   
                   {/* 信息 */}

@@ -1,6 +1,6 @@
 // client/src/components/chat/TranslatableMessage.tsx
-import React, { useState, useEffect } from 'react';
-import { translateApi } from '../../services/api';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { translateApi } from '../../services/translateApi';
 import AudioPlayer from './AudioPlayer';
 import MusicCard from './MusicCard';
 
@@ -25,26 +25,50 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
   const [isTranslated, setIsTranslated] = useState(false);
   const [translatedContent, setTranslatedContent] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [targetLang, setTargetLang] = useState<string>('zh');
 
-  // 在组件最前面，任何逻辑之前
-const tryParseMusic = () => {
-  if (!content) return null;
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && parsed.type === 'music') {
-      return parsed;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-};
-  const musicData = tryParseMusic();
+  const isMountedRef = useRef(true);
 
-  // 🎵 如果是音乐消息，直接返回卡片，不进行任何其他处理
+  // 1. 尝试解析音乐 JSON 消息
+  const musicData = useMemo(() => {
+    if (!content) return null;
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && parsed.type === 'music') {
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }, [content]);
+
+  // 组件生命周期：内存泄露防护
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // 重置翻译状态（当 content 或 targetLang 变更时）
+  useEffect(() => {
+    setIsTranslated(false);
+    setTranslatedContent('');
+    setErrorMsg(null);
+  }, [content, targetLang]);
+
+  // 获取用户设置的翻译目标语言
+  useEffect(() => {
+    const savedLang = localStorage.getItem('translateTargetLang');
+    if (savedLang) {
+      setTargetLang(savedLang);
+    }
+  }, []);
+
+  // 🎵 如果是音乐消息，直接返回卡片
   if (musicData) {
-    console.log('🎵 渲染音乐卡片:', musicData.title);
     return (
       <div className={className}>
         <MusicCard
@@ -59,15 +83,18 @@ const tryParseMusic = () => {
     );
   }
 
-  // 获取用户设置的翻译目标语言
-  useEffect(() => {
-    const savedLang = localStorage.getItem('translateTargetLang');
-    if (savedLang) {
-      setTargetLang(savedLang);
-    }
-  }, []);
+  // 🎙️ 如果是语音消息，直接渲染音频播放器
+  if (isAudio && audioUrl && audioDuration) {
+    return (
+      <div className={className}>
+        <AudioPlayer audioUrl={audioUrl} duration={audioDuration} isOwn={isOwn} />
+      </div>
+    );
+  }
 
-  const handleTranslate = async () => {
+  const handleTranslate = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+
     if (isTranslated) {
       setIsTranslated(false);
       return;
@@ -79,31 +106,39 @@ const tryParseMusic = () => {
     }
 
     setIsLoading(true);
+    setErrorMsg(null);
+
     try {
       const res = await translateApi.lang(content, targetLang);
-      if (res.result) {
+      
+      if (!isMountedRef.current) return;
+
+      if (res && res.result && res.result !== content) {
         setTranslatedContent(res.result);
         setIsTranslated(true);
+      } else if (res && res.result === content) {
+        // 已经与原文相同
+        setTranslatedContent(res.result);
+        setIsTranslated(true);
+      } else {
+        setErrorMsg('未能获取翻译结果');
       }
     } catch (error) {
       console.error('翻译失败:', error);
+      if (isMountedRef.current) {
+        setErrorMsg('翻译请求失败');
+      }
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
-  // 如果是语音消息，直接渲染音频播放器
-  if (isAudio && audioUrl && audioDuration) {
-    return (
-      <div className={className}>
-        <AudioPlayer audioUrl={audioUrl} duration={audioDuration} isOwn={isOwn} />
-      </div>
-    );
-  }
-
   // 普通文本消息：判断是否需要显示翻译按钮
   const needsTranslation = () => {
-    if (isOwn) return false;
+    if (isOwn || !content || !content.trim()) return false;
+    
     if (targetLang === 'zh' || targetLang === 'zh-CN' || targetLang === 'zh-TW') {
       const hasChinese = /[\u4e00-\u9fa5]/.test(content);
       if (hasChinese) {
@@ -111,10 +146,12 @@ const tryParseMusic = () => {
         if (!hasJapaneseKana) return false;
       }
     }
+    
     if (targetLang === 'en') {
       const isEnglish = /^[a-zA-Z0-9\s\.,!?;:'"()-]+$/.test(content);
       if (isEnglish) return false;
     }
+    
     return true;
   };
 
@@ -123,16 +160,36 @@ const tryParseMusic = () => {
   }
 
   return (
-    <div className="relative group">
-      <div className={className}>
-        {isTranslated && translatedContent ? translatedContent : content}
+    <div className="relative group inline-block max-w-full">
+      <div className={`transition-all duration-200 ${className}`}>
+        {isTranslated && translatedContent ? (
+          <div>
+            <span>{translatedContent}</span>
+            <div className="text-[10px] text-blue-500/80 mt-1 flex items-center gap-1 select-none">
+              <span className="px-1 py-0.5 rounded bg-blue-500/10 font-medium">已翻译</span>
+              <span className="opacity-60 cursor-pointer hover:underline" onClick={handleTranslate}>
+                (查看原文)
+              </span>
+            </div>
+          </div>
+        ) : (
+          content
+        )}
+
+        {errorMsg && (
+          <div className="text-[10px] text-red-400 mt-1">{errorMsg}</div>
+        )}
       </div>
       
       <button
         onClick={handleTranslate}
         disabled={isLoading}
-        className="absolute -top-2 -right-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 p-1 rounded-full bg-gray-200 dark:bg-gray-700 hover:bg-blue-500 hover:text-white"
-        title={isTranslated ? '显示原文' : '翻译'}
+        className={`absolute -top-2 -right-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 p-1.5 rounded-full shadow-sm text-xs ${
+          isOwn 
+            ? 'bg-white/20 text-white hover:bg-white/30' 
+            : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-blue-500 hover:text-white'
+        }`}
+        title={isTranslated ? '还原原文' : '智能翻译'}
       >
         {isLoading ? (
           <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">

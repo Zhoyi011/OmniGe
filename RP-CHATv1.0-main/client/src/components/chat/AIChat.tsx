@@ -73,7 +73,7 @@ const AIChat: React.FC<Props> = ({ persona, onClose }) => {
         {/* 头部 */}
         <div className="bg-gradient-to-r from-purple-500 to-pink-600 text-white px-4 py-3 flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center font-bold text-lg">
-            {persona.name.charAt(0)}
+            {(persona?.displayName || persona?.name || '?').charAt(0)}
           </div>
           <div className="flex-1 min-w-0">
             <h2 className="font-semibold truncate">{persona.displayName || persona.name}</h2>

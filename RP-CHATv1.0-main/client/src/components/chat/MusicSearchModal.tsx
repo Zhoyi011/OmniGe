@@ -2,29 +2,15 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
+import { musicApi, type MusicItem } from '../../services/musicApi';
 
-interface MusicResult {
-  id: string;
-  title: string;
-  artist: string;
-  coverUrl: string;
-  videoUrl: string;
-  platform: 'youtube' | 'bilibili';
-  duration?: string;          // 格式化 "4:30"
-  durationSeconds?: number;   // 原始秒数
-  channelName?: string;
-  publishDate?: string;
-  playCount?: number;
-  danmakuCount?: number;
-}
+export type MusicResult = MusicItem;
 
 interface MusicSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelect: (music: MusicResult) => void;
 }
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const MusicSearchModal: React.FC<MusicSearchModalProps> = ({ isOpen, onClose, onSelect }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -38,14 +24,11 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({ isOpen, onClose, on
       toast.error('请输入搜索内容');
       return;
     }
-    
+
     setIsLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/music/search?q=${encodeURIComponent(searchQuery)}&platform=${activePlatform}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '搜索失败');
-      
-      const filteredResults = (data.items || []).filter((item: MusicResult) => item.platform === activePlatform);
+      const items = await musicApi.searchMusic(searchQuery, activePlatform);
+      const filteredResults = items.filter((item) => item.platform === activePlatform);
       setResults(filteredResults);
       if (filteredResults.length === 0) {
         toast.error(`未找到相关音乐 (${activePlatform === 'youtube' ? 'YouTube' : 'Bilibili'})`);
@@ -60,13 +43,11 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({ isOpen, onClose, on
 
   const handleSelect = async (music: MusicResult) => {
     setSelectedId(music.id);
-    
+
     try {
-      // 获取详细信息（时长、频道等）
       if (music.platform === 'youtube') {
-        const infoRes = await fetch(`${API_BASE}/youtube/info?videoId=${music.id}`);
-        if (infoRes.ok) {
-          const videoInfo = await infoRes.json();
+        const videoInfo = await musicApi.getYouTubeInfo(music.id);
+        if (videoInfo) {
           music.channelName = videoInfo.channelName;
           music.publishDate = videoInfo.publishDate;
           const durationSec = videoInfo.duration || 0;
@@ -76,9 +57,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({ isOpen, onClose, on
           music.duration = `${mins}:${secs.toString().padStart(2, '0')}`;
         }
       } else if (music.platform === 'bilibili') {
-        const infoRes = await fetch(`${API_BASE}/music/bilibili/info?videoId=${music.id}`);
-        if (infoRes.ok) {
-          const videoInfo = await infoRes.json();
+        const videoInfo = await musicApi.getBilibiliInfo(music.id);
+        if (videoInfo) {
           music.channelName = videoInfo.channelName;
           music.publishDate = videoInfo.publishDate;
           const durationSec = videoInfo.duration || 0;
@@ -93,7 +73,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({ isOpen, onClose, on
     } catch (error) {
       console.warn('获取视频详情失败:', error);
     }
-    
+
     setTimeout(() => {
       onSelect(music);
       onClose();

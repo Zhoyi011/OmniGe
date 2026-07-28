@@ -73,7 +73,7 @@ const PersonaList: React.FC<Props> = ({ personas, onSelect, selectedId, showActi
           {/* 头像区域 */}
           <div className="relative h-32 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-gray-700 dark:to-gray-800">
             <div className={`absolute -bottom-8 left-4 w-16 h-16 rounded-full bg-gradient-to-br ${getAvatarColor(persona.name)} flex items-center justify-center text-white text-2xl font-bold shadow-lg border-4 border-white dark:border-gray-800`}>
-              {persona.name.charAt(0).toUpperCase()}
+              {(persona?.displayName || persona?.name || '?').charAt(0).toUpperCase()}
             </div>
             {/* 状态徽章 */}
             <div className="absolute top-3 right-3">

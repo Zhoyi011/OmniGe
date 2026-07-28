@@ -57,7 +57,7 @@ export interface UploadEmojiResponse {
   height?: number;
 }
 
-// 兼容旧的导出名称
+// 兼容导出别名
 export type Emoji = EmojiType;
 export type EmojiCategory = EmojiCategoryType;
 
@@ -91,24 +91,24 @@ export const uploadEmoji = async (file: File): Promise<UploadEmojiResponse> => {
   const token = getToken();
   const formData = new FormData();
   formData.append('image', file);
-  
-  // 1. 上传到 Cloudinary
+
+  // 1. 上传图片文件至服务器处理路由
   const fullUrl = `${API_BASE}/upload/emoji`;
-  
+
   const response = await fetch(fullUrl, {
     method: 'POST',
     headers: {
-      ...(token && { 'Authorization': `Bearer ${token}` }),
+      ...(token && { Authorization: `Bearer ${token}` }),
     },
     body: formData,
   });
-  
+
   const data = await response.json();
   if (!response.ok) {
     throw new Error(data.error || '上传失败');
   }
-  
-  // 2. 保存到数据库
+
+  // 2. 保存表情元数据到数据库
   const saveResult = await request<UploadEmojiResponse>('/emoji/upload', {
     method: 'POST',
     body: JSON.stringify({
@@ -121,25 +121,23 @@ export const uploadEmoji = async (file: File): Promise<UploadEmojiResponse> => {
       keywords: [],
     }),
   });
-  
+
   return saveResult;
 };
 
-// 🔥 修复：批量上传 - 不再重复调用 batch-upload
+// 批量上传表情
 export const batchUploadEmojis = async (files: File[]): Promise<{ emojis: UploadEmojiResponse[] }> => {
   if (files.length === 0) {
     return { emojis: [] };
   }
-  
+
   if (files.length > 10) {
     throw new Error('单次最多上传10张表情');
   }
-  
-  // 直接上传每张图片（uploadEmoji 已经包含上传+保存）
-  const uploadPromises = files.map(file => uploadEmoji(file));
+
+  const uploadPromises = files.map((file) => uploadEmoji(file));
   const uploadResults = await Promise.all(uploadPromises);
-  
-  // 直接返回结果，不再重复调用 batch-upload
+
   return { emojis: uploadResults };
 };
 

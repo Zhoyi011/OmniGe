@@ -97,15 +97,15 @@ const PersonaRelationships: React.FC<Props> = ({ personaId, relationships, isOwn
             >
               <div className="text-2xl">{typeIcons[rel.type]}</div>
               <div
-                onClick={() => navigate(`/persona/${rel.targetPersonaId._id}`)}
-                className={`w-12 h-12 rounded-full bg-gradient-to-br ${getAvatarColor(rel.targetPersonaId.name)} flex items-center justify-center text-white font-bold cursor-pointer hover:scale-105 transition shadow-md`}
+                onClick={() => navigate(`/persona/${rel.targetPersonaId?._id || rel.targetPersonaId}`)}
+                className={`w-12 h-12 rounded-full bg-gradient-to-br ${getAvatarColor(rel.targetPersonaId?.name || '')} flex items-center justify-center text-white font-bold cursor-pointer hover:scale-105 transition shadow-md`}
               >
-                {rel.targetPersonaId.name?.charAt(0).toUpperCase() || '?'}
+                {rel.targetPersonaId?.name?.charAt(0).toUpperCase() || '?'}
               </div>
               <div className="flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <p className="font-medium text-gray-800 dark:text-gray-200">{rel.targetPersonaId.name}</p>
-                  {rel.targetPersonaId.globalNumber && (
+                  <p className="font-medium text-gray-800 dark:text-gray-200">{rel.targetPersonaId?.name || '未知角色'}</p>
+                  {rel.targetPersonaId?.globalNumber && (
                     <span className="text-xs text-gray-400 dark:text-gray-500">#{rel.targetPersonaId.globalNumber}</span>
                   )}
                 </div>

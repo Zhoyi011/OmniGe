@@ -424,7 +424,7 @@ const GroupSettings = () => {
                   return (
                     <div key={member._id} className="p-4 flex items-center gap-3 hover:bg-gray-50 dark:hover:bg-gray-700 transition">
                       <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold">
-                        {displayName.charAt(0).toUpperCase()}
+                        {(displayName || '?').charAt(0).toUpperCase()}
                       </div>
                       <div className="flex-1">
                         <div className="flex items-center gap-2 flex-wrap">

@@ -168,7 +168,7 @@ const JoinRoom = () => {
                   {selected ? (
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white text-sm font-bold">
-                        {selected.name.charAt(0)}
+                        {(selected?.displayName || selected?.name || '?').charAt(0)}
                       </div>
                       <div className="text-left">
                         <p className="font-medium text-gray-800">{selected.displayName || selected.name}</p>
@@ -213,7 +213,7 @@ const JoinRoom = () => {
                             } ${isInRoom ? 'opacity-50 cursor-not-allowed' : ''}`}
                           >
                             <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold">
-                              {persona.name.charAt(0)}
+                              {(persona?.displayName || persona?.name || '?').charAt(0)}
                             </div>
                             <div className="flex-1">
                               <p className="font-medium text-gray-800">{persona.displayName || persona.name}</p>

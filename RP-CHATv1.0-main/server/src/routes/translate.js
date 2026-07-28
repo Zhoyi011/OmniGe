@@ -1,9 +1,7 @@
 // server/src/routes/translate.js
 const express = require('express');
 const router = express.Router();
-const jwt = require('jsonwebtoken');
 const translateService = require('../services/translateService');
-
 const { authMiddleware } = require('../middlewares/authMiddleware');
 
 /**
@@ -70,7 +68,7 @@ router.post('/convert', authMiddleware, async (req, res) => {
 });
 
 /**
- * 中英/多语言翻译（新增）
+ * 中英/多语言翻译
  * POST /api/translate/lang
  * Body: { text: "要翻译的文字", targetLang: "zh/en/ja/ko" }
  */
@@ -79,7 +77,7 @@ router.post('/lang', authMiddleware, async (req, res) => {
     const { text, targetLang } = req.body;
     
     if (!text || typeof text !== 'string') {
-      return res.json({ result: '' });
+      return res.json({ result: '', original: text || '', targetLang: targetLang || 'en' });
     }
     
     if (!targetLang) {

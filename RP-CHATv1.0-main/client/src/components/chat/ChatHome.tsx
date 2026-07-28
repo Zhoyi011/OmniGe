@@ -2451,7 +2451,7 @@ const ChatHome = () => {
                 <div className="flex items-center gap-3">
                   <div className="relative flex-shrink-0">
                     <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold text-lg shadow-md">
-                      {room.name.charAt(0)}
+                      {room?.name?.charAt(0) || '?'}
                     </div>
                     {room.onlineCount ? (
                       <div className="absolute -bottom-1 -right-1 bg-green-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white font-medium">

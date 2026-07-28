@@ -139,7 +139,7 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
                 }`}
               >
                 <div className="w-8 h-8 rounded-full bg-gradient-to-br from-purple-400 to-pink-500 flex items-center justify-center text-white text-xs font-bold">
-                  {ai.name.charAt(0)}
+                  {ai?.name?.charAt(0) || 'A'}
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">

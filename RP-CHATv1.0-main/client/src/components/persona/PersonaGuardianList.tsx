@@ -90,13 +90,13 @@ const PersonaGuardianList: React.FC<Props> = ({ personaId, guardians, totalAmoun
                 #{index + 1}
               </div>
               <div
-                onClick={() => navigate(`/profile/${guardian.userId._id}`)}
+                onClick={() => navigate(`/profile/${guardian.userId?._id || guardian.userId}`)}
                 className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold cursor-pointer hover:scale-105 transition shadow-md"
               >
-                {guardian.userId.username?.charAt(0).toUpperCase() || '?'}
+                {guardian.userId?.username?.charAt(0).toUpperCase() || '?'}
               </div>
               <div className="flex-1">
-                <p className="font-medium text-sm text-gray-800 dark:text-gray-200">{guardian.userId.username}</p>
+                <p className="font-medium text-sm text-gray-800 dark:text-gray-200">{guardian.userId?.username || '用户'}</p>
                 <p className="text-xs text-gray-400 dark:text-gray-500">
                   {new Date(guardian.createdAt).toLocaleDateString()}
                 </p>

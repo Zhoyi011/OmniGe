@@ -888,59 +888,7 @@ export const authApi = {
 };
 
 // ========== 角色 API ==========
-export const personaApi = {
-  getMyPersonas: () => request<Persona[]>('/persona/my'),
-  
-  createRequest: (data: { name: string; description: string; tags: string[]; avatar: string }) =>
-    request<{ message: string; persona: Persona }>('/persona/request', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-    
-  getPending: () => request<Persona[]>('/persona/pending'),
-  
-  reviewPersona: (id: string, status: 'approved' | 'rejected', comment?: string) =>
-    request<{ message: string; persona: Persona }>(`/persona/review/${id}`, {
-      method: 'POST',
-      body: JSON.stringify({ status, comment }),
-    }),
-    
-  searchPersonas: (q: string, page = 1, limit = 20) =>
-    request<{ personas: Persona[]; total: number; page: number; totalPages: number }>(
-      `/persona/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`
-    ),
-    
-  getPersonaDetail: (personaId: string) =>
-    request<Persona>(`/persona/${personaId}`),
-    
-  addGuardian: (personaId: string, amount: number) =>
-    request<{ message: string; totalGuardianAmount: number }>(`/persona/${personaId}/guardian`, {
-      method: 'POST',
-      body: JSON.stringify({ amount }),
-    }),
-    
-  addPost: (personaId: string, content: string, images?: string[]) =>
-    request<{ message: string; posts: any[] }>(`/persona/${personaId}/post`, {
-      method: 'POST',
-      body: JSON.stringify({ content, images }),
-    }),
-    
-  getPosts: (personaId: string, page = 1, limit = 20) =>
-    request<{ posts: any[]; total: number; page: number; totalPages: number }>(
-      `/persona/${personaId}/posts?page=${page}&limit=${limit}`
-    ),
-    
-  likePost: (personaId: string, postId: string) =>
-    request<{ message: string; isLiked: boolean; likeCount: number }>(`/persona/${personaId}/posts/${postId}/like`, {
-      method: 'POST',
-    }),
-
-  updateSettings: (personaId: string, data: { avatar?: string; signature?: string; displayName?: string }) =>
-    request<{ success: boolean; message: string; persona: Persona }>(`/persona/${personaId}/settings`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
-};
+export { personaApi } from './personaApi';
 
 // ========== 动态/帖子 API ==========
 export const postApi = {
@@ -1235,31 +1183,7 @@ export const redeemApi = {
 };
 
 // ========== 翻译 API ==========
-export const translateApi = {
-  s2t: (text: string): Promise<{ result: string }> =>
-    request('/translate/s2t', {
-      method: 'POST',
-      body: JSON.stringify({ text }),
-    }),
-
-  t2s: (text: string): Promise<{ result: string }> =>
-    request('/translate/t2s', {
-      method: 'POST',
-      body: JSON.stringify({ text }),
-    }),
-
-  convert: (text: string): Promise<{ result: string }> =>
-    request('/translate/convert', {
-      method: 'POST',
-      body: JSON.stringify({ text }),
-    }),
-
-  lang: (text: string, targetLang: string): Promise<{ result: string; original: string; targetLang: string }> =>
-    request('/translate/lang', {
-      method: 'POST',
-      body: JSON.stringify({ text, targetLang }),
-    }),
-};
+export { translateApi } from './translateApi';
 
 // ========== AI 建议 API ==========
 export interface AISuggestRequest {

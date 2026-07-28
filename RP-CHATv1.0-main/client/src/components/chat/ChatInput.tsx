@@ -909,7 +909,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         className={`w-full px-3 py-2 text-left flex items-center gap-2 transition ${index === selectedMentionIndex ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                       >
                         <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white text-xs font-bold">
-                          {member.displayName.charAt(0).toUpperCase()}
+                          {(member?.displayName || '?').charAt(0).toUpperCase()}
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">
