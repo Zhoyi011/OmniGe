@@ -1,21 +1,5 @@
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
-const getToken = () => localStorage.getItem('token');
-
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${getToken()}`,
-      ...options.headers,
-    },
-  });
-  
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '请求失败');
-  return data;
-}
+// client/src/services/diamondApi.ts
+import { request } from './api';
 
 // 类型定义
 export interface DailyInfo {

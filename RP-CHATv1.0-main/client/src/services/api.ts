@@ -55,6 +55,49 @@ const isDev = window.location.hostname === 'localhost' || window.location.hostna
 
 console.log('🔧 [API] 环境:', isDev ? '开发/沙箱环境' : '生产环境', 'API_BASE:', API_BASE);
 
+// ========== 断路器 (Circuit Breaker) & 超时控制 ==========
+interface CircuitBreakerState {
+  failures: number;
+  lastFailureTime: number;
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+}
+
+const circuitBreaker: CircuitBreakerState = {
+  failures: 0,
+  lastFailureTime: 0,
+  state: 'CLOSED',
+};
+
+const FAILURE_THRESHOLD = 5; // 连续 5 次 5xx/网络故障触发熔断
+const RECOVERY_TIMEOUT = 10000; // 熔断 10 秒后允许半开试探
+const DEFAULT_TIMEOUT = 15000; // 15s 默认请求超时
+
+function checkCircuitBreaker(): boolean {
+  if (circuitBreaker.state === 'OPEN') {
+    const now = Date.now();
+    if (now - circuitBreaker.lastFailureTime > RECOVERY_TIMEOUT) {
+      circuitBreaker.state = 'HALF_OPEN';
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+function recordSuccess() {
+  circuitBreaker.failures = 0;
+  circuitBreaker.state = 'CLOSED';
+}
+
+function recordFailure() {
+  circuitBreaker.failures += 1;
+  circuitBreaker.lastFailureTime = Date.now();
+  if (circuitBreaker.failures >= FAILURE_THRESHOLD) {
+    circuitBreaker.state = 'OPEN';
+    console.warn('⚠️ [API 断路器] 连续网络/服务端异常触达上限，已启动熔断保护模式');
+  }
+}
+
 // ========== 全局变量 ==========
 let isRefreshing = false;
 let failedQueue: Array<{ resolve: (value: string) => void; reject: (reason?: any) => void }> = [];
@@ -64,6 +107,42 @@ let redirectTimer: ReturnType<typeof setTimeout> | null = null;
 // ========== 辅助函数 ==========
 const getToken = (): string | null => {
   return localStorage.getItem('token');
+};
+
+// 通用 fetchWithAuth，支持全集中链路及超时熔断
+export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
+  if (!checkCircuitBreaker()) {
+    throw new Error('网络服务正在自我修复中，请稍后再试');
+  }
+  const token = getToken();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token && { 'Authorization': `Bearer ${token}` }),
+    ...options.headers,
+  };
+  const fullUrl = url.startsWith('http') ? url : (url.startsWith('/api') ? (SERVER_URL ? `${SERVER_URL}${url}` : url) : `${API_BASE}${url.startsWith('/') ? '' : '/'}${url}`);
+  
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT);
+  
+  try {
+    const res = await fetch(fullUrl, {
+      ...options,
+      signal: options.signal || controller.signal,
+      headers,
+    });
+    clearTimeout(timeoutId);
+    if (res.ok) {
+      recordSuccess();
+    } else if (res.status >= 500) {
+      recordFailure();
+    }
+    return res;
+  } catch (err) {
+    clearTimeout(timeoutId);
+    recordFailure();
+    throw err;
+  }
 };
 
 // 判断是否在登录页或注册页
@@ -135,12 +214,18 @@ const refreshToken = async (): Promise<string> => {
 // ========== 核心请求函数 ==========
 async function request<T>(
   endpoint: string,
-  options: RequestInit & { silent?: boolean } = {},
+  options: RequestInit & { silent?: boolean; timeout?: number } = {},
   retryCount = 0
 ): Promise<T> {
+  const isSilent = options.silent || false;
+  
+  if (!checkCircuitBreaker()) {
+    if (!isSilent) toast.error('网络服务正在自我修复中，请稍后再试');
+    throw new Error('API_CIRCUIT_OPEN');
+  }
+
   const token = getToken();
   const maxRetries = 2;
-  const isSilent = options.silent || false;
   
   // 为 GET 请求添加时间戳参数，彻底防止缓存
   const method = options.method || 'GET';
@@ -160,12 +245,24 @@ async function request<T>(
 
   const fullUrl = `${API_BASE}${finalEndpoint}`;
   
+  const controller = new AbortController();
+  const timeoutMs = options.timeout || DEFAULT_TIMEOUT;
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
     const response = await fetch(fullUrl, {
       ...options,
+      signal: options.signal || controller.signal,
       headers,
       mode: 'cors',
     });
+    clearTimeout(timeoutId);
+
+    if (response.ok) {
+      recordSuccess();
+    } else if (response.status >= 500) {
+      recordFailure();
+    }
 
     // 处理 401 未授权错误
     if (response.status === 401) {
@@ -1486,5 +1583,5 @@ export const feedbackApi = {
     })
 };
 
-// 导出 request 函数供其他模块使用
-export { request };
+// 导出核心 HTTP 工具与 API 常量供全平台统一调用
+export { API_BASE, SERVER_URL, request };

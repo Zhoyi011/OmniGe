@@ -1,27 +1,5 @@
 // client/src/services/activityApi.ts
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
-const getToken = () => localStorage.getItem('token');
-
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const token = getToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers,
-  });
-
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '请求失败');
-  return data;
-}
+import { request } from './api';
 
 export interface ActivityRewardFrame {
   _id?: string;

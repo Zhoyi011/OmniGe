@@ -1,92 +1,11 @@
 // client/src/services/emojiApi.ts
-// 表情包系统 API - 完整修复版
+// 表情包系统 API - 集中统一版
 
-import toast from 'react-hot-toast';
-
-// ========== 环境配置 ==========
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { request, API_BASE } from './api';
 
 const getToken = (): string | null => {
   return localStorage.getItem('token');
 };
-
-// 判断是否在登录页
-const isAuthPage = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  const path = window.location.pathname;
-  return path === '/' || path === '/login' || path === '/register' || path === '/invite';
-};
-
-// 全局跳转标志
-let isRedirecting = false;
-let redirectTimer: ReturnType<typeof setTimeout> | null = null;
-
-// ========== 通用请求函数 ==========
-async function request<T>(
-  endpoint: string,
-  options: RequestInit & { silent?: boolean } = {}
-): Promise<T> {
-  const token = getToken();
-  const isSilent = options.silent || false;
-  
-  const method = options.method || 'GET';
-  let finalEndpoint = endpoint;
-  
-  if (method === 'GET') {
-    const timestamp = Date.now();
-    const separator = endpoint.includes('?') ? '&' : '?';
-    finalEndpoint = `${endpoint}${separator}_t=${timestamp}`;
-  }
-  
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-    ...(token && { 'Authorization': `Bearer ${token}` }),
-    ...options.headers,
-  };
-
-  const fullUrl = `${API_BASE}${finalEndpoint}`;
-
-  try {
-    const response = await fetch(fullUrl, {
-      ...options,
-      headers,
-      mode: 'cors',
-    });
-
-    if (response.status === 401) {
-      localStorage.removeItem('token');
-      localStorage.removeItem('lastUsedPersonaId');
-      localStorage.removeItem('userId');
-      
-      if (!isAuthPage() && !isRedirecting && typeof window !== 'undefined') {
-        isRedirecting = true;
-        if (redirectTimer) clearTimeout(redirectTimer);
-        if (!isSilent) toast.error('登录已过期，请重新登录');
-        redirectTimer = setTimeout(() => {
-          window.location.href = '/';
-          isRedirecting = false;
-          redirectTimer = null;
-        }, 1500);
-      }
-      throw new Error('登录已过期，请重新登录');
-    }
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.error || '请求失败');
-    }
-
-    return data as T;
-  } catch (error) {
-    if (!isSilent) console.error('❌ [EmojiAPI] 错误:', error);
-    if (error instanceof TypeError && error.message === 'Failed to fetch') {
-      if (!isSilent) toast.error('网络连接失败，请检查网络');
-      throw new Error('网络连接失败');
-    }
-    throw error;
-  }
-}
 
 // ========== 类型定义 ==========
 export interface EmojiType {

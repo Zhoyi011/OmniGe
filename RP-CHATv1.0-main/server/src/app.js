@@ -120,6 +120,8 @@ const SystemSettings = require('./models/SystemSettings');
 
 const maintenanceInterceptor = async (req, res, next) => {
   const publicPaths = [
+    '/health',
+    '/api/health',
     '/api/auth/login',
     '/api/auth/register',
     '/api/auth/verify-invite',
@@ -207,9 +209,10 @@ mongoose.connect(process.env.MONGODB_URI, {
 })
 .catch(err => console.error('❌ [MongoDB] 连接失败:', err.message));
 
-// ===== 健康检查 =====
-app.get('/api/test', (req, res) => {
+// ===== 健康检查 (支持 Render & Cloud Native Health Checks) =====
+app.get(['/health', '/api/health', '/api/test'], (req, res) => {
   res.json({
+    status: 'ok',
     message: '万物阁 API 运行正常!',
     timestamp: new Date().toISOString(),
     useMockDb: mongoose.__useMockDb,

@@ -1,5 +1,6 @@
 // client/src/hooks/useGroupPermission.ts
 import { useState, useEffect, useCallback } from 'react';
+import { request } from '../services/api';
 
 export interface GroupMember {
   _id: string;
@@ -28,8 +29,6 @@ export interface GroupPermission {
   refresh: () => Promise<void>;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 export function useGroupPermission(roomId: string | undefined): GroupPermission {
   const [isLoading, setIsLoading] = useState(true);
   const [userRole, setUserRole] = useState<'owner' | 'admin' | 'member' | null>(null);
@@ -41,31 +40,13 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
     
     setIsLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        console.log('❌ 未找到 token');
-        return;
-      }
-      
       // 1. 获取当前激活的角色
-      const activeRes = await fetch(`${API_BASE}/room/active-persona`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const activeData = await activeRes.json();
+      const activeData = await request<any>('/room/active-persona');
       const currentId = activeData.activePersona?.personaId?._id || activeData.activePersona?._id;
       setCurrentPersonaId(currentId);
-      console.log(`✅ 当前角色ID: ${currentId}`);
       
       // 2. 获取成员列表（唯一数据源）
-      const membersRes = await fetch(`${API_BASE}/room/${roomId}/members`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      
-      if (!membersRes.ok) {
-        throw new Error(`HTTP ${membersRes.status}`);
-      }
-      
-      const membersData = await membersRes.json();
+      const membersData = await request<GroupMember[]>(`/room/${roomId}/members`);
       const membersList = Array.isArray(membersData) ? membersData : [];
       setMembers(membersList);
       
@@ -73,8 +54,6 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
       const currentMember = membersList.find((m: GroupMember) => m.personaId?._id === currentId);
       const role = currentMember?.role || 'member';
       setUserRole(role);
-      
-      console.log(`✅ 房间 ${roomId} - 当前角色: ${role}`);
       
     } catch (error) {
       console.error('加载群组权限失败:', error);

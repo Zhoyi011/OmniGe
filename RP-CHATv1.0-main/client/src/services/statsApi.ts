@@ -1,5 +1,5 @@
 // client/src/services/statsApi.ts
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { request } from './api';
 
 export interface UserStats {
   level: number;
@@ -29,29 +29,17 @@ export interface LeaderboardEntry {
 
 export const statsApi = {
   // 获取当前角色的统计数据
-  getMyStats: async (): Promise<UserStats> => {
-    const token = localStorage.getItem('token');
-    if (!token) throw new Error('未登录');
-    
-    const res = await fetch(`${API_BASE}/stats/me`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
-    
-    if (!res.ok) throw new Error('获取统计数据失败');
-    return res.json();
+  getMyStats: (): Promise<UserStats> => {
+    return request<UserStats>('/stats/me');
   },
 
   // 获取指定角色的统计数据
-  getPersonaStats: async (personaId: string): Promise<UserStats & { personaId: string }> => {
-    const res = await fetch(`${API_BASE}/stats/persona/${personaId}`);
-    if (!res.ok) throw new Error('获取统计数据失败');
-    return res.json();
+  getPersonaStats: (personaId: string): Promise<UserStats & { personaId: string }> => {
+    return request<UserStats & { personaId: string }>(`/stats/persona/${personaId}`);
   },
 
   // 获取排行榜
-  getLeaderboard: async (limit: number = 50): Promise<{ leaderboard: LeaderboardEntry[] }> => {
-    const res = await fetch(`${API_BASE}/stats/leaderboard?limit=${limit}`);
-    if (!res.ok) throw new Error('获取排行榜失败');
-    return res.json();
+  getLeaderboard: (limit: number = 50): Promise<{ leaderboard: LeaderboardEntry[] }> => {
+    return request<{ leaderboard: LeaderboardEntry[] }>(`/stats/leaderboard?limit=${limit}`);
   },
 };

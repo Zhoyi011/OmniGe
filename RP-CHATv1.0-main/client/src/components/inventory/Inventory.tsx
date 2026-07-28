@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
+import { request } from '../../services/api';
 import { 
   Search, ArrowLeft, Sparkles, Heart, Award, Check, 
   Loader2, Gift, ShieldAlert, BadgeInfo, Star, Clock, 
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
+
 
 interface ShopItemDetails {
   _id: string;
@@ -64,7 +66,6 @@ interface GiftRecord {
   createdAt: string;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const RARITY_CONFIG = {
   legendary: {
@@ -163,18 +164,12 @@ const Inventory: React.FC = () => {
 
   const loadMyPersonas = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/persona/my`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setMyPersonas(data || []);
-        if (data && data.length > 0) {
-          setSelectedPersonaId(data[0]._id);
-        } else {
-          setSelectedPersonaId('all');
-        }
+      const data = await request<any[]>('/persona/my');
+      setMyPersonas(data || []);
+      if (data && data.length > 0) {
+        setSelectedPersonaId(data[0]._id);
+      } else {
+        setSelectedPersonaId('all');
       }
     } catch (error) {
       console.error('加载化身失败:', error);
@@ -183,12 +178,7 @@ const Inventory: React.FC = () => {
 
   const loadInventory = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/my-items`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (!response.ok) throw new Error('获取背包失败');
-      const data = await response.json();
+      const data = await request<InventoryItem[]>('/shop/my-items');
       setItems(data);
     } catch (error) {
       console.error('加载背包失败:', error);
@@ -198,14 +188,8 @@ const Inventory: React.FC = () => {
 
   const loadReceivedGifts = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/gifts/received`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setReceivedGifts(data.gifts || []);
-      }
+      const data = await request<{ gifts: GiftRecord[] }>('/shop/gifts/received');
+      setReceivedGifts(data.gifts || []);
     } catch (error) {
       console.error('加载收到的礼物失败:', error);
     }
@@ -213,14 +197,8 @@ const Inventory: React.FC = () => {
 
   const loadSentGifts = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/gifts/sent`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setSentGifts(data.gifts || []);
-      }
+      const data = await request<{ gifts: GiftRecord[] }>('/shop/gifts/sent');
+      setSentGifts(data.gifts || []);
     } catch (error) {
       console.error('加载送出的礼物失败:', error);
     }
@@ -229,13 +207,8 @@ const Inventory: React.FC = () => {
   const handleEquip = async (item: InventoryItem) => {
     setEquipping(item._id);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/equip`, {
+      await request('/shop/equip', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
         body: JSON.stringify({ 
           inventoryId: item._id, 
           itemId: item.itemId,
@@ -243,23 +216,17 @@ const Inventory: React.FC = () => {
         })
       });
       
-      if (response.ok) {
-        toast.success(selectedPersonaId === 'all' ? `已同步装备 ${item.itemName} 到所有角色` : `已装备 ${item.itemName}`);
-        await loadInventory();
-        // 重新获取选中状态以展示更新
-        if (selectedItem && selectedItem._id === item._id) {
-          setSelectedItem(prev => prev ? { ...prev, isEquipped: true } : null);
-        }
-        window.dispatchEvent(new Event('personaChanged'));
-        setTimeout(() => {
-          window.location.reload();
-        }, 800);
-      } else {
-        const data = await response.json();
-        toast.error(data.error || '装备失败');
+      toast.success(selectedPersonaId === 'all' ? `已同步装备 ${item.itemName} 到所有角色` : `已装备 ${item.itemName}`);
+      await loadInventory();
+      if (selectedItem && selectedItem._id === item._id) {
+        setSelectedItem(prev => prev ? { ...prev, isEquipped: true } : null);
       }
-    } catch (error) {
-      toast.error('装备失败');
+      window.dispatchEvent(new Event('personaChanged'));
+      setTimeout(() => {
+        window.location.reload();
+      }, 800);
+    } catch (error: any) {
+      toast.error(error.message || '装备失败');
     } finally {
       setEquipping(null);
     }
@@ -268,13 +235,8 @@ const Inventory: React.FC = () => {
   const handleUnequip = async (item: InventoryItem) => {
     setEquipping(item._id);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/unequip`, {
+      await request('/shop/unequip', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
         body: JSON.stringify({ 
           inventoryId: item._id, 
           itemId: item.itemId, 
@@ -283,21 +245,17 @@ const Inventory: React.FC = () => {
         })
       });
       
-      if (response.ok) {
-        toast.success(selectedPersonaId === 'all' ? `已从所有角色中卸下 ${item.itemName}` : `已卸下 ${item.itemName}`);
-        await loadInventory();
-        if (selectedItem && selectedItem._id === item._id) {
-          setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
-        }
-        window.dispatchEvent(new Event('personaChanged'));
-        setTimeout(() => {
-          window.location.reload();
-        }, 800);
-      } else {
-        toast.error('卸下失败');
+      toast.success(selectedPersonaId === 'all' ? `已从所有角色中卸下 ${item.itemName}` : `已卸下 ${item.itemName}`);
+      await loadInventory();
+      if (selectedItem && selectedItem._id === item._id) {
+        setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
       }
-    } catch (error) {
-      toast.error('卸下失败');
+      window.dispatchEvent(new Event('personaChanged'));
+      setTimeout(() => {
+        window.location.reload();
+      }, 800);
+    } catch (error: any) {
+      toast.error(error.message || '卸下失败');
     } finally {
       setEquipping(null);
     }

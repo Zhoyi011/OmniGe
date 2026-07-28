@@ -6,6 +6,7 @@ import { Gift, ShoppingBag } from 'lucide-react';
 import { GiftModal } from '../gift/GiftModal';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
+import { request } from '../../services/api';
 
 interface ShopItem {
   _id: string;
@@ -20,9 +21,8 @@ interface ShopItem {
   isGiftable?: boolean;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 const Shop: React.FC = () => {
+
   const navigate = useNavigate();
   const [items, setItems] = useState<ShopItem[]>([]);
   const [myItems, setMyItems] = useState<string[]>([]);
@@ -51,18 +51,10 @@ const Shop: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const [itemsRes, inventoryRes] = await Promise.all([
-        fetch(`${API_BASE}/shop/items?type=avatarFrame`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        }),
-        fetch(`${API_BASE}/shop/my-items`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        })
+      const [itemsData, inventoryData] = await Promise.all([
+        request<ShopItem[]>('/shop/items?type=avatarFrame'),
+        request<any[]>('/shop/my-items')
       ]);
-      
-      const itemsData = await itemsRes.json();
-      const inventoryData = await inventoryRes.json();
       
       setItems(itemsData);
       setInventory(inventoryData || []);
@@ -77,25 +69,15 @@ const Shop: React.FC = () => {
   const handleBuy = async (item: ShopItem) => {
     setBuying(item._id);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/buy`, {
+      await request('/shop/buy', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
         body: JSON.stringify({ itemId: item._id })
       });
       
-      const data = await response.json();
-      if (response.ok) {
-        toast.success(`购买成功！获得 ${item.name}`);
-        loadData();
-      } else {
-        toast.error(data.error || '购买失败');
-      }
-    } catch (error) {
-      toast.error('购买失败');
+      toast.success(`购买成功！获得 ${item.name}`);
+      loadData();
+    } catch (error: any) {
+      toast.error(error.message || '购买失败');
     } finally {
       setBuying(null);
     }

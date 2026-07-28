@@ -1,28 +1,18 @@
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+// client/src/services/translateApi.ts
+import { request } from './api';
 
-const getToken = () => localStorage.getItem('token');
-
-// ✅ 修复：text 应该是 body 中的参数，不是函数参数
-async function request<T>(endpoint: string, text: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`, {
+async function translateRequest<T>(endpoint: string, text: string): Promise<T> {
+  return request<T>(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${getToken()}`
-    },
     body: JSON.stringify({ text })
   });
-  
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '请求失败');
-  return data;
 }
 
 // ========== 简体转繁体 ==========
 export async function simplifiedToTraditional(text: string): Promise<string> {
   if (!text || !text.trim()) return text;
   try {
-    const data = await request<{ result: string }>('/translate/s2t', text);
+    const data = await translateRequest<{ result: string }>('/translate/s2t', text);
     return data.result;
   } catch (error) {
     console.error('简转繁失败:', error);
@@ -34,7 +24,7 @@ export async function simplifiedToTraditional(text: string): Promise<string> {
 export async function traditionalToSimplified(text: string): Promise<string> {
   if (!text || !text.trim()) return text;
   try {
-    const data = await request<{ result: string }>('/translate/t2s', text);
+    const data = await translateRequest<{ result: string }>('/translate/t2s', text);
     return data.result;
   } catch (error) {
     console.error('繁转简失败:', error);
