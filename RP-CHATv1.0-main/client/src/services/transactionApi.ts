@@ -1,23 +1,11 @@
 // client/src/services/transactionApi.ts
-import { request } from './api';
+import { diamondApi, type Transaction, type TransactionHistoryResponse } from './diamondApi';
 
-export interface Transaction {
-  _id: string;
-  userId: string;
-  type: string;
-  amount: number;
-  diamondType: 'paid' | 'free';
-  description: string;
-  relatedId: string | null;
-  relatedName: string;
-  balanceAfter: number;
-  createdAt: string;
-}
+export type { Transaction, TransactionHistoryResponse };
 
-export const getTransactionHistory = (limit = 50, offset = 0): Promise<{
-  transactions: Transaction[];
-  stats: any;
-  total: number;
-}> => {
-  return request(`/diamond/transactions?limit=${limit}&offset=${offset}`);
+/**
+ * 获取交易记录历史
+ */
+export const getTransactionHistory = (limit = 50, offset = 0, signal?: AbortSignal): Promise<TransactionHistoryResponse> => {
+  return diamondApi.getTransactions(limit, offset, signal);
 };

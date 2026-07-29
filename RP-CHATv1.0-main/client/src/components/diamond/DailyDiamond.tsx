@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { diamondApi } from '../../services/diamondApi';
 import type { DailyInfo } from '../../services/diamondApi';
 
@@ -12,25 +12,50 @@ const DailyDiamond: React.FC<Props> = ({ onClaimSuccess }) => {
   const [claiming, setClaiming] = useState(false);
   const [diamonds, setDiamonds] = useState(0);
 
-  const loadInfo = async () => {
+  const isMountedRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
+
+  const loadInfo = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      setLoading(true);
+      if (isMountedRef.current) setLoading(true);
       const [dailyData, balanceData] = await Promise.all([
-        diamondApi.getDailyInfo(),
-        diamondApi.getBalance()
+        diamondApi.getDailyInfo(controller.signal),
+        diamondApi.getBalance(controller.signal)
       ]);
-      setInfo(dailyData);
-      setDiamonds(balanceData.diamonds);
-    } catch (error) {
+
+      if (isMountedRef.current) {
+        setInfo(dailyData);
+        setDiamonds(balanceData.diamonds);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
       console.error('加载每日信息失败:', error);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadInfo();
-  }, []);
+  }, [loadInfo]);
 
   const handleClaim = async () => {
     if (claiming || info?.hasClaimed) return;
@@ -38,25 +63,27 @@ const DailyDiamond: React.FC<Props> = ({ onClaimSuccess }) => {
     setClaiming(true);
     try {
       const result = await diamondApi.claimDaily();
+      if (!isMountedRef.current) return;
+
       if (result.claimed) {
-        // 重新加载所有数据
         await loadInfo();
         onClaimSuccess?.();
-        // 显示成功提示
         alert(`领取成功！获得 ${result.reward} 钻石，连续 ${result.streak} 天`);
       } else {
         alert(result.reason || '领取失败');
       }
     } catch (error: any) {
-      if (error.message === '今日已经领取过了') {
-        // 刷新状态
+      if (!isMountedRef.current) return;
+      if (error.message && error.message.includes('已经领取')) {
         await loadInfo();
         alert('今日已经领取过了，明天再来吧！');
       } else {
         alert(error.message || '领取失败');
       }
     } finally {
-      setClaiming(false);
+      if (isMountedRef.current) {
+        setClaiming(false);
+      }
     }
   };
 
@@ -96,11 +123,8 @@ const DailyDiamond: React.FC<Props> = ({ onClaimSuccess }) => {
       <div className="grid grid-cols-7 gap-1 mb-5">
         {rewards.map((reward, index) => {
           const dayNum = index + 1;
-          // 判断是否为今天（未领取且连续天数等于当前索引）
           const isToday = !hasClaimed && currentStreak === index;
-          // 判断是否已过（已领取且连续天数大于当前索引，或者已领取且今天是今天之前）
-          const isPast = hasClaimed ? currentStreak > dayNum : currentStreak > dayNum;
-          // 判断是否为明天（未领取且连续天数+1等于当前索引）
+          const isPast = hasClaimed ? currentStreak >= dayNum : currentStreak > dayNum;
           const isTomorrow = !hasClaimed && currentStreak + 1 === dayNum;
           
           let bgClass = 'bg-gray-50 dark:bg-gray-700/50';

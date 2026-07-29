@@ -39,7 +39,8 @@
 - `socket.ts`: Socket.IO 客户端建立与通信包装。
 - `statsApi.ts`: 用户/角色等级经验 (EXP)、称号与排行榜数据接口。
 - `activityApi.ts`: 各种活动任务、领奖及管理端活动配置接口。
-- `diamondApi.ts`: 钻石余额、每日签到与连续签到奖励接口。
+- `diamondApi.ts`: **钻石经济与流水 API 服务**。封装钻石余额、每日签到、连续签到奖励、积分充值与交易流水列表查询，包含 AbortSignal 卸载保护。
+- `shopApi.ts`: **商城与背包装备 API 服务**。封装商品列表、重复购买、背包查询、针对角色皮 (Persona) 的装备/卸下扣减、礼物赠送与记录，集成 AbortSignal 取消机制。
 - `emojiApi.ts`: **表情包服务 API**。封装自定义表情包、分组管理、常用/收藏及批量操作。
 - `linkPreviewApi.ts`: **链接预览 API**。封装单链接与批量链接解析、短链接展开及风险等级获取。
 - `translateApi.ts`: **多语言翻译与繁简转换 API**。封装简繁体双向转换、智能繁简检测与 Google 多语言翻译。
@@ -123,6 +124,8 @@
 - `linkService.js`: **链接分析与网页元数据解析服务**。封装 OpenGraph/HTML 元数据抓取、短链接重定向展开、安全/风险域名检测与高并发 LRU 缓存。
 - `translateService.js`: **多语言翻译与繁简转换服务**。封装 OpenCC 简繁双向转换、智能简繁体判定、5000ms 超时防阻塞机制、请求去重与 24h LRU 翻译缓存。
 - `personaService.js`: **角色 Persona 业务逻辑服务**。封装角色的 CRUD 申请与审核、同名编号 (`sameNameNumber`) 逻辑、守护者与亲密关系建立/解除、朋友圈动态及引导模板激活，严格做用户归属权二次校验与列表 `.select()` 性能优化。
+- `diamondService.js`: **钻石经济与签到流水服务**。封装签到防刷锁与自然日重置判定、免费/付费钻石扣加、流水账单 (`TransactionRecord`) 事务同步写入、角色经验联动与带强制分页的交易流水统计。
+- `shopService.js`: **商城、背包与装备服务**。封装商品查询与多份重复购买、依赖 `DiamondService.deductDiamonds()` 统一扣算划账、针对角色皮 (Persona) 消耗 1 个道具并绑定的装配逻辑、背包 `quantity` 数量精确管理与礼物赠送流水。
 - `lyricsService.js`: 歌词检索与智能清洗服务（包含 Gemini 多模型自动降级链、本地正则清洗降级与 LRCLIB 接口融合）。
 - `musicService.js`: 音乐/视频搜索服务（封装 YouTube 与 Bilibili 多平台搜索及视频元数据提取）。
 
@@ -134,7 +137,8 @@
 - `persona.js`: **角色 Persona API 路由**。解耦移交至 `personaService` 处理，保障 REST 契约绝对不变。
 - `room.js` / `chat.js`: 房间管理、历史消息拉取与撤回/清除操作。
 - `novel.js`: 墨香阁小说的发布、章节更新、阅读数统计与书架同步。
-- `shop.js` / `diamond.js`: 商品购买、道具装备、每日签到与流水账单。
+- `shop.js`: **商城与背包 API 路由**。解耦移交至 `shopService` 处理，保证 REST 契约绝对不变。
+- `diamond.js`: **钻石经济 API 路由**。解耦移交至 `diamondService` 处理，保证 REST 契约绝对不变。
 - `ai.js` / `aiPersona.js`: 调用 Gemini API 驱动 AI 角色扮演与生成。
 - `admin.js` / `debug.js`: 运维管理面板、健康检测与系统日志。
 

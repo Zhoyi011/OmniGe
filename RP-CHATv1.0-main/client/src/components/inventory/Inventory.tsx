@@ -142,29 +142,52 @@ const Inventory: React.FC = () => {
   const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
   const [giftTargetItem, setGiftTargetItem] = useState<{ id: string; name: string; image: string; price: number } | null>(null);
 
+  const isMountedRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
+
   useEffect(() => {
     loadData();
   }, []);
 
   const loadData = async () => {
-    setLoading(true);
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    if (isMountedRef.current) setLoading(true);
     try {
       await Promise.all([
-        loadInventory(),
-        loadReceivedGifts(),
-        loadSentGifts(),
+        loadInventory(controller.signal),
+        loadReceivedGifts(controller.signal),
+        loadSentGifts(controller.signal),
         loadMyPersonas()
       ]);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('加载背包总数据失败:', err);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const loadMyPersonas = async () => {
     try {
       const data = await request<any[]>('/persona/my');
+      if (!isMountedRef.current) return;
       setMyPersonas(data || []);
       if (data && data.length > 0) {
         setSelectedPersonaId(data[0]._id);
@@ -176,47 +199,57 @@ const Inventory: React.FC = () => {
     }
   };
 
-  const loadInventory = async () => {
+  const loadInventory = async (signal?: AbortSignal) => {
     try {
-      const data = await request<InventoryItem[]>('/shop/my-items');
-      setItems(data);
-    } catch (error) {
+      const data = await shopApi.getMyItems(signal);
+      if (isMountedRef.current) {
+        setItems(data || []);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
       console.error('加载背包失败:', error);
-      toast.error('加载背包数据失败');
+      if (isMountedRef.current) {
+        toast.error('加载背包数据失败');
+      }
     }
   };
 
-  const loadReceivedGifts = async () => {
+  const loadReceivedGifts = async (signal?: AbortSignal) => {
     try {
-      const data = await request<{ gifts: GiftRecord[] }>('/shop/gifts/received');
-      setReceivedGifts(data.gifts || []);
-    } catch (error) {
+      const data = await shopApi.getReceivedGifts(1, 50, signal);
+      if (isMountedRef.current) {
+        setReceivedGifts(data.gifts || []);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
       console.error('加载收到的礼物失败:', error);
     }
   };
 
-  const loadSentGifts = async () => {
+  const loadSentGifts = async (signal?: AbortSignal) => {
     try {
-      const data = await request<{ gifts: GiftRecord[] }>('/shop/gifts/sent');
-      setSentGifts(data.gifts || []);
-    } catch (error) {
+      const data = await shopApi.getSentGifts(1, 50, signal);
+      if (isMountedRef.current) {
+        setSentGifts(data.gifts || []);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
       console.error('加载送出的礼物失败:', error);
     }
   };
 
   const handleEquip = async (item: InventoryItem) => {
+    if (equipping) return;
     setEquipping(item._id);
     try {
-      await request('/shop/equip', {
-        method: 'POST',
-        body: JSON.stringify({ 
-          inventoryId: item._id, 
-          itemId: item.itemId,
-          personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
-        })
+      const res = await shopApi.equip({ 
+        inventoryId: item._id, 
+        itemId: item.itemId,
+        personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
       });
       
-      toast.success(selectedPersonaId === 'all' ? `已同步装备 ${item.itemName} 到所有角色` : `已装备 ${item.itemName}`);
+      if (!isMountedRef.current) return;
+      toast.success(res.message || (selectedPersonaId === 'all' ? `已同步装备 ${item.itemName} 到所有角色` : `已装备 ${item.itemName}`));
       await loadInventory();
       if (selectedItem && selectedItem._id === item._id) {
         setSelectedItem(prev => prev ? { ...prev, isEquipped: true } : null);
@@ -226,26 +259,28 @@ const Inventory: React.FC = () => {
         window.location.reload();
       }, 800);
     } catch (error: any) {
+      if (!isMountedRef.current) return;
       toast.error(error.message || '装备失败');
     } finally {
-      setEquipping(null);
+      if (isMountedRef.current) {
+        setEquipping(null);
+      }
     }
   };
 
   const handleUnequip = async (item: InventoryItem) => {
+    if (equipping) return;
     setEquipping(item._id);
     try {
-      await request('/shop/unequip', {
-        method: 'POST',
-        body: JSON.stringify({ 
-          inventoryId: item._id, 
-          itemId: item.itemId, 
-          itemType: item.itemType,
-          personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
-        })
+      const res = await shopApi.unequip({ 
+        inventoryId: item._id, 
+        itemId: item.itemId, 
+        itemType: item.itemType,
+        personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
       });
       
-      toast.success(selectedPersonaId === 'all' ? `已从所有角色中卸下 ${item.itemName}` : `已卸下 ${item.itemName}`);
+      if (!isMountedRef.current) return;
+      toast.success(res.message || (selectedPersonaId === 'all' ? `已从所有角色中卸下 ${item.itemName}` : `已卸下 ${item.itemName}`));
       await loadInventory();
       if (selectedItem && selectedItem._id === item._id) {
         setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
@@ -255,9 +290,12 @@ const Inventory: React.FC = () => {
         window.location.reload();
       }, 800);
     } catch (error: any) {
+      if (!isMountedRef.current) return;
       toast.error(error.message || '卸下失败');
     } finally {
-      setEquipping(null);
+      if (isMountedRef.current) {
+        setEquipping(null);
+      }
     }
   };
 

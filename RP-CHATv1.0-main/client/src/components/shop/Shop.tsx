@@ -1,35 +1,35 @@
 // client/src/components/shop/Shop.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Gift, ShoppingBag } from 'lucide-react';
 import { GiftModal } from '../gift/GiftModal';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
-import { request } from '../../services/api';
-
-interface ShopItem {
-  _id: string;
-  name: string;
-  type: string;
-  price: number;
-  currency: 'diamonds' | 'coins';
-  rarity: 'common' | 'rare' | 'epic' | 'legendary';
-  image: string;
-  previewImage?: string;
-  description: string;
-  isGiftable?: boolean;
-}
+import { shopApi } from '../../services/shopApi';
+import type { ShopItem, InventoryItem } from '../../services/shopApi';
 
 const Shop: React.FC = () => {
-
   const navigate = useNavigate();
   const [items, setItems] = useState<ShopItem[]>([]);
   const [myItems, setMyItems] = useState<string[]>([]);
-  const [inventory, setInventory] = useState<any[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [buying, setBuying] = useState<string | null>(null);
-  
+
+  const isMountedRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
+
   // 礼物弹窗状态
   const [giftModal, setGiftModal] = useState<{
     isOpen: boolean;
@@ -45,45 +45,64 @@ const Shop: React.FC = () => {
     itemPrice: 0,
   });
 
-  useEffect(() => {
-    loadData();
+  const loadData = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      if (isMountedRef.current) setLoading(true);
+
+      const [itemsData, inventoryData] = await Promise.all([
+        shopApi.getItems('avatarFrame', controller.signal),
+        shopApi.getMyItems(controller.signal)
+      ]);
+
+      if (isMountedRef.current) {
+        setItems(itemsData || []);
+        setInventory(inventoryData || []);
+        setMyItems((inventoryData || []).map((i) => i.itemId));
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      console.error('加载商城数据失败:', error);
+      if (isMountedRef.current) {
+        toast.error('加载商城数据失败');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+    }
   }, []);
 
-  const loadData = async () => {
-    try {
-      const [itemsData, inventoryData] = await Promise.all([
-        request<ShopItem[]>('/shop/items?type=avatarFrame'),
-        request<any[]>('/shop/my-items')
-      ]);
-      
-      setItems(itemsData);
-      setInventory(inventoryData || []);
-      setMyItems((inventoryData || []).map((i: any) => i.itemId));
-    } catch (error) {
-      console.error('加载失败:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   const handleBuy = async (item: ShopItem) => {
+    if (buying) return; // 防止并发连续点击
+
     setBuying(item._id);
     try {
-      await request('/shop/buy', {
-        method: 'POST',
-        body: JSON.stringify({ itemId: item._id })
-      });
-      
-      toast.success(`购买成功！获得 ${item.name}`);
-      loadData();
+      const res = await shopApi.buy(item._id);
+      if (!isMountedRef.current) return;
+
+      toast.success(res.message || `购买成功！获得 ${item.name}`);
+      await loadData();
     } catch (error: any) {
+      if (!isMountedRef.current) return;
       toast.error(error.message || '购买失败');
     } finally {
-      setBuying(null);
+      if (isMountedRef.current) {
+        setBuying(null);
+      }
     }
   };
 
-  // 🔥 新增：打开赠送弹窗
+  // 打开赠送弹窗
   const handleOpenGift = (item: ShopItem) => {
     if (!myItems.includes(item._id)) {
       toast.error('请先购买该物品再赠送');
@@ -145,7 +164,7 @@ const Shop: React.FC = () => {
             const ownedCount = ownedItem ? (ownedItem.quantity || 1) : 0;
             const isOwned = ownedCount > 0;
             const canGift = isOwned && item.isGiftable !== false;
-            
+
             return (
               <motion.div
                 key={item._id}
@@ -163,7 +182,7 @@ const Shop: React.FC = () => {
                     size="lg"
                   />
                 </div>
-                
+
                 {/* 信息 */}
                 <div className="p-4">
                   <div className="flex items-center justify-between mb-2">
@@ -180,15 +199,15 @@ const Shop: React.FC = () => {
                     </div>
                   </div>
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">{item.description}</p>
-                  
+
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1">
                       <span className="text-lg">{item.currency === 'diamonds' ? '💎' : '🪙'}</span>
                       <span className="font-bold text-gray-800 dark:text-gray-200">{item.price}</span>
                     </div>
-                    
+
                     <div className="flex gap-2">
-                      {/* 🔥 赠送按钮 */}
+                      {/* 赠送按钮 */}
                       {canGift && (
                         <button
                           onClick={() => handleOpenGift(item)}
@@ -198,12 +217,12 @@ const Shop: React.FC = () => {
                           <Gift className="w-4 h-4" />
                         </button>
                       )}
-                      
-                      {/* 购买按钮 */}
+
+                      {/* 购买按钮（支持重复购买） */}
                       <button
                         onClick={() => handleBuy(item)}
                         disabled={buying === item._id}
-                        className="px-4 py-2 rounded-xl text-sm font-medium transition flex items-center gap-1 bg-gradient-to-r from-blue-500 to-cyan-600 text-white hover:shadow-md active:scale-95 hover:opacity-95"
+                        className="px-4 py-2 rounded-xl text-sm font-medium transition flex items-center gap-1 bg-gradient-to-r from-blue-500 to-cyan-600 text-white hover:shadow-md active:scale-95 hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {buying === item._id ? (
                           '购买中...'
@@ -225,7 +244,7 @@ const Shop: React.FC = () => {
         </div>
       </div>
 
-      {/* 🔥 赠送礼物弹窗 */}
+      {/* 赠送礼物弹窗 */}
       <GiftModal
         isOpen={giftModal.isOpen}
         onClose={() => setGiftModal({ ...giftModal, isOpen: false })}
@@ -234,7 +253,6 @@ const Shop: React.FC = () => {
         itemImage={giftModal.itemImage}
         itemPrice={giftModal.itemPrice}
         onSuccess={() => {
-          // 赠送成功后刷新数据
           loadData();
         }}
       />
