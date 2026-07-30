@@ -254,6 +254,7 @@ const feedbackRoutes = require('./routes/feedback');
 const activityRoutes = require('./routes/activity');
 const reportRoutes = require('./routes/report');
 const userBehaviorRoutes = require('./routes/userBehavior');
+const inviteRoutes = require('./routes/invite');
 console.log('  ✅ 主要路由加载完成');
 
 let voiceRoutes, linkPreviewRoutes;
@@ -346,6 +347,10 @@ app.post('/api/debug/revoke', async (req, res) => {
   res.json({ success: true });
 });
 
+// ========== 维护模式中间件 ==========
+const { maintenanceMiddleware } = require('./middlewares/maintenanceMiddleware');
+app.use('/api', maintenanceMiddleware);
+
 // ========== API 路由（应用频率限制）==========
 console.log('🔧 [app] 注册 API 路由...');
 
@@ -397,6 +402,7 @@ app.use('/api/feedback', standardLimit, feedbackRoutes);
 app.use('/api/activity', standardLimit, activityRoutes);
 app.use('/api/report', standardLimit, reportRoutes);
 app.use('/api/user-behavior', standardLimit, userBehaviorRoutes);
+app.use('/api/invite', strictLimit, inviteRoutes);
 if (voiceRoutes) app.use('/api/voice', standardLimit, voiceRoutes);
 if (linkPreviewRoutes) app.use('/api/link-preview', standardLimit, linkPreviewRoutes);
 

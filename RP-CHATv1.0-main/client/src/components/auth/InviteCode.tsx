@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { auth } from '../../firebase/config';
+import { inviteApi } from '../../services/inviteApi';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -10,6 +10,7 @@ const InviteCode = () => {
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
   const navigate = useNavigate();
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // 自动检测登录状态
   useEffect(() => {
@@ -54,6 +55,13 @@ const InviteCode = () => {
     checkAuth();
   }, [navigate]);
  
+  const handleSkip = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    navigate('/onboarding', { replace: true });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
@@ -62,50 +70,30 @@ const InviteCode = () => {
       return;
     }
  
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setLoading(true);
     setError('');
  
     try {
-      const token = localStorage.getItem('token');
+      const data = await inviteApi.bindInviteCode(inviteCode, controller.signal);
+
+      if (data.token) {
+        localStorage.setItem('token', data.token);
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
+      }
       
-      if (!token) {
-        navigate('/');
-        return;
-      }
- 
-      const response = await fetch(`${API_BASE}/auth/verify-invite`, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          inviteCode: inviteCode.toUpperCase().trim()
-        })
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        // 更新 token（角色可能变了）
-        if (data.token) {
-          localStorage.setItem('token', data.token);
-          window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
-        }
-        
-        const role = data.user?.role || 'user';
-        const roleText = role === 'admin' ? '管理员' : role === 'owner' ? '群主' : '用户';
-        
-        // 成功后跳转
-        setTimeout(() => {
-          navigate('/onboarding', { replace: true });
-        }, 500);
-      } else {
-        setError(data.error || '邀请码无效');
-      }
+      setTimeout(() => {
+        navigate('/onboarding', { replace: true });
+      }, 500);
     } catch (err: any) {
+      if (err.name === 'AbortError') return;
       console.error('验证邀请码失败:', err);
-      setError('验证失败，请检查网络后重试');
+      setError(err.message || '验证失败，请检查网络后重试');
     } finally {
       setLoading(false);
     }
@@ -151,16 +139,27 @@ const InviteCode = () => {
         <div className="h-2 bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400 rounded-t-3xl"></div>
         
         <div className="p-8">
-          {/* 返回按钮 */}
-          <button
-            onClick={() => navigate('/')}
-            className="mb-6 text-white/80 hover:text-white flex items-center gap-1 transition-colors duration-200 hover:gap-2"
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-            返回登录
-          </button>
+          {/* 顶栏控制 */}
+          <div className="flex items-center justify-between mb-6">
+            <button
+              onClick={() => navigate('/')}
+              className="text-white/80 hover:text-white flex items-center gap-1 transition-colors duration-200"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+              </svg>
+              返回登录
+            </button>
+            <button
+              onClick={handleSkip}
+              className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg border border-white/20 transition backdrop-blur-sm flex items-center gap-1"
+            >
+              <span>跳过 (Skip)</span>
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+              </svg>
+            </button>
+          </div>
 
           {/* 图标和标题 */}
           <div className="text-center mb-8">

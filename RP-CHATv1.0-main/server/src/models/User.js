@@ -57,7 +57,15 @@ const userSchema = new mongoose.Schema({
     unique: true,
     sparse: true
   },
+  referralCode: {
+    type: String,
+    sparse: true
+  },
   referredBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
+  },
+  invitedBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
   },
@@ -223,13 +231,22 @@ userSchema.pre('save', async function() {
       for (let i = 0; i < 6; i++) {
         code += chars.charAt(Math.floor(Math.random() * chars.length));
       }
-      const existing = await this.constructor.findOne({ myReferralCode: code });
+      const existing = await this.constructor.findOne({ 
+        $or: [{ myReferralCode: code }, { referralCode: code }]
+      });
       if (!existing) {
         isUnique = true;
       }
       attempts++;
     }
     this.myReferralCode = code;
+  }
+  this.referralCode = this.myReferralCode;
+  
+  if (this.invitedBy && !this.referredBy) {
+    this.referredBy = this.invitedBy;
+  } else if (this.referredBy && !this.invitedBy) {
+    this.invitedBy = this.referredBy;
   }
 });
 
@@ -428,8 +445,12 @@ userSchema.methods.toSafeObject = function() {
     hasAccess: this.hasAccess,
     onboarded: this.onboarded || false,
     registrationSource: this.registrationSource || 'direct',
-    myReferralCode: this.myReferralCode || '',
+    myReferralCode: this.myReferralCode || this.referralCode || '',
+    referralCode: this.myReferralCode || this.referralCode || '',
+    referredBy: this.referredBy || this.invitedBy || null,
+    invitedBy: this.invitedBy || this.referredBy || null,
     referralCount: this.referralCount || 0,
+    inviteCount: this.referralCount || 0,
     referralEarnings: this.referralEarnings || 0,
     // 🔥 钻石字段
     diamonds: this.getTotalDiamonds(),

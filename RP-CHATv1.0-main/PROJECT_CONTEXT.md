@@ -47,13 +47,17 @@
 - `personaApi.ts`: **角色 Persona API 服务**。封装 Persona 申请、我的角色列表、搜索、守护、亲密关系与动态朋友圈管理，集成 AbortSignal 取消机制。
 - `transactionApi.ts`: 钻石流水账单与充值/消费记录接口。
 - `musicApi.ts`: **音乐与歌词 API 服务**。封装音乐搜索、视频详情与智能歌词清洗/检索接口。
+- `inviteApi.ts`: **邀请码与裂变推荐 API 服务**。封装邀请码绑定 (大写格式化)、个人推荐统计与成功邀请列表获取、管理员特权邀请码 (Admin Grant) 的生成/查询与删除。
+- `userApi.ts`: **用户基础与设置 API 服务**。封装用户当前信息查询、个人资料编辑 (昵称/生日/星座) 与个人偏好设置管理。
 - `pollingService.ts` / `performanceMonitor.ts`: 轮询心跳兜底与前端性能监控指标收集。
 
-#### 页面与组件模块 (`client/src/components/` & `pages/`)
+#### 页面与组件模块 (`client/src/` & `components/`)
 
 ##### 1. 认证与基础页面 (`auth/`, `common/`, `user/`)
 - `Login.tsx` / `LoginNew.tsx`: 支持账号密码、验证码及第三方 Token 的登录视图。
-- `Register.tsx` / `InviteCode.tsx`: 注册与邀请码激活验证。
+- `Register.tsx` / `InviteCode.tsx`: 注册与邀请码激活验证（包含双轨制特权码/裂变码及 Skip 跳过功能）。
+- `ErrorBoundary.tsx`: **全局白屏与死循环防护组件**。挂载于 React 最外层，提供异常隔离与 5 秒内 3 次以上连续死循环重绘强行阻断。
+- `MaintenancePage.tsx`: **服务器维护拦截与恢复倒计时页面**。支持自适应动画背景与 Discord 官方社群入口。
 - `AvatarFrame.tsx`: 通用角色头像框渲染组件（支持各种动态/高级头像框样式）。
 - `SearchPage.tsx`: 全局搜索（搜索房间、角色、小说与用户）。
 - `UserList.tsx` / `UserProfile.tsx`: 用户列表展示与个人资料卡。

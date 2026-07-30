@@ -9,8 +9,8 @@ const inviteCodeSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['user', 'admin', 'super_admin'],
-    default: 'user'
+    enum: ['user_referral', 'admin_grant', 'user', 'admin', 'super_admin'],
+    default: 'user_referral'
   },
   createdBy: { 
     type: mongoose.Schema.Types.ObjectId, 

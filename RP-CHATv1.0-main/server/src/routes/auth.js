@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
 const InviteCode = require('../models/InviteCode');
+const inviteService = require('../services/inviteService');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
@@ -421,108 +422,14 @@ router.post('/firebase', async (req, res) => {
 // ========== 验证并使用邀请码/推荐码 ==========
 router.post('/verify-invite', authMiddleware, async (req, res) => {
   try {
-    const { inviteCode } = req.body;
-    if (!inviteCode || !inviteCode.trim()) {
-      return res.status(400).json({ error: '请输入邀请码或推荐码' });
-    }
-    const codeClean = inviteCode.toUpperCase().trim();
-    
-    const user = await User.findById(req.userId);
-    if (!user) {
-      return res.status(404).json({ error: '用户不存在' });
-    }
-    
-    // 1. 尝试查找管理员/超级管理员邀请码
-    const adminCode = await InviteCode.findOne({ 
-      code: codeClean, 
-      isActive: true,
-      expiresAt: { $gt: new Date() }
-    });
-    
-    if (adminCode) {
-      if (adminCode.usesCount >= adminCode.maxUses) {
-        return res.status(400).json({ error: '该邀请码已达到最大使用次数' });
-      }
-      
-      let newRole = 'user';
-      if (adminCode.type === 'super_admin') {
-        newRole = 'super_admin';
-      } else if (adminCode.type === 'admin') {
-        newRole = 'admin';
-      }
-      
-      user.hasAccess = true;
-      user.role = newRole;
-      user.inviteCode = codeClean;
-      await user.save();
-      
-      adminCode.usedBy = user._id;
-      adminCode.usedAt = new Date();
-      adminCode.usesCount += 1;
-      if (adminCode.usesCount >= adminCode.maxUses) {
-        adminCode.isActive = false;
-      }
-      await adminCode.save();
-      
-      await logAction(req, 'USE_INVITE_CODE', { inviteCode: codeClean, inviteType: adminCode.type, newRole });
-      await triggerAlert('INVITE_USED', req, { userId: user._id, username: user.username, inviteType: adminCode.type });
-      
-      const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-      const token = jwt.sign(
-        { userId: user._id, email: user.email, username: user.username, role: newRole, hasAccess: true },
-        secret,
-        { expiresIn: '7d' }
-      );
-      
-      return res.json({
-        message: `邀请码验证成功！您已成功升级为 ${newRole === 'super_admin' ? '超级管理员' : '管理员'}`,
-        token,
-        user: user.toSafeObject()
-      });
-    }
-    
-    // 2. 尝试查找普通用户的推荐码
-    if (user.referredBy || user.inviteCode) {
-      return res.status(400).json({ error: '您已经绑定过邀请码或推荐码，无需重复输入' });
-    }
-    
-    if (user.myReferralCode === codeClean) {
-      return res.status(400).json({ error: '不能填写自己的邀请码哦' });
-    }
-    
-    const referrer = await User.findOne({ myReferralCode: codeClean });
-    if (referrer) {
-      user.referredBy = referrer._id;
-      user.inviteCode = codeClean;
-      await user.save();
-      
-      const count = referrer.referralCount || 0;
-      let reward = 50;
-      if (count >= 15) {
-        reward = 100;
-      } else if (count >= 5) {
-        reward = 75;
-      }
-      
-      referrer.referralCount = count + 1;
-      referrer.referralEarnings = (referrer.referralEarnings || 0) + reward;
-      referrer.paidDiamonds = (referrer.paidDiamonds || 0) + reward;
-      referrer.diamonds = (referrer.diamonds || 0) + reward;
-      await referrer.save();
-      
-      await logAction(req, 'USE_REFERRAL_CODE', { inviteCode: codeClean, referrerId: referrer._id });
-      
-      return res.json({
-        message: '推荐码绑定成功！您的好友推荐人已获得充值钻石奖励！',
-        user: user.toSafeObject()
-      });
-    }
-    
-    return res.status(400).json({ error: '无效或已过期的邀请码/推荐码' });
-    
+    const { inviteCode, code } = req.body;
+    const targetCode = inviteCode || code;
+
+    const result = await inviteService.bindInviteCode(req.userId, targetCode);
+    res.json(result);
   } catch (error) {
     console.error('验证邀请码错误:', error);
-    res.status(500).json({ error: '服务器错误' });
+    res.status(error.statusCode || 500).json({ error: error.message || '绑定失败' });
   }
 });
 

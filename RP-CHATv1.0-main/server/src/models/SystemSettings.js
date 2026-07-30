@@ -22,7 +22,7 @@ systemSettingsSchema.statics.initDefaultSettings = async function() {
   for (const setting of defaultSettings) {
     await this.findOneAndUpdate(
       { key: setting.key },
-      { $set: setting },
+      { $setOnInsert: setting },
       { upsert: true, new: true }
     );
   }

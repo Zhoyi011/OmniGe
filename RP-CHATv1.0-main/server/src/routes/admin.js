@@ -6,6 +6,7 @@ const SystemSettings = require('../models/SystemSettings');
 const User = require('../models/User');
 const { logAction } = require('../middlewares/auditLog');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
+const { clearMaintenanceCache } = require('../middlewares/maintenanceMiddleware');
 
 const { verifyToken } = require('../middlewares/authMiddleware');
 
@@ -139,6 +140,8 @@ router.post('/maintenance/toggle', superAdminMiddleware, async (req, res) => {
     // 验证是否写入成功
     const verify = await SystemSettings.findOne({ key: 'maintenance_mode' });
     console.log('✅ 验证写入结果:', verify);
+
+    clearMaintenanceCache();
     
     await logAction(req, enabled ? 'MAINTENANCE_MODE_ON' : 'MAINTENANCE_MODE_OFF', {
       message,
