@@ -21,6 +21,14 @@ export const ActivityRunner: React.FC<ActivityRunnerProps> = ({
   const [showResultModal, setShowResultModal] = useState(false);
   const [gameLoaded, setGameLoaded] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // 触发领奖逻辑
   const handleClaimReward = useCallback(
@@ -30,8 +38,10 @@ export const ActivityRunner: React.FC<ActivityRunnerProps> = ({
       const loadingToast = toast.loading('正在通过跨域安全暗号向服务器请求发奖...');
 
       try {
-        const result = await activityApi.claimReward(activity._id, score);
+        const result = await activityApi.claimReward(activity._id, { score });
         toast.dismiss(loadingToast);
+
+        if (!isMountedRef.current) return;
 
         if (result.alreadyClaimed) {
           toast.success('🎉 您已成功通关过本活动！');
@@ -47,23 +57,32 @@ export const ActivityRunner: React.FC<ActivityRunnerProps> = ({
         }
       } catch (err: any) {
         toast.dismiss(loadingToast);
-        toast.error(err.message || '领奖失败，请稍后重试');
+        if (isMountedRef.current) {
+          toast.error(err.message || '领奖失败，请稍后重试');
+        }
       } finally {
-        setClaiming(false);
+        if (isMountedRef.current) {
+          setClaiming(false);
+        }
       }
     },
     [activity._id, claiming, onClaimedSuccess]
   );
 
-  // postMessage 跨域监听
+  // postMessage 跨域与来源安全校验
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const data = event.data;
       if (!data) return;
 
+      // 源与窗口安全校验：要求消息来源于关联的嵌入 iframe 内部窗口，防止跨域或页面外部伪造
+      if (iframeRef.current && event.source && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
+
       if (data.type === 'OMNIGE_GAME_OVER' || data.type === 'GAME_OVER') {
         if (data.pass) {
-          console.log('✅ [ActivityRunner] 收到合法 postMessage 通关信号:', data);
+          console.log('✅ [ActivityRunner] 收到来自合法 iframe 窗口的通关信号:', data);
           handleClaimReward(data.score);
         }
       }
@@ -74,6 +93,7 @@ export const ActivityRunner: React.FC<ActivityRunnerProps> = ({
       window.removeEventListener('message', handleMessage);
     };
   }, [handleClaimReward]);
+
 
   const frameObj = typeof activity.rewardFrameId === 'object' ? activity.rewardFrameId : null;
 
@@ -179,26 +199,26 @@ export const ActivityRunner: React.FC<ActivityRunnerProps> = ({
 
               {/* 得到的奖励展示 */}
               <div className="p-3.5 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
-                {claimResult.claimedDiamonds > 0 && (
+                {((claimResult.claimedDiamonds ?? claimResult.rewardDiamonds) || 0) > 0 && (
                   <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-cyan-300">
                     <span className="flex items-center gap-1.5">
                       <Gem className="w-4 h-4 text-cyan-400" /> 钻石奖励
                     </span>
-                    <span>+{claimResult.claimedDiamonds} 💎</span>
+                    <span>+{(claimResult.claimedDiamonds ?? claimResult.rewardDiamonds)} 💎</span>
                   </div>
                 )}
 
-                {claimResult.claimedFrame && (
+                {(claimResult.claimedFrame || claimResult.rewardFrame) && (
                   <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-purple-300 pt-1 border-t border-slate-900">
                     <span className="flex items-center gap-1.5">
                       <Award className="w-4 h-4 text-purple-400" /> 限定头像框
                     </span>
-                    <span>{claimResult.claimedFrame.name}</span>
+                    <span>{(claimResult.claimedFrame || claimResult.rewardFrame)?.name}</span>
                   </div>
                 )}
 
                 <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-900">
-                  当前个人钻石数: {claimResult.newDiamondBalance}
+                  当前个人钻石数: {claimResult.newDiamondBalance ?? claimResult.totalDiamonds}
                 </div>
               </div>
 

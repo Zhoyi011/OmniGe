@@ -1,6 +1,6 @@
 // client/src/contexts/AppDataContext.tsx
 
-import React, { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { usePolling } from '../hooks/usePolling';
 import { 
   authApi, 
@@ -260,7 +260,8 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        const approved = data.filter((p: Persona) => p.status === 'approved');
+        const list = Array.isArray(data) ? data : (Array.isArray(data?.personas) ? data.personas : []);
+        const approved = list.filter((p: Persona) => p && p.status === 'approved');
         setPersonas(approved);
 
         const activeRes = await fetch(`${API_BASE}/room/active-persona`, {
@@ -268,10 +269,10 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
         });
         if (activeRes.ok) {
           const activeData = await activeRes.json();
-          if (activeData.activePersona) {
+          if (activeData && activeData.activePersona) {
             const id = activeData.activePersona.personaId?._id || activeData.activePersona._id;
-            setActivePersonaId(id);
-            const current = approved.find((p: Persona) => p._id === id);
+            setActivePersonaId(id || null);
+            const current = approved.find((p: Persona) => p && p._id === id);
             if (current) {
               setCurrentPersona(current);
             } else {
@@ -288,8 +289,10 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
         }
         return approved;
       }
+      setPersonas([]);
       return [];
     } catch (error) {
+      setPersonas([]);
       return [];
     }
   }, [getToken]);
@@ -305,13 +308,14 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.rooms) {
-          setRooms(data.rooms);
-        }
-        return data;
+        const roomList = Array.isArray(data) ? data : (Array.isArray(data?.rooms) ? data.rooms : []);
+        setRooms(roomList);
+        return data || { rooms: roomList };
       }
+      setRooms([]);
       return { rooms: [] };
     } catch (error) {
+      setRooms([]);
       return { rooms: [] };
     }
   }, [getToken]);
@@ -327,8 +331,8 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        setUnreadTotal(data.total || 0);
-        return data;
+        setUnreadTotal(data?.total || 0);
+        return data || { total: 0 };
       }
       return { total: 0 };
     } catch (error) {
@@ -347,11 +351,14 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        setFriends(data.data || []);
-        return data.data || [];
+        const friendsList = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
+        setFriends(friendsList);
+        return friendsList;
       }
+      setFriends([]);
       return [];
     } catch (error) {
+      setFriends([]);
       return [];
     }
   }, [getToken]);
@@ -367,11 +374,14 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       });
       if (res.ok) {
         const data = await res.json();
-        setFriendRequests(data.data || []);
-        return data;
+        const reqs = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : (Array.isArray(data?.requests) ? data.requests : []));
+        setFriendRequests(reqs);
+        return data || { requests: reqs };
       }
+      setFriendRequests([]);
       return { requests: [] };
     } catch (error) {
+      setFriendRequests([]);
       return { requests: [] };
     }
   }, [getToken]);
@@ -380,11 +390,11 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   const loadNovels = useCallback(async () => {
     try {
       const data = await novelApi.getNovels({ page: 1, limit: 30 });
-      if (data.novels) {
-        setNovels(data.novels);
-      }
-      return data;
+      const novelList = Array.isArray(data) ? data : (Array.isArray(data?.novels) ? data.novels : []);
+      setNovels(novelList);
+      return data || { novels: novelList };
     } catch (error) {
+      setNovels([]);
       return { novels: [] };
     }
   }, []);
@@ -921,7 +931,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   // 11. 暴露 Context
   // ============================================================
 
-  const value: AppDataContextType = {
+  const value: AppDataContextType = useMemo(() => ({
     userInfo,
     diamonds,
     paidDiamonds,
@@ -973,7 +983,48 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
 
     pausePolling,
     resumePolling,
-  };
+  }), [
+    userInfo,
+    diamonds,
+    paidDiamonds,
+    freeDiamonds,
+    userStats,
+    personas,
+    currentPersona,
+    activePersonaId,
+    rooms,
+    unreadTotal,
+    friends,
+    friendRequests,
+    novels,
+    myNovels,
+    novelCategories,
+    authorApplications,
+    transactions,
+    redeemHistory,
+    walletStats,
+    notifications,
+    unreadNotificationCount,
+    isLoading,
+    isInitialized,
+    lastUpdated,
+    isOnline,
+    refreshAll,
+    refreshRooms,
+    refreshFriends,
+    refreshPersonas,
+    refreshNovels,
+    refreshWallet,
+    refreshNotifications,
+    refreshUserInfo,
+    refreshQuickSync,
+    switchPersona,
+    markNotificationRead,
+    markAllNotificationsRead,
+    addNotification,
+    pausePolling,
+    resumePolling,
+  ]);
 
   return (
     <AppDataContext.Provider value={value}>

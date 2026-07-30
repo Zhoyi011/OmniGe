@@ -141,9 +141,9 @@ class SocketService {
     this.socket?.emit('join-room', { roomId, userId, personaId });
   }
 
-  leaveRoom() {
-    console.log('📡 [SocketService] Leaving room');
-    this.socket?.emit('leave-room');
+  leaveRoom(roomId?: string) {
+    console.log(`📡 [SocketService] Leaving room ${roomId || ''}`);
+    this.socket?.emit('leave-room', { roomId });
   }
 
   sendMessage(roomId: string, userId: string, personaId: string, content: string, isAction = false, replyToId?: string, mentions?: string[]) {

@@ -213,8 +213,9 @@ const MessageBubble: React.FC<{
   });
 
   const getSenderDisplayName = useCallback(() => {
-    let name = message.personaId?.displayName || message.personaId?.name || '?';
-    const number = message.personaId?.sameNameNumber;
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    let name = pObj?.displayName || pObj?.name || '未知用户';
+    const number = pObj?.sameNameNumber;
     const hasNumberInName = /#\d+/.test(name);
     if (hasNumberInName) return name;
     return number ? `${name} #${number}` : name;
@@ -227,7 +228,8 @@ const MessageBubble: React.FC<{
   const isReplyHidden = message.replyTo && (message.replyTo.isRecalled || message.replyTo.isDeleted);
 
   const getFrameName = useCallback((): string | null => {
-    const frameUrl = message.personaId?.avatarFrame || message.personaId?.equipped?.avatarFrame;
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    const frameUrl = pObj?.avatarFrame || pObj?.equipped?.avatarFrame;
     return getFrameNameFromUrl(frameUrl);
   }, [message.personaId]);
 
@@ -332,7 +334,7 @@ const MessageBubble: React.FC<{
       >
         {!isSelf && (
           <AvatarFrame
-            avatarUrl={message.personaId?.avatar || ''}
+            avatarUrl={typeof message.personaId === 'object' ? (message.personaId?.avatar || '/default-avatar.png') : '/default-avatar.png'}
             frameName={getFrameName()}
             size="sm"
             className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
@@ -344,7 +346,10 @@ const MessageBubble: React.FC<{
         <div className={`relative ${isSelf ? 'items-end' : ''} max-w-[75%]`}>
           {!isSelf && (
             <div 
-              onClick={() => { if (message.personaId?._id) navigate(`/persona/${message.personaId._id}`); }}
+              onClick={() => {
+                const pId = typeof message.personaId === 'object' ? message.personaId?._id : message.personaId;
+                if (pId) navigate(`/persona/${pId}`);
+              }}
               className="flex items-baseline gap-2 mb-1 ml-1 cursor-pointer hover:text-blue-600 transition"
             >
               <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
@@ -659,9 +664,11 @@ const MessageList: React.FC<{
     }
   }, [translatingMsgId]);
 
-  if (messages.length === 0) {
+  if (!Array.isArray(messages) || messages.length === 0) {
     return <div className="text-center text-gray-400 dark:text-gray-500 py-8">还没有消息，开始聊天吧 👋</div>;
   }
+
+  const safeMessages = Array.isArray(messages) ? messages : [];
 
   return (
     <motion.div
@@ -670,8 +677,8 @@ const MessageList: React.FC<{
       exit="exit"
       variants={pageVariants}
     >
-      {messages.map((msg, index) => {
-        const prevMsg = index > 0 ? messages[index - 1] : null;
+      {safeMessages.map((msg, index) => {
+        const prevMsg = index > 0 ? safeMessages[index - 1] : null;
         const showDivider = shouldShowTimeDivider(prevMsg, msg);
         
         // 渲染未读分割线
@@ -760,6 +767,8 @@ const MessageList: React.FC<{
                 }
                 
                 if (msg.isAction) {
+                  const pObj = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId : null;
+                  const senderName = pObj?.displayName || pObj?.name || '未知用户';
                   return (
                     <motion.div 
                       variants={messageVariants}
@@ -768,7 +777,7 @@ const MessageList: React.FC<{
                       className="flex justify-center my-1"
                     >
                       <span className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full">
-                        * {msg.personaId?.displayName || msg.personaId?.name} {msg.content} *
+                        * {senderName} {msg.content} *
                       </span>
                     </motion.div>
                   );
@@ -776,7 +785,13 @@ const MessageList: React.FC<{
                 
                 // 🎨 表情消息
                 if ((msg as any).isEmoji && (msg as any).emojiUrl) {
-                  const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                  const pObj = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId : null;
+                  const pId = pObj?._id || (typeof msg.personaId === 'string' ? msg.personaId : undefined);
+                  const isSelf = selectedPersona && pId === selectedPersona._id;
+                  const senderName = pObj?.displayName || pObj?.name || '未知用户';
+                  const avatarUrl = pObj?.avatar || '/default-avatar.png';
+                  const frameName = getFrameNameFromUrl(pObj?.avatarFrame || pObj?.equipped?.avatarFrame);
+
                   return (
                     <motion.div
                       key={msg._id}
@@ -788,18 +803,18 @@ const MessageList: React.FC<{
                     >
                       {!isSelf && (
                         <AvatarFrame
-                          avatarUrl={msg.personaId?.avatar || ''}
-                          frameName={getFrameNameFromUrl(msg.personaId?.avatarFrame || msg.personaId?.equipped?.avatarFrame)}
+                          avatarUrl={avatarUrl}
+                          frameName={frameName}
                           size="sm"
                           className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
-                          onClick={() => msg.personaId?._id && navigate(`/persona/${msg.personaId._id}`)}
+                          onClick={() => pId && navigate(`/persona/${pId}`)}
                         />
                       )}
                       
                       <div className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
                         <div className={`flex items-center gap-2 mb-1 ${isSelf ? 'justify-end' : ''}`}>
                           <span className="text-xs font-medium text-gray-600 dark:text-gray-400">
-                            {msg.personaId?.displayName || msg.personaId?.name}
+                            {senderName}
                           </span>
                           <span className="text-[10px] text-gray-400">
                             {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -830,7 +845,8 @@ const MessageList: React.FC<{
                   try {
                     giftData = JSON.parse(msg.content);
                   } catch { return null; }
-                  const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                  const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
+                  const isSelf = selectedPersona && pId === selectedPersona._id;
                   return (
                     <motion.div
                       key={msg._id}
@@ -859,7 +875,8 @@ const MessageList: React.FC<{
                   try {
                     redpacketData = JSON.parse(msg.content);
                   } catch { return null; }
-                  const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                  const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
+                  const isSelf = selectedPersona && pId === selectedPersona._id;
                   const expiresAt = redpacketData.expiresAt || redpacketData.expiresAt;
                   const isExpired = new Date() > new Date(expiresAt);
                   const isFinished = redpacketData.status === 'finished';
@@ -893,7 +910,8 @@ const MessageList: React.FC<{
                   );
                 }
                 
-                const isSelf = selectedPersona && msg.personaId?._id === selectedPersona._id;
+                const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
+                const isSelf = selectedPersona && pId === selectedPersona._id;
                 
                 return (
                   <MessageBubble
@@ -940,8 +958,9 @@ const ChatHome = () => {
   const { roomId, targetPersonaId } = useParams();
   
   // 🔥 从全局获取数据（自动轮询）
-  const { rooms, unreadTotal, switchPersona, friends, userInfo } = useAppData();
+  const { rooms, unreadTotal, switchPersona, friends, userInfo, refreshRooms } = useAppData();
   
+  const currentRoomIdRef = useRef<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<any>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -1294,7 +1313,7 @@ const ChatHome = () => {
       setPinnedMessages([]);
       setTypingUsers({});
     }
-  }, [selectedRoom]);
+  }, [selectedRoom?._id]);
 
   const handlePinMessage = useCallback(async (messageId: string) => {
     if (!selectedRoom) return;
@@ -1457,7 +1476,8 @@ const ChatHome = () => {
       });
       if (res.ok) {
         const data = await res.json();
-        const available = data.filter((p: Persona) => p.status === 'approved');
+        const list = Array.isArray(data) ? data : (Array.isArray(data?.personas) ? data.personas : []);
+        const available = list.filter((p: Persona) => p && p.status === 'approved');
         setAvailablePersonas(available);
       } else {
         setAvailablePersonas([]);
@@ -1466,7 +1486,7 @@ const ChatHome = () => {
       console.error('加载可用角色失败:', error);
       setAvailablePersonas([]);
     }
-  }, [selectedRoom]);
+  }, [selectedRoom?._id]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -1480,10 +1500,10 @@ const ChatHome = () => {
   }, []);
 
   useEffect(() => {
-    if (selectedRoom) {
+    if (selectedRoom?._id) {
       loadAvailablePersonas();
     }
-  }, [selectedRoom, loadAvailablePersonas]);
+  }, [selectedRoom?._id, loadAvailablePersonas]);
 
   const handleQuickSwitchPersona = useCallback(async (persona: Persona) => {
     if (!selectedRoom) return;
@@ -1755,7 +1775,17 @@ const ChatHome = () => {
   const loadInitialMessages = useCallback(async () => {
     if (!selectedRoom || !selectedPersona || !user) return;
     
-    const cacheKey = `cached_messages_${selectedRoom._id}`;
+    const targetRoomId = selectedRoom._id;
+    const isRoomChanged = currentRoomIdRef.current !== targetRoomId;
+    currentRoomIdRef.current = targetRoomId;
+
+    const cacheKey = `cached_messages_${targetRoomId}`;
+    
+    // 只有在真正切换房间时才重新清空消息 state，防止同房间后台刷新把消息重置变空
+    if (isRoomChanged) {
+      setMessages([]);
+    }
+
     // 1. 尝试从本地储存读取缓存
     try {
       const cached = localStorage.getItem(cacheKey);
@@ -1777,36 +1807,42 @@ const ChatHome = () => {
       const unreadCount = selectedRoom.unreadCount || initialUnreadCount || 0;
       const fetchLimit = Math.max(40, Math.min(unreadCount + 10, 150));
       
-      const response = await roomApi.getMessagesWithLimit(selectedRoom._id, fetchLimit);
+      const response = await roomApi.getMessagesWithLimit(targetRoomId, fetchLimit);
       
-      if (response.messages && Array.isArray(response.messages)) {
-        const uniqueMessages = response.messages.filter((msg, index, self) => 
-          index === self.findIndex(m => m._id === msg._id)
-        );
-        setMessages(uniqueMessages);
-        if (uniqueMessages.length > 0) {
-          setOldestMessageDate(uniqueMessages[0].createdAt);
-          setHasMoreMessages(response.hasMore);
+      // 保护机制：确保返回时未切换房间
+      if (currentRoomIdRef.current === targetRoomId) {
+        if (response && response.messages && Array.isArray(response.messages)) {
+          const uniqueMessages = response.messages.filter((msg, index, self) => 
+            index === self.findIndex(m => m._id === msg._id)
+          );
           
-          // 2. 将加载的消息存入本地储存
-          try {
-            localStorage.setItem(cacheKey, JSON.stringify(uniqueMessages));
-          } catch (e) {
-            console.warn('❌ 写入本地消息缓存失败:', e);
+          if (uniqueMessages.length > 0) {
+            setMessages(uniqueMessages);
+            setOldestMessageDate(uniqueMessages[0].createdAt);
+            setHasMoreMessages(response.hasMore);
+            
+            // 2. 将加载的消息存入本地储存
+            try {
+              localStorage.setItem(cacheKey, JSON.stringify(uniqueMessages));
+            } catch (e) {
+              console.warn('❌ 写入本地消息缓存失败:', e);
+            }
+          } else {
+            // 如果 API 返回空数组，但已有缓存/已存消息，保持原 state 不做无故清空覆盖
+            setMessages(prev => (prev.length > 0 ? prev : []));
+            setHasMoreMessages(false);
           }
-        } else {
-          setHasMoreMessages(false);
         }
-      } else {
-        setHasMoreMessages(false);
+        socketService.joinRoom(targetRoomId, user.uid, selectedPersona._id);
       }
-      socketService.joinRoom(selectedRoom._id, user.uid, selectedPersona._id);
     } catch (err) { 
       console.error('❌ [loadInitialMessages] 加载消息失败:', err); 
     } finally {
-      setLoading(false);
+      if (currentRoomIdRef.current === targetRoomId) {
+        setLoading(false);
+      }
     }
-  }, [selectedRoom, selectedPersona, user, initialUnreadCount]);
+  }, [selectedRoom?._id, selectedPersona?._id, user?.uid, initialUnreadCount]);
 
   const loadMoreMessages = useCallback(async () => {
     if (!selectedRoom || isLoadingMore || !hasMoreMessages || !oldestMessageDate) {
@@ -1903,17 +1939,14 @@ const ChatHome = () => {
           console.log('✅ 已保存 userId:', userInfo._id);
         }
         const [personasData, activePersonaRes] = await Promise.all([
-          personaApi.getMyPersonas(),
-          roomApi.getActivePersona()
+          personaApi.getMyPersonas().catch(() => []),
+          roomApi.getActivePersona().catch(() => ({ activePersona: null }))
         ]);
-        // 🔥 不再 setRooms，使用全局数据
-        if (rooms.length > 0) {
-          // 如果全局已经有房间数据，使用它
-        }
-        const approved = personasData.filter((p: Persona) => p.status === 'approved');
+        const personasList = Array.isArray(personasData) ? personasData : (Array.isArray((personasData as any)?.personas) ? (personasData as any).personas : []);
+        const approved = personasList.filter((p: Persona) => p && p.status === 'approved');
         setPersonas(approved);
         
-        if (activePersonaRes.activePersona) {
+        if (activePersonaRes && activePersonaRes.activePersona) {
           setSelectedPersona(activePersonaRes.activePersona.personaId || activePersonaRes.activePersona);
         } else if (approved.length > 0) {
           const lastUsedId = localStorage.getItem('lastUsedPersonaId');
@@ -1934,7 +1967,7 @@ const ChatHome = () => {
       } catch (err: any) { setError(err.message || '加载失败'); } finally { setLoading(false); }
     };
     loadData();
-  }, [authChecked, user, rooms]);
+  }, [authChecked, user]);
 
   useEffect(() => {
     const handlePersonaChanged = (e: CustomEvent) => {
@@ -1951,7 +1984,7 @@ const ChatHome = () => {
 
   // 监听 URL 参数 roomId，自动选择对应的群聊房间
   useEffect(() => {
-    if (!rooms || rooms.length === 0) return;
+    if (!rooms) return;
     if (roomId) {
       const room = rooms.find(r => r._id === roomId);
       if (room) {
@@ -1971,9 +2004,15 @@ const ChatHome = () => {
           setAiSuggestion(null);
           if (isMobile) setShowChatWindow(true);
         }
+      } else if (rooms.length > 0) {
+        // 如果房间在用户房间列表中已不存在（例如退群了），清空选中房间并强行调至 /chat 避免重复 load
+        currentRoomIdRef.current = null;
+        setSelectedRoom(null);
+        setMessages([]);
+        navigate('/chat', { replace: true });
       }
     }
-  }, [roomId, rooms, isMobile, selectedRoom]);
+  }, [roomId, rooms, isMobile, selectedRoom?._id, navigate]);
 
   // 监听 URL 参数 targetPersonaId，自动加载/选择对应的私聊
   useEffect(() => {
@@ -2024,7 +2063,7 @@ const ChatHome = () => {
         }
       }
     }
-  }, [targetPersonaId, friends, isMobile, selectedPrivateChat]);
+  }, [targetPersonaId, friends, isMobile, selectedPrivateChat?.id]);
 
   // 当 URL 中既没有 roomId 也没有 targetPersonaId 时，根据 tabParam 同步 Tab 视图状态
   useEffect(() => {
@@ -2070,22 +2109,34 @@ const ChatHome = () => {
       } catch { setIsRoomAdmin(false); setIsRoomOwner(false); }
     };
     loadPermissions();
-  }, [selectedRoom, selectedPersona]);
+  }, [selectedRoom?._id, selectedPersona?._id]);
+
+  const selectedPersonaRef = useRef(selectedPersona);
+  useEffect(() => {
+    selectedPersonaRef.current = selectedPersona;
+  }, [selectedPersona]);
 
   const loadRoomPersonas = useCallback(async () => {
-    if (!selectedRoom) return;
+    if (!selectedRoom?._id) return;
     try {
       const token = localStorage.getItem('token');
       const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/my-personas`, { headers: { 'Authorization': `Bearer ${token}` } });
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
         setRoomPersonas(data);
-        if (!data.find((p: Persona) => p._id === selectedPersona?._id)) setSelectedPersona(data[0]);
+        const currentPersona = selectedPersonaRef.current;
+        if (!data.find((p: Persona) => p._id === currentPersona?._id)) {
+          setSelectedPersona(data[0]);
+        }
       }
     } catch (error) { console.error('加载群 Persona 失败:', error); }
-  }, [selectedRoom, selectedPersona]);
+  }, [selectedRoom?._id]);
 
-  useEffect(() => { if (selectedRoom) loadRoomPersonas(); }, [selectedRoom]);
+  useEffect(() => {
+    if (selectedRoom?._id) {
+      loadRoomPersonas();
+    }
+  }, [selectedRoom?._id, loadRoomPersonas]);
 
   // ========== Socket 事件 ==========
   useEffect(() => {
@@ -2170,7 +2221,9 @@ const ChatHome = () => {
 
     const handleReconnect = () => {
       console.log('🔄 [Socket] 重新连接成功，重新加载初始消息并重新加入房间');
-      loadInitialMessages();
+      if (currentRoomIdRef.current) {
+        loadInitialMessages();
+      }
     };
 
     const handleUserTyping = (data: any) => {
@@ -2275,10 +2328,14 @@ const ChatHome = () => {
       socketService.removeAllListeners();
       socketService.disconnect();
     };
-  }, [authChecked, user, selectedPersona, selectedRoom]);
+  }, [authChecked, user?.uid, selectedPersona?._id, selectedRoom?._id]);
 
   useEffect(() => {
-    if (!selectedRoom || !selectedPersona || !user) return;
+    const roomIdStr = selectedRoom?._id;
+    const personaIdStr = selectedPersona?._id;
+    const uidStr = user?.uid;
+
+    if (!roomIdStr || !personaIdStr || !uidStr) return;
     
     setHasMoreMessages(true);
     setIsLoadingMore(false);
@@ -2287,9 +2344,11 @@ const ChatHome = () => {
     loadInitialMessages();
     
     return () => { 
-      socketService.leaveRoom(); 
+      if (roomIdStr) {
+        socketService.leaveRoom(roomIdStr); 
+      }
     };
-  }, [selectedRoom, selectedPersona, user]);
+  }, [selectedRoom?._id, selectedPersona?._id, user?.uid]);
 
   // ========== 选择房间等 ==========
   const handleSelectRoom = useCallback(async (room: Room) => {
@@ -2330,6 +2389,7 @@ const ChatHome = () => {
 
   const handleLeaveRoom = async () => {
     if (!selectedRoom) return;
+    const leavingRoomId = selectedRoom._id;
     toast.custom((t) => (
       <div className={`bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 max-w-sm mx-4 border border-gray-100 dark:border-gray-700 ${t.visible ? 'animate-in fade-in slide-in-from-bottom-2' : 'animate-out fade-out slide-out-to-bottom-2'}`}>
         <p className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-2">退出群聊</p>
@@ -2340,17 +2400,27 @@ const ChatHome = () => {
             toast.dismiss(t.id);
             try {
               const token = localStorage.getItem('token');
-              const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/leave`, {
+              const res = await fetch(`${API_BASE}/room/${leavingRoomId}/leave`, {
                 method: 'POST', headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
               });
               const data = await res.json();
               if (res.ok) {
                 toast.success(data.message || '已退出');
-                // 🔥 不再 setRooms，使用全局数据会自动更新
+                // 1. 显式调用 socket 离开对应房间
+                socketService.leaveRoom(leavingRoomId);
+                // 2. 清理 currentRoomIdRef 与 selectedRoom 本地状态
+                currentRoomIdRef.current = null;
                 setSelectedRoom(null);
                 setMessages([]);
                 setReplyToMessage(null);
                 setAiSuggestion(null);
+                setShowChatWindow(false);
+                // 3. 刷新全局 Room 列表
+                if (refreshRooms) {
+                  refreshRooms();
+                }
+                // 4. 重定向回 /chat，清空 URL 中的 roomId 参数
+                navigate('/chat', { replace: true });
               } else toast.error(data.error || '退出失败');
             } catch { toast.error('退出失败'); }
           }} className="flex-1 py-2 bg-red-500 text-white rounded-xl hover:bg-red-600 transition shadow-md">确定退出</button>

@@ -243,23 +243,27 @@ const RoomMembers = () => {
           </button>
           <h1 className="text-xl font-bold text-gray-800 dark:text-white">成员列表</h1>
           <span className="text-sm text-gray-500 dark:text-gray-400 ml-auto">
-            {members.length} 人
+            {(Array.isArray(members) ? members : []).length} 人
           </span>
         </div>
       </div>
 
       <div className="max-w-2xl mx-auto p-4 space-y-2">
-        {members.length === 0 ? (
+        {!Array.isArray(members) || members.length === 0 ? (
           <div className="text-center py-12">
             <p className="text-gray-400 dark:text-gray-500">暂无成员</p>
           </div>
         ) : (
-          members.map((member) => {
-            const frameUrl = member.personaId?.avatarFrame || member.personaId?.equipped?.avatarFrame;
+          (Array.isArray(members) ? members : []).map((member) => {
+            const pObj = typeof member.personaId === 'object' && member.personaId !== null ? member.personaId : null;
+            const frameUrl = pObj?.avatarFrame || pObj?.equipped?.avatarFrame;
             const frameName = getFrameNameFromUrl(frameUrl);
+            const pId = pObj?._id || (typeof member.personaId === 'string' ? member.personaId : member._id);
+            const avatarUrl = pObj?.avatar || '/default-avatar.png';
+            const displayName = pObj?.displayName || pObj?.name || '未知用户';
             return (
               <div
-                key={member.personaId?._id || member._id}
+                key={pId}
                 className={`p-4 rounded-xl transition-colors ${
                   theme === 'dark' ? 'bg-gray-800 hover:bg-gray-700' : 'bg-white hover:bg-gray-50'
                 } shadow-sm`}
@@ -268,7 +272,7 @@ const RoomMembers = () => {
                   <div className="flex items-center gap-3 flex-1 min-w-0">
                     {/* 头像 - 使用 AvatarFrame */}
                     <AvatarFrame
-                      avatarUrl={member.personaId?.avatar || ''}
+                      avatarUrl={avatarUrl}
                       frameName={frameName}
                       size="md"
                       className="member-list flex-shrink-0"
@@ -278,7 +282,7 @@ const RoomMembers = () => {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-medium text-gray-800 dark:text-gray-200 truncate">
-                          {member.personaId?.displayName || member.personaId?.name || '未知角色'}
+                          {displayName}
                         </p>
                         {member.title && (
                           <span className="text-xs bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 px-2 py-0.5 rounded-full">

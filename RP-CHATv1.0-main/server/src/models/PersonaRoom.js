@@ -8,7 +8,8 @@ const personaRoomSchema = new mongoose.Schema({
     index: true 
   },
   roomId: { 
-    type: mongoose.Schema.Types.Mixed, 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Room', 
     required: true, 
     index: true 
   },

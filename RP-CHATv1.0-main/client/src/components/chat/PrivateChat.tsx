@@ -154,7 +154,9 @@ const PrivateChat: React.FC<Props> = ({
     socketService.on('user-typing', handleTyping);
     
     return () => {
-      socketService.leaveRoom();
+      if (privateRoomId) {
+        socketService.leaveRoom(privateRoomId);
+      }
       socketService.offNewMessage(handleNewMessage);
       socketService.off('user-typing', handleTyping);
     };

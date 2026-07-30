@@ -138,9 +138,11 @@ export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
       recordFailure();
     }
     return res;
-  } catch (err) {
+  } catch (err: any) {
     clearTimeout(timeoutId);
-    recordFailure();
+    if (!(err?.name === 'AbortError' || err?.message?.includes('aborted') || options?.signal?.aborted)) {
+      recordFailure();
+    }
     throw err;
   }
 };
@@ -446,7 +448,14 @@ async function request<T>(
     }
 
     return data as T;
-  } catch (error) {
+  } catch (error: any) {
+    // 💡 识别并静默取消请求的报错：绝对不能返回 null，直接 throw error 让上层 try...catch 可识别
+    if (error?.name === 'AbortError' || error?.message?.includes('aborted') || options?.signal?.aborted) {
+      console.debug('🔵 [API] 请求已被安全取消:', endpoint);
+      const abortErr = error instanceof Error ? error : new Error('Request aborted');
+      (abortErr as any).isAborted = true;
+      throw abortErr;
+    }
     if (!isSilent) {
       console.error('❌ [API] 错误:', error);
     }
@@ -907,7 +916,8 @@ export const postApi = {
 
 // ========== 聊天室 API ==========
 export const roomApi = {
-  getRooms: () => request<Room[]>('/room/list'),
+  getRooms: (signal?: AbortSignal) =>
+    request<{ rooms: Room[]; currentPersona?: any }>('/room/my-rooms', { signal }),
   
   createRoom: (name: string, description?: string, avatar?: string) =>
     request<{ message: string; room: Room }>('/room/create', {

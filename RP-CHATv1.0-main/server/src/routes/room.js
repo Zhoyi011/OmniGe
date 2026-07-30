@@ -130,7 +130,7 @@ router.post('/create', authMiddleware, async (req, res) => {
 });
 
 // ========== 我的房间列表 ==========
-router.get('/my-rooms', authMiddleware, async (req, res) => {
+const getMyRoomsHandler = async (req, res) => {
   try {
     const personas = await Persona.find({ userId: req.userId, status: 'approved' });
     const personaIds = personas.map(p => p._id);
@@ -138,15 +138,18 @@ router.get('/my-rooms', authMiddleware, async (req, res) => {
     const personaRooms = await PersonaRoom.find({ personaId: { $in: personaIds } })
       .populate({
         path: 'roomId',
+        model: 'Room',
         match: { isActive: true }
       });
     
-    const validRooms = personaRooms.filter(pr => pr.roomId).map(pr => pr.roomId);
+    const validRooms = personaRooms
+      .filter(pr => pr.roomId && typeof pr.roomId === 'object' && pr.roomId._id)
+      .map(pr => pr.roomId);
     
     const uniqueRooms = [];
     const seen = new Set();
     for (const room of validRooms) {
-      if (!seen.has(room._id.toString())) {
+      if (room._id && !seen.has(room._id.toString())) {
         seen.add(room._id.toString());
         uniqueRooms.push(room);
       }
@@ -155,7 +158,11 @@ router.get('/my-rooms', authMiddleware, async (req, res) => {
     const roomsWithStats = await Promise.all(uniqueRooms.map(async (room) => {
       const lastMessage = await Message.findOne({ roomId: room._id })
         .sort({ createdAt: -1 })
-        .populate('personaId', 'name displayName avatar sameNameNumber level title')
+        .populate({
+          path: 'personaId',
+          model: 'Persona',
+          select: 'name displayName avatar sameNameNumber level title'
+        })
         .lean();
       
       const messageCount = await Message.countDocuments({ roomId: room._id });
@@ -170,7 +177,11 @@ router.get('/my-rooms', authMiddleware, async (req, res) => {
       let creatorName = '?';
       try {
         const ownerRecord = await PersonaRoom.findOne({ roomId: room._id, role: 'owner' })
-          .populate('personaId', 'displayName name');
+          .populate({
+            path: 'personaId',
+            model: 'Persona',
+            select: 'displayName name'
+          });
         
         if (ownerRecord && ownerRecord.personaId) {
           creatorName = ownerRecord.personaId.displayName || ownerRecord.personaId.name;
@@ -183,7 +194,7 @@ router.get('/my-rooms', authMiddleware, async (req, res) => {
         if (room.creatorName) {
           creatorName = room.creatorName;
         } else if (room.createdBy) {
-          const creatorPersona = await Persona.findById(room.createdBy);
+          const creatorPersona = await Persona.findById(room.createdBy).select('displayName name');
           if (creatorPersona) {
             creatorName = creatorPersona.displayName || creatorPersona.name;
           }
@@ -191,70 +202,75 @@ router.get('/my-rooms', authMiddleware, async (req, res) => {
       }
       
       let formattedLastMessage = null;
-if (lastMessage) {
-  let displayContent = lastMessage.content;
-  
-  // 判断消息类型并格式化显示
-  if (!lastMessage.isRecalled) {
-    // 红包消息
-    if (displayContent && (displayContent.includes('"type":"redpacket"') || 
-        displayContent.includes('"type":"random"') ||
-        displayContent.includes('"type":"fixed"') ||
-        displayContent.includes('"type":"personal"'))) {
-      try {
-        const data = JSON.parse(displayContent);
-        displayContent = `🧧 红包：${data.message || '恭喜发财'}`;
-      } catch (e) {}
-    }
-    // 音乐消息
-    else if (displayContent && displayContent.includes('"type":"music"')) {
-      try {
-        const data = JSON.parse(displayContent);
-        displayContent = `🎵 音乐：${data.title || '未知歌曲'}`;
-      } catch (e) {}
-    }
-    // 礼物消息
-    else if (displayContent && displayContent.includes('"type":"gift"')) {
-      try {
-        const data = JSON.parse(displayContent);
-        displayContent = `🎁 礼物：${data.itemName || '未知礼物'}`;
-      } catch (e) {}
-    }
-    // 表情消息
-    else if (lastMessage.isEmoji) {
-      displayContent = '😊 表情';
-    }
-    // 语音消息
-    else if (lastMessage.isAudio) {
-      displayContent = '🎙️ 语音消息';
-    }
-    // 动作消息
-    else if (lastMessage.isAction) {
-      // 保持原样，前面有 * 号
-    }
-    // 普通消息过长截断
-    else if (displayContent && displayContent.length > 35) {
-      displayContent = displayContent.substring(0, 35) + '...';
-    }
-  }
-  
-  formattedLastMessage = {
-    content: lastMessage.isRecalled ? '消息已被撤回' : displayContent,
-    senderName: lastMessage.personaId?.displayName || lastMessage.personaId?.name || '未知',
-    createdAt: lastMessage.createdAt,
-    isAction: lastMessage.isAction || false,
-    isRecalled: lastMessage.isRecalled || false,
-    // 🆕 添加发送者等级和头衔
-    senderLevel: lastMessage.personaId?.level || 1,
-    senderTitle: lastMessage.personaId?.title || '🌱 初入万物',
-  };
-}
+      if (lastMessage) {
+        let displayContent = lastMessage.content;
+        
+        // 判断消息类型并格式化显示
+        if (!lastMessage.isRecalled) {
+          // 红包消息
+          if (displayContent && (displayContent.includes('"type":"redpacket"') || 
+              displayContent.includes('"type":"random"') ||
+              displayContent.includes('"type":"fixed"') ||
+              displayContent.includes('"type":"personal"'))) {
+            try {
+              const data = JSON.parse(displayContent);
+              displayContent = `🧧 红包：${data.message || '恭喜发财'}`;
+            } catch (e) {}
+          }
+          // 音乐消息
+          else if (displayContent && displayContent.includes('"type":"music"')) {
+            try {
+              const data = JSON.parse(displayContent);
+              displayContent = `🎵 音乐：${data.title || '未知歌曲'}`;
+            } catch (e) {}
+          }
+          // 礼物消息
+          else if (displayContent && displayContent.includes('"type":"gift"')) {
+            try {
+              const data = JSON.parse(displayContent);
+              displayContent = `🎁 礼物：${data.itemName || '未知礼物'}`;
+            } catch (e) {}
+          }
+          // 表情消息
+          else if (lastMessage.isEmoji) {
+            displayContent = '😊 表情';
+          }
+          // 语音消息
+          else if (lastMessage.isAudio) {
+            displayContent = '🎙️ 语音消息';
+          }
+          // 动作消息
+          else if (lastMessage.isAction) {
+            // 保持原样，前面有 * 号
+          }
+          // 普通消息过长截断
+          else if (displayContent && displayContent.length > 35) {
+            displayContent = displayContent.substring(0, 35) + '...';
+          }
+        }
+        
+        formattedLastMessage = {
+          content: lastMessage.isRecalled ? '消息已被撤回' : displayContent,
+          senderName: lastMessage.personaId?.displayName || lastMessage.personaId?.name || '未知',
+          createdAt: lastMessage.createdAt,
+          isAction: lastMessage.isAction || false,
+          isRecalled: lastMessage.isRecalled || false,
+          // 🆕 添加发送者等级和头衔
+          senderLevel: lastMessage.personaId?.level || 1,
+          senderTitle: lastMessage.personaId?.title || '🌱 初入万物',
+        };
+      }
       
       return {
         _id: room._id,
-        name: room.name,
-        description: room.description,
-        announcement: room.announcement,
+        name: room.name || '未命名聊天室',
+        description: room.description || '',
+        announcement: room.announcement || '',
+        avatar: room.avatar || '',
+        headerBg: room.headerBg || '',
+        accentColor: room.accentColor || '',
+        isPublic: room.isPublic !== undefined ? room.isPublic : true,
+        requireApproval: room.requireApproval || false,
         messageCount,
         unreadCount,
         lastReadAt: lastRead?.lastReadAt || null,
@@ -289,7 +305,10 @@ if (lastMessage) {
     console.error('获取房间列表失败:', error);
     res.status(500).json({ error: '服务器错误' });
   }
-});
+};
+
+router.get('/my-rooms', authMiddleware, getMyRoomsHandler);
+router.get('/list', authMiddleware, getMyRoomsHandler);
 
 // ========== 未读总数 ==========
 router.get('/unread-total', authMiddleware, async (req, res) => {

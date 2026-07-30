@@ -54,36 +54,44 @@ export const ActivityAdmin: React.FC = () => {
     maxClaimsPerUser: 1,
   });
 
-  const fetchActivities = async () => {
+  const fetchActivities = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const data = await activityApi.getAllActivitiesAdmin();
+      const data = await activityApi.getAllActivitiesAdmin(signal);
       setActivities(data);
     } catch (err: any) {
+      if (err.name === 'AbortError' || err.message === 'canceled') return;
       toast.error(err.message || '获取活动列表失败');
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchShopFrames = async () => {
+  const fetchShopFrames = async (signal?: AbortSignal) => {
     try {
       const token = localStorage.getItem('token');
       const res = await fetch(`${API_BASE}/shop/items?type=avatarFrame`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
+        signal
       });
       if (res.ok) {
         const items = await res.json();
         setShopFrames(items);
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (e.name === 'AbortError' || e.message === 'canceled') return;
       console.error('获取头像框失败', e);
     }
   };
 
   useEffect(() => {
-    fetchActivities();
-    fetchShopFrames();
+    const controller = new AbortController();
+    fetchActivities(controller.signal);
+    fetchShopFrames(controller.signal);
+
+    return () => {
+      controller.abort();
+    };
   }, []);
 
   const handleOpenCreateModal = () => {

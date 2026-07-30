@@ -157,8 +157,9 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   // ========== 获取发送者名称 ==========
   const getSenderDisplayName = (): string => {
-    let name = message.personaId?.displayName || message.personaId?.name || '?';
-    const number = message.personaId?.sameNameNumber;
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    let name = pObj?.displayName || pObj?.name || '未知用户';
+    const number = pObj?.sameNameNumber;
     const hasNumberInName = /#\d+/.test(name);
     if (hasNumberInName) return name;
     return number ? `${name} #${number}` : name;
@@ -171,17 +172,20 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   // ========== 获取头像框名称 ==========
   const getFrameName = (): string | null => {
-    const frameUrl = message.personaId?.avatarFrame || message.personaId?.equipped?.avatarFrame;
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    const frameUrl = pObj?.avatarFrame || pObj?.equipped?.avatarFrame;
     return getFrameNameFromUrl(frameUrl);
   };
 
   // ========== 获取等级 ==========
   const getSenderLevel = (): number => {
-    return message.personaId?.level || 1;
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    return pObj?.level || 1;
   };
 
   const getSenderTitle = (): string => {
-    return message.personaId?.title || '🌱 初入万物';
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    return pObj?.title || '🌱 初入万物';
   };
 
   const renderRoomTitle = () => {

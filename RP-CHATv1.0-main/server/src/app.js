@@ -786,18 +786,24 @@ try {
     socket.to(roomId).emit('user-typing', { roomId, personaId, personaName, isTyping });
   });
   
-  socket.on('leave-room', () => {
+  socket.on('leave-room', (data) => {
+    const passedRoomId = data?.roomId;
     const userInfo = onlineUsers.get(socket.id);
-    if (userInfo) {
-      socket.leave(userInfo.roomId);
-      onlineUsers.delete(socket.id);
-      const roomUsers = roomOnlineCount.get(userInfo.roomId);
-      if (roomUsers) {
-        roomUsers.delete(userInfo.userId);
-        if (roomUsers.size === 0) roomOnlineCount.delete(userInfo.roomId);
-        io.to(userInfo.roomId).emit('room-online-count', { roomId: userInfo.roomId, count: roomUsers?.size || 0 });
+    const targetRoomId = passedRoomId || userInfo?.roomId;
+    if (targetRoomId) {
+      socket.leave(targetRoomId);
+      if (userInfo && (!passedRoomId || userInfo.roomId === passedRoomId)) {
+        onlineUsers.delete(socket.id);
       }
-      socket.to(userInfo.roomId).emit('user-left', { userId: userInfo.userId });
+      const roomUsers = roomOnlineCount.get(targetRoomId);
+      if (roomUsers) {
+        if (userInfo?.userId) roomUsers.delete(userInfo.userId);
+        if (roomUsers.size === 0) roomOnlineCount.delete(targetRoomId);
+        io.to(targetRoomId).emit('room-online-count', { roomId: targetRoomId, count: roomUsers?.size || 0 });
+      }
+      if (userInfo?.userId) {
+        socket.to(targetRoomId).emit('user-left', { userId: userInfo.userId });
+      }
     }
   });
 

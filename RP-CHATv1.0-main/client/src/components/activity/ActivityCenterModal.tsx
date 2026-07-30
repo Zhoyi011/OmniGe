@@ -38,23 +38,37 @@ export const ActivityCenterModal: React.FC<ActivityCenterModalProps> = ({
 
   const isAdmin = ['admin', 'super_admin', 'owner'].includes(userRole);
 
-  const fetchActiveActivities = async () => {
-    setLoading(true);
-    try {
-      const list = await activityApi.getActiveActivities();
-      setActiveActivities(list);
-    } catch (e: any) {
-      console.error('获取活动失败:', e);
-      toast.error(e.message || '获取活动列表失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
+    let isMounted = true;
+    const controller = new AbortController();
+
     if (isOpen) {
-      fetchActiveActivities();
+      setLoading(true);
+      activityApi
+        .getActiveActivities(controller.signal)
+        .then((list) => {
+          if (isMounted) {
+            setActiveActivities(list);
+          }
+        })
+        .catch((e: any) => {
+          if (e.name === 'AbortError' || e.message === 'canceled') return;
+          console.error('获取活动失败:', e);
+          if (isMounted) {
+            toast.error(e.message || '获取活动列表失败');
+          }
+        })
+        .finally(() => {
+          if (isMounted) {
+            setLoading(false);
+          }
+        });
     }
+
+    return () => {
+      isMounted = false;
+      controller.abort();
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;

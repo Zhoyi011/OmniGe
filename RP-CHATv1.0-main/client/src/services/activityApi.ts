@@ -32,24 +32,33 @@ export interface ClaimRewardResult {
   success: boolean;
   message: string;
   rewardDiamonds: number;
+  claimedDiamonds?: number;
   rewardFrame?: {
     id: string;
     name: string;
     image: string;
     rarity?: string;
   } | null;
+  claimedFrame?: {
+    id: string;
+    name: string;
+    image: string;
+    rarity?: string;
+  } | null;
   totalDiamonds: number;
+  newDiamondBalance?: number;
   paidDiamonds: number;
   freeDiamonds: number;
   claimCount: number;
+  alreadyClaimed?: boolean;
 }
 
 export const activityApi = {
   // 1. 获取玩家生效中的活动列表
-  getActiveActivities: () => request<Activity[]>('/activity/active'),
+  getActiveActivities: (signal?: AbortSignal) => request<Activity[]>('/activity/active', { signal }),
 
   // 2. (管理员) 获取所有活动
-  getAllActivitiesAdmin: () => request<Activity[]>('/activity/admin/all'),
+  getAllActivitiesAdmin: (signal?: AbortSignal) => request<Activity[]>('/activity/admin/all', { signal }),
 
   // 3. (管理员) 创建新活动
   createActivityAdmin: (data: Partial<Activity>) =>
@@ -78,3 +87,4 @@ export const activityApi = {
       body: JSON.stringify(body),
     }),
 };
+
