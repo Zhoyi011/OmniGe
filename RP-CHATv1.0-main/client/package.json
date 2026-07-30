@@ -10,6 +10,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/app": "^8.1.1",
+    "@capacitor/browser": "^8.0.4",
+    "@capacitor/core": "^8.4.2",
+    "@codetrix-studio/capacitor-google-auth": "^3.4.0-rc.4",
     "@fortawesome/fontawesome-free": "^7.2.0",
     "@hcaptcha/react-hcaptcha": "^2.0.2",
     "@livekit/components-react": "^2.9.21",
@@ -42,6 +46,7 @@
     "react-swipeable": "^7.0.2",
     "socket.io-client": "^4.8.3",
     "three": "^0.184.0",
+    "ua-parser-js": "^2.0.10",
     "zustand": "^5.0.14"
   },
   "devDependencies": {
@@ -49,6 +54,7 @@
     "@types/node": "^24.12.4",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
+    "@types/ua-parser-js": "^0.7.39",
     "@vitejs/plugin-react": "^6.0.2",
     "autoprefixer": "^10.5.0",
     "eslint": "^9.39.4",
