@@ -14,18 +14,45 @@ const handleServiceError = (res, error, defaultMsg = '服务器错误') => {
 // ========== 角色申请和审核 ==========
 
 /**
- * 创建角色申请
- * POST /api/persona/request
+ * 创建角色申请 (/apply 与 /request 均支持)
+ * POST /api/persona/apply or /api/persona/request
  */
-router.post('/request', authMiddleware, async (req, res) => {
+router.post(['/apply', '/request'], authMiddleware, async (req, res) => {
   try {
     const result = await personaService.createPersonaRequest(req.userId, req.body);
     res.status(201).json({
       message: '角色申请已提交，等待审核',
-      persona: result
+      persona: result,
+      pendingAhead: result.pendingAhead || 0,
+      queuePosition: result.queuePosition || 1
     });
   } catch (error) {
     handleServiceError(res, error, '创建角色失败');
+  }
+});
+
+/**
+ * 获取公开/热门角色的系统推荐列表 (用于 Onboarding 引导选角)
+ * GET /api/persona/public
+ */
+router.get('/public', async (req, res) => {
+  try {
+    const Persona = require('../models/Persona');
+    const { q, limit = 20 } = req.query;
+    const filter = { status: 'approved' };
+    if (q && q.trim()) {
+      filter.$or = [
+        { name: new RegExp(q.trim(), 'i') },
+        { displayName: new RegExp(q.trim(), 'i') },
+        { tags: new RegExp(q.trim(), 'i') }
+      ];
+    }
+    const personas = await Persona.find(filter)
+      .sort({ usageCount: -1, likeCount: -1, createdAt: -1 })
+      .limit(parseInt(limit, 10));
+    res.json(personas);
+  } catch (error) {
+    handleServiceError(res, error, '获取热门角色失败');
   }
 });
 

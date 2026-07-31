@@ -14,6 +14,43 @@ interface TranslatableMessageProps {
   audioDuration?: number;
 }
 
+// 🎭 沉浸式对戏动作与心理活动高亮渲染
+const renderRoleplayText = (text: string, isOwn: boolean) => {
+  if (!text) return null;
+
+  // 匹配 *动作* 或 【动作】 或 （心理活动）
+  const parts = text.split(/(\*[^*]+\*|【[^】]+】|（[^）]+）)/g);
+  
+  if (parts.length <= 1) {
+    return text;
+  }
+
+  return parts.map((part, index) => {
+    if (!part) return null;
+
+    const isStarAction = part.startsWith('*') && part.endsWith('*');
+    const isBracketAction = part.startsWith('【') && part.endsWith('】');
+    const isParenThought = part.startsWith('（') && part.endsWith('）');
+
+    if (isStarAction || isBracketAction || isParenThought) {
+      return (
+        <span 
+          key={index}
+          className={`inline-block my-0.5 px-1.5 py-0.5 rounded text-xs font-normal italic tracking-wide transition-all ${
+            isOwn 
+              ? 'bg-purple-900/40 text-purple-200 border border-purple-400/30 shadow-sm' 
+              : 'bg-purple-500/15 dark:bg-purple-900/40 text-purple-600 dark:text-purple-300 border border-purple-500/30'
+          }`}
+        >
+          {part}
+        </span>
+      );
+    }
+
+    return <span key={index}>{part}</span>;
+  });
+};
+
 const TranslatableMessage: React.FC<TranslatableMessageProps> = ({ 
   content, 
   isOwn = false,
@@ -156,7 +193,7 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
   };
 
   if (!needsTranslation()) {
-    return <div className={className}>{content}</div>;
+    return <div className={className}>{renderRoleplayText(content, isOwn)}</div>;
   }
 
   return (
@@ -164,7 +201,7 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
       <div className={`transition-all duration-200 ${className}`}>
         {isTranslated && translatedContent ? (
           <div>
-            <span>{translatedContent}</span>
+            <span>{renderRoleplayText(translatedContent, isOwn)}</span>
             <div className="text-[10px] text-blue-500/80 mt-1 flex items-center gap-1 select-none">
               <span className="px-1 py-0.5 rounded bg-blue-500/10 font-medium">已翻译</span>
               <span className="opacity-60 cursor-pointer hover:underline" onClick={handleTranslate}>
@@ -173,7 +210,7 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
             </div>
           </div>
         ) : (
-          content
+          renderRoleplayText(content, isOwn)
         )}
 
         {errorMsg && (

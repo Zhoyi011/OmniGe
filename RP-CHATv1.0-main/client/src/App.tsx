@@ -142,7 +142,7 @@ const LazyLoadingFallback: React.FC = () => (
   </div>
 );
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_BASE || '/api';
 
 // ============================================================
 // ✅ 维护模式检测 Hook（天仪阁跳过）
@@ -166,7 +166,28 @@ const useMaintenanceCheck = () => {
 
     try {
       const res = await fetch(`${API_BASE}/admin/maintenance/status`);
-      const data = await res.json();
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const text = await res.text();
+
+      // 判断是否冷启动 HTML 网页拦截或 Starting Server...
+      if (!contentType.includes('application/json') || text.includes('Starting Server') || text.includes('<!doctype html>') || text.includes('<html')) {
+        console.warn('⚡ [MaintenanceCheck] 检测到后端服务器正在冷启动唤醒中，默认降级为非维护模式，后台静默等待重试...');
+        setIsMaintenance(false);
+        setChecking(false);
+        setTimeout(() => {
+          checkMaintenance();
+        }, 5000);
+        return;
+      }
+
+      let data: any = {};
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        setIsMaintenance(false);
+        setChecking(false);
+        return;
+      }
       
       const token = localStorage.getItem('token');
       let role = null;
@@ -176,9 +197,13 @@ const useMaintenanceCheck = () => {
             headers: { 'Authorization': `Bearer ${token}` }
           });
           if (userRes.ok) {
-            const userData = await userRes.json();
-            role = userData.role;
-            setUserRole(role);
+            const userContentType = (userRes.headers.get('content-type') || '').toLowerCase();
+            const userText = await userRes.text();
+            if (userContentType.includes('application/json') && !userText.includes('Starting Server') && !userText.includes('<html')) {
+              const userData = JSON.parse(userText);
+              role = userData.role;
+              setUserRole(role);
+            }
           }
         } catch (e) {}
       }

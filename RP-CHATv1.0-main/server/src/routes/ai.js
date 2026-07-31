@@ -71,8 +71,10 @@ router.post('/chat', authMiddleware, async (req, res) => {
 // ========== 新版 AI 对话（支持 AI Persona + 用户 Persona）==========
 router.post('/chat-with-persona', authMiddleware, async (req, res) => {
   try {
-    const { aiPersonaId, message, history, userPersona } = req.body;
-    if (!aiPersonaId || !message) return res.status(400).json({ error: '缺少参数' });
+    const { aiPersonaId, message, history, userPersona, action, relationshipType } = req.body;
+    if (!aiPersonaId && !message && action !== 'continue') {
+      return res.status(400).json({ error: '缺少参数' });
+    }
 
     const aiPersona = await AIPersona.findById(aiPersonaId);
     if (!aiPersona) return res.status(404).json({ error: 'AI 角色不存在' });
@@ -85,9 +87,11 @@ router.post('/chat-with-persona', authMiddleware, async (req, res) => {
 
     const reply = await aiService.chatWithAIPersona(
       aiPersona,
-      message,
+      message || '',
       history || [],
-      userPersonaData
+      userPersonaData,
+      relationshipType || 'friend',
+      { action: action || 'chat' }
     );
 
     res.json({ reply });

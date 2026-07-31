@@ -58,12 +58,66 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [successMessage, setSuccessMessage] = useState('');
 
   // Register form state
-  const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
+  const [captchaCode, setCaptchaCode] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
+  const [captchaSending, setCaptchaSending] = useState(false);
+  const [captchaCountdown, setCaptchaCountdown] = useState(0);
   const [showRulesModal, setShowRulesModal] = useState(false);
+
+  const commonDomains = ['@qq.com', '@163.com', '@gmail.com', '@outlook.com', '@yahoo.com'];
+
+  // 验证码倒计时处理
+  useEffect(() => {
+    if (captchaCountdown <= 0) return;
+    const timer = setInterval(() => {
+      setCaptchaCountdown((prev) => prev - 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [captchaCountdown]);
+
+  // 发送邮箱验证码
+  const handleSendCaptcha = async () => {
+    if (!regEmail || !regEmail.includes('@')) {
+      setError('请输入有效的电子邮箱地址后再获取验证码');
+      toast.error('请输入有效的电子邮箱地址');
+      return;
+    }
+    setCaptchaSending(true);
+    setError('');
+    try {
+      const res = await fetch(`${API_BASE}/auth/send-captcha`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: regEmail.trim() })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.message || '验证码已发送至您的邮箱！');
+        setCaptchaCountdown(60);
+      } else {
+        setError(data.error || '发送验证码失败');
+        toast.error(data.error || '发送验证码失败');
+      }
+    } catch (err) {
+      setError('网络连接错误，无法发送验证码');
+      toast.error('网络错误');
+    } finally {
+      setCaptchaSending(false);
+    }
+  };
+
+  // 补全邮箱后缀
+  const applyEmailDomain = (domain: string, isRegister = true) => {
+    const currentVal = isRegister ? regEmail : email;
+    const prefix = currentVal.includes('@') ? currentVal.split('@')[0] : currentVal;
+    if (isRegister) {
+      setRegEmail(`${prefix}${domain}`);
+    } else {
+      setEmail(`${prefix}${domain}`);
+    }
+  };
 
   const captchaRef = useRef<HCaptcha>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -200,6 +254,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const handleEmailRegister = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (!regEmail || !regEmail.includes('@')) {
+      setError('请输入有效的电子邮箱地址');
+      toast.error('请输入有效的电子邮箱地址');
+      return;
+    }
+
+    if (!captchaCode || captchaCode.trim().length !== 6) {
+      setError('请输入 6 位数字邮箱验证码');
+      toast.error('请输入 6 位数字邮箱验证码');
+      return;
+    }
+
     if (regPassword !== regConfirmPassword) {
       setError('两次输入的密码不一致');
       toast.error('两次输入的密码不一致');
@@ -212,12 +278,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
       return;
     }
 
-    if (regUsername.length < 2) {
-      setError('用户名至少需要2个字符');
-      toast.error('用户名至少需要2个字符');
-      return;
-    }
-
     setLoading(true);
     setError('');
 
@@ -226,10 +286,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          username: regUsername,
-          email: regEmail,
-          password: regPassword,
-          inviteCode
+          email: regEmail.trim(),
+          captcha: captchaCode.trim(),
+          password: regPassword
         })
       });
 
@@ -238,7 +297,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
       if (response.ok) {
         toast.success('注册成功！');
         const target = data.user?.onboarded ? '/chat' : '/onboarding';
-        handleAuthSuccess(data.token, data.user._id, target, '注册成功！正在为您建立专属身份...');
+        handleAuthSuccess(data.token, data.user._id, target, '注册成功！正在进入新手引导向导...');
       } else {
         setError(data.error || '注册失败');
         toast.error(data.error || '注册失败');
@@ -608,14 +667,30 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                       </button>
                     </div>
 
-                    <input
-                      type="text"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="电子邮箱 或 用户名"
-                      className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-indigo-400 outline-none transition"
-                      required
-                    />
+                    <div>
+                      <input
+                        type="text"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="电子邮箱 或 用户名"
+                        className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-indigo-400 outline-none transition"
+                        required
+                      />
+                      {email.length > 0 && !email.includes('@') && (
+                        <div className="flex flex-wrap gap-1.5 mt-2 px-0.5">
+                          {commonDomains.map((domain) => (
+                            <button
+                              key={domain}
+                              type="button"
+                              onClick={() => applyEmailDomain(domain, false)}
+                              className="px-2.5 py-1 text-[11px] bg-white/10 hover:bg-indigo-500/30 border border-white/15 hover:border-indigo-400 text-indigo-200 rounded-lg transition"
+                            >
+                              {domain}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="password"
                       value={password}
@@ -655,30 +730,69 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 transition={{ duration: 0.28, ease: 'easeInOut' }}
               >
                 <form onSubmit={handleEmailRegister} className="space-y-3">
-                  <input
-                    type="text"
-                    value={regUsername}
-                    onChange={(e) => setRegUsername(e.target.value)}
-                    placeholder="用户名"
-                    className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
-                    required
-                  />
-                  <input
-                    type="email"
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="电子邮箱"
-                    className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
-                    required
-                  />
+                  {/* 电子邮箱输入 */}
+                  <div>
+                    <input
+                      type="email"
+                      value={regEmail}
+                      onChange={(e) => setRegEmail(e.target.value)}
+                      placeholder="电子邮箱地址"
+                      className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
+                      required
+                    />
+                    {/* 邮箱后缀快捷补全 Pill */}
+                    {regEmail.length > 0 && !regEmail.includes('@') && (
+                      <div className="flex flex-wrap gap-1.5 mt-2 px-0.5">
+                        {commonDomains.map((domain) => (
+                          <button
+                            key={domain}
+                            type="button"
+                            onClick={() => applyEmailDomain(domain, true)}
+                            className="px-2.5 py-1 text-[11px] bg-white/10 hover:bg-emerald-500/30 border border-white/15 hover:border-emerald-400 text-emerald-200 rounded-lg transition"
+                          >
+                            {domain}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 6位验证码输入框与倒计时按钮 */}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={captchaCode}
+                      onChange={(e) => setCaptchaCode(e.target.value.replace(/\D/g, ''))}
+                      placeholder="6 位邮箱验证码"
+                      className="flex-1 px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition tracking-widest font-mono"
+                      required
+                    />
+                    <button
+                      type="button"
+                      disabled={captchaSending || captchaCountdown > 0}
+                      onClick={handleSendCaptcha}
+                      className="px-4 py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 rounded-xl text-xs font-medium transition disabled:opacity-50 whitespace-nowrap flex-shrink-0"
+                    >
+                      {captchaSending
+                        ? '发送中...'
+                        : captchaCountdown > 0
+                        ? `${captchaCountdown}s 后重发`
+                        : '获取验证码'}
+                    </button>
+                  </div>
+
+                  {/* 密码 */}
                   <input
                     type="password"
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="密码 (至少6位)"
+                    placeholder="设置登录密码 (至少 6 位)"
                     className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
                     required
                   />
+
+                  {/* 确认密码 */}
                   <input
                     type="password"
                     value={regConfirmPassword}
@@ -688,34 +802,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                     required
                   />
 
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm">🎁</span>
-                    <input
-                      type="text"
-                      value={inviteCode}
-                      onChange={(e) => setInviteCode(e.target.value)}
-                      placeholder="推荐码 / 邀请码 (选填)"
-                      className="w-full pl-9 pr-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
-                    />
-                  </div>
-
-                  <div className="flex justify-between items-center px-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowRulesModal(true)}
-                      className="text-[11px] font-medium text-emerald-300 hover:text-emerald-200 hover:underline flex items-center gap-1 transition"
-                    >
-                      <span>查看详细邀请奖励规则 🎁</span>
-                    </button>
-                  </div>
-
-                  {/* 迎新礼遇简报 */}
                   <div className="p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/20 text-left space-y-1">
                     <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
-                      <span>✨ 迎新特权礼遇</span>
+                      <span>⚡ 极速注册提效</span>
                     </div>
                     <p className="text-[10.5px] text-white/80 leading-relaxed">
-                      填写推荐码注册可获 <span className="text-yellow-300 font-bold">10 钻石</span> 迎新礼包，每成功邀请 1 名好友，最高可享 <span className="text-yellow-300 font-bold">50 钻石</span> 奖励！
+                      无需繁琐填报！注册成功后，可在分步向导中个性化设置您的显示名称与专属 AI 对戏角色。
                     </p>
                   </div>
 
@@ -724,7 +816,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                     disabled={loading}
                     className="w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 text-white py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-lg mt-1"
                   >
-                    {loading ? '正在注册...' : '立即创建账号'}
+                    {loading ? '正在注册...' : '极速创建账号'}
                   </button>
                 </form>
 
@@ -749,11 +841,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             <HCaptcha
               ref={captchaRef}
               sitekey="4c64d60e-17bc-4c06-9026-9c1e500a675e"
+              onLoad={() => {}}
               onVerify={(tok) => setCaptchaToken(tok)}
               onExpire={() => setCaptchaToken(null)}
               onError={() => {}}
               theme="dark"
               size="normal"
+              reCaptchaCompat={false}
             />
           </div>
 

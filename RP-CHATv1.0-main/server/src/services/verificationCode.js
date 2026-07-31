@@ -1,6 +1,8 @@
 // server/src/services/verificationCode.js
 const crypto = require('crypto');
 
+const emailService = require('./emailService');
+
 // 存储验证码（生产环境建议用 Redis）
 const codeStore = new Map();
 
@@ -9,17 +11,9 @@ function generateCode() {
   return Math.floor(100000 + Math.random() * 900000).toString();
 }
 
-// 发送验证码（使用免费邮件服务）
+// 发送验证码
 async function sendVerificationCode(email, code) {
-  // 方案1：使用 Resend（免费3000封/月）
-  // 方案2：使用 Ethereal（测试用）
-  // 方案3：使用 Brevo（免费300封/天）
-  
-  console.log(`📧 验证码 ${code} 发送至 ${email}`);
-  
-  // TODO: 集成免费邮件服务
-  // 暂时返回成功，实际需要发送邮件
-  return true;
+  return await emailService.sendVerificationCodeEmail(email, code);
 }
 
 // 存储验证码

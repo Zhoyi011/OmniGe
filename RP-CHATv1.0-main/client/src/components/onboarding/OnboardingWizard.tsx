@@ -1,22 +1,10 @@
 // client/src/components/onboarding/OnboardingWizard.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import OnboardingProfile from './OnboardingProfile';
-import OnboardingPersona from './OnboardingPersona';
-import OnboardingComplete from './OnboardingComplete';
-
-type Step = 'profile' | 'persona' | 'complete';
-
-interface OnboardingData {
-  username: string;
-  displayName: string;
-  birthday: string | null;
-}
+import OnboardingModal from './OnboardingModal';
 
 const OnboardingWizard: React.FC = () => {
   const navigate = useNavigate();
-  const [step, setStep] = useState<Step>('profile');
-  const [onboardingData, setOnboardingData] = useState<OnboardingData | null>(null);
 
   // 检查是否已完成引导
   useEffect(() => {
@@ -46,26 +34,15 @@ const OnboardingWizard: React.FC = () => {
     checkOnboarding();
   }, [navigate]);
 
-  const handleProfileComplete = (data: OnboardingData) => {
-    setOnboardingData(data);
-    setStep('persona');
+  const handleComplete = () => {
+    navigate('/chat', { replace: true });
   };
 
-  const handlePersonaComplete = () => {
-    setStep('complete');
-  };
-
-  // 根据步骤渲染对应组件
-  switch (step) {
-    case 'profile':
-      return <OnboardingProfile onComplete={handleProfileComplete} />;
-    case 'persona':
-      return <OnboardingPersona onComplete={handlePersonaComplete} />;
-    case 'complete':
-      return <OnboardingComplete />;
-    default:
-      return null;
-  }
+  return (
+    <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+      <OnboardingModal isOpen={true} onComplete={handleComplete} />
+    </div>
+  );
 };
 
 export default OnboardingWizard;

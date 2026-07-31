@@ -27,6 +27,7 @@ interface AIChatContextType {
   handleSwitchAI: (ai: AIPersona) => Promise<void>;
   loadData: () => Promise<void>;
   handleSend: () => Promise<void>;
+  handleRoleplayAction: (actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene', payloadText?: string) => Promise<void>;
   handleClearHistory: () => void;
 }
 
@@ -238,6 +239,76 @@ export const AIChatProvider: React.FC<AIChatProviderProps> = ({ children }) => {
     }
   };
 
+  // 🎭 对戏专属辅助动作 (重生成、继续描述、剧本插入、场景切换)
+  const handleRoleplayAction = async (actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene', payloadText?: string) => {
+    if (loading || cooldownTime > 0 || !currentAI) return;
+
+    let targetMessage = payloadText || '';
+    let updatedMessages = [...messages];
+
+    if (actionType === 'regenerate') {
+      // 移除上一条 AI 回复
+      if (updatedMessages.length > 0 && updatedMessages[updatedMessages.length - 1].role === 'ai') {
+        updatedMessages.pop();
+      }
+      // 找到最近的一条 user 消息
+      const lastUserMsg = [...updatedMessages].reverse().find(m => m.role === 'user');
+      targetMessage = lastUserMsg ? lastUserMsg.content : '继续';
+    } else if (actionType === 'action_insert') {
+      if (!targetMessage.trim()) return;
+      const userMsg: AIMessage = { role: 'user', content: `【剧本动作】 ${targetMessage}`, timestamp: new Date() };
+      updatedMessages.push(userMsg);
+    } else if (actionType === 'change_scene') {
+      if (!targetMessage.trim()) return;
+      const userMsg: AIMessage = { role: 'user', content: `🎬 [场景切换提示] ${targetMessage}`, timestamp: new Date() };
+      updatedMessages.push(userMsg);
+    }
+
+    setMessages(updatedMessages);
+    saveMessages(currentAI._id, updatedMessages);
+    setLoading(true);
+
+    try {
+      const token = localStorage.getItem('token');
+      const history = updatedMessages.slice(-10).map(m => ({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content: m.content
+      }));
+
+      const res = await fetch(`${API_BASE}/ai/chat-with-persona`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          aiPersonaId: currentAI._id,
+          message: targetMessage,
+          history,
+          userPersona: myPersona,
+          action: actionType
+        })
+      });
+
+      const data = await res.json();
+      
+      const aiMsg: AIMessage = {
+        role: 'ai',
+        content: data.reply || `*${currentAI.name} 微微思考，未作反应*`,
+        timestamp: new Date()
+      };
+      
+      const finalMessages = [...updatedMessages, aiMsg];
+      setMessages(finalMessages);
+      saveMessages(currentAI._id, finalMessages);
+    } catch (error) {
+      console.error('对戏动作处理失败:', error);
+    } finally {
+      setLoading(false);
+      setCooldownTime(5);
+    }
+  };
+
   // 清空聊天记录并清理对应的本地缓存
   const handleClearHistory = () => {
     if (!currentAI) return;
@@ -273,6 +344,7 @@ export const AIChatProvider: React.FC<AIChatProviderProps> = ({ children }) => {
         handleSwitchAI,
         loadData,
         handleSend,
+        handleRoleplayAction,
         handleClearHistory
       }}
     >

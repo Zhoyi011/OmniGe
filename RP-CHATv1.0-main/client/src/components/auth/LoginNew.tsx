@@ -373,11 +373,13 @@ const LoginNew = () => {
             <HCaptcha
               ref={captchaRef}
               sitekey="4c64d60e-17bc-4c06-9026-9c1e500a675e"
+              onLoad={() => {}}
               onVerify={(token) => setCaptchaToken(token)}
               onExpire={() => setCaptchaToken(null)}
               onError={() => toast.error('验证码加载失败，请刷新页面')}
               theme="dark"
               size="normal"
+              reCaptchaCompat={false}
             />
           </div>
 

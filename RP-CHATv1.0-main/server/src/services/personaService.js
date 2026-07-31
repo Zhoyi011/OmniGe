@@ -83,10 +83,23 @@ class PersonaService {
     await persona.save();
     console.log(`✅ 用户 ${user.username} 创建角色申请: ${persona.name}`);
 
+    // 计算队列排队人数
+    const pendingAhead = await Persona.countDocuments({
+      status: 'pending',
+      _id: { $ne: persona._id },
+      createdAt: { $lte: persona.createdAt }
+    });
+
     return {
       _id: persona._id,
       name: persona.name,
-      status: persona.status
+      displayName: persona.displayName,
+      description: persona.description,
+      avatar: persona.avatar,
+      tags: persona.tags,
+      status: persona.status,
+      pendingAhead,
+      queuePosition: pendingAhead + 1
     };
   }
 

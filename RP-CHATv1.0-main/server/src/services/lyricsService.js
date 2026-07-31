@@ -174,9 +174,82 @@ async function getLyrics({ title, artist, durationSeconds }) {
   return { success: false, error: 'Lyrics not found' };
 }
 
+/**
+ * 多源/关键词/歌词片段搜索歌词列表
+ */
+async function searchLyrics(query) {
+  if (!query || typeof query !== 'string' || !query.trim()) {
+    return { success: true, results: [] };
+  }
+  const cleanQuery = query.trim();
+  console.log(`🔍 [LyricsService] Searching lyrics for query: "${cleanQuery}"`);
+
+  try {
+    const url = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanQuery)}`;
+    const response = await axios.get(url, { timeout: 8000 });
+    
+    if (response.status === 200 && Array.isArray(response.data)) {
+      const results = response.data.slice(0, 15).map(item => ({
+        id: item.id || `${item.trackName}-${item.artistName}`,
+        trackName: item.trackName || '未知歌曲',
+        artistName: item.artistName || '未知歌手',
+        albumName: item.albumName || '',
+        duration: item.duration || 0,
+        plainLyrics: item.plainLyrics || '',
+        syncedLyrics: item.syncedLyrics || ''
+      }));
+
+      if (results.length > 0) {
+        return { success: true, results };
+      }
+    }
+  } catch (error) {
+    console.warn(`⚠️ [LRCLIB Search] 接口搜索异常: ${error.message}`);
+  }
+
+  // 兜底：若直接搜索为空或网络波动，且配置了 Gemini，使用 Gemini 提取歌曲并生成带有流行歌词语录的检索
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      const prompt = `你是一个乐理与歌词专家。用户输入了一个歌词片段、歌名或关键词: "${cleanQuery}"。
+请检索并给出符合该关键词的著名歌曲与歌词片段。
+请以 JSON 格式输出，格式为：
+[
+  {
+    "trackName": "歌曲名称",
+    "artistName": "歌手/乐队",
+    "plainLyrics": "主要经典歌词片段，包含前两句和高潮句"
+  }
+]
+直接输出 JSON 数组，无需多余文本。`;
+
+      const result = await callGeminiWithFallback(prompt);
+      const text = result.response.text();
+      const match = text.match(/\[[\s\S]*\]/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        const results = parsed.map((item, idx) => ({
+          id: `ai-${idx}-${Date.now()}`,
+          trackName: item.trackName,
+          artistName: item.artistName,
+          albumName: '精选歌词',
+          duration: 180,
+          plainLyrics: item.plainLyrics,
+          syncedLyrics: ''
+        }));
+        return { success: true, results };
+      }
+    } catch (aiErr) {
+      console.error('❌ AI 歌词搜索兜底失败:', aiErr.message);
+    }
+  }
+
+  return { success: true, results: [] };
+}
+
 module.exports = {
   cleanSongInfoWithGemini,
   cleanSongInfoLocally,
   fetchFromLRCLIB,
   getLyrics,
+  searchLyrics,
 };

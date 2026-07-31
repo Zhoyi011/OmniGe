@@ -462,9 +462,9 @@ app.use((err, req, res, next) => {
 });
 
 // ===== 启动服务器 =====
-const PORT = process.env.PORT || 5000;
-const server = app.listen(PORT, () => {
-  console.log(`🚀 [HTTP] 服务器运行在 http://localhost:${PORT}`);
+const PORT = process.env.BACKEND_PORT || 3001;
+const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`🚀 [HTTP] 服务器运行在 http://0.0.0.0:${PORT}`);
 });
 
 // ===== 定时检查维护计划 =====

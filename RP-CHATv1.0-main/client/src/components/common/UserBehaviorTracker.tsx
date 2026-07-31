@@ -10,21 +10,19 @@ const getImportMetaEnv = () => {
 };
 
 const getBaseUrl = () => {
-  const isLocalOrDevServer = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname.includes('run.app')
-  );
-
-  if (isLocalOrDevServer) {
-    return '';
-  }
-
   const env = getImportMetaEnv();
-  // 1. 如果你在打包或构建时设置了环境变量 VITE_SERVER_URL，则会优先使用该变量
+  if (env && env.VITE_API_BASE_URL) {
+    return env.VITE_API_BASE_URL.replace(/\/api$/, '');
+  }
   if (env && env.VITE_SERVER_URL) {
     return env.VITE_SERVER_URL;
   }
+
+  const isLocalOrDevServer = typeof window !== 'undefined' && (
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    Boolean(env && env.DEV)
+  );
   
   // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器或本地静态文件协议下
   const isCapacitor = (

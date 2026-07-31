@@ -11,47 +11,45 @@ const getImportMetaEnv = () => {
   }
 };
 
-const getBaseUrl = () => {
-  const isLocalOrDevServer = typeof window !== 'undefined' && (
+const getApiBaseUrl = () => {
+  const env = getImportMetaEnv();
+
+  // 1. 统一优先读取环境变量 VITE_API_BASE_URL
+  if (env && env.VITE_API_BASE_URL) {
+    const rawUrl = env.VITE_API_BASE_URL.trim().replace(/\/$/, '');
+    return rawUrl;
+  }
+  if (env && env.VITE_SERVER_URL) {
+    const rawUrl = env.VITE_SERVER_URL.trim().replace(/\/$/, '');
+    return rawUrl.endsWith('/api') ? rawUrl : `${rawUrl}/api`;
+  }
+  if (env && env.VITE_API_BASE) {
+    const rawUrl = env.VITE_API_BASE.trim().replace(/\/$/, '');
+    return rawUrl.endsWith('/api') ? rawUrl : `${rawUrl}/api`;
+  }
+
+  // 2. 开发环境下若未配置环境变量，默认指向相对路径 /api
+  const isDevEnv = typeof window !== 'undefined' && (
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1' ||
-    window.location.hostname.includes('run.app')
+    Boolean(env && env.DEV)
   );
 
-  if (isLocalOrDevServer) {
-    return '';
+  if (isDevEnv) {
+    return '/api';
   }
 
-  const env = getImportMetaEnv();
-  // 1. 如果你在打包或构建时设置了环境变量 VITE_SERVER_URL，则会优先使用该变量
-  if (env && env.VITE_SERVER_URL) {
-    return env.VITE_SERVER_URL;
-  }
-  
-  // 2. 检查当前是否运行在 Capacitor (Android/iOS APP) 容器、Vercel部署或本地静态文件协议下
-  const isCapacitor = (
-    ((window.hasOwnProperty('Capacitor') || (window as any).Capacitor !== undefined) && 
-     (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') || 
-    window.location.protocol === 'file:'
-  );
-
-  const isVercelOrStatic = typeof window !== 'undefined' && (
-    window.location.hostname.includes('vercel.app') ||
-    window.location.hostname.includes('netlify.app') ||
-    window.location.hostname.includes('github.io')
-  );
-  
-  if (isCapacitor || isVercelOrStatic) {
-    // 💡 自动指向 Render 后端网址
-    return 'https://rp-chatv1-0.onrender.com';
-  }
-  
-  // 3. Web 网页版环境下，默认使用相对路径（即使用本地的反向代理）
-  return '';
+  // 3. 生产环境指向真实的 Render 后端地址
+  return 'https://rp-chatv1-0.onrender.com/api';
 };
-const SERVER_URL = getBaseUrl();
-const API_BASE = SERVER_URL ? `${SERVER_URL}/api` : '/api';
-const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname.includes('run.app');
+
+const API_BASE = getApiBaseUrl();
+const SERVER_URL = API_BASE.startsWith('http') ? API_BASE.replace(/\/api$/, '') : '';
+const isDev = typeof window !== 'undefined' && (
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1' ||
+  Boolean(getImportMetaEnv()?.DEV)
+);
 
 console.log('🔧 [API] 环境:', isDev ? '开发/沙箱环境' : '生产环境', 'API_BASE:', API_BASE);
 
@@ -108,6 +106,24 @@ let redirectTimer: ReturnType<typeof setTimeout> | null = null;
 const getToken = (): string | null => {
   return localStorage.getItem('token');
 };
+
+// 辅助判断响应是否为 Render 冷启动 HTML 网页拦截或网络网关提示
+function isColdStartHtml(contentType: string | null, text: string): boolean {
+  const ct = (contentType || '').toLowerCase();
+  const lowerText = text.toLowerCase();
+  if (ct.includes('text/html')) return true;
+  if (!ct.includes('application/json')) {
+    if (
+      lowerText.includes('starting server') ||
+      lowerText.includes('<!doctype html') ||
+      lowerText.includes('<html') ||
+      lowerText.trim().startsWith('<')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // 通用 fetchWithAuth，支持全集中链路及超时熔断
 export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
@@ -193,6 +209,12 @@ const refreshToken = async (): Promise<string> => {
       }
     });
     
+    const contentType = response.headers.get('content-type');
+    const responseText = await response.text();
+    if (isColdStartHtml(contentType, responseText)) {
+      throw new Error('NETWORK_OR_SERVER_ERROR');
+    }
+
     if (!response.ok) {
       if (response.status === 400 || response.status === 401 || response.status === 403) {
         throw new Error('SESSION_EXPIRED');
@@ -201,7 +223,12 @@ const refreshToken = async (): Promise<string> => {
       }
     }
     
-    const data = await response.json();
+    let data: any = {};
+    try {
+      data = JSON.parse(responseText);
+    } catch (e) {
+      throw new Error('NETWORK_OR_SERVER_ERROR');
+    }
     const newToken = data.token;
     localStorage.setItem('token', newToken);
     return newToken;
@@ -217,7 +244,8 @@ const refreshToken = async (): Promise<string> => {
 async function request<T>(
   endpoint: string,
   options: RequestInit & { silent?: boolean; timeout?: number } = {},
-  retryCount = 0
+  retryCount = 0,
+  coldStartRetryCount = 0
 ): Promise<T> {
   const isSilent = options.silent || false;
   
@@ -259,6 +287,26 @@ async function request<T>(
       mode: 'cors',
     });
     clearTimeout(timeoutId);
+
+    // ⚡【Render 冷启动防护与自动重试】
+    const contentType = response.headers.get('content-type');
+    const responseText = await response.clone().text();
+
+    if (isColdStartHtml(contentType, responseText)) {
+      if (coldStartRetryCount < 3) {
+        if (!isSilent) {
+          console.warn(`⚡ [Render冷启动检测] 后端容器唤醒中 (第 ${coldStartRetryCount + 1}/3 次重试)，4 秒后自动重试: ${endpoint}`);
+        }
+        await new Promise(resolve => setTimeout(resolve, 4000));
+        return request<T>(endpoint, options, retryCount, coldStartRetryCount + 1);
+      } else {
+        if (!isSilent) {
+          console.error(`❌ [Render冷启动超时] 经过 3 次重试后端仍未唤醒: ${endpoint}`);
+          toast.error('服务器正在唤醒中，请稍后刷新重试');
+        }
+        throw new Error('服务器正在唤醒中，请稍后刷新重试');
+      }
+    }
 
     if (response.ok) {
       recordSuccess();
@@ -397,8 +445,6 @@ async function request<T>(
     }
 
     let data: any = null;
-    const contentType = response.headers.get('content-type');
-    
     if (contentType && contentType.includes('application/json')) {
       try {
         data = await response.json();

@@ -6,7 +6,7 @@ console.log('🏁 [Orchestrator] Starting Full-Stack Services...');
 // 1. Start the Backend Express Server on Port 3001
 const server = spawn('node', ['RP-CHATv1.0-main/server/src/app.js'], {
   stdio: 'inherit',
-  env: { ...process.env, PORT: '3001' }
+  env: { ...process.env, BACKEND_PORT: '3001' }
 });
 
 server.on('exit', (code, signal) => {

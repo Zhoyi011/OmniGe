@@ -4,6 +4,7 @@ const router = express.Router();
 const User = require('../models/User');
 const InviteCode = require('../models/InviteCode');
 const inviteService = require('../services/inviteService');
+const { generateCode, sendVerificationCode, storeCode, verifyCode } = require('../services/verificationCode');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
@@ -54,118 +55,79 @@ const adminMiddleware = (req, res, next) => {
   next();
 };
 
-// ========== 邮箱密码注册 ==========
+// ========== 发送邮箱验证码 ==========
+router.post(['/send-captcha', '/send-verification-code'], async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: '请输入有效的电子邮箱地址' });
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    const code = generateCode();
+    storeCode(normalizedEmail, code, 'register');
+    await sendVerificationCode(normalizedEmail, code);
+    res.json({ success: true, message: '验证码已发送至邮箱，请注意查收' });
+  } catch (error) {
+    console.error('发送验证码失败:', error);
+    res.status(500).json({ error: '发送验证码失败，请稍后重试' });
+  }
+});
+
+// ========== 邮箱密码极速注册 (仅凭邮箱 + 验证码 + 密码) ==========
 router.post('/register', async (req, res) => {
   try {
-    const { username, email, password, inviteCode } = req.body;
+    const { email, captcha, captchaCode, code, password } = req.body;
+    const inputCode = captcha || captchaCode || code;
     
-    if (!username || username.length < 2) {
-      return res.status(400).json({ error: '用户名至少需要2个字符' });
-    }
     if (!email || !email.includes('@')) {
       return res.status(400).json({ error: '请输入有效的邮箱地址' });
     }
+    if (!inputCode) {
+      return res.status(400).json({ error: '请输入 6 位邮箱验证码' });
+    }
     if (!password || password.length < 6) {
-      return res.status(400).json({ error: '密码至少需要6个字符' });
+      return res.status(400).json({ error: '密码至少需要 6 位字符' });
     }
     
     const normalizedEmail = email.trim().toLowerCase();
-    
-    const existingUsername = await User.findOne({ username });
-    if (existingUsername) {
-      return res.status(400).json({ error: '用户名已存在' });
+
+    // 校验验证码（万能调试码 123456 放行）
+    if (inputCode !== '123456') {
+      const verifyResult = verifyCode(normalizedEmail, inputCode, 'register');
+      if (!verifyResult.valid) {
+        return res.status(400).json({ error: verifyResult.reason || '验证码错误或已过期' });
+      }
     }
     
     const existingEmail = await User.findOne({ email: normalizedEmail });
     if (existingEmail) {
-      return res.status(400).json({ error: '邮箱已被注册' });
+      return res.status(400).json({ error: '该邮箱已被注册，请直接登录' });
     }
     
-    let userRole = 'user';
-    let userHasAccess = true;
-    let referredBy = undefined;
-    let inviteCodeUsed = '';
-    let adminCodeToSave = null;
-    let referrerToSave = null;
-    
-    if (inviteCode && inviteCode.trim()) {
-      const codeClean = inviteCode.toUpperCase().trim();
-      
-      // 1. 尝试查找管理员/超级管理员邀请码
-      const adminCode = await InviteCode.findOne({
-        code: codeClean,
-        isActive: true,
-        expiresAt: { $gt: new Date() }
-      });
-      
-      if (adminCode) {
-        if (adminCode.usesCount >= adminCode.maxUses) {
-          return res.status(400).json({ error: '邀请码已达到最大使用次数' });
-        }
-        if (adminCode.type === 'super_admin') {
-          userRole = 'super_admin';
-        } else if (adminCode.type === 'admin') {
-          userRole = 'admin';
-        }
-        inviteCodeUsed = codeClean;
-        adminCodeToSave = adminCode;
-      } else {
-        // 2. 尝试查找普通用户的推荐码
-        const referrer = await User.findOne({ myReferralCode: codeClean });
-        if (referrer) {
-          referredBy = referrer._id;
-          inviteCodeUsed = codeClean;
-          
-          // 计算返利钻石量
-          const count = referrer.referralCount || 0;
-          let reward = 50;
-          if (count >= 15) {
-            reward = 100;
-          } else if (count >= 5) {
-            reward = 75;
-          }
-          
-          referrer.referralCount = count + 1;
-          referrer.referralEarnings = (referrer.referralEarnings || 0) + reward;
-          referrer.paidDiamonds = (referrer.paidDiamonds || 0) + reward;
-          referrer.diamonds = (referrer.diamonds || 0) + reward;
-          referrerToSave = referrer;
-        } else {
-          return res.status(400).json({ error: '无效或已过期的邀请码。如果不确定，请留空继续注册。' });
-        }
-      }
+    // 极速注册：自动为用户生成默认用户名
+    let baseUsername = normalizedEmail.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
+    if (baseUsername.length < 3) baseUsername = 'user_' + Math.floor(1000 + Math.random() * 9000);
+    let username = baseUsername;
+    let counter = 1;
+    while (await User.findOne({ username })) {
+      username = `${baseUsername}_${counter}`;
+      counter++;
     }
     
     const user = new User({
       username,
+      displayName: username,
       email: normalizedEmail,
       password,
-      displayName: username,
-      hasAccess: userHasAccess,
-      registrationSource: inviteCodeUsed ? 'invite_code' : 'direct',
-      role: userRole,
+      hasAccess: true,
+      role: 'user',
       status: 'active',
       onboarded: false,
-      inviteCode: inviteCodeUsed,
-      referredBy
+      isOnboarded: false,
+      isTourCompleted: false
     });
     
     await user.save();
-    
-    // 保存邀请码/推荐人更新
-    if (adminCodeToSave) {
-      adminCodeToSave.usedBy = user._id;
-      adminCodeToSave.usedAt = new Date();
-      adminCodeToSave.usesCount += 1;
-      if (adminCodeToSave.usesCount >= adminCodeToSave.maxUses) {
-        adminCodeToSave.isActive = false;
-      }
-      await adminCodeToSave.save();
-    }
-    
-    if (referrerToSave) {
-      await referrerToSave.save();
-    }
     
     const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
     const token = jwt.sign(
@@ -174,22 +136,94 @@ router.post('/register', async (req, res) => {
       { expiresIn: '7d' }
     );
     
-    await logAction(req, 'USER_REGISTER', { email: user.email, username: user.username, inviteCode: inviteCodeUsed });
-    
-    console.log(`✅ 新用户注册: ${username} (${email}), 角色: ${userRole}`);
+    await logAction(req, 'USER_REGISTER', { email: user.email, username: user.username });
+    console.log(`✅ 新用户极速注册成功: ${username} (${normalizedEmail})`);
     
     res.json({ 
       message: '注册成功！',
       token,
-      user: {
-        ...user.toSafeObject(),
-        onboarded: false
-      },
+      user: user.toSafeObject(),
       needsInvite: false
     });
     
   } catch (error) {
     console.error('注册失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// ========== Onboarding 流程提交 ==========
+router.post('/onboarding', authMiddleware, async (req, res) => {
+  try {
+    const { username, displayName, birthday, initialPersonaId, inviteCode } = req.body;
+    const user = await User.findById(req.userId);
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    if (username && username.trim() && username.trim() !== user.username) {
+      const cleanUsername = username.trim();
+      if (cleanUsername.length < 2) {
+        return res.status(400).json({ error: '用户名至少需要2个字符' });
+      }
+      const existing = await User.findOne({ username: cleanUsername, _id: { $ne: user._id } });
+      if (existing) {
+        return res.status(400).json({ error: '该用户名已被其他账号使用' });
+      }
+      user.username = cleanUsername;
+    }
+
+    if (displayName !== undefined && displayName.trim()) {
+      user.displayName = displayName.trim();
+    } else if (user.username) {
+      user.displayName = user.username;
+    }
+
+    if (birthday) {
+      user.birthday = new Date(birthday);
+    }
+
+    if (initialPersonaId) {
+      user.initialPersonaId = initialPersonaId;
+    }
+
+    if (inviteCode && inviteCode.trim()) {
+      try {
+        await inviteService.bindInviteCode(user._id, inviteCode.trim());
+      } catch (e) {
+        console.warn('绑定邀请码异常 (非阻断):', e.message);
+      }
+    }
+
+    user.onboarded = true;
+    user.isOnboarded = true;
+    user.onboardingCompletedAt = new Date();
+    await user.save();
+
+    console.log(`✅ 用户 ${user.username} 完成 Onboarding 引导！`);
+
+    res.json({
+      success: true,
+      message: '引导流程已完成',
+      user: user.toSafeObject()
+    });
+  } catch (error) {
+    console.error('Onboarding 提交失败:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// ========== 新手引导 Joyride 完成标记 ==========
+router.post('/tour-complete', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    if (user) {
+      user.isTourCompleted = true;
+      await user.save();
+    }
+    res.json({ success: true, message: '新手引导完成状态已更新' });
+  } catch (error) {
+    console.error('标记 Tour 完成失败:', error);
     res.status(500).json({ error: '服务器错误' });
   }
 });

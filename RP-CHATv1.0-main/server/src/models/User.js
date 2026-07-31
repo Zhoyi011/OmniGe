@@ -150,6 +150,19 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  isOnboarded: {
+    type: Boolean,
+    default: false
+  },
+  isTourCompleted: {
+    type: Boolean,
+    default: false
+  },
+  initialPersonaId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Persona',
+    default: null
+  },
   onboardingCompletedAt: {
     type: Date,
     default: null
@@ -443,7 +456,11 @@ userSchema.methods.toSafeObject = function() {
     role: this.role,
     status: this.status,
     hasAccess: this.hasAccess,
-    onboarded: this.onboarded || false,
+    onboarded: this.isOnboarded || this.onboarded || false,
+    isOnboarded: this.isOnboarded || this.onboarded || false,
+    isTourCompleted: this.isTourCompleted || false,
+    initialPersonaId: this.initialPersonaId || null,
+    birthday: this.birthday ? this.birthday.toISOString().split('T')[0] : null,
     registrationSource: this.registrationSource || 'direct',
     myReferralCode: this.myReferralCode || this.referralCode || '',
     referralCode: this.myReferralCode || this.referralCode || '',
