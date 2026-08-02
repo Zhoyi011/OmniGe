@@ -4,7 +4,7 @@ import { spawn } from 'child_process';
 console.log('🏁 [Orchestrator] Starting Full-Stack Services...');
 
 // 1. Start the Backend Express Server on Port 3001
-const server = spawn('node', ['RP-CHATv1.0-main/server/src/app.js'], {
+const server = spawn('node', ['server/src/app.js'], {
   stdio: 'inherit',
   env: { ...process.env, BACKEND_PORT: '3001' }
 });
@@ -15,6 +15,7 @@ server.on('exit', (code, signal) => {
 
 // 2. Start the Vite Frontend on Port 3000
 const vite = spawn('npx', ['vite', '--port', '3000', '--host', '0.0.0.0'], {
+  cwd: './client',
   stdio: 'inherit'
 });
 
@@ -34,3 +35,4 @@ const cleanup = () => {
 
 process.on('SIGINT', cleanup);
 process.on('SIGTERM', cleanup);
+
