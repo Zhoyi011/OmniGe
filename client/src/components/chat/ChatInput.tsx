@@ -1,0 +1,996 @@
+// client/src/components/chat/ChatInput.tsx
+import React, { useState, useRef, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { EmojiPicker } from '../emoji/EmojiPicker';
+import { simplifiedToTraditional, traditionalToSimplified } from '../../services/translateApi';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import { useResponsive } from '../../hooks/useResponsive';
+import type { Persona } from '../../services/api';
+import AvatarFrame from '../common/AvatarFrame';
+import { GiftModal } from '../gift/GiftModal';
+import { RedPacketModal } from '../redpacket/RedPacketModal';
+import toast from 'react-hot-toast';
+import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile } from 'lucide-react';
+import EmojiPickerReact from 'emoji-picker-react';
+
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+
+console.log('🔧 [ChatInput] 组件加载');
+
+interface ChatInputProps {
+  onSendMessage: (content: string, isAction: boolean, personaId?: string, isEmoji?: boolean, emojiId?: string) => void;
+  onSendAudio?: (audioBlob: Blob, duration: number) => Promise<void>;
+  onOpenMusicSearch?: () => void;
+  disabled?: boolean;
+  placeholder?: string;
+  roomId?: string | null;
+  selectedPersona?: Persona | null;
+  roomPersonas?: Persona[];
+  onSwitchPersona?: (persona: Persona) => void;
+  onLoadRoomPersonas?: () => void;
+  aiSuggestion?: string | null;
+  onUseSuggestion?: () => void;
+  onGetSuggest?: () => void;
+  onTyping?: (isTyping: boolean) => void;
+}
+
+interface MentionableMember {
+  _id: string;
+  displayName: string;
+  avatar?: string;
+  title?: string;
+  role?: string;
+}
+
+const getFrameNameFromUrl = (url: any): string | null => {
+  if (!url) return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    urlStr = url.image || url.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
+};
+
+const ChatInput: React.FC<ChatInputProps> = ({ 
+  onSendMessage, 
+  onSendAudio,
+  onOpenMusicSearch,
+  disabled = false, 
+  placeholder = "输入消息... ",
+  roomId,
+  selectedPersona,
+  roomPersonas = [],
+  onSwitchPersona,
+  onLoadRoomPersonas,
+  aiSuggestion,
+  onUseSuggestion,
+  onGetSuggest,
+  onTyping,
+}) => {
+  const { isMobile } = useResponsive();
+  const [inputValue, setInputValue] = useState('');
+  
+  // 监听输入内容，触发正在输入状态
+  useEffect(() => {
+    if (!onTyping || !roomId) return;
+    
+    if (inputValue.trim().length > 0) {
+      onTyping(true);
+      const timer = setTimeout(() => {
+        onTyping(false);
+      }, 2000);
+      return () => clearTimeout(timer);
+    } else {
+      onTyping(false);
+    }
+  }, [inputValue, onTyping, roomId]);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showTextEmojiPicker, setShowTextEmojiPicker] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const [sendAnimation, setSendAnimation] = useState(false);
+  const [showPersonaSwitch, setShowPersonaSwitch] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingDuration, setRecordingDuration] = useState(0);
+  
+  // 更多菜单状态
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  
+  // 礼物/红包相关状态
+  const [showGiftModal, setShowGiftModal] = useState(false);
+  const [showRedPacketModal, setShowRedPacketModal] = useState(false);
+  const [selectedItemForGift, setSelectedItemForGift] = useState<{ id: string; name: string; image: string; price: number } | null>(null);
+  const [userItems, setUserItems] = useState<any[]>([]);
+  const [loadingItems, setLoadingItems] = useState(false);
+  
+  // 录音相关
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  
+  // @ 提及相关状态
+  const [showMentionPanel, setShowMentionPanel] = useState(false);
+  const [mentionList, setMentionList] = useState<MentionableMember[]>([]);
+  const [cursorPosition, setCursorPosition] = useState(0);
+  const [selectedMentionIndex, setSelectedMentionIndex] = useState(0);
+  
+  const inputRef = useRef<HTMLInputElement>(null);
+  const emojiContainerRef = useRef<HTMLDivElement>(null);
+  const textEmojiContainerRef = useRef<HTMLDivElement>(null);
+  const personaSwitchRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mentionPanelRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const sendButtonRef = useRef<HTMLButtonElement>(null);
+  const { keyboardHeight, isKeyboardOpen } = useKeyboardHeight();
+
+  // 点击外部关闭标准表情选择器及自定义表情选择器
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (emojiContainerRef.current && !emojiContainerRef.current.contains(e.target as Node)) {
+        setShowEmojiPicker(false);
+      }
+      if (textEmojiContainerRef.current && !textEmojiContainerRef.current.contains(e.target as Node)) {
+        setShowTextEmojiPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const hasContent = inputValue.trim().length > 0;
+  const canSwitchPersona = roomPersonas.length > 1;
+  
+  // 计算最终 placeholder（有建议时显示建议）
+  const finalPlaceholder = aiSuggestion 
+    ? `✨ AI 建议: ${aiSuggestion} ✨` 
+    : placeholder;
+
+  // 使用 AI 建议（填入输入框）
+  const handleUseSuggestion = () => {
+    if (aiSuggestion) {
+      setInputValue(aiSuggestion);
+      if (onUseSuggestion) onUseSuggestion();
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 50);
+    }
+  };
+
+  // 不采用建议（清除）
+  const handleDismissSuggestion = () => {
+    if (onUseSuggestion) onUseSuggestion();
+  };
+
+  // 生成 AI 建议
+  const handleGetSuggest = () => {
+    if (onGetSuggest && !disabled) {
+      onGetSuggest();
+    }
+  };
+
+  // 加载用户背包物品
+  const loadUserItems = async () => {
+    setLoadingItems(true);
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE}/shop/my-items`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const giftableItems = data.filter((item: any) => item.shopItem?.isGiftable !== false);
+        setUserItems(giftableItems);
+      }
+    } catch (error) {
+      console.error('加载物品失败:', error);
+    } finally {
+      setLoadingItems(false);
+    }
+  };
+
+  // 点击外部关闭更多菜单
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // 获取可提及的成员
+  const fetchMentionableMembers = async (search: string) => {
+    if (!roomId) return;
+    
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE}/room/${roomId}/mentionable`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      
+      if (response.ok) {
+        const data = await response.json();
+        const filtered = data.filter((m: MentionableMember) => 
+          m.displayName.toLowerCase().includes(search.toLowerCase()) ||
+          (m.title && m.title.toLowerCase().includes(search.toLowerCase()))
+        );
+        setMentionList(filtered);
+        setSelectedMentionIndex(0);
+      }
+    } catch (error) {
+      console.error('获取提及列表失败:', error);
+    }
+  };
+
+  // 检测 @ 符号
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value;
+    const cursorPos = e.target.selectionStart || 0;
+    setInputValue(value);
+    setCursorPosition(cursorPos);
+    
+    const textBeforeCursor = value.slice(0, cursorPos);
+    const atMatch = textBeforeCursor.match(/@([^\s@]*)$/);
+    
+    if (atMatch) {
+      const searchTerm = atMatch[1];
+      setShowMentionPanel(true);
+      fetchMentionableMembers(searchTerm);
+    } else {
+      setShowMentionPanel(false);
+    }
+  };
+
+  // 插入提及
+  const insertMention = (member: MentionableMember) => {
+    const textBeforeCursor = inputValue.slice(0, cursorPosition);
+    const textAfterCursor = inputValue.slice(cursorPosition);
+    const lastAtIndex = textBeforeCursor.lastIndexOf('@');
+    const newText = textBeforeCursor.slice(0, lastAtIndex) + 
+      `@${member.displayName} ` + textAfterCursor;
+    
+    setInputValue(newText);
+    setShowMentionPanel(false);
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 50);
+  };
+
+  // 键盘事件
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (showMentionPanel && mentionList.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedMentionIndex(prev => (prev + 1) % mentionList.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedMentionIndex(prev => (prev - 1 + mentionList.length) % mentionList.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        insertMention(mentionList[selectedMentionIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShowMentionPanel(false);
+        return;
+      }
+    }
+    
+    if (e.key === 'Enter' && !e.shiftKey && !showMentionPanel && !showMoreMenu) {
+      e.preventDefault();
+      if (hasContent) {
+        handleSend();
+      }
+    }
+  };
+
+  // 点击外部关闭提及面板
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (mentionPanelRef.current && !mentionPanelRef.current.contains(e.target as Node)) {
+        setShowMentionPanel(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // 简繁转换
+  const handleTranslate = async () => {
+    if (!inputValue.trim() || isTranslating) return;
+    setIsTranslating(true);
+    try {
+      const simplified = await traditionalToSimplified(inputValue);
+      if (simplified === inputValue) {
+        const traditional = await simplifiedToTraditional(inputValue);
+        setInputValue(traditional);
+      } else {
+        setInputValue(simplified);
+      }
+    } catch (error) {
+      console.error('简繁转换失败:', error);
+    } finally {
+      setIsTranslating(false);
+    }
+    setShowMoreMenu(false);
+  };
+
+  // 发送文本消息
+  const handleSend = () => {
+    if (!inputValue.trim() || disabled) return;
+    
+    const isAction = inputValue.startsWith('/me ');
+    const content = isAction ? inputValue.slice(4) : inputValue;
+    
+    setSendAnimation(true);
+    setTimeout(() => setSendAnimation(false), 400);
+    
+    onSendMessage(content, isAction, selectedPersona?._id);
+    setInputValue('');
+    
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 50);
+  };
+
+  // ========== 长按录音功能 ==========
+  const startRecording = async () => {
+    if (!onSendAudio) return;
+    if (!selectedPersona) {
+      toast.error('请选择发言角色');
+      return;
+    }
+    
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mediaRecorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
+      audioChunksRef.current = [];
+      
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+      
+      mediaRecorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const duration = recordingDuration;
+        
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        
+        stream.getTracks().forEach(track => track.stop());
+        
+        if (duration >= 1 && onSendAudio) {
+          await onSendAudio(audioBlob, duration);
+        } else if (duration < 1) {
+          toast.error('录音时间太短');
+        }
+        
+        setIsRecording(false);
+        setRecordingDuration(0);
+      };
+      
+      mediaRecorder.start(100);
+      setIsRecording(true);
+      setRecordingDuration(0);
+      
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingDuration(prev => {
+          if (prev >= 60) {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+              mediaRecorderRef.current.stop();
+            }
+            return 60;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+      
+    } catch (error) {
+      console.error('无法获取麦克风权限:', error);
+      toast.error('无法获取麦克风权限');
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleSendButtonMouseDown = (e: React.MouseEvent) => {
+    if (hasContent) return;
+    e.preventDefault();
+    startRecording();
+  };
+
+  const handleSendButtonMouseUp = () => {
+    if (hasContent) return;
+    if (isRecording) stopRecording();
+  };
+
+  const handleSendButtonMouseLeave = () => {
+    if (hasContent) return;
+    if (isRecording) stopRecording();
+  };
+
+  const handleSendButtonTouchStart = (e: React.TouchEvent) => {
+    if (hasContent) return;
+    e.preventDefault();
+    startRecording();
+  };
+
+  const handleSendButtonTouchEnd = () => {
+    if (hasContent) return;
+    if (isRecording) stopRecording();
+  };
+
+  // 🎨 发送表情消息
+  const handleSelectEmoji = (emojiUrl: string, emojiId: string) => {
+    if (!selectedPersona) {
+      toast.error('请选择发言角色');
+      return;
+    }
+    
+    setSendAnimation(true);
+    setTimeout(() => setSendAnimation(false), 400);
+    
+    onSendMessage(emojiUrl, false, selectedPersona._id, true, emojiId);
+    setShowEmojiPicker(false);
+    
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 50);
+  };
+
+  // 选择标准 Unicode 表情并追加到输入框光标位置 (使用 emoji-picker-react)
+  const handleSelectTextEmoji = (emojiData: any) => {
+    const emoji = emojiData.emoji;
+    const start = inputRef.current?.selectionStart ?? inputValue.length;
+    const end = inputRef.current?.selectionEnd ?? inputValue.length;
+    const nextValue = inputValue.slice(0, start) + emoji + inputValue.slice(end);
+    setInputValue(nextValue);
+    
+    setShowTextEmojiPicker(false);
+    
+    setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        const nextPos = start + emoji.length;
+        inputRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    }, 50);
+  };
+
+  const handleSwitchPersona = (persona: Persona) => {
+    onSwitchPersona?.(persona);
+    setShowPersonaSwitch(false);
+  };
+
+  // 打开礼物弹窗
+  const handleOpenGift = () => {
+    setShowMoreMenu(false);
+    loadUserItems();
+    setShowGiftModal(true);
+  };
+
+  // 打开发红包弹窗
+  const handleOpenRedPacket = () => {
+    setShowMoreMenu(false);
+    setShowRedPacketModal(true);
+  };
+
+  // 打开音乐搜索
+  const handleOpenMusic = () => {
+    setShowMoreMenu(false);
+    onOpenMusicSearch?.();
+  };
+
+  const formatDuration = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  // 更多菜单项（音乐、礼物、红包）
+  const moreMenuItems = [
+    { icon: <Music2 className="w-4 h-4" />, label: '分享音乐', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
+    { icon: <Gift className="w-4 h-4" />, label: '送礼物', onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
+    { icon: <Coins className="w-4 h-4" />, label: '发红包', onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
+  ];
+
+  // 角色切换按钮（头像）
+  const renderPersonaButton = () => {
+    const frameName = getFrameNameFromUrl(selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame);
+    
+    return (
+      <div className="relative flex-shrink-0 tour-persona-btn" ref={personaSwitchRef}>
+        <motion.button
+          type="button"
+          onClick={() => setShowPersonaSwitch(!showPersonaSwitch)}
+          whileTap={{ scale: 0.95 }}
+          className="focus:outline-none"
+          title="切换角色"
+        >
+          <AvatarFrame
+            avatarUrl={selectedPersona?.avatar || ''}
+            frameName={frameName}
+            size="sm"
+          />
+        </motion.button>
+
+        <AnimatePresence>
+          {showPersonaSwitch && (
+            <motion.div
+              initial={{ opacity: 0, y: 10, scale: 0.95 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.95 }}
+              className="absolute bottom-full left-0 mb-2 w-56 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-1 z-50"
+            >
+              <div className="px-3 py-2 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
+                <p className="text-xs font-medium text-gray-600 dark:text-gray-400">切换发言角色</p>
+              </div>
+              <div className="max-h-60 overflow-y-auto">
+                {roomPersonas.map((persona, idx) => {
+                  const isActive = selectedPersona?._id === persona._id;
+                  const pFrameName = getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame);
+                  return (
+                    <button
+                      key={persona._id ? `${persona._id}-${idx}` : `p-${idx}`}
+                      onClick={() => handleSwitchPersona(persona)}
+                      className={`w-full px-3 py-2.5 flex items-center gap-3 text-left ${isActive ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                    >
+                      <AvatarFrame avatarUrl={persona.avatar || ''} frameName={pFrameName} size="sm" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">{persona.displayName || persona.name}</p>
+                        <p className="text-[10px] text-gray-400">#{persona.sameNameNumber || '?'}</p>
+                      </div>
+                      {isActive && <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <motion.div 
+        ref={containerRef}
+        className={`
+          bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 
+          flex-shrink-0 transition-all duration-300 tour-chat-input-container
+          ${isFocused ? 'shadow-lg' : 'shadow-sm'}
+        `}
+        animate={{ paddingBottom: isKeyboardOpen ? Math.max(keyboardHeight - 40, 0) : 12 }}
+        transition={{ duration: 0.25, ease: 'easeOut' }}
+        style={{ paddingTop: 12, paddingLeft: 12, paddingRight: 12 }}
+      >
+        {/* 动作扮演提示 */}
+        <AnimatePresence>
+          {inputValue.startsWith('/me ') && (
+            <motion.div
+              initial={{ opacity: 0, y: -10, height: 0 }}
+              animate={{ opacity: 1, y: 0, height: 'auto' }}
+              exit={{ opacity: 0, y: -10, height: 0 }}
+              className="flex items-center gap-2 mb-2 px-1 overflow-hidden"
+            >
+              <span className="text-[10px] bg-purple-100 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-2 py-0.5 rounded-full font-medium">
+                🎭 动作扮演模式
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 relative">
+          {/* 1. 角色切换按钮（头像） */}
+          {renderPersonaButton()}
+
+          {/* 📱 手机端模式下的“+”拓展功能面板按键（包含 AI建议、简繁转换、贴纸、发红包、送礼物、分享音乐） */}
+          <div className="relative flex-shrink-0" ref={moreMenuRef}>
+            <motion.button
+              type="button"
+              onClick={() => setShowMoreMenu(!showMoreMenu)}
+              whileTap={{ scale: 0.9 }}
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-mobile-more-btn ${showMoreMenu ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30 ring-2 ring-blue-400/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+              title="更多功能菜单"
+            >
+              {showMoreMenu ? <X className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+            </motion.button>
+
+            <AnimatePresence>
+              {showMoreMenu && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                  className={`${isMobile ? 'fixed inset-x-3 bottom-20 bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border border-gray-200/80 dark:border-gray-700/80 shadow-2xl rounded-2xl p-3 z-[999]' : 'absolute bottom-full left-0 mb-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-2 z-50 overflow-hidden'}`}
+                >
+                  {isMobile ? (
+                    <div>
+                      <div className="text-xs font-semibold text-gray-400 dark:text-gray-500 mb-2.5 px-1 flex items-center justify-between">
+                        <span>✨ 互动与快捷功能</span>
+                        <button onClick={() => setShowMoreMenu(false)} className="text-gray-400 hover:text-gray-600"><X className="w-4 h-4" /></button>
+                      </div>
+                      <div className="grid grid-cols-4 sm:grid-cols-4 gap-2">
+                        <button
+                          onClick={() => { 
+                            setShowMoreMenu(false); 
+                            if (inputValue.startsWith('/me ')) {
+                              setInputValue(inputValue.replace('/me ', ''));
+                            } else {
+                              setInputValue('/me ' + inputValue);
+                            }
+                            inputRef.current?.focus();
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-400 hover:bg-purple-100 transition border border-purple-200/50 dark:border-purple-700/30"
+                        >
+                          <span className="text-lg">🎭</span>
+                          <span className="text-[11px] font-medium">动作演绎</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); handleGetSuggest(); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-yellow-50 dark:bg-yellow-900/20 text-yellow-700 dark:text-yellow-400 hover:bg-yellow-100 transition border border-yellow-200/50 dark:border-yellow-700/30"
+                        >
+                          <Sparkles className="w-5 h-5 text-amber-500" />
+                          <span className="text-[11px] font-medium">AI 台词</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); setShowEmojiPicker(!showEmojiPicker); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 transition border border-indigo-200/50 dark:border-indigo-700/30"
+                        >
+                          <Smile className="w-5 h-5 text-indigo-500" />
+                          <span className="text-[11px] font-medium">角色贴纸</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); handleTranslate(); }}
+                          disabled={!hasContent || isTranslating}
+                          className={`flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 hover:bg-green-100 transition border border-green-200/50 dark:border-green-700/30 ${!hasContent ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        >
+                          <Languages className="w-5 h-5 text-emerald-500" />
+                          <span className="text-[11px] font-medium">简繁转换</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); setShowGiftModal(true); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-pink-50 dark:bg-pink-900/20 text-pink-700 dark:text-pink-400 hover:bg-pink-100 transition border border-pink-200/50 dark:border-pink-700/30"
+                        >
+                          <Gift className="w-5 h-5 text-pink-500" />
+                          <span className="text-[11px] font-medium">送礼物</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); setShowRedPacketModal(true); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 hover:bg-red-100 transition border border-red-200/50 dark:border-red-700/30"
+                        >
+                          <Coins className="w-5 h-5 text-red-500" />
+                          <span className="text-[11px] font-medium">塞红包</span>
+                        </button>
+                        <button
+                          onClick={() => { setShowMoreMenu(false); onOpenMusicSearch?.(); }}
+                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 hover:bg-blue-100 transition border border-blue-200/50 dark:border-blue-700/30"
+                        >
+                          <Music2 className="w-5 h-5 text-blue-500" />
+                          <span className="text-[11px] font-medium">点音乐</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    moreMenuItems.map((item, idx) => (
+                      <button
+                        key={idx}
+                        onClick={item.onClick}
+                        disabled={item.disabled}
+                        className={`w-full px-4 py-2.5 flex items-center gap-3 transition text-left ${item.disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                      >
+                        <div className={`w-7 h-7 rounded-lg bg-gradient-to-r ${item.color} flex items-center justify-center text-white`}>
+                          {item.icon}
+                        </div>
+                        <span className="text-sm text-gray-700 dark:text-gray-300">{item.label}</span>
+                      </button>
+                    ))
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* 💻 电脑端模式特有的快捷按钮（手机端收纳至“+”工具盘） */}
+          {!isMobile && (
+            <>
+              {/* 3. AI 建议按钮（💡） */}
+              <motion.button
+                type="button"
+                onClick={handleGetSuggest}
+                whileTap={{ scale: 0.9 }}
+                className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition tour-ai-suggest-btn ${
+                  aiSuggestion 
+                    ? 'text-yellow-500 bg-yellow-50 dark:bg-yellow-900/30' 
+                    : 'text-gray-400 hover:text-yellow-500 hover:bg-yellow-50 dark:hover:bg-yellow-900/30'
+                }`}
+                title="AI 建议回复"
+              >
+                <Sparkles className="w-5 h-5" />
+              </motion.button>
+
+              {/* 4. 标准 Unicode 表情按钮（😊） */}
+              <div className="relative flex-shrink-0" ref={textEmojiContainerRef}>
+                <motion.button
+                  type="button"
+                  onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
+                  whileTap={{ scale: 0.9 }}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${showTextEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                  title="文本表情"
+                >
+                  <Smile className="w-5 h-5" />
+                </motion.button>
+
+                <AnimatePresence>
+                  {showTextEmojiPicker && (
+                    <motion.div 
+                      initial={{ opacity: 0, y: 20, scale: 0.95 }} 
+                      animate={{ opacity: 1, y: 0, scale: 1 }} 
+                      exit={{ opacity: 0, y: 20, scale: 0.95 }} 
+                      className="absolute bottom-full right-0 mb-2 z-50 shadow-2xl rounded-2xl overflow-hidden"
+                    >
+                      <EmojiPickerReact 
+                        onEmojiClick={handleSelectTextEmoji}
+                        theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* 4.5. 角色专属贴纸包按钮 */}
+              <div className="relative flex-shrink-0 tour-emoji-custom-btn" ref={emojiContainerRef}>
+                <motion.button
+                  type="button"
+                  onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                  whileTap={{ scale: 0.9 }}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition ${showEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                  title="角色贴纸包"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </motion.button>
+
+                <AnimatePresence>
+                  {showEmojiPicker && (
+                    <motion.div initial={{ opacity: 0, y: 20, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 20, scale: 0.95 }} className="absolute bottom-full left-0 mb-2 z-50">
+                      <EmojiPicker onSelect={handleSelectEmoji} onClose={() => setShowEmojiPicker(false)} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* 4.6. 简繁转换 */}
+              <motion.button
+                type="button"
+                onClick={handleTranslate}
+                disabled={!hasContent || isTranslating}
+                whileTap={{ scale: 0.9 }}
+                className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
+                  isTranslating 
+                    ? 'opacity-40 cursor-not-allowed text-green-500 bg-green-50 dark:bg-green-900/30' 
+                    : !hasContent 
+                      ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
+                      : 'text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-900/30'
+                }`}
+                title="简繁转换"
+              >
+                {isTranslating ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Languages className="w-5 h-5" />
+                )}
+              </motion.button>
+            </>
+          )}
+
+          {/* 5. 核心消息输入框（宽阔自适应） */}
+          <div className="flex-1 min-w-0 relative">
+            <div className="relative flex items-center">
+              <input 
+                ref={inputRef}
+                type="text" 
+                value={inputValue}
+                onChange={handleInputChange}
+                onKeyDown={handleKeyDown}
+                onFocus={() => {
+                  setIsFocused(true);
+                  setTimeout(() => {
+                    inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+                  }, 150);
+                }}
+                onBlur={() => setIsFocused(false)}
+                placeholder={finalPlaceholder}
+                className={`w-full rounded-2xl ${isMobile ? 'pl-3.5 pr-9 py-2 text-sm' : 'px-4 py-2.5 text-sm'} transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
+                disabled={disabled}
+                maxLength={2000}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                enterKeyHint="send"
+              />
+
+              {/* 手机端输入框内部自带的快速 Emoji 按钮 */}
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
+                  className="absolute right-2.5 text-gray-400 hover:text-yellow-500 transition p-1"
+                  title="选择表情"
+                >
+                  <Smile className="w-4 h-4" />
+                </button>
+              )}
+              
+              {/* AI 建议按钮组（有建议时显示） */}
+              {aiSuggestion && (
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  {/* 使用建议按钮 */}
+                  <button
+                    onClick={handleUseSuggestion}
+                    className="text-[10px] bg-yellow-100 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300 px-2 py-1 rounded-full hover:bg-yellow-200 transition flex items-center gap-1"
+                    title="使用此建议"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    使用
+                  </button>
+                  {/* 不采用建议按钮 */}
+                  <button
+                    onClick={handleDismissSuggestion}
+                    className="text-[10px] bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 px-2 py-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-600 transition flex items-center gap-1"
+                    title="不采用"
+                  >
+                    <X className="w-3 h-3" />
+                    忽略
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 手机端下的 Emoji 弹出框 */}
+            {isMobile && showTextEmojiPicker && (
+              <div className="fixed inset-x-2 bottom-20 z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                <div className="p-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-500">
+                  <span>表情符号</span>
+                  <button onClick={() => setShowTextEmojiPicker(false)}><X className="w-4 h-4" /></button>
+                </div>
+                <EmojiPickerReact 
+                  onEmojiClick={handleSelectTextEmoji}
+                  width="100%"
+                  height={320}
+                  theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+                />
+              </div>
+            )}
+            
+            {/* @ 提及面板 */}
+            <AnimatePresence>
+              {showMentionPanel && mentionList.length > 0 && (
+                <motion.div
+                  ref={mentionPanelRef}
+                  initial={{ opacity: 0, y: -10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  className="absolute bottom-full left-0 mb-2 w-64 bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 z-50 overflow-hidden"
+                >
+                  <div className="px-3 py-2 text-xs text-gray-400 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
+                    提及成员
+                  </div>
+                  <div className="max-h-48 overflow-y-auto">
+                    {mentionList.map((member, index) => (
+                      <button
+                        key={member._id ? `${member._id}-${index}` : `m-${index}`}
+                        onClick={() => insertMention(member)}
+                        onMouseEnter={() => setSelectedMentionIndex(index)}
+                        className={`w-full px-3 py-2 text-left flex items-center gap-2 transition ${index === selectedMentionIndex ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                      >
+                        <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white text-xs font-bold">
+                          {(member?.displayName || '?').charAt(0).toUpperCase()}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">
+                            {member.displayName}
+                          </div>
+                          {member.title && (
+                            <div className="text-xs text-gray-400 truncate">
+                              {member.title}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* 6. 发送/录音按钮 */}
+          <motion.button 
+            ref={sendButtonRef}
+            onClick={hasContent ? handleSend : undefined}
+            onMouseDown={!hasContent ? handleSendButtonMouseDown : undefined}
+            onMouseUp={!hasContent ? handleSendButtonMouseUp : undefined}
+            onMouseLeave={!hasContent ? handleSendButtonMouseLeave : undefined}
+            onTouchStart={!hasContent ? handleSendButtonTouchStart : undefined}
+            onTouchEnd={!hasContent ? handleSendButtonTouchEnd : undefined}
+            disabled={disabled || (!hasContent && !onSendAudio)}
+            whileTap={hasContent && !disabled ? { scale: 0.85 } : {}}
+            animate={sendAnimation ? { scale: [1, 0.8, 1], rotate: [0, -15, 0] } : {}}
+            transition={{ duration: 0.3 }}
+            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
+              hasContent 
+                ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-md' 
+                : isRecording
+                  ? 'bg-red-500 text-white animate-pulse'
+                  : 'bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
+            }`}
+            title={hasContent ? "发送" : (isRecording ? `录音中 ${formatDuration(recordingDuration)}` : "长按录音")}
+          >
+            {hasContent ? (
+              <Send className="w-4 h-4" />
+            ) : isRecording ? (
+              <span className="text-[10px] font-medium">{formatDuration(recordingDuration)}</span>
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+          </motion.button>
+        </div>
+      </motion.div>
+
+      {/* 礼物弹窗 */}
+      <GiftModal
+        isOpen={showGiftModal}
+        onClose={() => {
+          setShowGiftModal(false);
+          setSelectedItemForGift(null);
+        }}
+        itemId={selectedItemForGift?.id || ''}
+        itemName={selectedItemForGift?.name || ''}
+        itemImage={selectedItemForGift?.image || ''}
+        itemPrice={selectedItemForGift?.price || 0}
+        onSuccess={() => {
+          setShowGiftModal(false);
+          setSelectedItemForGift(null);
+          loadUserItems();
+        }}
+      />
+
+      {/* 红包弹窗 */}
+      {roomId && (
+        <RedPacketModal
+          isOpen={showRedPacketModal}
+          onClose={() => setShowRedPacketModal(false)}
+          roomId={roomId}
+          onSuccess={() => setShowRedPacketModal(false)}
+        />
+      )}
+    </>
+  );
+};
+
+export default ChatInput;

@@ -1,0 +1,479 @@
+// server/src/routes/user.js
+const express = require('express');
+const router = express.Router();
+const User = require('../models/User');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcrypt');
+const { triggerAlert } = require('../middlewares/securityMiddleware');
+const { logAction } = require('../middlewares/auditLog');
+
+const { authMiddleware } = require('../middlewares/authMiddleware');
+
+// 获取当前用户信息
+router.get('/me', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId).select('-password');
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+    
+    res.json({
+      _id: user._id,
+      id: user._id,
+      email: user.email,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      status: user.status,
+      hasAccess: user.hasAccess,
+      coins: user.coins || 0,
+      avatar: user.avatar,
+      loginStreak: user.loginStreak || 0,
+      lastLogin: user.lastLogin,
+      createdAt: user.createdAt,
+      equippedItems: user.equippedItems || {},
+      stats: user.stats || { totalMessages: 0, totalRooms: 0, totalPersonas: 0 }
+    });
+  } catch (error) {
+    console.error('获取用户信息错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 获取用户统计
+router.get('/stats', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    const joinDays = Math.floor((Date.now() - new Date(user.createdAt).getTime()) / (1000 * 60 * 60 * 24));
+
+    res.json({
+      totalMessages: user.stats?.totalMessages || 0,
+      totalRooms: user.stats?.totalRooms || 0,
+      totalPersonas: user.stats?.totalPersonas || 0,
+      joinDays,
+      loginStreak: user.loginStreak || 0,
+      coins: user.coins || 0
+    });
+  } catch (error) {
+    console.error('获取用户统计错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 获取背包物品
+router.get('/inventory', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    res.json(user.inventory || []);
+  } catch (error) {
+    console.error('获取背包错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 获取成就
+router.get('/achievements', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    res.json(user.achievements || []);
+  } catch (error) {
+    console.error('获取成就错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 每日登录领取金币
+router.post('/daily-reward', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    const result = user.claimDailyReward();
+    await user.save();
+
+    await logAction(req, 'CLAIM_DAILY_REWARD', { coins: result.coins, streak: result.streak });
+
+    res.json({
+      message: '领取成功',
+      coins: result.coins,
+      streak: result.streak,
+      reward: result.reward
+    });
+  } catch (error) {
+    console.error('领取每日奖励错误:', error);
+    res.status(500).json({ error: error.message || '服务器错误' });
+  }
+});
+
+// 修改密码
+router.post('/change-password', authMiddleware, async (req, res) => {
+  try {
+    const { oldPassword, newPassword } = req.body;
+    const user = await User.findById(req.userId);
+    
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+    
+    // 检查用户是否有密码（Google 登录用户）
+    if (!user.password) {
+      return res.status(400).json({ error: '此账号使用第三方登录，无法修改密码' });
+    }
+    
+    // 验证旧密码
+    const isValid = await bcrypt.compare(oldPassword, user.password);
+    if (!isValid) {
+      await triggerAlert('PASSWORD_CHANGE_FAILED', req, { userId: user._id });
+      return res.status(401).json({ error: '原密码错误' });
+    }
+    
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: '新密码至少需要6个字符' });
+    }
+    
+    user.password = newPassword;
+    await user.save();
+    
+    await logAction(req, 'CHANGE_PASSWORD', { userId: user._id });
+    await triggerAlert('PASSWORD_CHANGE', req, { userId: user._id });
+    
+    res.json({ message: '密码修改成功' });
+  } catch (error) {
+    console.error('修改密码错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 管理员：调整用户金币
+router.post('/admin/adjust-coins/:userId', authMiddleware, async (req, res) => {
+  try {
+    if (req.userRole !== 'owner' && req.userRole !== 'admin') {
+      return res.status(403).json({ error: '需要管理员权限' });
+    }
+
+    const { amount, reason } = req.body;
+    const targetUser = await User.findById(req.params.userId);
+
+    if (!targetUser) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    if (amount > 0) {
+      await targetUser.addCoins(amount);
+    } else {
+      try {
+        await targetUser.deductCoins(Math.abs(amount));
+      } catch (e) {
+        return res.status(400).json({ error: e.message });
+      }
+    }
+
+    await logAction(req, 'ADMIN_ADJUST_COINS', { targetUserId: req.params.userId, amount, reason });
+
+    res.json({
+      message: '金币调整成功',
+      coins: targetUser.coins
+    });
+  } catch (error) {
+    console.error('调整金币错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 购买物品
+router.post('/buy-item', authMiddleware, async (req, res) => {
+  try {
+    const { itemId, itemType, name, description, price } = req.body;
+    const user = await User.findById(req.userId);
+
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    if (user.coins < price) {
+      return res.status(400).json({ error: '金币不足' });
+    }
+
+    await user.deductCoins(price);
+    await user.addItem({
+      itemId,
+      itemType,
+      name,
+      description,
+      quantity: 1
+    });
+
+    await logAction(req, 'BUY_ITEM', { itemId, itemType, name, price });
+
+    res.json({
+      message: '购买成功',
+      coins: user.coins,
+      item: {
+        itemId,
+        itemType,
+        name,
+        description
+      }
+    });
+  } catch (error) {
+    console.error('购买物品错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 装备物品
+router.post('/equip-item', authMiddleware, async (req, res) => {
+  try {
+    const { itemId } = req.body;
+    const user = await User.findById(req.userId);
+
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    await user.equipItem(itemId);
+    await user.save();
+
+    await logAction(req, 'EQUIP_ITEM', { itemId });
+
+    res.json({
+      message: '装备成功',
+      equippedItems: user.equippedItems
+    });
+  } catch (error) {
+    console.error('装备物品错误:', error);
+    res.status(500).json({ error: error.message || '服务器错误' });
+  }
+});
+
+// 更新用户资料（包含生日、星座）
+router.put('/profile', authMiddleware, async (req, res) => {
+  try {
+    const { displayName, birthday, zodiac, onboarded } = req.body;
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ error: '用户不存在' });
+    
+    const oldDisplayName = user.displayName;
+    const oldBirthday = user.birthday;
+    
+    if (displayName !== undefined) user.displayName = displayName;
+    if (birthday !== undefined) user.birthday = birthday ? new Date(birthday) : null;
+    if (zodiac !== undefined) user.zodiac = zodiac;
+    if (onboarded !== undefined) user.onboarded = onboarded;
+    
+    await user.save();
+    
+    if (oldDisplayName !== displayName) {
+      await logAction(req, 'UPDATE_PROFILE', { field: 'displayName', oldValue: oldDisplayName, newValue: displayName });
+      await triggerAlert('PROFILE_UPDATE', req, { userId: user._id, field: 'displayName' });
+    }
+    
+    res.json({ message: '更新成功', user });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 删除账户
+router.post('/delete-account', authMiddleware, async (req, res) => {
+  try {
+    const { password } = req.body;
+    const user = await User.findById(req.userId);
+    
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+    
+    // 如果有密码（邮箱注册用户），需要验证密码
+    if (user.password) {
+      const isValid = await bcrypt.compare(password, user.password);
+      if (!isValid) {
+        await triggerAlert('DELETE_ACCOUNT_FAILED', req, { userId: user._id });
+        return res.status(401).json({ error: '密码错误' });
+      }
+    }
+    
+    // 审计日志
+    await logAction(req, 'DELETE_ACCOUNT', { userId: user._id, username: user.username, email: user.email });
+    await triggerAlert('ACCOUNT_DELETED', req, { userId: user._id, username: user.username });
+    
+    // 执行删除
+    await User.findByIdAndDelete(req.userId);
+    
+    res.json({ message: '账户已删除' });
+    
+  } catch (error) {
+    console.error('删除账户错误:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+// 检查用户名是否可用
+router.post('/check-username', async (req, res) => {
+  try {
+    const { username } = req.body;
+    const existingUser = await User.findOne({ username });
+    res.json({ exists: !!existingUser });
+  } catch (error) {
+    res.status(500).json({ error: '检查失败' });
+  }
+});
+
+// 保存引导信息
+router.post('/onboarding', authMiddleware, async (req, res) => {
+  try {
+    const { username, displayName, birthday } = req.body;
+    const userId = req.userId;
+    
+    // 检查用户名是否已被占用
+    const existingUser = await User.findOne({ username, _id: { $ne: userId } });
+    if (existingUser) {
+      return res.status(400).json({ error: '用户名已被占用' });
+    }
+    
+    // 更新用户信息
+    const user = await User.findByIdAndUpdate(
+      userId,
+      {
+        username,
+        displayName: displayName || '',
+        birthday: birthday || null
+      },
+      { new: true }
+    );
+    
+    res.json({ success: true, user });
+  } catch (error) {
+    console.error('保存引导信息失败:', error);
+    res.status(500).json({ error: '保存失败' });
+  }
+});
+
+// 获取引导状态
+router.get('/onboarding-status', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId);
+    res.json({ onboarded: user?.onboarded || false });
+  } catch (error) {
+    res.status(500).json({ error: '获取状态失败' });
+  }
+});
+
+// 完成引导标记写入数据库
+router.post('/complete-onboarding', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.userId,
+      {
+        onboarded: true,
+        onboardingCompletedAt: new Date()
+      },
+      { new: true }
+    );
+    res.json({ success: true, onboarded: true, user });
+  } catch (error) {
+    console.error('更新引导完成状态失败:', error);
+    res.status(500).json({ error: '更新失败' });
+  }
+});
+
+// 一键聚合同步接口 (Serverless 极速单请求轮询模式)
+router.get('/sync', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.userId).select('coins paidDiamonds freeDiamonds');
+    if (!user) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    let totalUnread = 0;
+    let friendRequestsCount = 0;
+
+    // 1. 获取用户所有的活跃角色 IDs
+    let personaIds = [];
+    try {
+      const Persona = require('../models/Persona');
+      const personas = await Persona.find({ userId: req.userId, status: 'approved' }).select('_id');
+      personaIds = personas.map(p => p._id);
+    } catch (e) {
+      console.warn('⚠️ 获取用户角色列表失败:', e.message);
+    }
+
+    // 2. 高性能批量计算未读消息总数（增加容错）
+    if (personaIds.length > 0) {
+      try {
+        const PersonaRoom = require('../models/PersonaRoom');
+        const UserReadRecord = require('../models/UserReadRecord');
+        const Message = require('../models/Message');
+
+        const personaRooms = await PersonaRoom.find({ personaId: { $in: personaIds } }).select('roomId');
+        const roomIds = personaRooms.map(pr => pr.roomId);
+
+        if (roomIds.length > 0) {
+          // 批量获取阅读记录，避免循环查询 DB
+          const readRecords = await UserReadRecord.find({
+            userId: req.userId,
+            roomId: { $in: roomIds }
+          }).select('roomId lastReadAt');
+
+          const readMap = new Map();
+          readRecords.forEach(rr => readMap.set(rr.roomId.toString(), rr.lastReadAt));
+
+          // 单条 MongoDB 条件查询计算未读消息总数，大幅降低 DB 压力
+          const orConditions = roomIds.map(roomId => ({
+            roomId,
+            createdAt: { $gt: readMap.get(roomId.toString()) || new Date(0) }
+          }));
+
+          if (orConditions.length > 0) {
+            totalUnread = await Message.countDocuments({
+              personaId: { $nin: personaIds },
+              $or: orConditions
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('⚠️ 计算未读消息总数失败:', err.message);
+      }
+
+      // 3. 获取待处理好友申请数量（增加容错）
+      try {
+        const FriendRequest = require('../models/FriendRequest');
+        friendRequestsCount = await FriendRequest.countDocuments({
+          toPersonaId: { $in: personaIds },
+          status: 'pending'
+        });
+      } catch (err) {
+        console.warn('⚠️ 获取好友申请数量失败:', err.message);
+      }
+    }
+
+    res.json({
+      success: true,
+      diamonds: user.coins || 0,
+      paidDiamonds: user.paidDiamonds || 0,
+      freeDiamonds: user.freeDiamonds || 0,
+      unreadTotal: totalUnread,
+      friendRequestsCount,
+      timestamp: Date.now()
+    });
+  } catch (error) {
+    console.error('一键快取数据同步出错:', error);
+    res.status(500).json({ error: '服务器错误' });
+  }
+});
+
+module.exports = router;

@@ -1,9 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">万物阁 OmniGe</string>
-    <string name="title_activity_main">万物阁 OmniGe</string>
-    <string name="package_name">com.omnige.app</string>
-    <string name="custom_url_scheme">com.omnige.app</string>
-    <!-- 💡 请将下方的 server_client_id 替换为您在 Firebase Console 或 Google Cloud Console 中获取的“Web 客户端 ID”（Web Client ID） -->
-    <string name="server_client_id">67446719459-l6l4rqg0gogogchsoc33h5t0tnsupb2q.apps.googleusercontent.com</string>
-</resources>

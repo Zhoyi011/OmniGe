@@ -1,0 +1,10 @@
+{
+  "name": "aistudio-preview-orchestrator",
+  "version": "1.0.0",
+  "description": "AI Studio 专用 Preview 编排配置与启动路由",
+  "target": "client",
+  "port": 3000,
+  "host": "0.0.0.0",
+  "entryHtml": "client/index.html",
+  "entryTsx": "client/src/main.tsx"
+}

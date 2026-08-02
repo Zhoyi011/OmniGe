@@ -161,27 +161,3 @@
 3. **单次仅重构一个独立闭环（Single Closed-Loop Standard）**：每次只针对一个指定的子模块进行代码提炼与优化，完成重构后提交改动清单及测试验证 Checklist。
 
 ---
-
-## 🚀 4. 最近重大代码大清理与重构履历 (2026-08)
-
-1. **部署架构严格隔离与配置整理**：
-   - 前端 (`client/package.json`) 移除了 Mongoose/Nodemailer 等后端库，彻底确保干净的前端 SPA 打包。
-   - 后端 (`server/package.json`) 移除了 `framer-motion` 等 UI 依赖。
-   - `server/` 根目录下的所有游离测试脚本已统一归集整理至 `server/src/scripts/`。
-2. **高颜值注册页面 (`AuthPage.tsx` / `Register.tsx`) 重构**：
-   - **邮箱后缀快捷补全 Pills**：输入邮箱时动态提供 `@qq.com`, `@163.com`, `@gmail.com`, `@outlook.com` 一键自动补全。
-   - **6 位独立焦点高亮 Focus Cells 验证码 UI**：支持输入自动跳转下一格、退格键自动清空弹回上格、粘贴识别一键填满。
-   - **极速注册**：移除繁琐填报，支持仅凭邮箱 + 6 位验证码 + 密码极速完成账号注册。
-3. **Onboarding 角色选择与排队机制重构 (`OnboardingModal.tsx` & `PersonaAuditPendingView.tsx`)**：
-   - 整合并删除了 redundant 的 `OnboardingWizard`, `OnboardingPersona`, `OnboardingProfile`, `OnboardingRoom`, `OnboardingComplete` 等组件，统一收拢为标准的 `OnboardingModal.tsx`。
-   - **拒绝默认预选**：默认不勾选任何角色，必须由用户主动选择。
-   - **热门角色实时搜索**：自带实时 input 检索公共角色列表。
-   - **自定义角色审核排队界面 (`PersonaAuditPendingView.tsx`)**：提交自定义角色后展示审核排队序号 (`#pos`) 与前方排队人数，并支持“返回重新选择热门角色”。
-   - **邀请码页面 UI 优化**：右上角配备醒目的【跳过 (Skip)】按钮。
-4. **后端 EmailService 品牌 HTML 邮件规范**：
-   - `emailService.js` 适配万物阁 OmniGe 品牌，支持居中 32px 6 位验证码 HTML 邮件与 SMTP 配置（开发环境下在无 SMTP 密钥时自动平滑 fallback 至控制台记录）。
-5. **根目录脱壳 (Unwrap) 与纯净三端架构整理**：
-   - 彻底解开并清除了嵌套外套 `RP-CHATv1.0-main/` 目录。
-   - 提升并归位为干净纯洁的三端架构：`client/` (前端)、`server/` (后端)、`android/` (原生工程)。
-   - 整理并清除了根目录下残留的散落配置文件，确保 `client/package.json` 与 `server/package.json` 分别作为前端与后端的唯一依赖配置。
-   - 更新了 `dev-orchestrator.js`、`package.json`、`vercel.json` 及 `render.yaml` 构建与部署启动路径。
