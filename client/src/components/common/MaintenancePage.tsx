@@ -1,13 +1,22 @@
 // client/src/components/common/MaintenancePage.tsx
 import React, { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
+import toast from 'react-hot-toast';
+
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 interface MaintenancePageProps {
   message?: string;
   endTime?: string | null;
+  onAdminLoginSuccess?: () => void;
 }
 
-const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime }) => {
+const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onAdminLoginSuccess }) => {
+  const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
   const [timeLeft, setTimeLeft] = useState<{
     days: number;
     hours: number;
@@ -15,6 +24,49 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime }) =
     seconds: number;
     total: number;
   } | null>(null);
+
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminEmail.trim() || !adminPassword.trim()) {
+      toast.error('请输入管理员邮箱/账号和密码');
+      return;
+    }
+
+    setLoggingIn(true);
+    try {
+      const res = await fetch(`${API_BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: adminEmail.trim(), password: adminPassword })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || '登录失败');
+        return;
+      }
+
+      const role = data.user?.role;
+      if (['admin', 'super_admin', 'owner'].includes(role)) {
+        localStorage.setItem('token', data.token);
+        toast.success('管理员验证成功！正在解锁维护模式...');
+        setShowAdminLogin(false);
+        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
+        if (onAdminLoginSuccess) {
+          onAdminLoginSuccess();
+        } else {
+          window.location.reload();
+        }
+      } else {
+        toast.error('您输入的账号非管理员账户，维护期间暂无法登录');
+      }
+    } catch (err) {
+      console.error('管理员登录异常:', err);
+      toast.error('网络请求异常，请重试');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
   
   const [formattedEndTime, setFormattedEndTime] = useState<string>('');
   
@@ -194,6 +246,80 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime }) =
       </div>
       
       {/* ========== 背景动画结束 ========== */}
+
+      {/* 右上角管理员登录快捷入口 */}
+      <div className="absolute top-6 right-6 z-20">
+        <button
+          onClick={() => setShowAdminLogin(true)}
+          className="flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/20 text-white/80 hover:text-white rounded-xl backdrop-blur-md border border-white/20 text-xs font-medium transition duration-300 shadow-lg"
+        >
+          <span>🔐</span>
+          <span>管理员通道</span>
+        </button>
+      </div>
+
+      {/* 管理员登录 Modal */}
+      <AnimatePresence>
+        {showAdminLogin && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20 }}
+              className="bg-slate-900 border border-white/20 rounded-3xl p-6 sm:p-8 w-full max-w-md text-white shadow-2xl relative"
+            >
+              <button
+                onClick={() => setShowAdminLogin(false)}
+                className="absolute top-4 right-4 text-white/50 hover:text-white text-xl transition"
+              >
+                ✕
+              </button>
+
+              <div className="text-center mb-6">
+                <div className="w-12 h-12 bg-blue-500/20 text-blue-400 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-blue-500/30">
+                  🔐
+                </div>
+                <h3 className="text-xl font-bold text-white">管理员专有登录</h3>
+                <p className="text-xs text-white/60 mt-1">验证管理员凭据后即可解锁系统访问限权</p>
+              </div>
+
+              <form onSubmit={handleAdminLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs text-white/70 font-medium mb-1.5">管理员邮箱 / 账号</label>
+                  <input
+                    type="text"
+                    value={adminEmail}
+                    onChange={(e) => setAdminEmail(e.target.value)}
+                    placeholder="请输入管理员账号或邮箱"
+                    className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-white/70 font-medium mb-1.5">登录密码</label>
+                  <input
+                    type="password"
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="请输入密码"
+                    className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                  />
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    type="submit"
+                    disabled={loggingIn}
+                    className="w-full py-3 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-blue-500/25 transition duration-300 disabled:opacity-50"
+                  >
+                    {loggingIn ? '验证中...' : '登录并解锁维护模式'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* 主内容 */}
       <div className="relative text-center max-w-md z-10">

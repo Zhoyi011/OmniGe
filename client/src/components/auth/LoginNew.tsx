@@ -1,8 +1,7 @@
 // client/src/components/auth/LoginNew.tsx
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
-import HCaptcha from '@hcaptcha/react-hcaptcha';
 import { auth } from '../../firebase/config';
 import toast from 'react-hot-toast';
 
@@ -12,7 +11,6 @@ const LoginNew = () => {
   const navigate = useNavigate();
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [error, setError] = useState('');
   
   // 登录表单
@@ -377,21 +375,6 @@ const LoginNew = () => {
             </svg>
             <span>继续使用 Google</span>
           </button>
-
-          {/* hCaptcha 验证码 */}
-          <div className="mt-6 flex justify-center">
-            <HCaptcha
-              ref={captchaRef}
-              sitekey="4c64d60e-17bc-4c06-9026-9c1e500a675e"
-              onLoad={handleCaptchaLoad}
-              onVerify={handleCaptchaVerify}
-              onExpire={handleCaptchaExpire}
-              onError={handleCaptchaError}
-              theme="dark"
-              size="normal"
-              reCaptchaCompat={false}
-            />
-          </div>
 
           {/* 服务条款 */}
           <div className="mt-6 text-center">

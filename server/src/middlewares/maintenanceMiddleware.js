@@ -37,20 +37,37 @@ function clearMaintenanceCache() {
 }
 
 const maintenanceMiddleware = async (req, res, next) => {
-  // 1. 白名单放行路径
+  // 1. 白名单放行路径 (包含放行登录/鉴权接口，供管理员输入凭据解锁)
   const whitelist = [
-    '/api/health',
-    '/api/test',
-    '/api/auth/login',
-    '/api/auth/register',
-    '/api/auth/me',
-    '/api/auth/logout',
-    '/api/admin/maintenance/status',
-    '/api/admin/maintenance/toggle'
+    '/health',
+    '/test',
+    '/auth/login',
+    '/auth/register',
+    '/auth/me',
+    '/auth/logout',
+    '/auth/firebase',
+    '/auth/send-captcha',
+    '/auth/send-verification-code',
+    '/auth/verify-invite',
+    '/admin/maintenance/status',
+    '/admin/maintenance/toggle',
+    '/admin/maintenance/exempt-admin'
   ];
 
-  const reqPath = req.path || req.originalUrl;
-  if (whitelist.some(p => reqPath.startsWith(p))) {
+  const reqPath = req.path || '';
+  const originalUrl = req.originalUrl || '';
+  const fullPath = (req.baseUrl || '') + reqPath;
+
+  const isWhitelisted = whitelist.some(p => {
+    return reqPath.startsWith(p) ||
+           originalUrl.startsWith(p) ||
+           fullPath.startsWith(p) ||
+           reqPath.startsWith(`/api${p}`) ||
+           originalUrl.startsWith(`/api${p}`) ||
+           fullPath.startsWith(`/api${p}`);
+  });
+
+  if (isWhitelisted) {
     return next();
   }
 

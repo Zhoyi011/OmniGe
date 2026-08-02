@@ -119,7 +119,7 @@ async function checkEnvVars() {
     }
   }
   
-  const securityVars = ['REQUEST_SECRET', 'HCAPTCHA_SECRET_KEY'];
+  const securityVars = ['REQUEST_SECRET'];
   const missingSecurity = securityVars.filter(r => !process.env[r]);
   if (missingSecurity.length > 0) {
     warn('安全配置', `缺少: ${missingSecurity.join(', ')}`);

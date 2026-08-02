@@ -10,32 +10,6 @@ const bcrypt = require('bcrypt');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
 const { logAction } = require('../middlewares/auditLog');
 
-// ===== 验证 hCaptcha =====
-async function verifyHCaptcha(token) {
-  // 增加旁路机制：允许特殊 Token 'BYPASS_CAPTCHA'，或者没有 token 时，或者环境变量禁用，或者没有密钥时，默认直接通过
-  if (token === 'BYPASS_CAPTCHA' || !token || process.env.DISABLE_CAPTCHA === 'true' || !process.env.HCAPTCHA_SECRET_KEY) {
-    return true;
-  }
-  
-  try {
-    const response = await fetch('https://hcaptcha.com/siteverify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        secret: process.env.HCAPTCHA_SECRET_KEY,
-        response: token
-      })
-    });
-    
-    const data = await response.json();
-    return data.success === true;
-  } catch (error) {
-    console.error('hCaptcha 验证失败:', error);
-    // 发生网络或 API 错误时在测试中默认放行
-    return true;
-  }
-}
-
 const { authMiddleware, verifyToken } = require('../middlewares/authMiddleware');
 const verifyTokenHelper = verifyToken;
 
@@ -231,15 +205,7 @@ router.post('/tour-complete', authMiddleware, async (req, res) => {
 // ========== 邮箱密码登录 ==========
 router.post('/login', async (req, res) => {
   try {
-    const { email, password, captchaToken } = req.body;
-    
-    if (process.env.NODE_ENV === 'production') {
-      const isValidCaptcha = await verifyHCaptcha(captchaToken);
-      if (!isValidCaptcha) {
-        await triggerAlert('CAPTCHA_FAILED', req, { email });
-        return res.status(400).json({ error: '请完成验证码验证' });
-      }
-    }
+    const { email, password } = req.body;
     
     if (!email || !password) {
       return res.status(400).json({ error: '请输入邮箱和密码' });

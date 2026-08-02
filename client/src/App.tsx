@@ -247,7 +247,7 @@ const useMaintenanceCheck = () => {
     };
   }, [checkMaintenance, isTianyiGe]);
 
-  return { isMaintenance, maintenanceMessage, maintenanceEndTime, checking, userRole };
+  return { isMaintenance, maintenanceMessage, maintenanceEndTime, checking, userRole, checkMaintenance };
 };
 
 // ============================================================
@@ -622,7 +622,7 @@ function AppContent() {
     };
   }, [navigate]);
   
-  const { isMaintenance, maintenanceMessage, maintenanceEndTime, checking } = useMaintenanceCheck();
+  const { isMaintenance, maintenanceMessage, maintenanceEndTime, checking, checkMaintenance } = useMaintenanceCheck();
   const { isMobile } = useResponsive();
   const [theme, setTheme] = React.useState(() => {
     const saved = localStorage.getItem('theme');
@@ -684,7 +684,7 @@ function AppContent() {
 
   // ✅ 天仪阁跳过维护模式
   if (!isTianyiGe && isMaintenance) {
-    return <MaintenancePage message={maintenanceMessage} endTime={maintenanceEndTime} />;
+    return <MaintenancePage message={maintenanceMessage} endTime={maintenanceEndTime} onAdminLoginSuccess={checkMaintenance} />;
   }
 
   return (
