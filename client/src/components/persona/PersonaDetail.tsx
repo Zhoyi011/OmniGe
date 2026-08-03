@@ -15,7 +15,7 @@ import PersonaEquipments from './PersonaEquipments';
 import AIChat from '../chat/AIChat';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 
-const API_BASE = import.meta.env.VITE_API_BASE ? import.meta.env.VITE_API_BASE.replace(/\/api$/, '') : 'window.location.origin';
+const API_BASE = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_BASE || '/api';
 
 // 辅助函数：从 URL 中提取头像框文件名
 const getFrameNameFromUrl = (url: any): string | null => {
@@ -124,7 +124,7 @@ const PersonaDetail = () => {
       
       const token = localStorage.getItem('token');
       if (token) {
-        const userRes = await fetch(`${API_BASE}/api/auth/me`, {
+        const userRes = await fetch(`${API_BASE}/auth/me`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (userRes.ok) {
@@ -148,7 +148,7 @@ const PersonaDetail = () => {
   const loadAvailablePersonas = async () => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/api/persona/my`, {
+      const res = await fetch(`${API_BASE}/persona/my`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (res.ok) {
@@ -182,7 +182,7 @@ const PersonaDetail = () => {
     setSavingBio(true);
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/api/persona/${persona._id}`, {
+      const response = await fetch(`${API_BASE}/persona/${persona._id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',

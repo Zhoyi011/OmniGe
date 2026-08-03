@@ -2,43 +2,47 @@
 // API 基础配置
 import toast from 'react-hot-toast';
 
-// 统一使用本地代理以支持开发和沙箱环境的 CORS 穿透
-const getImportMetaEnv = () => {
-  try {
-    return import.meta.env || {};
-  } catch (e) {
-    return {};
-  }
+const isDev = typeof window !== 'undefined' && (
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1' ||
+  window.location.hostname.includes('run.app') ||
+  window.location.hostname.includes('ais-dev') ||
+  window.location.hostname.includes('ais-pre') ||
+  window.location.hostname.includes('aistudio') ||
+  window.location.hostname.includes('cloudworkstations.dev') ||
+  Boolean(import.meta.env?.DEV)
+);
+
+const isRenderDomain = (url: string) => {
+  return typeof url === 'string' && (url.includes('onrender.com') || url.includes('render.com'));
 };
 
 const getApiBaseUrl = () => {
-  const env = getImportMetaEnv();
+  const env = import.meta.env || {};
 
-  // 1. 统一优先读取环境变量 VITE_API_BASE_URL / VITE_SERVER_URL
-  if (env && env.VITE_API_BASE_URL) {
-    const rawUrl = env.VITE_API_BASE_URL.trim().replace(/\/$/, '');
-    return rawUrl;
-  }
-  if (env && env.VITE_SERVER_URL) {
-    const rawUrl = env.VITE_SERVER_URL.trim().replace(/\/$/, '');
-    return rawUrl.endsWith('/api') ? rawUrl : `${rawUrl}/api`;
-  }
-  if (env && env.VITE_API_BASE && env.VITE_API_BASE !== '/api') {
-    const rawUrl = env.VITE_API_BASE.trim().replace(/\/$/, '');
-    return rawUrl.endsWith('/api') ? rawUrl : `${rawUrl}/api`;
+  // 1. 优先读取环境变量 VITE_API_URL (及其兼容变量 VITE_API_BASE_URL / VITE_API_BASE / VITE_SERVER_URL)
+  const rawUrl = env.VITE_API_URL || env.VITE_API_BASE_URL || env.VITE_API_BASE || env.VITE_SERVER_URL;
+
+  // 在 Preview / 沙盒开发环境下，屏蔽任何指向 Render 的线上 URL，强制打往沙盒本地代理 /api
+  if (isDev && rawUrl && typeof rawUrl === 'string' && isRenderDomain(rawUrl)) {
+    console.warn('⚠️ [API] Preview/Dev 沙盒环境检测到 Render 线上域名，已自动更正为本地代理 /api');
+    return '/api';
   }
 
-  // 2. 默认强制指定真实的 Render 后端地址 (防止把请求发送到 Cloud Run 测试伪域名引发报错)
-  return 'https://rp-chatv1-0.onrender.com/api';
+  if (rawUrl && typeof rawUrl === 'string' && rawUrl.trim()) {
+    const trimmed = rawUrl.trim().replace(/\/$/, '');
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+    }
+    return trimmed;
+  }
+
+  // 2. 未配置时默认退回本地/沙盒代理路径 /api (开启 2-in-1 本地前后端联调)
+  return '/api';
 };
 
 const API_BASE = getApiBaseUrl();
 const SERVER_URL = API_BASE.startsWith('http') ? API_BASE.replace(/\/api$/, '') : '';
-const isDev = typeof window !== 'undefined' && (
-  window.location.hostname === 'localhost' ||
-  window.location.hostname === '127.0.0.1' ||
-  Boolean(getImportMetaEnv()?.DEV)
-);
 
 console.log('🔧 [API] 环境:', isDev ? '开发/沙箱环境' : '生产环境', 'API_BASE:', API_BASE);
 
@@ -57,7 +61,7 @@ const circuitBreaker: CircuitBreakerState = {
 
 const FAILURE_THRESHOLD = 5; // 连续 5 次 5xx/网络故障触发熔断
 const RECOVERY_TIMEOUT = 10000; // 熔断 10 秒后允许半开试探
-const DEFAULT_TIMEOUT = 15000; // 15s 默认请求超时
+const DEFAULT_TIMEOUT = 30000; // 30s 默认请求超时 (提升 Preview/Dev 开发稳定性)
 
 function checkCircuitBreaker(): boolean {
   if (circuitBreaker.state === 'OPEN') {
@@ -96,23 +100,28 @@ const getToken = (): string | null => {
   return localStorage.getItem('token');
 };
 
-// 辅助判断响应是否为 Render 冷启动 HTML 网页拦截或网络网关提示
-function isColdStartHtml(contentType: string | null, text: string): boolean {
-  const ct = (contentType || '').toLowerCase();
-  const lowerText = text.toLowerCase();
-  if (ct.includes('text/html')) return true;
-  if (!ct.includes('application/json')) {
-    if (
-      lowerText.includes('starting server') ||
-      lowerText.includes('<!doctype html') ||
-      lowerText.includes('<html') ||
-      lowerText.trim().startsWith('<')
-    ) {
-      return true;
-    }
+// 统一请求 URL 格式化工具：确保始终带有 /api 前缀且不重复叠加
+export const buildFullUrl = (url: string): string => {
+  if (!url) return API_BASE;
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return url;
   }
-  return false;
-}
+  
+  const normalizedPath = url.startsWith('/') ? url : `/${url}`;
+  
+  if (normalizedPath.startsWith('/api/') || normalizedPath === '/api') {
+    if (SERVER_URL) {
+      return `${SERVER_URL}${normalizedPath}`;
+    }
+    return normalizedPath;
+  }
+  
+  if (API_BASE.endsWith('/api')) {
+    return `${API_BASE}${normalizedPath}`;
+  } else {
+    return `${API_BASE}/api${normalizedPath}`;
+  }
+};
 
 // 通用 fetchWithAuth，支持全集中链路及超时熔断
 export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
@@ -120,12 +129,14 @@ export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
     throw new Error('网络服务正在自我修复中，请稍后再试');
   }
   const token = getToken();
+  const bypassToken = localStorage.getItem('maintenance_bypass_token');
   const headers = {
     'Content-Type': 'application/json',
     ...(token && { 'Authorization': `Bearer ${token}` }),
+    ...(bypassToken && { 'x-maintenance-bypass-token': bypassToken }),
     ...options.headers,
   };
-  const fullUrl = url.startsWith('http') ? url : (url.startsWith('/api') ? (SERVER_URL ? `${SERVER_URL}${url}` : url) : `${API_BASE}${url.startsWith('/') ? '' : '/'}${url}`);
+  const fullUrl = buildFullUrl(url);
   
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT);
@@ -152,20 +163,11 @@ export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
   }
 };
 
-// 判断是否在登录页或注册页
-const isAuthPage = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  const path = window.location.pathname;
-  return path === '/' || path === '/login' || path === '/register' || path === '/invite';
-};
-
 // 🆕 判断是否在公开页面（访客可访问）
 const isPublicPage = (): boolean => {
   if (typeof window === 'undefined') return false;
   const path = window.location.pathname;
-  // 墨香阁小说页面
   if (path.startsWith('/moxiangge')) return true;
-  // 天仪阁 3D 宇宙
   if (path.startsWith('/tianyige')) return true;
   return false;
 };
@@ -198,12 +200,6 @@ const refreshToken = async (): Promise<string> => {
       }
     });
     
-    const contentType = response.headers.get('content-type');
-    const responseText = await response.text();
-    if (isColdStartHtml(contentType, responseText)) {
-      throw new Error('NETWORK_OR_SERVER_ERROR');
-    }
-
     if (!response.ok) {
       if (response.status === 400 || response.status === 401 || response.status === 403) {
         throw new Error('SESSION_EXPIRED');
@@ -212,10 +208,8 @@ const refreshToken = async (): Promise<string> => {
       }
     }
     
-    let data: any = {};
-    try {
-      data = JSON.parse(responseText);
-    } catch (e) {
+    const data = await response.json().catch(() => null);
+    if (!data || !data.token) {
       throw new Error('NETWORK_OR_SERVER_ERROR');
     }
     const newToken = data.token;
@@ -234,7 +228,7 @@ async function request<T>(
   endpoint: string,
   options: RequestInit & { silent?: boolean; timeout?: number } = {},
   retryCount = 0,
-  coldStartRetryCount = 0
+  htmlRetryCount = 0
 ): Promise<T> {
   const isSilent = options.silent || false;
   
@@ -262,7 +256,7 @@ async function request<T>(
     ...options.headers,
   };
 
-  const fullUrl = `${API_BASE}${finalEndpoint}`;
+  const fullUrl = buildFullUrl(finalEndpoint);
   
   const controller = new AbortController();
   const timeoutMs = options.timeout || DEFAULT_TIMEOUT;
@@ -276,26 +270,6 @@ async function request<T>(
       mode: 'cors',
     });
     clearTimeout(timeoutId);
-
-    // ⚡【Render 冷启动防护与自动重试】
-    const contentType = response.headers.get('content-type');
-    const responseText = await response.clone().text();
-
-    if (isColdStartHtml(contentType, responseText)) {
-      if (coldStartRetryCount < 3) {
-        if (!isSilent) {
-          console.warn(`⚡ [Render冷启动检测] 后端容器唤醒中 (第 ${coldStartRetryCount + 1}/3 次重试)，4 秒后自动重试: ${endpoint}`);
-        }
-        await new Promise(resolve => setTimeout(resolve, 4000));
-        return request<T>(endpoint, options, retryCount, coldStartRetryCount + 1);
-      } else {
-        if (!isSilent) {
-          console.error(`❌ [Render冷启动超时] 经过 3 次重试后端仍未唤醒: ${endpoint}`);
-          toast.error('服务器正在唤醒中，请稍后刷新重试');
-        }
-        throw new Error('服务器正在唤醒中，请稍后刷新重试');
-      }
-    }
 
     if (response.ok) {
       recordSuccess();
@@ -433,53 +407,66 @@ async function request<T>(
       throw new Error('系统繁忙，请求过于频繁，请稍后再试');
     }
 
-    let data: any = null;
-    if (contentType && contentType.includes('application/json')) {
-      try {
-        data = await response.json();
-      } catch (jsonErr) {
-        if (!isSilent) console.error('解析响应 JSON 失败:', jsonErr);
-        throw new Error('服务器响应数据格式异常');
-      }
-    } else {
-      const text = await response.text();
-      if (text.trim().startsWith('<')) {
-        if (!isSilent) {
-          console.warn('⚠️ 拦截到 HTML 模板而非 JSON 响应:', {
-            url: response.url,
-            status: response.status,
-            textSample: text.substring(0, 300)
-          });
-        }
-        
-        let extractedMsg = '';
-        try {
-          const titleMatch = text.match(/<title>([\s\S]*?)<\/title>/i);
-          if (titleMatch && titleMatch[1]) {
-            extractedMsg = titleMatch[1].trim();
-          }
-        } catch (matchErr) {
-          // ignore
-        }
+    const contentType = response.headers.get('content-type') || '';
+    const rawText = await response.text();
+    const trimmedText = rawText.trim();
 
-        if (extractedMsg) {
-          throw new Error(`服务器错误 (HTTP ${response.status}): ${extractedMsg}`);
+    // 1. 精准辨别 HTML 代理响应 (沙盒/Proxy HTML 或 Starting Server 页面)
+    const isHtmlResponse =
+      contentType.includes('text/html') ||
+      trimmedText.startsWith('<') ||
+      trimmedText.toLowerCase().includes('<!doctype html') ||
+      trimmedText.toLowerCase().includes('starting server');
+
+    if (isHtmlResponse) {
+      if (htmlRetryCount < 5) {
+        if (!isSilent) {
+          console.warn(`⏳ [API Server Starting] 拦截到代理 HTML，自动静默重试 (${htmlRetryCount + 1}/5) - ${endpoint}`);
         }
-        throw new Error(`服务器路由配置异常 (HTTP ${response.status})`);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        return request<T>(endpoint, options, retryCount, htmlRetryCount + 1);
       }
-      try {
-        data = JSON.parse(text);
-      } catch (e) {
-        if (!response.ok) {
-          throw new Error(text.trim() || `请求失败 (${response.status})`);
-        }
-        throw new Error(`无法识别的响应格式 (HTTP ${response.status})`);
+      if (!isSilent) {
+        console.warn(`⚠️ [API Response] 重试 5 次后仍为 HTML 代理响应 (${endpoint}, Status ${response.status}):`, rawText.substring(0, 150));
       }
+      if (isSilent) {
+        return null as unknown as T;
+      }
+      throw new Error('后端服务正在启动或接口路径错误，请稍后重试');
     }
 
+    // 2. 解析 JSON 响应
+    let data: any = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch (parseErr) {
+      if (!isSilent) {
+        console.error(`❌ [API JSON Parse Error] URL: ${fullUrl}, Status: ${response.status}, Raw text:`, rawText.substring(0, 300));
+      }
+      if (isSilent) {
+        return null as unknown as T;
+      }
+      if (!response.ok) {
+        throw new Error(`请求失败 (${response.status})`);
+      }
+      throw new Error('服务器响应数据格式异常');
+    }
+
+    // 3. 校验 HTTP 状态码
     if (!response.ok) {
-      const errMsg = (data && data.error) || `请求失败 (${response.status})`;
+      const errMsg = (data && (data.error || data.message)) || `请求失败 (${response.status})`;
       throw new Error(errMsg);
+    }
+
+    // 4. 平滑适配数据结构 (Unwrap Strategy)
+    if (data && typeof data === 'object') {
+      if (typeof data.data === 'string' && data.data.startsWith('<')) {
+        if (htmlRetryCount < 5) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          return request<T>(endpoint, options, retryCount, htmlRetryCount + 1);
+        }
+        throw new Error('后端服务正在启动或接口路径错误，请稍后重试');
+      }
     }
 
     return data as T;

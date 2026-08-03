@@ -13,6 +13,9 @@ interface MaintenancePageProps {
 
 const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onAdminLoginSuccess }) => {
   const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const [activeTab, setActiveTab] = useState<'passcode' | 'account'>('passcode');
+  const [passcode, setPasscode] = useState('');
+  const [verifyingPasscode, setVerifyingPasscode] = useState(false);
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
@@ -24,6 +27,41 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
     seconds: number;
     total: number;
   } | null>(null);
+
+  const handlePasscodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passcode.trim()) {
+      toast.error('请输入管理员通行密码');
+      return;
+    }
+    setVerifyingPasscode(true);
+    try {
+      const res = await fetch(`${API_BASE}/auth/maintenance-passcode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() })
+      });
+      const data = await res.json();
+      if (res.ok && data.token) {
+        localStorage.setItem('maintenance_bypass_token', data.token);
+        toast.success(data.message || '已获得 24 小时维护期通行权限！');
+        setShowAdminLogin(false);
+        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
+        if (onAdminLoginSuccess) {
+          onAdminLoginSuccess();
+        } else {
+          window.location.reload();
+        }
+      } else {
+        toast.error(data.error || '通行密码错误，请重新输入');
+      }
+    } catch (err) {
+      console.error('通行密码验证异常:', err);
+      toast.error('网络请求异常，请重试');
+    } finally {
+      setVerifyingPasscode(false);
+    }
+  };
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,47 +313,102 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                 ✕
               </button>
 
-              <div className="text-center mb-6">
+              <div className="text-center mb-5">
                 <div className="w-12 h-12 bg-blue-500/20 text-blue-400 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-blue-500/30">
                   🔐
                 </div>
-                <h3 className="text-xl font-bold text-white">管理员专有登录</h3>
-                <p className="text-xs text-white/60 mt-1">验证管理员凭据后即可解锁系统访问限权</p>
+                <h3 className="text-xl font-bold text-white">管理员专有解锁通道</h3>
+                <p className="text-xs text-white/60 mt-1">验证通行口令或登录管理员账号后即可解锁系统</p>
               </div>
 
-              <form onSubmit={handleAdminLogin} className="space-y-4">
-                <div>
-                  <label className="block text-xs text-white/70 font-medium mb-1.5">管理员邮箱 / 账号</label>
-                  <input
-                    type="text"
-                    value={adminEmail}
-                    onChange={(e) => setAdminEmail(e.target.value)}
-                    placeholder="请输入管理员账号或邮箱"
-                    className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
-                  />
-                </div>
+              {/* 选项卡切换 */}
+              <div className="flex bg-white/5 p-1 rounded-xl mb-5 border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('passcode')}
+                  className={`flex-1 py-2 text-xs font-semibold rounded-lg transition ${
+                    activeTab === 'passcode'
+                      ? 'bg-blue-600 text-white shadow-md'
+                      : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  🔑 24h 通行口令
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('account')}
+                  className={`flex-1 py-2 text-xs font-semibold rounded-lg transition ${
+                    activeTab === 'account'
+                      ? 'bg-blue-600 text-white shadow-md'
+                      : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  🔐 管理员账号登录
+                </button>
+              </div>
 
-                <div>
-                  <label className="block text-xs text-white/70 font-medium mb-1.5">登录密码</label>
-                  <input
-                    type="password"
-                    value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
-                    placeholder="请输入密码"
-                    className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
-                  />
-                </div>
+              {activeTab === 'passcode' ? (
+                <form onSubmit={handlePasscodeSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs text-white/70 font-medium mb-1.5">24小时通行密码 (Passcode)</label>
+                    <input
+                      type="password"
+                      value={passcode}
+                      onChange={(e) => setPasscode(e.target.value)}
+                      placeholder="请输入管理员通行密码 (如 admin123)"
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                      autoFocus
+                    />
+                    <p className="text-[11px] text-emerald-400/80 mt-1.5 flex items-center gap-1">
+                      <span>💡</span> 验证通过后将获得 24 小时整维维护期完全通行权限
+                    </p>
+                  </div>
 
-                <div className="pt-2">
-                  <button
-                    type="submit"
-                    disabled={loggingIn}
-                    className="w-full py-3 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-blue-500/25 transition duration-300 disabled:opacity-50"
-                  >
-                    {loggingIn ? '验证中...' : '登录并解锁维护模式'}
-                  </button>
-                </div>
-              </form>
+                  <div className="pt-2">
+                    <button
+                      type="submit"
+                      disabled={verifyingPasscode}
+                      className="w-full py-3 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-blue-500/25 transition duration-300 disabled:opacity-50"
+                    >
+                      {verifyingPasscode ? '正在验证通行口令...' : '验证口令并解锁 (24小时免拦截)'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleAdminLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs text-white/70 font-medium mb-1.5">管理员邮箱 / 账号</label>
+                    <input
+                      type="text"
+                      value={adminEmail}
+                      onChange={(e) => setAdminEmail(e.target.value)}
+                      placeholder="请输入管理员账号或邮箱"
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-white/70 font-medium mb-1.5">登录密码</label>
+                    <input
+                      type="password"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder="请输入密码"
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                    />
+                  </div>
+
+                  <div className="pt-2">
+                    <button
+                      type="submit"
+                      disabled={loggingIn}
+                      className="w-full py-3 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-blue-500/25 transition duration-300 disabled:opacity-50"
+                    >
+                      {loggingIn ? '验证中...' : '登录并解锁维护模式'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </motion.div>
           </div>
         )}

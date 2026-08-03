@@ -67,6 +67,38 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [captchaSending, setCaptchaSending] = useState(false);
   const [captchaCountdown, setCaptchaCountdown] = useState(0);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [showPasscodeModal, setShowPasscodeModal] = useState(false);
+  const [passcode, setPasscode] = useState('');
+  const [verifyingPasscode, setVerifyingPasscode] = useState(false);
+
+  const handleVerifyPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passcode.trim()) {
+      toast.error('请输入管理员通行密码');
+      return;
+    }
+    setVerifyingPasscode(true);
+    try {
+      const res = await fetch(`${API_BASE}/auth/maintenance-passcode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() })
+      });
+      const data = await res.json();
+      if (res.ok && data.token) {
+        localStorage.setItem('maintenance_bypass_token', data.token);
+        toast.success(data.message || '已获得 24 小时维护期通行权限！');
+        setShowPasscodeModal(false);
+        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
+      } else {
+        toast.error(data.error || '通行密码错误，请重新输入');
+      }
+    } catch (err) {
+      toast.error('网络请求失败，请重试');
+    } finally {
+      setVerifyingPasscode(false);
+    }
+  };
 
   const commonDomains = ['@qq.com', '@163.com', '@gmail.com', '@outlook.com', '@yahoo.com'];
 
@@ -380,6 +412,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     setError('');
     setAuthDomainError(false);
 
+    const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+    if (!googleClientId) {
+      console.info('ℹ️ [GoogleAuth] 当前未检测到显式 VITE_GOOGLE_CLIENT_ID，使用 Firebase 默认 Client 接入');
+    }
+
     const env = detectEnvironment();
     const isCapacitorNative = typeof window !== 'undefined' && (
       (('Capacitor' in window || (window as unknown as { Capacitor?: unknown }).Capacitor !== undefined) && 
@@ -391,7 +428,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     const isAndroidApkOrEmulator = env.isAndroid || env.isAndroidWebView || isCapacitorNative;
 
     try {
-      let resultUser;
+      let resultUser: any;
 
       if (isAndroidApkOrEmulator) {
         let idToken: string | null = null;
@@ -408,6 +445,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           const provider = new GoogleAuthProvider();
           provider.addScope('email');
           provider.addScope('profile');
+          provider.addScope('openid');
           const popupResult = await signInWithPopup(auth, provider);
           resultUser = popupResult.user;
         }
@@ -415,6 +453,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         const provider = new GoogleAuthProvider();
         provider.addScope('email');
         provider.addScope('profile');
+        provider.addScope('openid');
         try {
           const popupResult = await signInWithPopup(auth, provider);
           resultUser = popupResult.user;
@@ -427,11 +466,34 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         }
       }
 
-      const idToken = await resultUser.getIdToken();
+      if (!resultUser) {
+        throw new Error('未获取到有效的 Google 用户凭证');
+      }
+
+      const firebaseUid = resultUser.uid;
+      const email = resultUser.email || resultUser.providerData?.[0]?.email || `${firebaseUid}@google.user`;
+      const displayName = resultUser.displayName || resultUser.providerData?.[0]?.displayName || '';
+      const photoURL = resultUser.photoURL || resultUser.providerData?.[0]?.photoURL || '';
+      const idToken = await resultUser.getIdToken().catch(() => null);
+
+      console.log('🔑 [Google Login] 发送凭证 Payload 至后端:', {
+        hasFirebaseUid: Boolean(firebaseUid),
+        hasEmail: Boolean(email),
+        hasDisplayName: Boolean(displayName),
+        hasIdToken: Boolean(idToken)
+      });
+
       const response = await fetch(`${API_BASE}/auth/firebase`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken })
+        body: JSON.stringify({
+          firebaseUid,
+          email,
+          displayName,
+          photoURL,
+          idToken,
+          inviteCode: inviteCode.trim() || undefined
+        })
       });
 
       const data = await response.json();
@@ -840,17 +902,90 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             )}
           </AnimatePresence>
 
-          {/* 服务条款 */}
-          <div className="mt-5 text-center">
+          {/* 服务条款 & 24h通行口令 */}
+          <div className="mt-5 text-center space-y-2.5">
             <p className="text-white/40 text-[11px]">
               继续即表示你同意我们的
               <span onClick={() => navigate('/terms')} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">服务条款</span>
               和
               <span onClick={() => navigate('/privacy')} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">隐私政策</span>
             </p>
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowPasscodeModal(true)}
+                className="inline-flex items-center gap-1.5 text-[11px] text-white/50 hover:text-white/90 transition border border-white/10 hover:border-white/30 px-3 py-1 rounded-full bg-white/5"
+              >
+                <span>🔑</span>
+                <span>管理员 24h 维护通行口令</span>
+              </button>
+            </div>
           </div>
         </div>
       </motion.div>
+
+      {/* 管理员 24h 通行口令 Modal */}
+      <AnimatePresence>
+        {showPasscodeModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+            onClick={() => setShowPasscodeModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0, y: 20 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.9, opacity: 0, y: 20 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-slate-900 border border-white/20 rounded-3xl p-6 max-w-sm w-full text-white shadow-2xl relative"
+            >
+              <button
+                onClick={() => setShowPasscodeModal(false)}
+                className="absolute top-4 right-4 text-white/50 hover:text-white text-lg transition"
+              >
+                ✕
+              </button>
+
+              <div className="text-center mb-5">
+                <div className="w-12 h-12 bg-blue-500/20 text-blue-400 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-blue-500/30">
+                  🔑
+                </div>
+                <h3 className="text-lg font-bold text-white">管理员 24h 通行口令</h3>
+                <p className="text-xs text-white/60 mt-1">输入通行口令即可获得 24 小时维护期访问权限</p>
+              </div>
+
+              <form onSubmit={handleVerifyPasscode} className="space-y-4">
+                <div>
+                  <label className="block text-xs text-white/70 font-medium mb-1.5">通行密码 (Passcode)</label>
+                  <input
+                    type="password"
+                    value={passcode}
+                    onChange={(e) => setPasscode(e.target.value)}
+                    placeholder="请输入管理员通行密码"
+                    className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                    autoFocus
+                  />
+                  <p className="text-[11px] text-emerald-400/80 mt-1.5 flex items-center gap-1">
+                    <span>💡</span> 校验通过后系统将发放 24 小时有效的豁免 Token
+                  </p>
+                </div>
+
+                <div className="pt-1">
+                  <button
+                    type="submit"
+                    disabled={verifyingPasscode}
+                    className="w-full py-3 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-blue-500/25 transition duration-300 disabled:opacity-50"
+                  >
+                    {verifyingPasscode ? '正在校验...' : '解锁 24h 维护期通行'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 规则 Modal */}
       <AnimatePresence>

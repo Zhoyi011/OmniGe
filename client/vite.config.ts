@@ -2,18 +2,31 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const apiBaseUrl = process.env.VITE_API_BASE_URL || "https://rp-chatv1-0.onrender.com/api";
+const backendTarget = process.env.VITE_BACKEND_TARGET || 'http://127.0.0.1:5000';
 
 export default defineConfig({
+  base: './',
   plugins: [react()],
-  define: {
-    'import.meta.env.VITE_API_BASE_URL': JSON.stringify(apiBaseUrl),
-    'import.meta.env.VITE_API_BASE': JSON.stringify(apiBaseUrl)
-  },
   server: {
     host: '0.0.0.0',
     port: 3000,
-    allowedHosts: true
+    allowedHosts: true,
+    hmr: {
+      overlay: false,
+      clientPort: 443,
+    },
+    proxy: {
+      '/api': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false
+      },
+      '/socket.io': {
+        target: backendTarget,
+        ws: true,
+        changeOrigin: true
+      }
+    }
   },
   // 确保 public 目录下的文件可以被正确访问
   publicDir: 'public',

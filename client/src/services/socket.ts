@@ -9,20 +9,15 @@ class SocketService {
   connect(token: string, userId?: string) {
     console.log('🔌 [SocketService] Connecting socket...');
     
-    const getImportMetaEnv = () => {
-      try {
-        return import.meta.env || {};
-      } catch (e) {
-        return {};
-      }
-    };
-
     const getBaseUrl = () => {
-      const env = getImportMetaEnv();
-      if (env && env.VITE_API_BASE_URL) {
+      const env = import.meta.env || {};
+      if (env.VITE_API_URL) {
+        return env.VITE_API_URL.replace(/\/api$/, '');
+      }
+      if (env.VITE_API_BASE_URL) {
         return env.VITE_API_BASE_URL.replace(/\/api$/, '');
       }
-      if (env && env.VITE_SERVER_URL) {
+      if (env.VITE_SERVER_URL) {
         return env.VITE_SERVER_URL.replace(/\/api$/, '');
       }
 

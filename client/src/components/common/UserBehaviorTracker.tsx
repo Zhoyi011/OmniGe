@@ -1,20 +1,15 @@
 import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 
-const getImportMetaEnv = () => {
-  try {
-    return import.meta.env || {};
-  } catch (e) {
-    return {};
-  }
-};
-
 const getBaseUrl = () => {
-  const env = getImportMetaEnv();
-  if (env && env.VITE_API_BASE_URL) {
+  const env = import.meta.env || {};
+  if (env.VITE_API_URL) {
+    return env.VITE_API_URL.replace(/\/api$/, '');
+  }
+  if (env.VITE_API_BASE_URL) {
     return env.VITE_API_BASE_URL.replace(/\/api$/, '');
   }
-  if (env && env.VITE_SERVER_URL) {
+  if (env.VITE_SERVER_URL) {
     return env.VITE_SERVER_URL.replace(/\/api$/, '');
   }
   return 'https://rp-chatv1-0.onrender.com';

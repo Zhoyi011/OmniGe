@@ -13,6 +13,22 @@ const { logAction } = require('../middlewares/auditLog');
 const { authMiddleware, verifyToken } = require('../middlewares/authMiddleware');
 const verifyTokenHelper = verifyToken;
 
+// ✅ JWT Token 生成函数
+const generateToken = (user) => {
+  const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
+  return jwt.sign(
+    { 
+      userId: user._id, 
+      email: user.email, 
+      username: user.username, 
+      role: user.role, 
+      hasAccess: user.hasAccess || false 
+    },
+    secret,
+    { expiresIn: '7d' }
+  );
+};
+
 // ✅ 超级管理员中间件
 const superAdminMiddleware = (req, res, next) => {
   if (req.userRole !== 'super_admin' && req.userRole !== 'owner') {
@@ -28,6 +44,45 @@ const adminMiddleware = (req, res, next) => {
   }
   next();
 };
+
+// ========== 24小时管理员通行密码验证接口 ==========
+router.post('/maintenance-passcode', async (req, res) => {
+  try {
+    const { passcode } = req.body;
+    if (!passcode || typeof passcode !== 'string' || !passcode.trim()) {
+      return res.status(400).json({ error: '请输入通行密码' });
+    }
+
+    const SystemSettings = require('../models/SystemSettings');
+    const passcodeSetting = await SystemSettings.findOne({ key: 'maintenance_passcode' });
+    const targetPasscode = passcodeSetting?.value || process.env.MAINTENANCE_PASSCODE || 'admin123';
+
+    if (passcode.trim() !== String(targetPasscode).trim()) {
+      return res.status(401).json({ error: '通行密码错误，请重新输入' });
+    }
+
+    // 匹配成功，生成 24 小时 (1天) 有效期的 Bypass Token
+    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
+    const bypassToken = jwt.sign(
+      {
+        type: 'maintenance_bypass',
+        maintenanceBypass: true,
+        issuedAt: Date.now()
+      },
+      secret,
+      { expiresIn: '24h' }
+    );
+
+    return res.json({
+      success: true,
+      token: bypassToken,
+      message: '通行密码验证成功，已获得 24 小时维护期通行权限！'
+    });
+  } catch (error) {
+    console.error('通行密码验证失败:', error);
+    return res.status(500).json({ error: '服务器内部错误，校验失败' });
+  }
+});
 
 // ========== 发送邮箱验证码 ==========
 router.post(['/send-captcha', '/send-verification-code'], async (req, res) => {
@@ -262,13 +317,58 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// ========== Firebase 登录绑定 ==========
-router.post('/firebase', async (req, res) => {
+// 辅助解构 idToken/JWT 负载
+function decodeJwtPayloadSilently(token) {
+  if (!token || typeof token !== 'string') return null;
   try {
-    const { firebaseUid, email, displayName, inviteCode } = req.body;
-    
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const base64Url = parts[1];
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = Buffer.from(base64, 'base64').toString('utf-8');
+    return JSON.parse(jsonPayload);
+  } catch (e) {
+    return null;
+  }
+}
+
+// ========== Firebase / Google 登录绑定通用处理 ==========
+const handleFirebaseOrGoogleAuth = async (req, res) => {
+  try {
+    const body = req.body || {};
+    let { firebaseUid, uid, email, displayName, name, idToken, credential, inviteCode } = body;
+
+    // 尝试从 idToken / credential 中解码解析补全字段
+    const tokenToDecode = idToken || credential;
+    if ((!firebaseUid || !email) && tokenToDecode) {
+      const decoded = decodeJwtPayloadSilently(tokenToDecode);
+      if (decoded) {
+        firebaseUid = firebaseUid || uid || decoded.sub || decoded.user_id;
+        email = email || decoded.email;
+        displayName = displayName || name || decoded.name;
+      }
+    }
+
+    firebaseUid = firebaseUid || uid;
+    // 若仅有 firebaseUid 缺少 email，自动补全格式化备用 email
+    if (!email && firebaseUid) {
+      email = `${firebaseUid}@google.user`;
+    }
+
     if (!firebaseUid || !email) {
-      return res.status(400).json({ error: '缺少必要字段' });
+      console.warn('❌ [Auth/Google/Firebase] 登录请求参数缺失:', {
+        hasFirebaseUid: Boolean(firebaseUid),
+        hasEmail: Boolean(email),
+        hasIdToken: Boolean(idToken || credential),
+        receivedKeys: Object.keys(body)
+      });
+      return res.status(400).json({
+        error: '缺少 Google/Firebase 验证凭证 (firebaseUid 或 email)',
+        details: {
+          hasFirebaseUid: Boolean(firebaseUid),
+          hasEmail: Boolean(email)
+        }
+      });
     }
 
     let user = await User.findOne({ email });
@@ -390,34 +490,31 @@ router.post('/firebase', async (req, res) => {
       await logAction(req, 'USER_LOGIN', { email: user.email, username: user.username });
     }
 
-    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
-    const token = jwt.sign(
-      { 
-        userId: user._id, 
-        email: user.email, 
-        username: user.username,
-        role: user.role,
-        hasAccess: user.hasAccess || true
-      },
-      secret,
-      { expiresIn: '7d' }
-    );
+    const token = generateToken(user);
 
     res.json({
+      success: true,
       token,
       user: {
-        ...user.toSafeObject(),
-        onboarded: user.onboarded || false
+        _id: user._id,
+        email: user.email,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        hasAccess: user.hasAccess,
+        onboarded: user.onboarded
       },
-      needsInvite: !user.hasAccess,
-      isNewUser
+      needsInvite: !user.hasAccess
     });
 
   } catch (error) {
-    console.error('Firebase 登录错误:', error);
-    res.status(500).json({ error: '服务器错误' });
+    console.error('Google/Firebase 登录绑定失败:', error);
+    res.status(500).json({ error: '服务器错误: ' + error.message });
   }
-});
+};
+
+router.post('/firebase', handleFirebaseOrGoogleAuth);
+router.post('/google', handleFirebaseOrGoogleAuth);
 
 // ========== 验证并使用邀请码/推荐码 ==========
 router.post('/verify-invite', authMiddleware, async (req, res) => {

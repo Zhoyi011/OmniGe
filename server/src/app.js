@@ -115,99 +115,40 @@ app.use(detectInjection);                   // 6. 注入攻击检测
 app.use(securityLogger);                    // 7. 安全日志（全局中间件）
 console.log('  ✅ 安全中间件注册完成');
 
-// ========== 维护模式拦截中间件 ==========
-const SystemSettings = require('./models/SystemSettings');
-
-const maintenanceInterceptor = async (req, res, next) => {
-  const publicPaths = [
-    '/health',
-    '/api/health',
-    '/api/auth/login',
-    '/api/auth/register',
-    '/api/auth/verify-invite',
-    '/api/admin/maintenance/status',
-    '/api/admin/maintenance/check-schedules',
-    '/api/admin/maintenance/exempt-admin',  
-    '/api/test'
-  ];
-  
-  if (publicPaths.some(path => req.path.startsWith(path))) {
-    return next();
-  }
-  
-  try {
-    const maintenanceMode = await SystemSettings.findOne({ key: 'maintenance_mode' });
-    
-    if (maintenanceMode?.value === true) {
-      let isExempt = false;
-      const authHeader = req.headers.authorization;
-      const token = authHeader?.split(' ')[1];
+// ===== 数据库连接配置 (HTTP 优先启动后再异步连接) =====
+const connectDatabase = () => {
+  console.log('📡 [app] 正在异步连接 MongoDB...');
+  mongoose.connect(process.env.MONGODB_URI, {
+    serverSelectionTimeoutMS: 30000,
+    socketTimeoutMS: 45000,
+    connectTimeoutMS: 30000
+  })
+  .then(async () => {
+    console.log('✅ [MongoDB] 连接成功！');
+    try {
+      const SystemSettings = require('./models/SystemSettings');
+      await SystemSettings.initDefaultSettings();
       
-      if (token) {
-        try {
-          const decoded = verifyToken(token);
-          const User = require('./models/User');
-          const user = await User.findById(decoded.userId);
-          
-          if (user) {
-            const exemptAdminSetting = await SystemSettings.findOne({ key: 'maintenance_exempt_admin' });
-            const exemptAdmin = exemptAdminSetting?.value === true;
-            
-            if (user.role === 'owner' || user.role === 'super_admin') {
-              isExempt = true;
-            }
-            else if (user.role === 'admin' && exemptAdmin) {
-              isExempt = true;
-            }
-          }
-        } catch (e) {}
-      }
+      const { forceDisableMaintenanceInDb, syncMaintenanceFromDb } = require('./middlewares/maintenanceMiddleware');
+      await forceDisableMaintenanceInDb();
+      await syncMaintenanceFromDb();
       
-      if (!isExempt) {
-        const maintenanceMessage = await SystemSettings.findOne({ key: 'maintenance_message' });
-        const maintenanceEndTime = await SystemSettings.findOne({ key: 'maintenance_end_time' });
-        return res.status(503).json({
-          error: '服务正在维护中',
-          maintenanceMode: true,
-          message: maintenanceMessage?.value || '服务器正在维护中，请稍后再试。',
-          endTime: maintenanceEndTime?.value || null
-        });
-      }
+      // 定时每 5 分钟刷新一次内存维护状态
+      setInterval(() => {
+        syncMaintenanceFromDb().catch(() => {});
+      }, 5 * 60 * 1000);
+    } catch (err) {
+      console.error('❌ [SystemSettings] 初始化失败:', err);
     }
-    next();
-  } catch (error) {
-    console.error('维护模式检查失败:', error);
-    next();
-  }
+    try {
+      const { ensureNewbieChannel } = require('./utils/newbie-channel');
+      await ensureNewbieChannel();
+    } catch (err) {
+      console.error('❌ [NewbieChannel] 初始化/自动加入失败:', err);
+    }
+  })
+  .catch(err => console.error('❌ [MongoDB] 连接失败:', err.message));
 };
-
-app.use(maintenanceInterceptor);
-console.log('  ✅ 维护模式拦截中间件注册完成');
-
-// ===== 数据库连接 =====
-console.log('📡 [app] 正在连接 MongoDB...');
-
-mongoose.connect(process.env.MONGODB_URI, {
-  serverSelectionTimeoutMS: 30000,
-  socketTimeoutMS: 45000,
-  connectTimeoutMS: 30000
-})
-.then(async () => {
-  console.log('✅ [MongoDB] 连接成功！');
-  try {
-    const SystemSettings = require('./models/SystemSettings');
-    await SystemSettings.initDefaultSettings();
-  } catch (err) {
-    console.error('❌ [SystemSettings] 初始化失败:', err);
-  }
-  try {
-    const { ensureNewbieChannel } = require('./utils/newbie-channel');
-    await ensureNewbieChannel();
-  } catch (err) {
-    console.error('❌ [NewbieChannel] 初始化/自动加入失败:', err);
-  }
-})
-.catch(err => console.error('❌ [MongoDB] 连接失败:', err.message));
 
 // ===== 健康检查 (支持 Render & Cloud Native Health Checks) =====
 app.get(['/health', '/api/health', '/api/test'], (req, res) => {
@@ -461,10 +402,11 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: err.message || '服务器内部错误' });
 });
 
-// ===== 启动服务器 =====
-const PORT = process.env.BACKEND_PORT || 3001;
+// ===== 启动服务器 (优先开启 HTTP 监听，再进行数据库握手) =====
+const PORT = process.env.BACKEND_PORT || (process.env.PORT && process.env.PORT !== '3000' ? process.env.PORT : 5000);
 const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 [HTTP] 服务器运行在 http://0.0.0.0:${PORT}`);
+  console.log(`🚀 [HTTP] 服务器已优先开启监听: http://0.0.0.0:${PORT}`);
+  connectDatabase();
 });
 
 // ===== 定时检查维护计划 =====
@@ -507,32 +449,23 @@ const roomOnlineCount = new Map();
 const voiceRooms = new Map();
 
 // Socket.IO 维护模式中间件
-const socketMaintenanceMiddleware = async (socket, next) => {
+const socketMaintenanceMiddleware = (socket, next) => {
   try {
-    const maintenanceMode = await SystemSettings.findOne({ key: 'maintenance_mode' });
-    if (maintenanceMode?.value === true) {
+    const { getMaintenanceState } = require('./middlewares/maintenanceMiddleware');
+    const state = getMaintenanceState();
+    if (state.isMaintenance) {
       let isExempt = false;
       const token = socket.handshake.auth.token;
       if (token) {
         try {
           const decoded = verifyToken(token);
-          const User = require('./models/User');
-          const user = await User.findById(decoded.userId);
-          
-          if (user) {
-            const exemptAdminSetting = await SystemSettings.findOne({ key: 'maintenance_exempt_admin' });
-            const exemptAdmin = exemptAdminSetting?.value === true;
-            
-            if (user.role === 'owner' || user.role === 'super_admin') {
-              isExempt = true;
-            } else if (user.role === 'admin' && exemptAdmin) {
-              isExempt = true;
-            }
+          if (decoded && (['admin', 'super_admin', 'owner'].includes(decoded.role) || decoded.maintenanceBypass)) {
+            isExempt = true;
           }
         } catch (e) {}
       }
       if (!isExempt) {
-        socket.emit('maintenance', { message: '服务器正在维护中' });
+        socket.emit('maintenance', { message: state.message || '服务器正在维护中' });
         return next(new Error('服务器正在维护中'));
       }
     }

@@ -37,6 +37,39 @@ const MaintenanceControl: React.FC<MaintenanceControlProps> = ({ isSuperAdmin })
   }, [isSuperAdmin]);
 
   // 切换维护模式
+  const [newPasscode, setNewPasscode] = useState('');
+  const [savingPasscode, setSavingPasscode] = useState(false);
+
+  const savePasscode = async () => {
+    if (!newPasscode.trim() || newPasscode.trim().length < 4) {
+      toast.error('通行密码长度至少为 4 位');
+      return;
+    }
+    setSavingPasscode(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_BASE}/admin/maintenance/passcode`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ passcode: newPasscode.trim() })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.message || '维护通行密码已更新！');
+        setNewPasscode('');
+      } else {
+        toast.error(data.error || '更新失败');
+      }
+    } catch (err) {
+      toast.error('网络请求失败');
+    } finally {
+      setSavingPasscode(false);
+    }
+  };
+
   const toggleMaintenance = async () => {
     setTogglingMaintenance(true);
     try {
@@ -153,6 +186,30 @@ const MaintenanceControl: React.FC<MaintenanceControlProps> = ({ isSuperAdmin })
             disabled={togglingMaintenance}
           />
           <p className="text-xs text-gray-400 mt-1">设置后用户将看到倒计时</p>
+        </div>
+
+        {/* 👑 Owner 专有：维护模式 24h 通行口令设置 */}
+        <div className="pt-4 border-t border-gray-100 dark:border-gray-700">
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1.5">
+            <span>🔑</span> 24h 维护通行密码 (Owner 仅限修改)
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={newPasscode}
+              onChange={(e) => setNewPasscode(e.target.value)}
+              placeholder="设置新通行密码 (至少4位)"
+              className="flex-1 px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm transition"
+            />
+            <button
+              onClick={savePasscode}
+              disabled={savingPasscode}
+              className="px-4 py-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 font-medium rounded-xl text-xs hover:opacity-90 transition disabled:opacity-50"
+            >
+              {savingPasscode ? '更新中...' : '修改通行口令'}
+            </button>
+          </div>
+          <p className="text-xs text-gray-400 mt-1">任何拥有此通行口令的用户可在维护界面验证并获得 24 小时免拦截全权限。</p>
         </div>
         
         {/* 按钮 */}

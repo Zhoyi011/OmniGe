@@ -153,7 +153,19 @@
 
 ---
 
-## 🔒 3. 重构三大铁律规范
+## 🌐 4. 环境感知代理机制与 2-in-1 Preview 联调规范
+
+1. **Preview 沙盒环境 (AI Studio Preview)**：
+   - 编排脚本 `aistudio/dev-orchestrator.js` 同时拉起 `server` (Node API，端口 `5000`) 与 `client` (Vite，端口 `3000`)。
+   - `client/vite.config.ts` 中的 `server.proxy` 自动将 `/api` 及 `/socket.io` 的请求转发至 `http://127.0.0.1:5000`。
+   - 前端网络层 `client/src/services/api.ts` 优先读取环境变量 `VITE_API_URL`，未配置时自动退回相对代理路径 `/api`，实现真正的沙盒前后端 2-in-1 本地联调！
+
+2. **Vercel 线上生产环境无缝切换**：
+   - Vercel 部署只需在环境变量中设置 `VITE_API_URL=https://rp-chatv1-0.onrender.com/`，前端网络层会自动格式化为 `https://rp-chatv1-0.onrender.com/api` 并自动切换打往 Render 部署的线上后端 API！
+
+---
+
+## 🔒 5. 重构三大铁律规范
 
 在接下来的重构进程中，所有变更必须 100% 遵守：
 1. **接口契约绝对不变（Zero API Breaking Changes）**：严禁改变任何 REST URL 路径、请求参数或返回 JSON 结构，严禁变更 Socket.IO 事件名与传输结构。

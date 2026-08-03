@@ -142,7 +142,7 @@ const LazyLoadingFallback: React.FC = () => (
   </div>
 );
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.VITE_API_BASE && import.meta.env.VITE_API_BASE !== '/api' ? import.meta.env.VITE_API_BASE : 'https://rp-chatv1-0.onrender.com/api');
+const API_BASE = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_BASE || '/api';
 
 // ============================================================
 // ✅ 维护模式检测 Hook（天仪阁跳过）
@@ -169,14 +169,10 @@ const useMaintenanceCheck = () => {
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       const text = await res.text();
 
-      // 判断是否冷启动 HTML 网页拦截或 Starting Server...
+      // 判断是否非 JSON 响应（服务器未就绪或未返回 API 数据）
       if (!contentType.includes('application/json') || text.includes('Starting Server') || text.includes('<!doctype html>') || text.includes('<html')) {
-        console.warn('⚡ [MaintenanceCheck] 检测到后端服务器正在冷启动唤醒中，默认降级为非维护模式，后台静默等待重试...');
         setIsMaintenance(false);
         setChecking(false);
-        setTimeout(() => {
-          checkMaintenance();
-        }, 5000);
         return;
       }
 
@@ -190,11 +186,15 @@ const useMaintenanceCheck = () => {
       }
       
       const token = localStorage.getItem('token');
+      const bypassToken = localStorage.getItem('maintenance_bypass_token');
       let role = null;
       if (token && !isTianyiGe) {
         try {
           const userRes = await fetch(`${API_BASE}/auth/me`, {
-            headers: { 'Authorization': `Bearer ${token}` }
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              ...(bypassToken && { 'x-maintenance-bypass-token': bypassToken })
+            }
           });
           if (userRes.ok) {
             const userContentType = (userRes.headers.get('content-type') || '').toLowerCase();
@@ -210,7 +210,7 @@ const useMaintenanceCheck = () => {
       
       const isSuperAdmin = role === 'owner' || role === 'super_admin';
       
-      if (data.maintenanceMode && !isSuperAdmin) {
+      if (data.maintenanceMode && !isSuperAdmin && !bypassToken) {
         setIsMaintenance(true);
         setMaintenanceMessage(data.message);
         setMaintenanceEndTime(data.endTime);
@@ -682,8 +682,11 @@ function AppContent() {
     );
   }
 
-  // ✅ 天仪阁跳过维护模式
-  if (!isTianyiGe && isMaintenance) {
+  const isAuthPage = location.pathname === '/login' || location.pathname === '/register' || (location.pathname === '/' && !localStorage.getItem('token'));
+  const hasBypassToken = Boolean(localStorage.getItem('maintenance_bypass_token'));
+
+  // ✅ 天仪阁与登录/注册页面绝对跳过维护模式遮罩，且持 24h Passcode 的用户直接正常访问
+  if (!isTianyiGe && !isAuthPage && !hasBypassToken && isMaintenance) {
     return <MaintenancePage message={maintenanceMessage} endTime={maintenanceEndTime} onAdminLoginSuccess={checkMaintenance} />;
   }
 

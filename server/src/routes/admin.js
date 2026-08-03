@@ -218,6 +218,88 @@ router.put('/maintenance/settings', superAdminMiddleware, async (req, res) => {
   }
 });
 
+// 验证 24 小时管理员通行口令（公开/任何请求维护模式下输入）
+router.post('/maintenance/passcode', async (req, res) => {
+  try {
+    const { passcode } = req.body;
+    if (!passcode || typeof passcode !== 'string' || !passcode.trim()) {
+      return res.status(400).json({ error: '请输入通行密码' });
+    }
+
+    const passcodeSetting = await SystemSettings.findOne({ key: 'maintenance_passcode' });
+    const targetPasscode = passcodeSetting?.value || process.env.MAINTENANCE_PASSCODE || 'admin123';
+
+    if (passcode.trim() !== String(targetPasscode).trim()) {
+      return res.status(401).json({ error: '通行密码错误，请重新输入' });
+    }
+
+    // 签发 24 小时有效的 Bypass Token
+    const secret = process.env.JWT_SECRET || 'fallback-secret-for-dev';
+    const bypassToken = jwt.sign(
+      {
+        type: 'maintenance_bypass',
+        maintenanceBypass: true,
+        issuedAt: Date.now()
+      },
+      secret,
+      { expiresIn: '24h' }
+    );
+
+    return res.json({
+      success: true,
+      token: bypassToken,
+      message: '通行密码验证成功，已获得 24 小时维护期通行权限！'
+    });
+  } catch (error) {
+    console.error('通行密码验证异常:', error);
+    return res.status(500).json({ error: '服务器内部错误，校验失败' });
+  }
+});
+
+// 修改维护模式通行密码（仅限 Owner 角色）
+router.put('/maintenance/passcode', async (req, res) => {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ error: '请先登录' });
+  }
+  try {
+    const decoded = verifyToken(token);
+    const user = await User.findById(decoded.userId);
+    if (!user || user.role !== 'owner') {
+      return res.status(403).json({ error: '只有系统 Owner (拥有者) 有权限修改维护通行密码' });
+    }
+
+    const { passcode } = req.body;
+    if (!passcode || typeof passcode !== 'string' || passcode.trim().length < 4) {
+      return res.status(400).json({ error: '通行密码长度至少为 4 位' });
+    }
+
+    await SystemSettings.updateOne(
+      { key: 'maintenance_passcode' },
+      {
+        $set: {
+          value: passcode.trim(),
+          updatedBy: user._id,
+          updatedAt: new Date()
+        }
+      },
+      { upsert: true }
+    );
+
+    clearMaintenanceCache();
+
+    await logAction(req, 'UPDATE_MAINTENANCE_PASSCODE', { updatedBy: user._id });
+
+    return res.json({
+      success: true,
+      message: '维护通行密码已成功更新！'
+    });
+  } catch (error) {
+    console.error('修改维护通行密码失败:', error);
+    return res.status(500).json({ error: '修改通行密码失败: ' + error.message });
+  }
+});
+
 // ========== 维护计划管理 ==========
 const MaintenanceSchedule = require('../models/MaintenanceSchedule');
 

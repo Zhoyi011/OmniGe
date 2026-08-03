@@ -187,16 +187,32 @@ const LoginNew = () => {
     
     try {
       const provider = new GoogleAuthProvider();
+      provider.addScope('email');
+      provider.addScope('profile');
+      provider.addScope('openid');
       provider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, provider);
       
+      const firebaseUid = result.user.uid;
+      const email = result.user.email || result.user.providerData?.[0]?.email || `${firebaseUid}@google.user`;
+      const displayName = result.user.displayName || result.user.providerData?.[0]?.displayName || '';
+      const idToken = await result.user.getIdToken().catch(() => null);
+
+      console.log('🔑 [LoginNew] 发送凭证 Payload 至后端:', {
+        hasFirebaseUid: Boolean(firebaseUid),
+        hasEmail: Boolean(email),
+        hasDisplayName: Boolean(displayName),
+        hasIdToken: Boolean(idToken)
+      });
+
       const response = await fetch(`${API_BASE}/auth/firebase`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firebaseUid: result.user.uid,
-          email: result.user.email,
-          displayName: result.user.displayName,
+          firebaseUid,
+          email,
+          displayName,
+          idToken,
           captchaToken
         })
       });
