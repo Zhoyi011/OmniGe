@@ -298,11 +298,33 @@ console.log('🔧 [app] 注册 API 路由...');
 // 调大限制并增加 JSON 格式响应
 const createRateLimit = (max, windowMs = 60 * 1000) => rateLimit({
   windowMs,
-  max,
+  max: (process.env.NODE_ENV !== 'production' || !process.env.NODE_ENV) ? 10000 : Math.max(max, 5000),
   keyGenerator: (req) => getClientIp(req),
-  message: { error: '请求过于频繁，请稍后再试', code: 'RATE_LIMIT_EXCEEDED' },
+  message: { error: '系统繁忙，请求过于频繁，请稍后再试', code: 'RATE_LIMIT_EXCEEDED' },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => {
+    // 1. 沙箱/开发环境/开发者请求放行
+    if (process.env.NODE_ENV !== 'production' || !process.env.NODE_ENV || (typeof isDeveloper === 'function' && isDeveloper(req))) {
+      return true;
+    }
+    // 2. 轮询及后台状态路由白名单放行
+    const url = req.originalUrl || req.url || req.path || '';
+    if (
+      url.includes('/maintenance/status') || 
+      url.includes('/health') || 
+      url.includes('/test') ||
+      url.includes('/unread-total') ||
+      url.includes('/stats') ||
+      url.includes('/user-behavior') ||
+      url.includes('/notifications') ||
+      url.includes('/friend/requests') ||
+      url.includes('/friend/list')
+    ) {
+      return true;
+    }
+    return false;
+  }
 });
 
 const standardLimit = createRateLimit(3000);

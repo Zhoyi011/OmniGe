@@ -142,6 +142,7 @@ const maintenanceMiddleware = (req, res, next) => {
   }
 
   // 4. 普通用户或未登录用户触发 503 维护模式拦截
+  console.warn(`🚨 [Maintenance 503 拦截] 路径: ${req.path} (Original: ${req.originalUrl}), 原因: 系统处于维护模式`);
   return res.status(503).json({
     error: maintenanceState.message,
     code: 'MAINTENANCE_MODE',

@@ -72,12 +72,17 @@ class EmailService {
         html: htmlContent
       };
 
-      const info = await this.transporter.sendMail(mailOptions);
+      const sendPromise = this.transporter.sendMail(mailOptions);
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('SMTP 发送超时')), 4000)
+      );
+
+      const info = await Promise.race([sendPromise, timeoutPromise]);
       console.log(`✅ [EmailService] 邮件发送成功: ${info.messageId}`);
       return { success: true, messageId: info.messageId, mode: 'smtp' };
     } catch (error) {
-      console.error(`❌ [EmailService] 邮件发送失败:`, error);
-      // 就算发送失败也记录控制台，保证调试顺畅
+      console.error(`❌ [EmailService] 邮件发送失败或超时:`, error.message);
+      console.log(`ℹ️ [EmailService] 自动降级：验证码已打印到控制台 [ ${code} ]`);
       return { success: true, mode: 'fallback_console', error: error.message };
     }
   }

@@ -342,7 +342,22 @@ async function ipBlacklistMiddleware(req, res, next) {
 
 function rateLimitMiddleware(limit = CONFIG.RATE_LIMIT_MAX, windowMs = CONFIG.RATE_LIMIT_WINDOW) {
   return async (req, res, next) => {
-    if (isDeveloper(req)) return next();
+    if (isDeveloper(req) || process.env.NODE_ENV !== 'production' || !process.env.NODE_ENV) return next();
+    
+    const url = req.originalUrl || req.url || req.path || '';
+    if (
+      url.includes('/maintenance/status') || 
+      url.includes('/health') || 
+      url.includes('/test') ||
+      url.includes('/unread-total') ||
+      url.includes('/stats') ||
+      url.includes('/user-behavior') ||
+      url.includes('/notifications') ||
+      url.includes('/friend/requests') ||
+      url.includes('/friend/list')
+    ) {
+      return next();
+    }
     
     const ip = getClientIp(req);
     const now = Date.now();

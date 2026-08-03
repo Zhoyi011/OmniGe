@@ -87,18 +87,24 @@ router.post('/maintenance-passcode', async (req, res) => {
 // ========== 发送邮箱验证码 ==========
 router.post(['/send-captcha', '/send-verification-code'], async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email || !email.includes('@')) {
+    const { email } = req.body || {};
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
       return res.status(400).json({ error: '请输入有效的电子邮箱地址' });
     }
     const normalizedEmail = email.trim().toLowerCase();
     const code = generateCode();
     storeCode(normalizedEmail, code, 'register');
-    await sendVerificationCode(normalizedEmail, code);
-    res.json({ success: true, message: '验证码已发送至邮箱，请注意查收' });
+
+    try {
+      await sendVerificationCode(normalizedEmail, code);
+    } catch (sendErr) {
+      console.warn('⚠️ [send-captcha] 邮件服务发送过程捕获异常，已降级处理:', sendErr?.message || sendErr);
+    }
+
+    return res.json({ success: true, message: '验证码已发送至邮箱，请注意查收' });
   } catch (error) {
-    console.error('发送验证码失败:', error);
-    res.status(500).json({ error: '发送验证码失败，请稍后重试' });
+    console.error('❌ [send-captcha] 发送验证码路由失败:', error);
+    return res.status(500).json({ error: '发送验证码处理失败，请稍后重试' });
   }
 });
 

@@ -400,10 +400,30 @@ async function request<T>(
     }
 
     if (response.status === 429) {
-      if (isSilent) {
-        console.warn('⚠️ [API] 静默后台请求触发频率限制 (429)，已自动避让');
+      const isBackgroundPolling = 
+        isSilent ||
+        endpoint.includes('/maintenance/status') ||
+        endpoint.includes('/health') ||
+        endpoint.includes('/unread-total') ||
+        endpoint.includes('/stats') ||
+        endpoint.includes('/user-behavior') ||
+        endpoint.includes('/notifications') ||
+        endpoint.includes('/friend/requests') ||
+        endpoint.includes('/friend/list');
+
+      if (isBackgroundPolling) {
+        console.warn(`⚠️ [API 429 静默避让] 后台静默请求触发频率限制 (429)，已自动避让: ${endpoint}`);
         return null as unknown as T;
       }
+
+      console.warn(`⚠️ [API 429 限流避让] 请求触发频率限制 (429): ${endpoint}`);
+      if (retryCount < maxRetries) {
+        const backoffDelay = (retryCount + 1) * 2000;
+        console.log(`⏳ [API 429 退避重试] 延迟 ${backoffDelay}ms 后重试 (${retryCount + 1}/${maxRetries}): ${endpoint}`);
+        await new Promise((resolve) => setTimeout(resolve, backoffDelay));
+        return request<T>(endpoint, options, retryCount + 1, htmlRetryCount);
+      }
+
       throw new Error('系统繁忙，请求过于频繁，请稍后再试');
     }
 
