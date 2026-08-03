@@ -413,6 +413,11 @@ app.post('/api/security/alert', async (req, res) => {
   res.json({ received: true });
 });
 
+// ===== 通知与消息占位端点 (兼容客户端) =====
+app.get('/api/notifications', (req, res) => {
+  res.json({ success: true, notifications: [], unreadCount: 0 });
+});
+
 // ===== 404 处理 =====
 app.use((req, res) => {
   res.status(404).json({ error: '接口不存在' });

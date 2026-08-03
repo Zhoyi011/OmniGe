@@ -474,6 +474,10 @@ async function request<T>(
 
     // 3. 校验 HTTP 状态码
     if (!response.ok) {
+      if (isSilent) {
+        console.warn(`⚠️ [API Silent Fallback] 静默后台接口返回状态码 ${response.status} (${endpoint})`);
+        return null as unknown as T;
+      }
       const errMsg = (data && (data.error || data.message)) || `请求失败 (${response.status})`;
       throw new Error(errMsg);
     }
@@ -485,6 +489,7 @@ async function request<T>(
           await new Promise((resolve) => setTimeout(resolve, 1500));
           return request<T>(endpoint, options, retryCount, htmlRetryCount + 1);
         }
+        if (isSilent) return null as unknown as T;
         throw new Error('后端服务正在启动或接口路径错误，请稍后重试');
       }
     }
@@ -498,13 +503,15 @@ async function request<T>(
       (abortErr as any).isAborted = true;
       throw abortErr;
     }
-    if (!isSilent) {
-      console.error('❌ [API] 错误:', error);
+
+    if (isSilent) {
+      console.warn(`⚠️ [API Silent Exception] 静默拦截异常 (${endpoint}):`, error?.message || error);
+      return null as unknown as T;
     }
+
+    console.error('❌ [API] 错误:', error);
     if (error instanceof TypeError && error.message === 'Failed to fetch') {
-      if (!isSilent) {
-        toast.error('网络连接失败，请检查网络');
-      }
+      toast.error('网络连接失败，请检查网络');
       throw new Error('网络连接失败');
     }
     throw error;
@@ -1459,7 +1466,7 @@ export const novelApi = {
   
   // ========== 管理员接口 ==========
   getPendingApplications: () =>
-    request<{ applications: AuthorApplication[] }>('/novel/admin/applications'),
+    request<{ applications: AuthorApplication[] }>('/novel/admin/applications', { silent: true } as any),
   
   reviewApplication: (applicationId: string, status: 'approved' | 'rejected', reviewComment?: string) =>
     request<{ success: boolean; message: string }>(`/novel/admin/applications/${applicationId}/review`, {

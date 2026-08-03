@@ -428,19 +428,24 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     }
   }, [getToken]);
 
-  // ----- 3.10 作者申请（需要登录） -----
+  // ----- 3.10 作者申请（需要管理员登录） -----
   const loadAuthorApplications = useCallback(async () => {
     const token = getToken();
     if (!token) return [];
 
+    // 普通新注册或非管理员用户严禁调用
+    if (userInfo && !['admin', 'super_admin', 'owner'].includes(userInfo.role)) {
+      return [];
+    }
+
     try {
       const data = await novelApi.getPendingApplications();
-      setAuthorApplications(data.applications || []);
-      return data.applications || [];
+      setAuthorApplications(data?.applications || []);
+      return data?.applications || [];
     } catch (error) {
       return [];
     }
-  }, []);
+  }, [getToken, userInfo]);
 
   // ----- 3.11 交易记录（需要登录） -----
   const loadTransactions = useCallback(async () => {
@@ -556,52 +561,74 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   // ============================================================
 
   const loadAllData = useCallback(async () => {
-    const token = getToken();
-    
-    // 无论是否登录，都加载公开的小说列表
-    const publicTasks = [loadNovels()];
-    
-    if (token) {
-      await Promise.all([
-        ...publicTasks,
-        loadUserInfo(),
-        loadUserStats(),
-        loadPersonas(),
-        loadRooms(),
-        loadUnreadTotal(),
-        loadFriends(),
-        loadFriendRequests(),
-        loadMyNovels(),
-        loadTransactions(),
-        loadRedeemHistory(),
-        loadNotifications(),
-        loadAuthorApplications(),
-        loadWalletStats(),
-      ]);
-    } else {
-      await Promise.all(publicTasks);
-      setUserInfo(null);
-      setPersonas([]);
-      setCurrentPersona(null);
-      setRooms([]);
-      setUnreadTotal(0);
-      setFriends([]);
-      setFriendRequests([]);
-      setMyNovels([]);
-      setTransactions([]);
-      setRedeemHistory([]);
-      setNotifications([]);
-      setAuthorApplications([]);
-      setDiamonds(0);
-      setPaidDiamonds(0);
-      setFreeDiamonds(0);
+    try {
+      setIsLoading(true);
+      const token = getToken();
+      
+      // 无论是否登录，都加载公开的小说列表
+      const publicTasks = [loadNovels()];
+      
+      if (token) {
+        let currentUser = userInfo;
+        if (!currentUser) {
+          try {
+            currentUser = await loadUserInfo();
+          } catch (e) {
+            console.warn('⚠️ [AppDataContext] 用户信息读取微瑕，忽略级联报错:', e);
+          }
+        }
+
+        const role = currentUser?.role || userInfo?.role;
+        const isAdmin = ['admin', 'super_admin', 'owner'].includes(role || '');
+
+        const userTasks: Promise<any>[] = [
+          loadUserStats(),
+          loadPersonas(),
+          loadRooms(),
+          loadUnreadTotal(),
+          loadFriends(),
+          loadFriendRequests(),
+          loadMyNovels(),
+          loadTransactions(),
+          loadRedeemHistory(),
+          loadNotifications(),
+          loadWalletStats(),
+        ];
+
+        if (isAdmin) {
+          userTasks.push(loadAuthorApplications());
+        }
+
+        await Promise.allSettled([...publicTasks, ...userTasks]);
+      } else {
+        await Promise.allSettled(publicTasks);
+        setUserInfo(null);
+        setPersonas([]);
+        setCurrentPersona(null);
+        setRooms([]);
+        setUnreadTotal(0);
+        setFriends([]);
+        setFriendRequests([]);
+        setMyNovels([]);
+        setTransactions([]);
+        setRedeemHistory([]);
+        setNotifications([]);
+        setAuthorApplications([]);
+        setDiamonds(0);
+        setPaidDiamonds(0);
+        setFreeDiamonds(0);
+      }
+      setLastUpdated(new Date());
+    } catch (error) {
+      console.warn('部分非关键初始化数据加载失败，继续渲染页面', error);
+    } finally {
+      // 无论成功还是失败，必须解封 Loading 状态与初始化标记！
+      setIsInitialized(true);
+      setIsLoading(false);
     }
-    
-    setLastUpdated(new Date());
-    setIsInitialized(true);
-    setIsLoading(false);
   }, [
     getToken,
+    userInfo,
     loadUserInfo,
     loadUserStats,
     loadPersonas,

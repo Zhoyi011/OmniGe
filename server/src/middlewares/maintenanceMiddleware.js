@@ -18,13 +18,16 @@ async function syncMaintenanceFromDb() {
     const endTimeSetting = await SystemSettings.findOne({ key: 'maintenance_end_time' });
     const exemptSetting = await SystemSettings.findOne({ key: 'maintenance_exempt_admin' });
 
+    const newMaintenance = !!modeSetting?.value;
+    if (maintenanceState.isMaintenance !== newMaintenance) {
+      console.log(`🛡️ [Maintenance] 维护状态变更同步: isMaintenance=${newMaintenance}`);
+    }
     maintenanceState = {
-      isMaintenance: !!modeSetting?.value,
+      isMaintenance: newMaintenance,
       message: msgSetting?.value || '服务器正在维护中，请稍后再试。',
       endTime: endTimeSetting?.value || null,
       exemptAdmin: !!exemptSetting?.value
     };
-    console.log(`🛡️ [Maintenance] 内存状态同步完成: isMaintenance=${maintenanceState.isMaintenance}`);
     return maintenanceState;
   } catch (err) {
     console.error('❌ [maintenanceMiddleware] 同步维护模式失败:', err.message);

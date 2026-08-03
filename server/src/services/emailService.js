@@ -21,7 +21,10 @@ class EmailService {
         auth: {
           user,
           pass
-        }
+        },
+        connectionTimeout: 2500,
+        greetingTimeout: 2500,
+        socketTimeout: 2500
       });
     } else {
       this.transporter = null;
@@ -38,9 +41,9 @@ class EmailService {
     console.log(`验证码: [ ${code} ]`);
     console.log(`==================================================\n`);
 
-    if (!this.transporter) {
-      console.log(`⚠️ [EmailService] 未配置 SMTP_USER / SMTP_PASS，验证码已记录控制台（开发调试模式）。`);
-      return { success: true, mode: 'console' };
+    if (!this.transporter || !this.user || !this.pass) {
+      console.log(`ℹ️ [EmailService] 开发者模式/无SMTP：验证码为 [ ${code} ]`);
+      return { success: true, mode: 'fallback_console' };
     }
 
     const htmlContent = `
@@ -74,7 +77,7 @@ class EmailService {
 
       const sendPromise = this.transporter.sendMail(mailOptions);
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('SMTP 发送超时')), 4000)
+        setTimeout(() => reject(new Error('SMTP 发送超时')), 2500)
       );
 
       const info = await Promise.race([sendPromise, timeoutPromise]);

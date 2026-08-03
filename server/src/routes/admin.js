@@ -59,10 +59,9 @@ router.get('/maintenance/status', async (req, res) => {
     const maintenanceTriggerType = await SystemSettings.findOne({ key: 'maintenance_trigger_type' });
     const exemptAdmin = await SystemSettings.findOne({ key: 'maintenance_exempt_admin' });
     
-    console.log('📊 查询维护模式:', maintenanceMode);
-    console.log('📊 查询维护消息:', maintenanceMessage);
-    console.log('📊 查询维护结束时间:', maintenanceEndTime);
-    console.log('📊 查询维护触发源:', maintenanceTriggerType);
+    if (maintenanceMode?.value) {
+      console.warn('⚠️ [Maintenance Status] 当前处于维护模式中');
+    }
 
     res.json({
       maintenanceMode: maintenanceMode?.value || false,
