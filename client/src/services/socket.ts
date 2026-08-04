@@ -225,8 +225,13 @@ class SocketService {
   getSocketId(): string | undefined {
     return this.socket?.id;
   }
+
+  getSocketInstance(): Socket | null {
+    return this.socket;
+  }
 }
 
 export const socketService = new SocketService();
+export const getSocket = () => socketService.getSocketInstance();
 
 console.log('✅ [SocketService] 模块加载完成');

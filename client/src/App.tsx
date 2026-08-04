@@ -103,6 +103,8 @@ import { socketService } from './services/socket';
 import { pollingService } from './services/pollingService';
 import { useUserBehaviorTracker } from './components/common/UserBehaviorTracker';
 
+import { ChurchHallList } from './components/wedding/ChurchHallList';
+
 // ============================================================
 // ✅ 墨香阁小说（直接导入）
 // ============================================================
@@ -869,6 +871,18 @@ function AppContent() {
         <Route path="/voice-room/:roomId" element={
           <ProtectedRoute>
             <VoiceRoomDetail />
+          </ProtectedRoute>
+        } />
+
+        <Route path="/wedding" element={
+          <ProtectedRoute>
+            <ChurchHallList />
+          </ProtectedRoute>
+        } />
+        
+        <Route path="/wedding/:id" element={
+          <ProtectedRoute>
+            <ChurchHallList />
           </ProtectedRoute>
         } />
         

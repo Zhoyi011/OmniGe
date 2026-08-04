@@ -8,6 +8,8 @@ import toast from 'react-hot-toast';
 import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
 import { detectEnvironment, isAndroidOrEmulatorEnv } from '../../utils/uaHelper';
 import { useWaveTransition } from '../common/WaveTransition';
+import { getPendingAction, consumeAndExecutePendingAction, type PendingAction } from '../../utils/pendingActionHelper';
+import { Sparkles, Zap } from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -22,6 +24,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
   // Mode: login or register
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+
+  // 检查未登录扫码/深度链接意图暂存
+  useEffect(() => {
+    const action = getPendingAction();
+    if (action) {
+      setPendingAction(action);
+    }
+  }, []);
   
   // Sync mode with route
   useEffect(() => {
@@ -173,12 +184,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     localStorage.setItem('userId', userId);
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
 
+    // 检查是否有未登录扫码/深度链接暂存意图
+    const pending = getPendingAction();
+    const finalTarget = (pending && pending.redirectUrl) ? pending.redirectUrl : targetPath;
+
     triggerWave(
       () => {
-        navigate(targetPath);
+        if (pending && pending.redirectUrl) {
+          consumeAndExecutePendingAction(navigate);
+        } else {
+          navigate(finalTarget);
+        }
       },
       mode === 'login' ? '登录成功' : '注册成功',
-      msg
+      pending ? `🎯 意图解锁：${pending.bannerHint}` : msg
     );
   };
 
@@ -578,6 +597,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             <h1 className="text-3xl font-extrabold text-white tracking-tight">万物阁</h1>
             <p className="text-white/70 text-xs mt-1">角色扮演聊天室 · 开启你的第二人生</p>
           </div>
+
+          {/* 🎯 未登录扫码/深度链接 意图暂存提示 Banner */}
+          {pendingAction && (
+            <div className="mb-5 p-3 rounded-2xl bg-gradient-to-r from-purple-900/80 to-indigo-900/80 border border-purple-400/40 text-purple-200 text-xs flex items-center gap-2.5 shadow-lg animate-fadeIn">
+              <Sparkles className="w-5 h-5 text-amber-300 shrink-0 animate-spin-slow" />
+              <p className="flex-1 leading-relaxed font-medium">
+                {pendingAction.bannerHint}
+              </p>
+            </div>
+          )}
 
           {/* 丝滑 Tab 切换按钮 */}
           <div className="flex bg-black/30 p-1 rounded-2xl border border-white/10 mb-6 relative">

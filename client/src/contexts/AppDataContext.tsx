@@ -1,7 +1,8 @@
 // client/src/contexts/AppDataContext.tsx
 
-import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { usePolling } from '../hooks/usePolling';
+import { userApi } from '../services/userApi';
 import { 
   authApi, 
   roomApi, 
@@ -530,12 +531,17 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   }, []);
 
   // ----- 3.16 一键极速聚合作业 (Serverless-friendly, single request) -----
+  const friendRequestsCountRef = useRef(friendRequests.length);
+  useEffect(() => {
+    friendRequestsCountRef.current = friendRequests.length;
+  }, [friendRequests.length]);
+
   const loadQuickSync = useCallback(async () => {
     const token = getToken();
     if (!token) return null;
 
     try {
-      const data = await request<any>('/user/sync', { silent: true } as any);
+      const data = await userApi.syncUser({ silent: true });
       if (data && data.success) {
         setDiamonds(data.diamonds);
         setPaidDiamonds(data.paidDiamonds);
@@ -543,7 +549,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
         setUnreadTotal(data.unreadTotal);
         
         // 如果好友申请数量变化，我们才静默触发一次 loadFriendRequests()
-        if (data.friendRequestsCount !== friendRequests.length) {
+        if (typeof data.friendRequestsCount === 'number' && data.friendRequestsCount !== friendRequestsCountRef.current) {
           loadFriendRequests();
         }
         
@@ -554,11 +560,16 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       // 静默轮询错误无需在控制台高亮抛框
       return null;
     }
-  }, [getToken, friendRequests.length, loadFriendRequests]);
+  }, [getToken, loadFriendRequests]);
 
   // ============================================================
   // 4. 加载所有数据（未登录时只加载公开数据）
   // ============================================================
+
+  const userInfoRef = useRef(userInfo);
+  useEffect(() => {
+    userInfoRef.current = userInfo;
+  }, [userInfo]);
 
   const loadAllData = useCallback(async () => {
     try {
@@ -569,7 +580,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       const publicTasks = [loadNovels()];
       
       if (token) {
-        let currentUser = userInfo;
+        let currentUser = userInfoRef.current;
         if (!currentUser) {
           try {
             currentUser = await loadUserInfo();
@@ -578,7 +589,7 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
           }
         }
 
-        const role = currentUser?.role || userInfo?.role;
+        const role = currentUser?.role || userInfoRef.current?.role;
         const isAdmin = ['admin', 'super_admin', 'owner'].includes(role || '');
 
         const userTasks: Promise<any>[] = [
@@ -628,7 +639,6 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     }
   }, [
     getToken,
-    userInfo,
     loadUserInfo,
     loadUserStats,
     loadPersonas,
@@ -646,13 +656,13 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   ]);
 
   // ============================================================
-  // 5. 注册全局轮询 - 🔥🔥🔥 全部禁用，防止资源耗尽 🔥🔥🔥
+  // 5. 注册全局轮询
   // ============================================================
 
-  // ⚡ 极速聚合单链接快取轮询 (Serverless 极速模式) - 唯一开启的极简轮询，彻底避免连接池爆满
+  // ⚡ 极速聚合单链接快取轮询 (30秒静默间隔，自带 In-Flight 锁与 3 秒防抖)
   usePolling(loadQuickSync, () => {}, { 
     id: 'global_quick_sync', 
-    interval: 10000,
+    interval: 30000,
     enabled: !!getToken()
   });
 

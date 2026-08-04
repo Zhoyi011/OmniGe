@@ -1,5 +1,5 @@
 // client/src/services/userApi.ts
-import { fetchWithAuth, type User, type UserSettings } from './api';
+import { fetchWithAuth, request, type User, type UserSettings } from './api';
 
 export interface UpdateProfilePayload {
   displayName?: string;
@@ -7,7 +7,49 @@ export interface UpdateProfilePayload {
   zodiac?: string;
 }
 
+let inFlightSyncPromise: Promise<any> | null = null;
+let lastSyncTime = 0;
+let lastSyncResult: any = null;
+
 export const userApi = {
+  /**
+   * 静默同步用户信息/钻石数/未读数等 (带有 In-Flight 锁、3秒防抖和缓存)
+   */
+  async syncUser(options: { silent?: boolean } = {}): Promise<any> {
+    const now = Date.now();
+    // 1. 3秒内防抖：如果已有最近请求结果，直接返回缓存
+    if (lastSyncResult && (now - lastSyncTime < 3000)) {
+      return lastSyncResult;
+    }
+
+    // 2. In-Flight 防重：如果有并发请求在进行中，复用该 Promise，绝对不取消并重发
+    if (inFlightSyncPromise) {
+      return inFlightSyncPromise;
+    }
+
+    // 3. 发起同步请求
+    inFlightSyncPromise = (async () => {
+      try {
+        const data = await request<any>('/user/sync', { silent: true, ...options } as any);
+        if (data && data.success) {
+          lastSyncResult = data;
+          lastSyncTime = Date.now();
+        }
+        return data;
+      } catch (error: any) {
+        // 静默处理取消及常见静默异常
+        if (error?.name === 'AbortError' || error?.isAborted || error?.message?.includes('aborted')) {
+          return lastSyncResult || null;
+        }
+        return null;
+      } finally {
+        inFlightSyncPromise = null;
+      }
+    })();
+
+    return inFlightSyncPromise;
+  },
+
   /**
    * 获取当前用户信息
    */

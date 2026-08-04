@@ -26,13 +26,16 @@ class PollingService {
 
   // ========== 默认配置（大幅调优间隔，避免蜂窝网络频繁后台轮询耗费流量） ==========
   private defaultConfig: PollingConfig = {
+    // 静默全局同步（最低 30 秒间隔）
+    global_quick_sync: { interval: 30000, enabled: true },
+    
     // 聊天房与未读数（在 Socket 正常连接时主要是备用同步）
-    rooms: { interval: 15000, enabled: true },
-    unreadCount: { interval: 20000, enabled: true },
+    rooms: { interval: 30000, enabled: true },
+    unreadCount: { interval: 30000, enabled: true },
     
     // 中频数据（好友列表、好友申请）
-    friends: { interval: 30000, enabled: true },
-    friendRequests: { interval: 30000, enabled: true },
+    friends: { interval: 45000, enabled: true },
+    friendRequests: { interval: 45000, enabled: true },
     
     // 低频数据（小说列表、系统通知）
     novels: { interval: 120000, enabled: true },
@@ -54,9 +57,9 @@ class PollingService {
       const baseConfig = this.defaultConfig[id];
       if (baseConfig) {
         if (enabled) {
-          // 省流量模式：基础轮询间隔扩展为 3 倍，且非核心后台任务暂停
+          // 省流量模式：基础轮询间隔扩展为 3 倍，且非核心后台任务及全局同步暂停
           task.interval = baseConfig.interval * 3;
-          if (['novels', 'changelog', 'notifications'].includes(id)) {
+          if (['novels', 'changelog', 'notifications', 'global_quick_sync'].includes(id)) {
             task.enabled = false;
           }
         } else {

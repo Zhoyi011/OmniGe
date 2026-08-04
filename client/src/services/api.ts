@@ -498,7 +498,6 @@ async function request<T>(
   } catch (error: any) {
     // 💡 识别并静默取消请求的报错：绝对不能返回 null，直接 throw error 让上层 try...catch 可识别
     if (error?.name === 'AbortError' || error?.message?.includes('aborted') || options?.signal?.aborted) {
-      console.debug('🔵 [API] 请求已被安全取消:', endpoint);
       const abortErr = error instanceof Error ? error : new Error('Request aborted');
       (abortErr as any).isAborted = true;
       throw abortErr;

@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 
 const shopItemSchema = new mongoose.Schema({
   name: { type: String, required: true },
-  type: { type: String, enum: ['avatarFrame', 'ring', 'relationshipCard', 'badge'], required: true },
+  type: { type: String, enum: ['avatarFrame', 'ring', 'relationshipCard', 'badge', 'wedding_ring', 'wedding_venue'], required: true },
   price: { type: Number, required: true },
   currency: { type: String, enum: ['diamonds', 'coins'], default: 'diamonds' },
   rarity: { type: String, enum: ['common', 'rare', 'epic', 'legendary'], default: 'common' },

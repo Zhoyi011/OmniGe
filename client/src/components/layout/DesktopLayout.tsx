@@ -19,9 +19,12 @@ import FriendList from '../friends/FriendList';
 import FriendRequests from '../friends/FriendRequests';
 import PrivateChat from '../chat/PrivateChat';
 import DesktopOnboardingModal from '../onboarding/DesktopOnboardingModal';
+import { QRCodeGeneratorModal } from '../qrcode/QRCodeGeneratorModal';
+import { QRCodeScannerModal } from '../qrcode/QRCodeScannerModal';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
-  BookOpen, ChevronDown, Lock, Mic, MessageSquare, Sparkles, Gamepad2
+  BookOpen, ChevronDown, Lock, Mic, MessageSquare, Sparkles, Gamepad2,
+  QrCode, Share2
 } from 'lucide-react';
 
 interface Props {
@@ -96,6 +99,10 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const [showFriendRequests, setShowFriendRequests] = useState(false);
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
   const [showDesktopTour, setShowDesktopTour] = useState(false);
+
+  // 二维码扫码器与生成器 Modal 状态
+  const [showQRScanner, setShowQRScanner] = useState(false);
+  const [showQRGenerator, setShowQRGenerator] = useState(false);
 
   useEffect(() => {
     const hasCompleted = localStorage.getItem('hasCompletedDesktopTour_v1');
@@ -829,6 +836,28 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
               <span className="text-sm font-medium hidden md:inline">语音房</span>
             </motion.button>
 
+            {/* 二维码扫码器按钮 */}
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={() => setShowQRScanner(true)}
+              className="p-1.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400 hover:bg-purple-100 dark:hover:bg-purple-900/30 transition-all duration-200"
+              title="扫一扫二维码"
+            >
+              <QrCode className="w-4 h-4" />
+            </motion.button>
+
+            {/* 二维码生成/分享按钮 */}
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={() => setShowQRGenerator(true)}
+              className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/30 transition-all duration-200"
+              title="生成分享二维码"
+            >
+              <Share2 className="w-4 h-4" />
+            </motion.button>
+
             {/* 手动 AFK 按钮 */}
             <motion.button
               whileHover={{ scale: 1.1, rotate: [0, -5, 5, 0] }}
@@ -913,6 +942,28 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         isOpen={showDesktopTour}
         onClose={() => setShowDesktopTour(false)}
         onComplete={() => localStorage.setItem('hasCompletedDesktopTour_v1', 'true')}
+      />
+
+      {/* 📱/💻 智能二维码扫码器 Modal */}
+      <QRCodeScannerModal
+        isOpen={showQRScanner}
+        onClose={() => setShowQRScanner(false)}
+        currentUser={userData}
+        onScanSuccess={(result) => {
+          if (result.redirectUrl) {
+            navigate(result.redirectUrl);
+          }
+        }}
+        onRequireAuth={() => {
+          navigate('/login');
+        }}
+      />
+
+      {/* 📱/💻 二维码生成与分享 Modal */}
+      <QRCodeGeneratorModal
+        isOpen={showQRGenerator}
+        onClose={() => setShowQRGenerator(false)}
+        defaultType="APP_SHARE"
       />
     </div>
   );

@@ -19,6 +19,15 @@ export function usePolling<T>(
   const [isRunning, setIsRunning] = useState(false);
   const isMounted = useRef(true);
 
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+
+  const onSuccessRef = useRef(onSuccess);
+  onSuccessRef.current = onSuccess;
+
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   useEffect(() => {
     isMounted.current = true;
     return () => {
@@ -35,14 +44,14 @@ export function usePolling<T>(
     const wrappedOnSuccess = (data: T) => {
       if (isMounted.current) {
         setIsRunning(false);
-        onSuccess(data);
+        onSuccessRef.current(data);
       }
     };
 
     const wrappedOnError = (error: Error) => {
       if (isMounted.current) {
         setIsRunning(false);
-        if (onError) onError(error);
+        if (onErrorRef.current) onErrorRef.current(error);
       }
     };
 
@@ -50,7 +59,7 @@ export function usePolling<T>(
       if (isMounted.current) {
         setIsRunning(true);
       }
-      return fn();
+      return fnRef.current();
     };
 
     pollingService.register(
@@ -64,7 +73,7 @@ export function usePolling<T>(
     return () => {
       pollingService.unregister(id);
     };
-  }, [id, fn, onSuccess, onError, interval, enabled]);
+  }, [id, interval, enabled]);
 
   const refresh = useCallback(() => {
     pollingService.refresh(id);

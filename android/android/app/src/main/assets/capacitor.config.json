@@ -1,0 +1,18 @@
+{
+	"appId": "com.rpchat.app",
+	"appName": "万物阁",
+	"webDir": "dist",
+	"bundledWebRuntime": false,
+	"server": {
+		"androidScheme": "https",
+		"cleartext": true,
+		"allowNavigation": [
+			"*"
+		]
+	},
+	"plugins": {
+		"CapacitorCookies": {
+			"enabled": true
+		}
+	}
+}

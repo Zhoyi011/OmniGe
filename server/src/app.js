@@ -196,6 +196,7 @@ const activityRoutes = require('./routes/activity');
 const reportRoutes = require('./routes/report');
 const userBehaviorRoutes = require('./routes/userBehavior');
 const inviteRoutes = require('./routes/invite');
+const weddingRoutes = require('./routes/wedding');
 console.log('  ✅ 主要路由加载完成');
 
 let voiceRoutes, linkPreviewRoutes;
@@ -366,6 +367,7 @@ app.use('/api/activity', standardLimit, activityRoutes);
 app.use('/api/report', standardLimit, reportRoutes);
 app.use('/api/user-behavior', standardLimit, userBehaviorRoutes);
 app.use('/api/invite', strictLimit, inviteRoutes);
+app.use('/api/wedding', standardLimit, weddingRoutes);
 if (voiceRoutes) app.use('/api/voice', standardLimit, voiceRoutes);
 if (linkPreviewRoutes) app.use('/api/link-preview', standardLimit, linkPreviewRoutes);
 

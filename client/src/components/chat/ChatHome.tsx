@@ -35,6 +35,7 @@ import { RedPacketDetail } from '../redpacket/RedPacketDetail';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { useAppData } from '../../contexts/AppDataContext';
+import { WeddingHallModal } from '../wedding/WeddingHallModal';
 
 // [ChatHome] 组件模块加载
 
@@ -980,6 +981,7 @@ const ChatHome = () => {
   const [showAIChat, setShowAIChat] = useState(tabParam === 'ai');
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
   const [showCreateRoom, setShowCreateRoom] = useState(false);
+  const [showWeddingHall, setShowWeddingHall] = useState(false);
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
 
   // 🧭 react-joyride 双阶段 Onboarding 导览系统状态（一用户只需引导一次）
@@ -2692,6 +2694,15 @@ const ChatHome = () => {
           </div>
           <div className="flex items-center gap-1">
             {selectedRoom && (
+              <button
+                onClick={() => setShowWeddingHall(true)}
+                className={`p-2 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-pink-300' : 'hover:bg-pink-50 dark:hover:bg-pink-950/30 text-pink-500'}`}
+                title="婚礼大厅"
+              >
+                <span className="text-lg">💒</span>
+              </button>
+            )}
+            {selectedRoom && (
               <button 
                 onClick={() => {
                   setShowSearchBar(!showSearchBar);
@@ -3076,6 +3087,13 @@ const ChatHome = () => {
           next: '下一步',
           skip: '跳过',
         }}
+      />
+
+      {/* 全量三端自适应婚礼大厅 Modal */}
+      <WeddingHallModal
+        isOpen={showWeddingHall}
+        onClose={() => setShowWeddingHall(false)}
+        currentUser={userInfo || user}
       />
     </div>
   );

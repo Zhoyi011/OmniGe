@@ -18,6 +18,16 @@ const items = [
   // 关系卡
   { name: '羁绊之证', type: 'relationshipCard', price: 300, rarity: 'legendary', image: '/cards/bond.png', description: '证明深厚羁绊的卡片' },
   { name: '友谊卡片', type: 'relationshipCard', price: 100, rarity: 'rare', image: '/cards/friend.png', description: '见证友谊的卡片' },
+  
+  // 婚礼专属婚戒
+  { name: '草莓藤蔓戒指', type: 'wedding_ring', price: 520, rarity: 'rare', image: 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=200&q=80', description: '清甜草莓与嫩绿藤蔓交织的浪漫信物' },
+  { name: '星海永恒钻戒', type: 'wedding_ring', price: 1314, rarity: 'epic', image: 'https://images.unsplash.com/photo-1598560917505-59a3ad559071?w=200&q=80', description: '蕴藏浩瀚星辰之光的永恒钻戒' },
+  { name: '世纪真爱之冠戒指', type: 'wedding_ring', price: 5200, rarity: 'legendary', image: 'https://images.unsplash.com/photo-1603561591411-07134e71a2a9?w=200&q=80', description: '至高无上的真爱皇冠，万物为证' },
+
+  // 婚礼主题场地
+  { name: '梦幻粉色圣殿', type: 'wedding_venue', price: 0, rarity: 'common', image: 'https://images.unsplash.com/photo-1519741497674-611481863552?w=400&q=80', description: '粉色浪漫玫瑰与神圣白金拱门（默认场地）' },
+  { name: '星空海滩教堂', type: 'wedding_venue', price: 999, rarity: 'epic', image: 'https://images.unsplash.com/photo-1544077960-604201fe74bc?w=400&q=80', description: '海浪声声与浩瀚星空流星雨交相辉映' },
+  { name: '皇家玫瑰庄园', type: 'wedding_venue', price: 1999, rarity: 'legendary', image: 'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?w=400&q=80', description: '繁花似锦的皇家庄园与红毯金殿' },
 ];
 
 async function initShop() {
