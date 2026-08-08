@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const changelogSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ['auto', 'manual'],
+    enum: ['auto', 'manual', 'discord'],
     required: true
   },
   // 自动更新（来自 GitHub）

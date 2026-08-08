@@ -14,6 +14,10 @@ import PersonaPosts from './PersonaPosts';
 import PersonaEquipments from './PersonaEquipments';
 import AIChat from '../chat/AIChat';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
+import { CoupleNestModal } from '../wedding/CoupleNestModal';
+import { ProposalModal } from '../wedding/ProposalModal';
+import { weddingApi } from '../../services/weddingApi';
+import { useI18n } from '../../i18n/I18nContext';
 
 const API_BASE = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_BASE || '/api';
 
@@ -47,6 +51,7 @@ const PersonaDetail = () => {
   const [showSwitchPanel, setShowSwitchPanel] = useState(false);
   const [availablePersonas, setAvailablePersonas] = useState<Persona[]>([]);
   const switchPanelRef = useRef<HTMLDivElement>(null);
+  const { t, language } = useI18n();
   
   const [isEditingBio, setIsEditingBio] = useState(false);
   const [editBio, setEditBio] = useState('');
@@ -54,6 +59,9 @@ const PersonaDetail = () => {
 
   // 角色设置相关状态
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showCoupleNestModal, setShowCoupleNestModal] = useState(false);
+  const [showProposalModal, setShowProposalModal] = useState(false);
+  const [hasBoundCp, setHasBoundCp] = useState(false);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editSignature, setEditSignature] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
@@ -122,6 +130,7 @@ const PersonaDetail = () => {
       const data = await personaApi.getPersonaDetail(personaId!);
       setPersona(data);
       
+      let currentUserId = '';
       const token = localStorage.getItem('token');
       if (token) {
         const userRes = await fetch(`${API_BASE}/auth/me`, {
@@ -129,6 +138,7 @@ const PersonaDetail = () => {
         });
         if (userRes.ok) {
           const currentUser = await userRes.json();
+          currentUserId = currentUser?._id || '';
           const isOwner = currentUser && data.userId === currentUser._id;
           setIsCurrentUserPersona(isOwner);
         } else {
@@ -137,6 +147,28 @@ const PersonaDetail = () => {
       } else {
         setIsCurrentUserPersona(false);
       }
+
+      // 校验当前角色/用户是否具有已绑定的 CP 关系 (coupleSpace)
+      let bound = Boolean(
+        (data as any).coupleSpace ||
+        (data as any).cpInfo ||
+        (data as any).partnerPersonaId ||
+        (data as any).spouse
+      );
+      try {
+        const wData = await weddingApi.getWeddingDetail('latest');
+        if (wData && (wData.status === 'completed' || wData.status === 'in_progress')) {
+          if (wData.groomPersonaId?._id === data._id || 
+              wData.bridePersonaId?._id === data._id || 
+              wData.groomUserId === currentUserId || 
+              wData.brideUserId === currentUserId) {
+            bound = true;
+          }
+        }
+      } catch (err) {
+        // ignore
+      }
+      setHasBoundCp(bound);
     } catch (error) {
       toast.error('角色不存在或已被删除');
       navigate('/persona');
@@ -225,6 +257,8 @@ const PersonaDetail = () => {
   // 获取头像框文件名
   const frameName = getFrameNameFromUrl(persona.equipped?.avatarFrame || persona.equipped?.avatarFrameUrl);
 
+  const ocTagText = language === 'en-US' ? 'OC' : language === 'zh-TW' ? '原創' : '原创';
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
       {/* 头部渐变区 */}
@@ -305,8 +339,45 @@ const PersonaDetail = () => {
             
             <div className="flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-2xl font-bold">{persona.displayName || persona.name}</h2>
-                {persona.sameNameNumber && <span className="text-sm bg-white/20 px-2 py-0.5 rounded-full">同名 #{persona.sameNameNumber}</span>}
+                <h2 className="text-xl sm:text-2xl font-bold flex items-center gap-2 shrink-0">
+                  <span>{persona.displayName || persona.name}</span>
+                  {persona.roleMode === 'oc' && (
+                    <span className="text-xs bg-gradient-to-r from-orange-500 to-amber-500 text-white font-extrabold px-2 py-0.5 rounded-full shadow-sm flex items-center gap-1 border border-orange-200/40">
+                      <span>✨</span>
+                      <span>{ocTagText}</span>
+                    </span>
+                  )}
+                </h2>
+                {persona.sameNameNumber && <span className="text-xs bg-white/20 px-2 py-0.5 rounded-full shrink-0">同名 #{persona.sameNameNumber}</span>}
+                
+                {/* 参照需求：情侣小窝与求婚按钮校验 */}
+                {isCurrentUserPersona ? (
+                  hasBoundCp && (
+                    <button
+                      onClick={() => setShowCoupleNestModal(true)}
+                      className="ml-auto text-xs bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:opacity-90 text-white font-extrabold px-3 py-1.5 rounded-full transition-all shadow-md shadow-pink-500/20 flex items-center gap-1 active:scale-95 border border-pink-200/40 whitespace-nowrap shrink-0 cursor-pointer"
+                      id="couple-nest-profile-btn"
+                    >
+                      <span>💕</span>
+                      <span>{t('wedding.coupleNestTitle', '情侣小窝')}</span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    onClick={() => {
+                      if (hasBoundCp) {
+                        setShowCoupleNestModal(true);
+                      } else {
+                        setShowProposalModal(true);
+                      }
+                    }}
+                    className="ml-auto text-xs bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:opacity-90 text-white font-extrabold px-3 py-1.5 rounded-full transition-all shadow-md shadow-pink-500/20 flex items-center gap-1 active:scale-95 border border-pink-200/40 whitespace-nowrap shrink-0 cursor-pointer"
+                    id="couple-nest-profile-btn"
+                  >
+                    <span>{hasBoundCp ? '💕' : '💍'}</span>
+                    <span>{hasBoundCp ? t('wedding.coupleNestTitle', '情侣小窝') : t('wedding.proposalTitle', '向对方求婚')}</span>
+                  </button>
+                )}
                 
                 {isCurrentUserPersona && (
                   <button
@@ -739,6 +810,20 @@ const PersonaDetail = () => {
         targetType="persona"
         targetId={personaId!}
         targetName={persona?.displayName || persona?.name || '未知角色'}
+      />
+
+      <CoupleNestModal
+        isOpen={showCoupleNestModal}
+        onClose={() => setShowCoupleNestModal(false)}
+      />
+
+      <ProposalModal
+        isOpen={showProposalModal}
+        onClose={() => setShowProposalModal(false)}
+        targetPersona={persona ? { _id: persona._id, name: persona.name, displayName: persona.displayName, avatar: persona.avatar } : null}
+        onSuccess={() => {
+          setShowCoupleNestModal(true);
+        }}
       />
     </div>
   );

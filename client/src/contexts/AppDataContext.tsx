@@ -220,9 +220,11 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       const data = await authApi.getCurrentUser();
       if (data) {
         setUserInfo(data);
-        setDiamonds(data.diamonds || data.coins || 0);
-        setPaidDiamonds(data.paidDiamonds || 0);
-        setFreeDiamonds(data.freeDiamonds || 0);
+        const pD = data.paidDiamonds ?? data.rechargeDiamonds ?? 0;
+        const fD = data.freeDiamonds ?? 0;
+        setPaidDiamonds(pD);
+        setFreeDiamonds(fD);
+        setDiamonds((pD + fD) || data.diamonds || data.coins || 0);
       }
       return data;
     } catch (error) {
@@ -543,9 +545,11 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     try {
       const data = await userApi.syncUser({ silent: true });
       if (data && data.success) {
-        setDiamonds(data.diamonds);
-        setPaidDiamonds(data.paidDiamonds);
-        setFreeDiamonds(data.freeDiamonds);
+        const pD = data.paidDiamonds ?? data.rechargeDiamonds ?? 0;
+        const fD = data.freeDiamonds ?? 0;
+        setPaidDiamonds(pD);
+        setFreeDiamonds(fD);
+        setDiamonds((pD + fD) || data.diamonds || 0);
         setUnreadTotal(data.unreadTotal);
         
         // 如果好友申请数量变化，我们才静默触发一次 loadFriendRequests()

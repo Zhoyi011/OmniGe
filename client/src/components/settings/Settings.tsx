@@ -14,6 +14,7 @@ import CreateRedeemCode from '../admin/CreateRedeemCode';
 import MaintenanceScheduler from '../admin/MaintenanceScheduler';
 import { ActivityAdmin } from '../admin/ActivityAdmin';
 import GlassDatePicker from '../common/GlassDatePicker';
+import { LanguageSelector } from '../common/LanguageSelector';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -987,6 +988,19 @@ const Settings: React.FC = () => {
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
                 <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">偏好设置</h2>
                 <div className="space-y-4">
+                  {/* 界面语言 */}
+                  <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
+                    <div>
+                      <span className="text-gray-700 dark:text-gray-300 font-medium flex items-center gap-1.5">
+                        🌐 界面语言 (System Language)
+                      </span>
+                      <p className="text-xs text-gray-400">切换全站界面语言（简/繁/英）</p>
+                    </div>
+                    <div className="w-40">
+                      <LanguageSelector variant="inline" />
+                    </div>
+                  </div>
+
                   {/* 深色模式 */}
                   <div className="flex justify-between items-center">
                     <span className="text-gray-700 dark:text-gray-300">🌙 深色模式</span>

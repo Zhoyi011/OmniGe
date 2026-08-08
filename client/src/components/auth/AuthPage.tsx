@@ -10,6 +10,8 @@ import { detectEnvironment, isAndroidOrEmulatorEnv } from '../../utils/uaHelper'
 import { useWaveTransition } from '../common/WaveTransition';
 import { getPendingAction, consumeAndExecutePendingAction, type PendingAction } from '../../utils/pendingActionHelper';
 import { Sparkles, Zap } from 'lucide-react';
+import { LanguageSelector } from '../common/LanguageSelector';
+import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -58,6 +60,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   };
 
   // Login form state
+  const [showLegalModal, setShowLegalModal] = useState(false);
+  const [legalTab, setLegalTab] = useState('tab1');
   const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -935,9 +939,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           <div className="mt-5 text-center space-y-2.5">
             <p className="text-white/40 text-[11px]">
               继续即表示你同意我们的
-              <span onClick={() => navigate('/terms')} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">服务条款</span>
+              <span onClick={() => { setLegalTab('tab1'); setShowLegalModal(true); }} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">服务条款</span>
               和
-              <span onClick={() => navigate('/privacy')} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">隐私政策</span>
+              <span onClick={() => { setLegalTab('tab5'); setShowLegalModal(true); }} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">隐私政策</span>
             </p>
             <div>
               <button
@@ -1068,6 +1072,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         .animation-delay-2000 { animation-delay: 2s; }
         .animation-delay-4000 { animation-delay: 4s; }
       `}</style>
+
+      {/* 底部右下角语言选择器 */}
+      <LanguageSelector variant="floating" />
+
+      {/* 服务条款与隐私政策 Modal */}
+      <TermsAndPrivacyModal
+        isOpen={showLegalModal}
+        onClose={() => setShowLegalModal(false)}
+        defaultTab={legalTab}
+      />
     </div>
   );
 };

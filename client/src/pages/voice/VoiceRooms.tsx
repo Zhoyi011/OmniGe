@@ -126,10 +126,11 @@ export const VoiceRooms: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen text-white bg-radial from-slate-900 via-zinc-950 to-black pb-24 relative overflow-hidden">
-      {/* 背景光晕装饰 */}
-      <div className="absolute top-[-20%] left-[-10%] w-[500px] h-[500px] rounded-full bg-violet-600/10 blur-[120px] pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[600px] h-[600px] rounded-full bg-fuchsia-600/10 blur-[130px] pointer-events-none" />
+    <div className="min-h-screen text-white bg-gradient-to-b from-slate-900 via-purple-950 to-slate-900 pb-24 relative overflow-hidden">
+      {/* 梦幻星尘背景效果 */}
+      <div className="absolute top-[-20%] left-[-10%] w-[600px] h-[600px] rounded-full bg-purple-600/20 blur-[140px] pointer-events-none" />
+      <div className="absolute bottom-[-10%] right-[-10%] w-[700px] h-[700px] rounded-full bg-pink-600/20 blur-[150px] pointer-events-none" />
+      <div className="absolute top-[30%] right-[20%] w-[400px] h-[400px] rounded-full bg-indigo-600/15 blur-[120px] pointer-events-none" />
 
       {/* 顶部标题栏 */}
       <header className="sticky top-0 z-10 backdrop-blur-md bg-black/30 border-b border-white/5 px-4 py-4 sm:px-6">
@@ -186,20 +187,32 @@ export const VoiceRooms: React.FC = () => {
             <p className="text-zinc-500 text-sm">正在检索声波轨道...</p>
           </div>
         ) : rooms.length === 0 ? (
-          <div className="min-h-[50vh] flex flex-col items-center justify-center text-center p-6 border border-dashed border-white/10 rounded-2xl bg-white/[0.01]">
-            <div className="w-16 h-16 rounded-full bg-violet-500/10 flex items-center justify-center mb-4">
-              <Mic className="w-8 h-8 text-violet-400" />
+          <div className="min-h-[50vh] flex flex-col items-center justify-center text-center p-8 border border-purple-500/30 rounded-3xl bg-slate-900/60 backdrop-blur-xl shadow-2xl shadow-purple-950/60 relative overflow-hidden">
+            <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-purple-600/30 via-pink-500/20 to-indigo-600/30 flex items-center justify-center mb-5 border border-pink-400/30 shadow-lg shadow-purple-500/40 animate-pulse">
+              <Mic className="w-10 h-10 text-pink-300 drop-shadow-[0_0_12px_rgba(236,72,153,0.8)]" />
             </div>
-            <h3 className="text-lg font-bold text-zinc-200">当前没有开启中的语音房</h3>
-            <p className="text-sm text-zinc-500 mt-1 max-w-sm">
-              星空中一片静谧。现在就呼朋唤友，或者自己创建一个语音房间开启聊天吧！
+            <h3 className="text-xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-purple-200 via-pink-200 to-indigo-200">
+              星空中一片静谧 · 尚无开启中的语音房
+            </h3>
+            <p className="text-sm text-purple-200/80 mt-2 max-w-md leading-relaxed font-medium">
+              漫漫星海，等待你的声波共鸣。现在就开播或创建一个专属语音房间，与大家畅游星空吧！
             </p>
-            <button
-              onClick={() => setIsCreateModalOpen(true)}
-              className="mt-6 px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 active:scale-95 transition-all text-sm rounded-xl border border-white/10 cursor-pointer"
-            >
-              立即开播
-            </button>
+            <div className="flex items-center gap-4 mt-6">
+              <button
+                onClick={() => setIsCreateModalOpen(true)}
+                className="px-6 py-3 bg-gradient-to-r from-purple-600 via-pink-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 text-white font-bold text-sm rounded-2xl shadow-lg shadow-purple-500/40 border border-pink-400/30 transition-all cursor-pointer flex items-center gap-2"
+              >
+                <Mic className="w-4 h-4" />
+                <span>立即开播</span>
+              </button>
+              <button
+                onClick={() => setIsCreateModalOpen(true)}
+                className="px-6 py-3 bg-slate-800/80 hover:bg-slate-700/80 active:scale-95 text-purple-200 font-bold text-sm rounded-2xl border border-purple-500/30 transition-all cursor-pointer flex items-center gap-2 shadow-lg shadow-purple-900/20"
+              >
+                <Plus className="w-4 h-4 text-pink-400" />
+                <span>+ 创建语音房</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

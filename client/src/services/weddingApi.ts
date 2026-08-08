@@ -87,6 +87,21 @@ export const weddingApi = {
   },
 
   /**
+   * 获取当前用户的 CP / 婚礼详情
+   */
+  async getMyWedding(): Promise<{ success: boolean; wedding?: WeddingData | null; message?: string }> {
+    try {
+      const wedding = await this.getWeddingDetail('latest');
+      if (wedding) {
+        return { success: true, wedding };
+      }
+      return { success: false, wedding: null };
+    } catch (err: any) {
+      return { success: false, wedding: null, message: err?.message };
+    }
+  },
+
+  /**
    * 双新人确认准备就绪
    */
   async confirmStart(weddingId: string): Promise<{ success: boolean; bothConfirmed?: boolean; wedding?: WeddingData; message?: string }> {

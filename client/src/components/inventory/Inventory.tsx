@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
+import { ProposalModal } from '../wedding/ProposalModal';
+import { CoupleNestModal } from '../wedding/CoupleNestModal';
 
 
 interface ShopItemDetails {
@@ -141,6 +143,10 @@ const Inventory: React.FC = () => {
   // Gifting Modal State
   const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
   const [giftTargetItem, setGiftTargetItem] = useState<{ id: string; name: string; image: string; price: number } | null>(null);
+
+  // Proposal & Couple Nest Modals
+  const [isProposalModalOpen, setIsProposalModalOpen] = useState(false);
+  const [isCoupleNestModalOpen, setIsCoupleNestModalOpen] = useState(false);
 
   const isMountedRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -797,6 +803,17 @@ const Inventory: React.FC = () => {
 
                     {/* 动作按键组 */}
                     <div className="flex flex-col gap-2 pt-2">
+                      {/* 如果选中的是戒指，增加使用戒指求婚的极炫高亮按钮 */}
+                      {(selectedItem.itemType === 'ring' || selectedItem.itemType === 'wedding_ring' || getNormalizedType(selectedItem.itemType) === 'ring') && (
+                        <button
+                          onClick={() => setIsProposalModalOpen(true)}
+                          className="w-full py-3 rounded-2xl text-xs font-black tracking-wide transition flex items-center justify-center gap-1.5 bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:opacity-90 text-white shadow-lg shadow-pink-500/25 border border-pink-300/40 active:scale-[0.98]"
+                        >
+                          <Heart className="w-4 h-4 fill-white animate-pulse" />
+                          <span>💍 使用戒指求婚 (绑定 CP 小窝)</span>
+                        </button>
+                      )}
+
                       <button
                         onClick={() => selectedItem.isEquipped ? handleUnequip(selectedItem) : handleEquip(selectedItem)}
                         disabled={equipping === selectedItem._id || selectedItem.itemType === 'badge'}
@@ -869,6 +886,27 @@ const Inventory: React.FC = () => {
           itemImage={giftTargetItem.image}
           itemPrice={giftTargetItem.price}
           onSuccess={loadData}
+        />
+      )}
+
+      {/* Proposal Modal */}
+      {isProposalModalOpen && (
+        <ProposalModal
+          isOpen={isProposalModalOpen}
+          onClose={() => setIsProposalModalOpen(false)}
+          ringItem={selectedItem}
+          onSuccess={() => {
+            loadData();
+            setIsCoupleNestModalOpen(true);
+          }}
+        />
+      )}
+
+      {/* Couple Nest Modal */}
+      {isCoupleNestModalOpen && (
+        <CoupleNestModal
+          isOpen={isCoupleNestModalOpen}
+          onClose={() => setIsCoupleNestModalOpen(false)}
         />
       )}
     </div>

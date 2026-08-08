@@ -100,8 +100,13 @@ const PersonaList: React.FC<Props> = ({ personas, onSelect, selectedId, showActi
           <div className="p-4 pt-10">
             <div className="flex items-start justify-between mb-2">
               <div className="flex-1 min-w-0">
-                <h3 className="font-semibold text-gray-800 dark:text-gray-200 truncate">
-                  {persona.displayName || persona.name}
+                <h3 className="font-semibold text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5">
+                  <span className="truncate">{persona.displayName || persona.name}</span>
+                  {persona.roleMode === 'oc' && (
+                    <span className="shrink-0 text-[10px] bg-gradient-to-r from-orange-500 to-amber-500 text-white font-extrabold px-1.5 py-0.5 rounded-full shadow-xs">
+                      ✨ 原创
+                    </span>
+                  )}
                 </h3>
                 {persona.displayName && (
                   <p className="text-xs text-gray-400 truncate">

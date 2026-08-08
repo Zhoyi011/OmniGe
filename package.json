@@ -6,5 +6,8 @@
     "dev": "node ./aistudio/dev-orchestrator.js",
     "build": "npm --prefix client run build",
     "lint": "npm --prefix client run lint"
+  },
+  "dependencies": {
+    "react-easy-crop": "^6.2.3"
   }
 }

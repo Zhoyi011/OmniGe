@@ -37,6 +37,19 @@ const getApiBaseUrl = () => {
     return trimmed;
   }
 
+  // 检测是否为 Native Capacitor 或 file:// 离线/包环境
+  const isCapacitorOrFile = typeof window !== 'undefined' && (
+    (('Capacitor' in window && (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web')) ||
+    window.location.protocol === 'file:'
+  );
+
+  if (isCapacitorOrFile) {
+    // Native APK 绝对后端回退路径
+    const FALLBACK_RENDER_URL = 'https://omnige-server.onrender.com/api';
+    console.info('📱 [API] 检测到 Native APK 环境，自动应用绝对 API 地址:', FALLBACK_RENDER_URL);
+    return FALLBACK_RENDER_URL;
+  }
+
   // 2. 未配置时默认退回本地/沙盒代理路径 /api (开启 2-in-1 本地前后端联调)
   return '/api';
 };

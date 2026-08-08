@@ -9,17 +9,62 @@ import toast from 'react-hot-toast';
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  wedding: WeddingData;
+  wedding?: WeddingData | null;
   currentUser?: any;
 }
 
-export const CoupleNestModal: React.FC<Props> = ({ isOpen, onClose, wedding, currentUser }) => {
+export const CoupleNestModal: React.FC<Props> = ({ isOpen, onClose, wedding: initialWedding, currentUser }) => {
+  const [wedding, setWedding] = useState<WeddingData | null>(initialWedding || null);
+  const [loadingWedding, setLoadingWedding] = useState(!initialWedding);
   const [showQRModal, setShowQRModal] = useState(false);
   const [giftMsg, setGiftMsg] = useState('愿你们白头偕老，幸福美满！');
   const [selectedGift, setSelectedGift] = useState<'blessing' | 'flower' | 'ring' | 'diamond'>('flower');
   const [isSending, setIsSending] = useState(false);
 
-  if (!isOpen || !wedding) return null;
+  React.useEffect(() => {
+    if (isOpen) {
+      if (initialWedding) {
+        setWedding(initialWedding);
+        setLoadingWedding(false);
+      } else {
+        setLoadingWedding(true);
+        weddingApi.getWeddingDetail('latest').then((data) => {
+          setWedding(data);
+          setLoadingWedding(false);
+        }).catch(() => {
+          setLoadingWedding(false);
+        });
+      }
+    }
+  }, [isOpen, initialWedding]);
+
+  if (!isOpen) return null;
+
+  if (loadingWedding) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fadeIn">
+        <div className="bg-slate-900 border border-pink-500/40 rounded-3xl p-8 text-center text-white space-y-3">
+          <div className="text-3xl animate-bounce">💕</div>
+          <p className="text-sm font-bold">正在进入情侣小窝...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!wedding) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fadeIn">
+        <div className="bg-slate-900 border border-pink-500/40 rounded-3xl p-8 text-center text-white max-w-sm space-y-4">
+          <div className="text-4xl">💍</div>
+          <h3 className="text-lg font-bold text-pink-200">暂无关联的情侣小窝</h3>
+          <p className="text-xs text-slate-400">您尚未发起或绑定 CP 小窝，可以用戒指与好友求婚，或者预订预约婚礼解锁！</p>
+          <button onClick={onClose} className="px-6 py-2 rounded-full bg-pink-500 text-white font-bold text-xs hover:bg-pink-600">
+            知道了
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const groomName = wedding.groom?.displayName || wedding.groom?.username || '新郎';
   const brideName = wedding.bride?.displayName || wedding.bride?.username || '新娘';

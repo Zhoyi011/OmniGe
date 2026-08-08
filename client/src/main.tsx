@@ -35,6 +35,7 @@ import './index.css'
 import '@fortawesome/fontawesome-free/css/all.min.css'  // ← 添加这行
 import App from './App.tsx'
 import ErrorBoundary from './components/common/ErrorBoundary'
+import { I18nProvider } from './i18n/I18nContext'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -53,7 +54,9 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <App />
+        <I18nProvider>
+          <App />
+        </I18nProvider>
       </QueryClientProvider>
     </ErrorBoundary>
   </StrictMode>,

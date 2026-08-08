@@ -16,6 +16,7 @@ import { useFriend } from '../../contexts/FriendContext';
 import AddFriendModal from '../friends/AddFriendModal';
 import FriendList from '../friends/FriendList';
 import FriendRequests from '../friends/FriendRequests';
+import MailboxModal from '../common/MailboxModal';
 import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, LogOut, Settings, User as UserIcon, 
@@ -93,10 +94,11 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const personaMenuRef = useRef<HTMLDivElement>(null);
   const user = auth.currentUser;
 
-  // 好友相关状态
+  // 好友与邮件箱相关状态
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
   const [showFriendList, setShowFriendList] = useState(false);
   const [showFriendRequests, setShowFriendRequests] = useState(false);
+  const [showMailboxModal, setShowMailboxModal] = useState(false);
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
 
   // 加载用户数据
@@ -198,12 +200,13 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
       items: [
         { icon: <Users className="w-4.5 h-4.5 text-emerald-500" />, label: '好友列表', action: 'friends' },
         { icon: <UserPlus className="w-4.5 h-4.5 text-pink-500" />, label: '添加好友', action: 'addFriend' },
-        { icon: <Mail className="w-4.5 h-4.5 text-amber-500" />, label: '好友申请', action: 'requests', badge: friendUnreadCount },
+        { icon: <Mail className="w-4.5 h-4.5 text-amber-500" />, label: '全能收件箱', action: 'mailbox', badge: friendUnreadCount },
       ]
     },
     {
       title: '奇妙世界',
       items: [
+        { icon: <span className="text-base">💒</span>, label: '婚礼大厅', action: 'wedding' },
         { icon: <MessageCircle className="w-4.5 h-4.5 text-blue-500" />, label: '聊天室', action: 'chat', badge: unreadTotal },
         { icon: <Newspaper className="w-4.5 h-4.5 text-cyan-500" />, label: '动态广场', action: 'feed' },
         { icon: <Home className="w-4.5 h-4.5 text-indigo-500" />, label: '个人主页', action: 'home' },
@@ -222,6 +225,9 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         { icon: <Lock className="w-4.5 h-4.5 text-indigo-500" />, label: '隐私模式', action: 'afk' },
         { icon: <Settings className="w-4.5 h-4.5 text-slate-500" />, label: '账号设置', action: 'settings' },
         { icon: <MessageSquare className="w-4.5 h-4.5 text-cyan-500" />, label: '意见 & Bug反馈', action: 'feedback' },
+        ...((userData?.role === 'admin' || userData?.role === 'super_admin' || userData?.role === 'owner') ? [
+          { icon: <Lock className="w-4.5 h-4.5 text-amber-500" />, label: '管理员面板', action: 'adminDashboard' }
+        ] : [])
       ]
     }
   ], [friendUnreadCount, unreadTotal]);
@@ -246,10 +252,14 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         setShowAddFriendModal(true);
         break;
       case 'requests':
-        setShowFriendRequests(true);
+      case 'mailbox':
+        setShowMailboxModal(true);
         break;
       case 'chat':
         navigate('/chat');
+        break;
+      case 'wedding':
+        navigate('/wedding');
         break;
       case 'feed':
         navigate('/feed');
@@ -320,8 +330,18 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
           </div>
         </div>
 
-        {/* 右侧统一控件：网络状态、钻石、角色 */}
+        {/* 右侧统一控件：婚礼大厅、网络状态、钻石、角色 */}
         <div className="flex items-center gap-3">
+          <motion.button
+            whileTap={{ scale: 0.95 }}
+            onClick={() => navigate('/wedding')}
+            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-pink-500/20 via-rose-500/20 to-amber-500/20 hover:from-pink-500/30 hover:to-rose-500/30 border border-pink-400/40 text-pink-600 dark:text-pink-300 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all duration-200"
+            title="婚礼大厅"
+          >
+            <span className="animate-pulse">💒</span>
+            <span>婚礼大厅</span>
+          </motion.button>
+
           <ConnectionStatus showText={false} />
           <DiamondBalance size="sm" />
 
@@ -545,6 +565,11 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         targetPersonaName={selectedPrivateChat?.name || ''}
         targetPersonaAvatar={selectedPrivateChat?.avatar}
         targetPersonaNumber={selectedPrivateChat?.number}
+      />
+
+      <MailboxModal
+        isOpen={showMailboxModal}
+        onClose={() => setShowMailboxModal(false)}
       />
     </div>
   );

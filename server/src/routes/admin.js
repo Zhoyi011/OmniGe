@@ -809,4 +809,171 @@ router.post('/firewall/blacklist', adminMiddleware, async (req, res) => {
   }
 });
 
+// ========== 用户/角色管理 ==========
+router.get('/users', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Persona = require('../models/Persona');
+    const { search = '', page = 1, limit = 20 } = req.query;
+    
+    const filter = {};
+    if (search) {
+      filter.$or = [
+        { username: { $regex: search, $options: 'i' } },
+        { email: { $regex: search, $options: 'i' } }
+      ];
+    }
+    
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const total = await User.countDocuments(filter);
+    const users = await User.find(filter)
+      .select('-password')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(parseInt(limit));
+
+    // 为每个用户附带所属角色数
+    const userIds = users.map(u => u._id);
+    const personas = await Persona.find({ userId: { $in: userIds } });
+    
+    const usersWithPersonaCount = users.map(user => {
+      const userObj = user.toObject();
+      userObj.personaCount = personas.filter(p => p.userId && p.userId.toString() === user._id.toString()).length;
+      return userObj;
+    });
+
+    res.json({
+      success: true,
+      users: usersWithPersonaCount,
+      pagination: {
+        total,
+        page: parseInt(page),
+        limit: parseInt(limit),
+        pages: Math.ceil(total / parseInt(limit))
+      }
+    });
+  } catch (error) {
+    console.error('获取用户列表失败:', error);
+    res.status(500).json({ error: '获取用户列表失败' });
+  }
+});
+
+router.put('/users/:id/status', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const { status } = req.body;
+    if (!['active', 'banned', 'muted'].includes(status)) {
+      return res.status(400).json({ error: '无效状态' });
+    }
+
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: '用户未找到' });
+    
+    if (user.role === 'owner' || user.role === 'super_admin') {
+      return res.status(403).json({ error: '无法修改高级管理员状态' });
+    }
+
+    user.status = status;
+    await user.save();
+
+    res.json({ success: true, message: `用户状态已更新为: ${status}`, user });
+  } catch (error) {
+    console.error('更新用户状态失败:', error);
+    res.status(500).json({ error: '更新用户状态失败' });
+  }
+});
+
+router.put('/users/:id/reset-avatar', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Persona = require('../models/Persona');
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: '用户未找到' });
+
+    const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(user.username)}&background=3b82f6&color=fff&size=128`;
+    user.avatar = defaultAvatar;
+    await user.save();
+
+    // 同时重置该用户的默认皮头像
+    await Persona.updateMany(
+      { userId: user._id },
+      { $set: { avatar: defaultAvatar } }
+    );
+
+    res.json({ success: true, message: '用户及对应皮头像已重置', avatar: defaultAvatar });
+  } catch (error) {
+    console.error('重置头像失败:', error);
+    res.status(500).json({ error: '重置头像失败' });
+  }
+});
+
+// 🔥 精细化冻结用户并发送系统通知邮件
+router.post('/users/:id/freeze', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Notification = require('../models/Notification');
+    const { permissions = [], duration = '24h', reason = '违规发言' } = req.body;
+
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: '用户未找到' });
+
+    if (user.role === 'owner' || user.role === 'super_admin') {
+      return res.status(403).json({ error: '无法对高级管理员下发冻结指令' });
+    }
+
+    user.status = duration === 'perm' ? 'banned' : 'muted';
+    await user.save();
+
+    // 映射权限名称
+    const permMap = { chat: '聊天发言', posts: '动态与发帖', comments: '评论互动' };
+    const permText = permissions.map(p => permMap[p] || p).join('、') || '全站核心交互';
+    const durationMap = { '1h': '1 小时', '24h': '24 小时', '7d': '7 天', '30d': '30 天', 'perm': '永久冻结' };
+    const durationText = durationMap[duration] || duration;
+
+    // 自动下发全能收件箱系统邮件
+    await Notification.create({
+      userId: user._id,
+      title: '⚠️ 账号精细化权限冻结与处罚通知',
+      content: `由于存在违规行为【${reason}】，您的账号已被管理员实施精细化冻结处罚。\n\n• 冻结权限范围: ${permText}\n• 冻结时长: ${durationText}\n• 处罚原因: ${reason}\n\n请遵守万物阁社区规范，如需申诉请前往意见与反馈面板联系管理员。`,
+      type: 'system_notice'
+    });
+
+    res.json({ 
+      success: true, 
+      message: `已成功对用户 ${user.username} 下发精细化冻结处罚并发送系统邮件！`, 
+      user 
+    });
+  } catch (error) {
+    console.error('精细化冻结失败:', error);
+    res.status(500).json({ error: '冻结操作失败' });
+  }
+});
+
+// 🔥 解封用户并发送通知邮件
+router.post('/users/:id/unban', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Notification = require('../models/Notification');
+
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: '用户未找到' });
+
+    user.status = 'active';
+    await user.save();
+
+    // 发送解封通知邮件
+    await Notification.create({
+      userId: user._id,
+      title: '✅ 账号解封与权限全面恢复通知',
+      content: '尊敬的用户，您的账号冻结处罚已被管理员手动解除，现已全面恢复聊天、发帖及评论等所有功能。感谢您的理解与支持！',
+      type: 'system_notice'
+    });
+
+    res.json({ success: true, message: `已成功解封用户 ${user.username} 并发送通知邮件`, user });
+  } catch (error) {
+    console.error('解封用户失败:', error);
+    res.status(500).json({ error: '解封操作失败' });
+  }
+});
+
 module.exports = router;

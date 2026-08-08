@@ -19,6 +19,7 @@ import FriendList from '../friends/FriendList';
 import FriendRequests from '../friends/FriendRequests';
 import PrivateChat from '../chat/PrivateChat';
 import DesktopOnboardingModal from '../onboarding/DesktopOnboardingModal';
+import MailboxModal from '../common/MailboxModal';
 import { QRCodeGeneratorModal } from '../qrcode/QRCodeGeneratorModal';
 import { QRCodeScannerModal } from '../qrcode/QRCodeScannerModal';
 import { 
@@ -93,10 +94,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [hoveredItem, setHoveredItem] = useState<string | null>(null);
   
-  // 好友相关状态
+  // 好友与全能邮箱相关状态
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
   const [showFriendList, setShowFriendList] = useState(false);
   const [showFriendRequests, setShowFriendRequests] = useState(false);
+  const [showMailboxModal, setShowMailboxModal] = useState(false);
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
   const [showDesktopTour, setShowDesktopTour] = useState(false);
 
@@ -110,6 +112,19 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
       setShowDesktopTour(true);
     }
   }, []);
+
+  // 💒 Ctrl/Cmd + W 快捷键一键唤起婚礼大厅
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === 'w' || e.key === 'W')) {
+        e.preventDefault();
+        navigate('/wedding');
+        toast('💒 快捷键已触发：正在为你前往教堂婚礼大厅...', { icon: '💒' });
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [navigate]);
   
   const personaMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -131,6 +146,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/moxiangge') return '墨香阁';
     if (path === '/voice-rooms') return '星海语音房';
     if (path.startsWith('/voice-room/')) return '实时语音房间';
+    if (path === '/wedding' || path.startsWith('/wedding/')) return '教堂婚礼大厅';
     if (path === '/author/dashboard') return '作者控制台';
     return '万物阁';
   }, [location.pathname]);
@@ -209,6 +225,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
         </svg>
       ),
+    },
+    {
+      name: '婚礼',
+      path: '/wedding',
+      icon: <span className="text-lg">💒</span>,
     },
     {
       name: '商城',
@@ -485,42 +506,42 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             </motion.button>
           </div>
 
-          {/* 好友申请按钮 */}
+          {/* 全能收件箱按钮 */}
           <motion.button
-            onClick={() => setShowFriendRequests(true)}
-            onMouseEnter={() => setHoveredItem('requests')}
+            onClick={() => setShowMailboxModal(true)}
+            onMouseEnter={() => setHoveredItem('mailbox')}
             onMouseLeave={() => setHoveredItem(null)}
             className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition-all duration-200 relative ${collapsed ? 'justify-center' : ''}`}
             whileHover={{ scale: 1.01 }}
             whileTap={{ scale: 0.99 }}
           >
             <div className="relative">
-              <Mail className="w-5 h-5 text-gray-500 dark:text-gray-400" />
+              <Mail className="w-5 h-5 text-purple-500 dark:text-purple-400" />
               {friendUnreadCount > 0 && (
                 <motion.span
                   initial={{ scale: 0 }}
                   animate={{ scale: [1, 1.2, 1] }}
                   transition={{ repeat: Infinity, duration: 1.5 }}
-                  className="absolute -top-1 -right-2 w-4 h-4 bg-red-500 text-white text-[9px] rounded-full flex items-center justify-center"
+                  className="absolute -top-1 -right-2 w-4 h-4 bg-red-500 text-white text-[9px] rounded-full flex items-center justify-center font-bold"
                 >
                   {friendUnreadCount > 9 ? '9+' : friendUnreadCount}
                 </motion.span>
               )}
             </div>
             {!collapsed && (
-              <span className="text-sm text-gray-600 dark:text-gray-400 flex-1 text-left">好友申请</span>
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300 flex-1 text-left">全能收件箱</span>
             )}
             {!collapsed && friendUnreadCount > 0 && (
-              <span className="text-xs text-red-500">{friendUnreadCount}个新申请</span>
+              <span className="text-xs font-bold text-purple-500">{friendUnreadCount}条未读</span>
             )}
-            {collapsed && hoveredItem === 'requests' && (
+            {collapsed && hoveredItem === 'mailbox' && (
               <motion.div
                 variants={tooltipVariants}
                 initial="hidden"
                 animate="visible"
                 className="absolute left-full ml-2 px-2 py-1 bg-gray-900 text-white text-xs rounded shadow-lg whitespace-nowrap z-50"
               >
-                好友申请
+                全能收件箱
               </motion.div>
             )}
           </motion.button>
@@ -942,6 +963,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         isOpen={showDesktopTour}
         onClose={() => setShowDesktopTour(false)}
         onComplete={() => localStorage.setItem('hasCompletedDesktopTour_v1', 'true')}
+      />
+
+      <MailboxModal
+        isOpen={showMailboxModal}
+        onClose={() => setShowMailboxModal(false)}
       />
 
       {/* 📱/💻 智能二维码扫码器 Modal */}

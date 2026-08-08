@@ -104,7 +104,7 @@ const Wallet: React.FC = () => {
           </p>
           <div className="flex items-baseline gap-2 mb-4">
             <span className="text-4xl font-bold text-gray-900 dark:text-white">
-              {(diamonds || 0).toLocaleString()}
+              {(((paidDiamonds || userInfo?.rechargeDiamonds || userInfo?.paidDiamonds || 0) + (freeDiamonds || userInfo?.freeDiamonds || 0)) || diamonds || 0).toLocaleString()}
             </span>
             <span className={`text-xl ${isDark ? 'text-purple-300' : 'text-purple-500'}`}>💎</span>
           </div>
@@ -114,7 +114,7 @@ const Wallet: React.FC = () => {
             <div className={`rounded-xl p-2 text-center ${isDark ? 'bg-white/10' : 'bg-white/60'}`}>
               <p className={`text-xs ${isDark ? 'text-purple-300' : 'text-purple-600'}`}>充值钻石</p>
               <p className={`text-lg font-semibold flex items-center justify-center gap-1 ${isDark ? 'text-white' : 'text-gray-800'}`}>
-                {(paidDiamonds || 0).toLocaleString()}
+                {(paidDiamonds || userInfo?.rechargeDiamonds || userInfo?.paidDiamonds || 0).toLocaleString()}
                 <span className="text-sm text-yellow-500">💎</span>
               </p>
               <p className="text-[10px] text-gray-500 dark:text-gray-400">可用于发红包</p>
@@ -122,7 +122,7 @@ const Wallet: React.FC = () => {
             <div className={`rounded-xl p-2 text-center ${isDark ? 'bg-white/10' : 'bg-white/60'}`}>
               <p className={`text-xs ${isDark ? 'text-purple-300' : 'text-purple-600'}`}>免费钻石</p>
               <p className={`text-lg font-semibold flex items-center justify-center gap-1 ${isDark ? 'text-white' : 'text-gray-800'}`}>
-                {(freeDiamonds || 0).toLocaleString()}
+                {(freeDiamonds || userInfo?.freeDiamonds || 0).toLocaleString()}
                 <span className="text-sm text-green-500">💎</span>
               </p>
               <p className="text-[10px] text-gray-500 dark:text-gray-400">签到/红包获得，仅可购物</p>

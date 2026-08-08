@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { roomApi } from '../../services/api';
 import { Camera, Loader2, Upload } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { ImageCropperModal } from '../common/ImageCropperModal';
 
 interface Props {
   onClose?: () => void;
@@ -11,29 +12,59 @@ interface Props {
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
+function dataURLtoFile(dataurl: string, filename: string): File {
+  const arr = dataurl.split(',');
+  const mime = arr[0].match(/:(.*?);/)?.[1] || 'image/jpeg';
+  const bstr = atob(arr[1]);
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+  while (n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+  return new File([u8arr], filename, { type: mime });
+}
+
 const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
   const [formData, setFormData] = useState({
     name: '',
     description: '',
     avatar: ''
   });
+  const [rawCropImage, setRawCropImage] = useState<string | null>(null);
+  const [showCropper, setShowCropper] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error('图片大小不能超过 5MB');
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('图片大小不能超过 15MB');
       return;
     }
 
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setRawCropImage(reader.result as string);
+      setShowCropper(true);
+    };
+    reader.readAsDataURL(file);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleCropComplete = (croppedBase64: string) => {
+    setShowCropper(false);
+    const croppedFile = dataURLtoFile(croppedBase64, `room_${Date.now()}.jpg`);
+    uploadCroppedAvatar(croppedFile);
+  };
+
+  const uploadCroppedAvatar = async (file: File) => {
     setUploading(true);
-    const toastId = toast.loading('正在上传头像...');
+    const toastId = toast.loading('正在上传群头像...');
     const body = new FormData();
     body.append('avatar', file);
 
@@ -53,7 +84,7 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
 
       const data = await res.json();
       setFormData(prev => ({ ...prev, avatar: data.avatar }));
-      toast.success('头像上传成功', { id: toastId });
+      toast.success('群头像上传成功！', { id: toastId });
     } catch (err: any) {
       toast.error(err.message || '头像上传失败', { id: toastId });
     } finally {
@@ -63,12 +94,13 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name.trim()) {
-      setError('请输入房间名称');
+    if (!formData.avatar) {
+      toast.error('请上传群头像');
+      setError('创建群组前必须上传并裁剪群头像');
       return;
     }
-    if (!formData.avatar) {
-      setError('创建房间必须上传群头像');
+    if (!formData.name.trim()) {
+      setError('请输入房间名称');
       return;
     }
     
@@ -207,6 +239,18 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
           </form>
         </div>
       </div>
+
+      {showCropper && rawCropImage && (
+        <ImageCropperModal
+          isOpen={showCropper}
+          imageSrc={rawCropImage}
+          title="裁剪群头像"
+          aspect={1}
+          cropShape="rect"
+          onCropComplete={handleCropComplete}
+          onCancel={() => setShowCropper(false)}
+        />
+      )}
     </div>
   );
 };

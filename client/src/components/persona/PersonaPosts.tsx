@@ -5,6 +5,23 @@ import { personaApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { auth } from '../../firebase/config';
 import { openLink } from '../../utils/openLink';
+import AvatarFrame from '../common/AvatarFrame';
+import { useAppData } from '../../contexts/AppDataContext';
+
+const getFrameNameFromUrl = (url: any): string | null => {
+  if (!url) return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    urlStr = url.image || url.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
+};
 
 interface Post {
   _id: string;
@@ -42,7 +59,9 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
   const [showImageUpload, setShowImageUpload] = useState(false);
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
   const currentUser = auth.currentUser;
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { currentPersona } = useAppData();
+  const publisherAvatar = currentPersona?.avatar || `https://ui-avatars.com/api/?name=${currentPersona?.name || 'Omni'}&background=8b5cf6&color=fff&size=128`;
+  const publisherFrame = getFrameNameFromUrl(currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame);
 
   const renderContentWithTags = (content: string) => {
     if (!content) return null;
@@ -151,9 +170,11 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
       {isOwner && (
         <div className="bg-white dark:bg-gray-800 rounded-2xl shadow p-5">
           <div className="flex gap-3">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold flex-shrink-0">
-              {currentUser?.email?.charAt(0).toUpperCase() || '?'}
-            </div>
+            <AvatarFrame
+              avatarUrl={publisherAvatar}
+              frameName={publisherFrame}
+              size="sm"
+            />
             <div className="flex-1">
               <textarea
                 ref={textareaRef}
@@ -222,9 +243,11 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
             className="bg-white dark:bg-gray-800 rounded-2xl shadow p-5"
           >
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold">
-                {(post.userId?.username?.charAt(0) || '?').toUpperCase()}
-              </div>
+              <AvatarFrame
+                avatarUrl={post.userId?.avatar || (post as any).personaId?.avatar || `https://ui-avatars.com/api/?name=${post.userId?.username || 'U'}&background=3b82f6&color=fff&size=128`}
+                frameName={getFrameNameFromUrl((post as any).personaId?.avatarFrame || (post as any).personaId?.equipped?.avatarFrame || (post as any).equippedAvatarFrame)}
+                size="sm"
+              />
               <div className="flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-gray-800 dark:text-gray-200">

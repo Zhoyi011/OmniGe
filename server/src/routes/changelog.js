@@ -3,303 +3,277 @@ const router = express.Router();
 const axios = require('axios');
 const User = require('../models/User');
 const Changelog = require('../models/Changelog');
-const jwt = require('jsonwebtoken');
+const { authMiddleware } = require('../middlewares/authMiddleware');
 
 // GitHub 配置
 const GITHUB_OWNER = 'Zhoyi011';
 const GITHUB_REPO = 'RP-CHATv1.0';
 const GITHUB_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/commits`;
-const GITHUB_TOKEN = process.env.GITHUB_TOKEN; // 从环境变量读取
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 
-const { authMiddleware } = require('../middlewares/authMiddleware');
-
-// 获取 GitHub 请求头
 const getGitHubHeaders = () => {
   const headers = {
     'Accept': 'application/json',
     'User-Agent': 'RP-Chat-App'
   };
-  
   if (GITHUB_TOKEN) {
     headers['Authorization'] = `token ${GITHUB_TOKEN}`;
   }
-  
   return headers;
 };
 
-// 获取 commit 类型（用于显示图标）
-const getCommitType = (message) => {
+// 获取 commit 类型（用于显示图标与 Badge）
+const getCommitType = (message = '') => {
   const msg = message.toLowerCase();
-  if (msg.startsWith('feat') || msg.startsWith('add') || msg.includes('新增')) return 'feat';
-  if (msg.startsWith('fix') || msg.includes('修复')) return 'fix';
+  if (msg.startsWith('feat') || msg.includes('新增') || msg.includes('功能')) return 'feat';
+  if (msg.startsWith('fix') || msg.includes('修复') || msg.includes(' bug')) return 'fix';
   if (msg.startsWith('docs') || msg.includes('文档')) return 'docs';
-  if (msg.startsWith('style') || msg.includes('样式')) return 'style';
+  if (msg.startsWith('style') || msg.includes('样式') || msg.includes('界面')) return 'style';
   if (msg.startsWith('refactor') || msg.includes('重构')) return 'refactor';
   if (msg.startsWith('chore') || msg.includes('调整')) return 'chore';
-  if (msg.startsWith('perf') || msg.includes('性能')) return 'perf';
+  if (msg.startsWith('perf') || msg.includes('性能') || msg.includes('优化')) return 'perf';
   if (msg.startsWith('test') || msg.includes('测试')) return 'test';
   return 'other';
 };
 
-// 获取 commit 图标
-const getCommitIcon = (type) => {
-  const icons = {
-    feat: '✨',
-    add: '➕',
-    fix: '🐛',
-    docs: '📝',
-    style: '🎨',
-    refactor: '♻️',
-    chore: '🔧',
-    perf: '⚡',
-    test: '🧪',
-    other: '💬'
-  };
-  return icons[type] || '💬';
-};
-
 // 格式化 commit 消息（提取标题）
-const formatCommitMessage = (message) => {
-  // 取第一行作为标题
-  const firstLine = message.split('\n')[0];
-  // 如果太长，截断
+const formatCommitMessage = (message = '') => {
+  const firstLine = message.split('\n')[0].trim();
   if (firstLine.length > 80) {
     return firstLine.substring(0, 77) + '...';
   }
   return firstLine;
 };
 
-// ========== 从 GitHub 拉取并保存所有 commits ==========
-async function fetchAndSaveGitHubCommits() {
+// ==================== Discord Webhook 统一处理函数 ====================
+const handleDiscordWebhook = async (req, res) => {
   try {
-    console.log('📡 正在从 GitHub 获取所有更新记录...');
-    
-    // 检查是否被限流
-    const rateLimitRecord = await Changelog.findOne({ sha: 'rate_limit' });
-    if (rateLimitRecord && rateLimitRecord.date) {
-      const timeSinceLastAttempt = Date.now() - new Date(rateLimitRecord.date).getTime();
-      if (timeSinceLastAttempt < 5 * 60 * 1000) {
-        console.log('⏭️ 距离上次限流不足5分钟，跳过同步');
-        return 0;
-      }
-    }
-    
-    // 获取最新的 commit 记录
-    const lastAutoEntry = await Changelog.findOne({ type: 'auto' })
-      .sort({ date: -1 });
-    
-    const params = { per_page: 100 }; // 获取更多记录
-    if (lastAutoEntry && lastAutoEntry.date) {
-      params.since = lastAutoEntry.date.toISOString();
-      console.log(`📅 上次同步时间: ${params.since}`);
-    }
-    
-    const response = await axios.get(GITHUB_API, {
-      params,
-      headers: getGitHubHeaders(),
-      timeout: 15000
-    });
-    
-    // 检查限流信息
-    const remaining = response.headers['x-ratelimit-remaining'];
-    if (remaining) {
-      console.log(`📊 GitHub API 剩余请求次数: ${remaining}`);
-    }
-    
-    // 不过滤，保存所有 commits
-    const allCommits = response.data;
-    console.log(`📝 从 GitHub 获取到 ${allCommits.length} 条新记录`);
-    
-    // 保存新的 commits 到数据库
-    let savedCount = 0;
-    for (const commit of allCommits) {
-      const exists = await Changelog.findOne({ sha: commit.sha });
-      if (!exists) {
-        const commitType = getCommitType(commit.commit.message);
-        const formattedMessage = formatCommitMessage(commit.commit.message);
-        
-        await Changelog.create({
-          type: 'auto',
-          sha: commit.sha,
-          message: commit.commit.message,
-          formattedMessage: formattedMessage,  // 格式化后的消息
-          commitType: commitType,              // commit 类型
-          date: commit.commit.author.date,
-          author: commit.commit.author.name,
-          url: commit.html_url
+    const body = req.body || {};
+    console.log('📢 收到 Discord 更新日志 Webhook 投递:', JSON.stringify(body).slice(0, 300));
+
+    // 1. 如果包含 commits 数组 (GitHub -> Discord Webhook 转发)
+    if (body.commits && Array.isArray(body.commits) && body.commits.length > 0) {
+      let saved = 0;
+      for (const c of body.commits) {
+        const fullMsg = c.message || '';
+        const lines = fullMsg.trim().split('\n');
+        const cTitle = lines[0] || '更新说明';
+        const cContent = lines.slice(1).join('\n').trim() || cTitle;
+        const cSha = c.id || c.sha || `dc_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+        const cAuthor = c.author?.name || c.committer?.name || 'Developer';
+        const cDate = c.timestamp ? new Date(c.timestamp) : new Date();
+
+        // 防重落盘机制：比对 sha 或相同标题在10分钟以内
+        const exists = await Changelog.findOne({
+          $or: [
+            { sha: cSha },
+            { title: cTitle, date: { $gte: new Date(cDate.getTime() - 600000), $lte: new Date(cDate.getTime() + 600000) } }
+          ]
         });
-        savedCount++;
-        console.log(`  ✅ 新增: ${formattedMessage} (${commitType})`);
+
+        if (!exists) {
+          const commitType = getCommitType(cTitle);
+          await Changelog.create({
+            type: 'discord',
+            sha: cSha,
+            title: cTitle,
+            content: cContent,
+            message: fullMsg,
+            formattedMessage: cTitle,
+            commitType,
+            author: cAuthor,
+            date: cDate,
+            url: c.url || ''
+          });
+          saved++;
+        }
       }
+      return res.json({ success: true, message: `成功处理 Discord Commits Webhook，落盘 ${saved} 条` });
     }
-    
-    // 清除限流记录
-    if (savedCount > 0 || allCommits.length === 0) {
-      await Changelog.deleteOne({ sha: 'rate_limit' });
+
+    // 2. 如果包含 embeds (Discord Bot / Embed 节点)
+    let title = '';
+    let content = '';
+    let author = body.username || 'Discord Webhook';
+    let date = new Date();
+    let url = '';
+
+    if (body.embeds && Array.isArray(body.embeds) && body.embeds.length > 0) {
+      const embed = body.embeds[0];
+      title = embed.title || embed.author?.name || (embed.description ? embed.description.split('\n')[0] : '更新日志');
+      content = embed.description || (embed.fields ? embed.fields.map(f => `${f.name}: ${f.value}`).join('\n') : title);
+      if (embed.timestamp) date = new Date(embed.timestamp);
+      if (embed.author?.name) author = embed.author.name;
+      if (embed.url) url = embed.url;
+    } 
+    // 3. 普通文本 content
+    else if (body.content) {
+      const lines = body.content.trim().split('\n');
+      title = lines[0] || '更新日志';
+      content = lines.slice(1).join('\n').trim() || title;
     }
-    
-    if (savedCount > 0) {
-      console.log(`✅ GitHub 同步完成，新增 ${savedCount} 条记录`);
+    // 4. 标准 JSON (title/message + content)
+    else if (body.title || body.message) {
+      const rawMsg = body.title || body.message;
+      const lines = rawMsg.trim().split('\n');
+      title = lines[0];
+      content = body.content || lines.slice(1).join('\n').trim() || title;
+      if (body.author) author = body.author;
     } else {
-      console.log(`✅ GitHub 同步完成，无新记录`);
+      return res.status(400).json({ error: '无效的 Discord Webhook 载荷格式' });
     }
-    
-    return savedCount;
-    
+
+    const sha = body.id || body.sha || `dc_${Date.now()}_${Buffer.from(title.slice(0, 15)).toString('hex')}`;
+
+    // 防重落盘校验
+    const exists = await Changelog.findOne({
+      $or: [
+        { sha: sha },
+        { title: title, date: { $gte: new Date(date.getTime() - 600000), $lte: new Date(date.getTime() + 600000) } }
+      ]
+    });
+
+    if (exists) {
+      return res.json({ success: true, message: '该更新日志已存在，跳过落盘' });
+    }
+
+    const commitType = getCommitType(title);
+    const newEntry = await Changelog.create({
+      type: 'discord',
+      sha,
+      title: title.trim(),
+      content: content.trim(),
+      message: `${title}\n${content}`,
+      formattedMessage: title.trim(),
+      commitType,
+      author,
+      date,
+      url
+    });
+
+    return res.json({
+      success: true,
+      message: 'Discord 更新日志解析并存入成功',
+      entry: newEntry
+    });
   } catch (error) {
-    console.error('❌ 获取 GitHub commits 失败:', error.message);
-    
-    if (error.response?.status === 403) {
-      console.error('⚠️ GitHub API 限流！');
-      const resetTime = error.response.headers['x-ratelimit-reset'];
-      if (resetTime) {
-        const resetDate = new Date(parseInt(resetTime) * 1000);
-        console.error(`⏰ 限流将在 ${resetDate.toLocaleString()} 重置`);
-      }
-      
-      await Changelog.findOneAndUpdate(
-        { sha: 'rate_limit' },
-        { 
-          type: 'auto',
-          sha: 'rate_limit',
-          message: 'GitHub API 限流',
-          date: new Date(),
-          author: 'system'
-        },
-        { upsert: true }
-      );
-    }
-    
-    return 0;
+    console.error('❌ 处理 Discord Webhook 异常:', error);
+    return res.status(500).json({ error: 'Webhook 处理失败' });
   }
-}
+};
 
-// ========== 路由 ==========
+// ==================== 路由配置 ====================
 
-// 获取更新日志
+// 1. 获取更新日志 (不再进行频繁的 GitHub API 轮询，直接读取 DB)
 router.get('/', async (req, res) => {
   try {
-    // 从数据库获取所有更新日志
     const entries = await Changelog.find()
       .sort({ date: -1 })
-      .limit(200); // 显示最近 200 条
-    
-    // 检查是否需要后台同步（每小时最多一次）
-    const lastAuto = await Changelog.findOne({ type: 'auto' }).sort({ date: -1 });
-    const rateLimited = await Changelog.findOne({ sha: 'rate_limit' });
-    
-    let shouldSync = false;
-    
-    if (!lastAuto) {
-      shouldSync = true;
-    } else if (rateLimited) {
-      const timeSinceLimit = Date.now() - new Date(rateLimited.date).getTime();
-      shouldSync = timeSinceLimit > 60 * 60 * 1000;
-    } else {
-      const lastSyncTime = new Date(lastAuto.date).getTime();
-      const hoursSinceLastSync = (Date.now() - lastSyncTime) / (1000 * 60 * 60);
-      shouldSync = hoursSinceLastSync > 1;
-    }
-    
-    if (shouldSync) {
-      console.log('🔄 触发后台 GitHub 同步...');
-      fetchAndSaveGitHubCommits().catch(err => 
-        console.error('后台同步 GitHub 失败:', err.message)
-      );
-    } else if (!rateLimited) {
-      console.log('⏭️ 跳过 GitHub 同步（距离上次同步不足1小时）');
-    }
-    
-    res.json({ entries });
+      .limit(200);
+
+    res.json({ success: true, entries });
   } catch (error) {
     console.error('获取更新日志失败:', error);
     res.status(500).json({ error: '获取失败' });
   }
 });
 
-// 手动添加更新日志
+// 2. Discord Webhook 接收端点
+router.post('/discord-changelog', handleDiscordWebhook);
+router.post('/webhook', handleDiscordWebhook);
+router.post('/', handleDiscordWebhook); // 当挂载在 /api/webhooks/discord-changelog 时触发
+
+// 3. 手动添加更新日志 (管理员)
 router.post('/manual', authMiddleware, async (req, res) => {
   try {
     const user = await User.findById(req.userId);
     if (user.role !== 'owner' && user.role !== 'admin') {
       return res.status(403).json({ error: '需要管理员权限' });
     }
-    
+
     const { title, content } = req.body;
-    
     if (!title || !content) {
       return res.status(400).json({ error: '请填写标题和内容' });
     }
-    
+
     const newEntry = await Changelog.create({
       type: 'manual',
       title: title.trim(),
       content: content.trim(),
+      formattedMessage: title.trim(),
       date: new Date(),
       author: user.username,
-      commitType: 'manual'
+      commitType: getCommitType(title)
     });
-    
-    console.log(`📝 手动添加更新: ${title} (by ${user.username})`);
-    
-    res.json({
-      message: '添加成功',
-      entry: newEntry
-    });
+
+    res.json({ message: '添加成功', entry: newEntry });
   } catch (error) {
     console.error('添加手动更新失败:', error);
     res.status(500).json({ error: '添加失败' });
   }
 });
 
-// 删除手动更新
+// 4. 删除更新日志 (管理员)
 router.delete('/manual/:id', authMiddleware, async (req, res) => {
   try {
     const user = await User.findById(req.userId);
     if (user.role !== 'owner' && user.role !== 'admin') {
       return res.status(403).json({ error: '需要管理员权限' });
     }
-    
+
     const entry = await Changelog.findById(req.params.id);
     if (!entry) {
       return res.status(404).json({ error: '条目不存在' });
     }
-    
-    if (entry.type !== 'manual') {
-      return res.status(400).json({ error: '只能删除手动添加的条目' });
-    }
-    
+
     await Changelog.deleteOne({ _id: req.params.id });
-    
-    console.log(`🗑️ 删除手动更新: ${entry.title} (by ${user.username})`);
-    
     res.json({ message: '删除成功' });
   } catch (error) {
-    console.error('删除手动更新失败:', error);
+    console.error('删除更新失败:', error);
     res.status(500).json({ error: '删除失败' });
   }
 });
 
-// 手动触发 GitHub 同步
+// 5. 管理员手动触发 GitHub 应急同步
 router.post('/sync-github', authMiddleware, async (req, res) => {
   try {
     const user = await User.findById(req.userId);
     if (user.role !== 'owner' && user.role !== 'admin') {
       return res.status(403).json({ error: '需要管理员权限' });
     }
-    
-    await Changelog.deleteOne({ sha: 'rate_limit' });
-    const count = await fetchAndSaveGitHubCommits();
-    res.json({
-      message: `同步完成，新增 ${count} 条记录`,
-      count
+
+    const response = await axios.get(GITHUB_API, {
+      params: { per_page: 30 },
+      headers: getGitHubHeaders(),
+      timeout: 10000
     });
+
+    let savedCount = 0;
+    for (const commit of response.data) {
+      const exists = await Changelog.findOne({ sha: commit.sha });
+      if (!exists) {
+        const cTitle = formatCommitMessage(commit.commit.message);
+        await Changelog.create({
+          type: 'auto',
+          sha: commit.sha,
+          title: cTitle,
+          content: commit.commit.message,
+          message: commit.commit.message,
+          formattedMessage: cTitle,
+          commitType: getCommitType(cTitle),
+          date: commit.commit.author.date,
+          author: commit.commit.author.name,
+          url: commit.html_url
+        });
+        savedCount++;
+      }
+    }
+
+    res.json({ message: `同步完成，新增 ${savedCount} 条记录`, count: savedCount });
   } catch (error) {
-    console.error('同步 GitHub 失败:', error);
-    res.status(500).json({ error: '同步失败' });
+    console.error('同步 GitHub 失败:', error.message);
+    res.status(500).json({ error: '同步 GitHub 失败: ' + error.message });
   }
 });
 
-// 导出函数
 module.exports = router;
-module.exports.fetchAndSaveGitHubCommits = fetchAndSaveGitHubCommits;

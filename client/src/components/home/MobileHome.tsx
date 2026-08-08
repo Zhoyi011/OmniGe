@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppData } from '../../contexts/AppDataContext';
 import { authApi, type User, type Persona } from '../../services/api';
+import { weddingApi } from '../../services/weddingApi';
 import DailyDiamond from '../diamond/DailyDiamond';
 import AvatarFrame from '../common/AvatarFrame';
 import { 
@@ -47,6 +48,7 @@ const MobileHome: React.FC = () => {
   const [loadingEquipped, setLoadingEquipped] = useState(true);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState<string>('');
+  const [myWedding, setMyWedding] = useState<any | null>(null);
 
   // 1. 加载并同步装备的头像框
   const loadEquippedFrame = async () => {
@@ -72,6 +74,20 @@ const MobileHome: React.FC = () => {
 
   useEffect(() => {
     loadEquippedFrame();
+
+    const checkWedding = async () => {
+      try {
+        const list = await weddingApi.getWeddingList();
+        const currentUserId = userInfo?._id;
+        if (currentUserId && list.length > 0) {
+          const found = list.find(w => w.groom?._id === currentUserId || w.bride?._id === currentUserId);
+          if (found) setMyWedding(found);
+        }
+      } catch (e) {
+        console.error('获取婚礼失败:', e);
+      }
+    };
+    checkWedding();
     
     // 监听角色变动事件
     const handlePersonaChange = () => {
@@ -255,6 +271,44 @@ const MobileHome: React.FC = () => {
                 <ArrowUpRight className="w-3.5 h-3.5 text-gray-400 dark:text-zinc-400" />
               </button>
             </div>
+
+            {/* 💒 婚礼 / 💕 情侣小窝专属挂件 */}
+            {myWedding ? (
+              <div className="bg-gradient-to-r from-pink-900/80 via-rose-900/80 to-slate-900 border border-pink-500/40 rounded-3xl p-4 shadow-xl text-white flex items-center justify-between relative overflow-hidden">
+                <div className="absolute top-0 right-0 w-32 h-32 bg-pink-500/20 rounded-full blur-2xl pointer-events-none" />
+                <div className="relative z-10">
+                  <div className="flex items-center gap-1.5 text-pink-300 font-extrabold text-xs">
+                    <Heart className="w-4 h-4 fill-pink-400 text-pink-400 animate-pulse" />
+                    <span>💕 情侣小窝</span>
+                  </div>
+                  <p className="text-sm font-black text-pink-100 mt-1">{myWedding.weddingTitle || myWedding.title || '甜蜜婚礼'}</p>
+                  <p className="text-[10px] text-pink-200/70 mt-0.5">连结已建立 · 点击返回教堂或专属小窝</p>
+                </div>
+                <button
+                  onClick={() => navigate('/wedding')}
+                  className="relative z-10 px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:scale-105 active:scale-95 text-white font-bold text-xs shadow-md transition"
+                >
+                  进入小窝
+                </button>
+              </div>
+            ) : (
+              <div className="bg-gradient-to-r from-pink-500/10 via-rose-500/10 to-amber-500/10 border border-pink-500/30 rounded-3xl p-4 shadow-md flex items-center justify-between">
+                <div>
+                  <div className="flex items-center gap-1.5 text-pink-500 dark:text-pink-300 font-extrabold text-xs">
+                    <Sparkles className="w-4 h-4 text-amber-400" />
+                    <span>💒 世纪婚礼大厅</span>
+                  </div>
+                  <p className="text-xs font-bold text-gray-800 dark:text-zinc-200 mt-1">邂逅倾心羁绊，预约浪漫婚典</p>
+                  <p className="text-[10px] text-gray-400 dark:text-zinc-500 mt-0.5">自定义誓言、选购婚戒与 AI 司仪开场</p>
+                </div>
+                <button
+                  onClick={() => navigate('/wedding')}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-amber-500 text-white font-bold text-xs shadow-md hover:scale-105 transition active:scale-95 flex-shrink-0"
+                >
+                  预约婚礼
+                </button>
+              </div>
+            )}
 
             {/* 签到卡片 */}
             <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-850 rounded-3xl p-1.5 shadow-lg relative">

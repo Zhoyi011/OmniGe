@@ -137,31 +137,36 @@ const PersonaSwitchPanel: React.FC<Props> = ({
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: -10, scale: 0.95 }}
       transition={{ duration: 0.15 }}
-      className={positionClass}
+      className={`fixed z-[9999] backdrop-blur-xl bg-slate-900/90 text-slate-100 border border-slate-800/80 rounded-3xl shadow-2xl p-4 w-80 max-w-sm flex flex-col gap-3 ${
+        position === 'top-right' ? 'top-16 right-4' : 'top-16 left-4'
+      }`}
     >
       {/* 头部 */}
-      <div className="panel-header">
-        <span>切换角色 ({personas.length})</span>
-        <span className="shortcut-badge">
-          <i className="fas fa-keyboard"></i> Tab 切换
+      <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+        <span className="font-bold text-sm bg-gradient-to-r from-purple-200 to-pink-200 bg-clip-text text-transparent">
+          切换角色 ({personas.length})
+        </span>
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/20 text-purple-300 border border-purple-500/30 flex items-center gap-1 font-semibold">
+          Tab 切换
         </span>
       </div>
 
       {/* 搜索框 */}
-      <div className="panel-search">
+      <div className="relative">
         <input
           type="text"
           placeholder="搜索角色..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           autoFocus
+          className="w-full bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500/60 transition"
         />
       </div>
 
       {/* 角色列表 */}
-      <div className="panel-list">
+      <div className="max-h-60 overflow-y-auto space-y-1.5 custom-scrollbar pr-1">
         {sortedPersonas.length === 0 ? (
-          <div className="panel-empty">暂无匹配角色</div>
+          <div className="py-6 text-center text-xs text-slate-500">暂无匹配角色</div>
         ) : (
           sortedPersonas.map(persona => {
             const isCurrent = currentPersona?._id === persona._id;
@@ -169,28 +174,30 @@ const PersonaSwitchPanel: React.FC<Props> = ({
             return (
               <button
                 key={persona._id}
-                className={`panel-item ${isCurrent ? 'active' : ''}`}
+                className={`w-full p-2.5 rounded-2xl flex items-center justify-between gap-3 text-left transition cursor-pointer ${
+                  isCurrent 
+                    ? 'bg-purple-600/20 border border-purple-500/40 text-purple-200 font-bold' 
+                    : 'bg-slate-950/40 border border-slate-800/60 hover:bg-slate-800/60 text-slate-300'
+                }`}
                 onClick={() => {
                   saveRecent(persona._id);
                   onSelect(persona);
                   onClose();
                 }}
               >
-                <div className="panel-item-avatar">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <AvatarFrame
                     avatarUrl={persona.avatar || ''}
                     frameName={frameName}
                     size="sm"
                   />
-                </div>
-                <div className="panel-item-info">
-                  <div className="panel-item-name">{persona.displayName || persona.name}</div>
-                  <div className="panel-item-number">#{persona.sameNameNumber || '?'}</div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold truncate">{persona.displayName || persona.name}</div>
+                    <div className="text-[10px] text-slate-400 font-mono">#{persona.sameNameNumber || '?'}</div>
+                  </div>
                 </div>
                 {isCurrent && (
-                  <div className="panel-item-check">
-                    <i className="fas fa-check-circle"></i>
-                  </div>
+                  <span className="text-emerald-400 text-xs flex-shrink-0">✓ 当前</span>
                 )}
               </button>
             );
@@ -198,10 +205,17 @@ const PersonaSwitchPanel: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 底部提示 */}
-      <div className="panel-footer">
-        <i className="fas fa-lightbulb"></i> 
-        按 <kbd>Tab</kbd> 切换角色，<kbd>Shift+Tab</kbd> 上一个，<kbd>ESC</kbd> 关闭
+      {/* 底部提示: 使用 Flex 优雅对齐防止换行 */}
+      <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400 font-mono whitespace-nowrap">
+        <span className="flex items-center gap-1">
+          <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] font-bold text-slate-200">Tab</kbd> 切换
+        </span>
+        <span className="flex items-center gap-1">
+          <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] font-bold text-slate-200">Shift+Tab</kbd> 上一个
+        </span>
+        <span className="flex items-center gap-1">
+          <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] font-bold text-slate-200">Esc</kbd> 关闭
+        </span>
       </div>
     </motion.div>
   );

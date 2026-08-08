@@ -17,6 +17,7 @@ import { useFriend } from '../../contexts/FriendContext';
 import AddFriendModal from '../friends/AddFriendModal';
 import FriendList from '../friends/FriendList';
 import FriendRequests from '../friends/FriendRequests';
+import MailboxModal from '../common/MailboxModal';
 import PrivateChat from '../chat/PrivateChat';
 import { 
   Users, UserPlus, Mail, Menu, Home, MessageCircle, Newspaper, 
@@ -121,10 +122,11 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
   const { enterAFKManually, requestIOSPlayback } = useAFK();
   const { unreadCount: friendUnreadCount } = useFriend();
 
-  // 好友相关状态
+  // 好友与邮件箱 Modal 状态
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
   const [showFriendList, setShowFriendList] = useState(false);
   const [showFriendRequests, setShowFriendRequests] = useState(false);
+  const [showMailboxModal, setShowMailboxModal] = useState(false);
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
 
   // 🆕 手动进入 AFK 并处理 iOS 播放
@@ -288,12 +290,13 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
       items: [
         { icon: <Users className="w-4 h-4" />, label: '好友列表', action: 'friends', color: 'from-green-500 to-emerald-500' },
         { icon: <UserPlus className="w-4 h-4" />, label: '添加好友', action: 'addFriend', color: 'from-purple-500 to-pink-500' },
-        { icon: <Mail className="w-4 h-4" />, label: '好友申请', action: 'requests', color: 'from-amber-500 to-orange-500', badge: friendUnreadCount },
+        { icon: <Mail className="w-4 h-4" />, label: '全能收件箱', action: 'mailbox', color: 'from-amber-500 to-orange-500', badge: friendUnreadCount },
       ]
     },
     {
       title: '奇妙世界',
       items: [
+        { icon: <span className="text-sm">💒</span>, label: '婚礼大厅', action: 'wedding', color: 'from-pink-500 to-rose-500' },
         { icon: <Gamepad2 className="w-4 h-4" />, label: '活动中心 (小游戏)', action: 'activityCenter', color: 'from-indigo-500 to-purple-500' },
         { icon: <Mic className="w-4 h-4" />, label: '星海语音房', action: 'voiceRooms', color: 'from-violet-500 to-fuchsia-500' },
         { icon: <BookOpen className="w-4 h-4" />, label: '墨香阁', action: 'novel', color: 'from-amber-500 to-orange-500' },
@@ -308,6 +311,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         { icon: <Search className="w-4 h-4" />, label: '搜索', action: 'search', color: 'from-blue-500 to-cyan-500' },
         { icon: <Settings className="w-4 h-4" />, label: '账号设置', action: 'settings', color: 'from-gray-500 to-gray-600' },
         { icon: <MessageSquare className="w-4 h-4" />, label: '意见 & Bug反馈', action: 'feedback', color: 'from-cyan-500 to-blue-500' },
+        ...((userData?.role === 'admin' || userData?.role === 'super_admin' || userData?.role === 'owner') ? [
+          { icon: <Lock className="w-4 h-4" />, label: '管理员面板', action: 'adminDashboard', color: 'from-amber-500 to-orange-500' }
+        ] : [])
       ]
     }
   ], [friendUnreadCount]);
@@ -329,10 +335,14 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         setShowAddFriendModal(true);
         break;
       case 'requests':
-        setShowFriendRequests(true);
+      case 'mailbox':
+        setShowMailboxModal(true);
         break;
       case 'search':
         navigate('/search');
+        break;
+      case 'wedding':
+        navigate('/wedding');
         break;
       case 'persona':
         navigate('/persona');
@@ -360,6 +370,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         break;
       case 'feedback':
         navigate('/feedback');
+        break;
+      case 'adminDashboard':
+        navigate('/admin/dashboard');
         break;
     }
   }, [navigate]);
@@ -404,6 +417,16 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
 
           {/* 右侧按钮组 */}
           <div className="flex items-center gap-1">
+            <motion.button
+              whileTap={{ scale: 0.95 }}
+              onClick={() => navigate('/wedding')}
+              className="px-2 py-1 rounded-full bg-gradient-to-r from-pink-500/20 via-rose-500/20 to-amber-500/20 border border-pink-400/40 text-pink-600 dark:text-pink-300 font-bold text-xs flex items-center gap-1 shadow-sm hover:scale-105 transition-all duration-200"
+              title="婚礼大厅"
+            >
+              <span className="animate-pulse">💒</span>
+              <span className="text-[11px]">婚礼</span>
+            </motion.button>
+
             <motion.button
               whileTap={{ scale: 0.95 }}
               onClick={handleEnterAFK}
@@ -804,6 +827,11 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         targetPersonaName={selectedPrivateChat?.name || ''}
         targetPersonaAvatar={selectedPrivateChat?.avatar}
         targetPersonaNumber={selectedPrivateChat?.number}
+      />
+
+      <MailboxModal
+        isOpen={showMailboxModal}
+        onClose={() => setShowMailboxModal(false)}
       />
     </motion.div>
   );

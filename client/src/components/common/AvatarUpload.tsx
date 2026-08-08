@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
+import { ImageCropperModal } from './ImageCropperModal';
 
 interface Props {
   currentAvatar?: string;
@@ -13,6 +14,18 @@ interface Props {
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
+function dataURLtoFile(dataurl: string, filename: string): File {
+  const arr = dataurl.split(',');
+  const mime = arr[0].match(/:(.*?);/)?.[1] || 'image/jpeg';
+  const bstr = atob(arr[1]);
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+  while (n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+  return new File([u8arr], filename, { type: mime });
+}
+
 const AvatarUpload: React.FC<Props> = ({ 
   currentAvatar, 
   onUpload, 
@@ -22,6 +35,8 @@ const AvatarUpload: React.FC<Props> = ({
   personaId 
 }) => {
   const [preview, setPreview] = useState<string | null>(null);
+  const [rawCropImage, setRawCropImage] = useState<string | null>(null);
+  const [showCropper, setShowCropper] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -35,18 +50,26 @@ const AvatarUpload: React.FC<Props> = ({
       return;
     }
 
-    if (file.size > 10 * 1024 * 1024) {
-      toast.error('图片大小不能超过 10MB');
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('图片大小不能超过 15MB');
       return;
     }
 
     const reader = new FileReader();
     reader.onloadend = () => {
-      setPreview(reader.result as string);
+      setRawCropImage(reader.result as string);
+      setShowCropper(true);
     };
     reader.readAsDataURL(file);
+    // clear input value so same file can be re-selected
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
 
-    uploadFile(file);
+  const handleCropComplete = (croppedBase64: string) => {
+    setShowCropper(false);
+    setPreview(croppedBase64);
+    const croppedFile = dataURLtoFile(croppedBase64, `avatar_${Date.now()}.jpg`);
+    uploadFile(croppedFile);
   };
 
   const uploadFile = async (file: File) => {
@@ -72,7 +95,7 @@ const AvatarUpload: React.FC<Props> = ({
       const data = await response.json();
       if (response.ok) {
         toast.success('头像上传成功');
-        onUpload(data.avatar);
+        onUpload(data.avatar || data.url || preview);
         window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         setTimeout(() => {
           onClose();
@@ -199,6 +222,19 @@ const AvatarUpload: React.FC<Props> = ({
           />
         </div>
       </motion.div>
+
+      {/* 自由裁剪 Modal */}
+      {showCropper && rawCropImage && (
+        <ImageCropperModal
+          isOpen={showCropper}
+          imageSrc={rawCropImage}
+          title="裁剪头像"
+          aspect={1}
+          cropShape="rect"
+          onCropComplete={handleCropComplete}
+          onCancel={() => setShowCropper(false)}
+        />
+      )}
     </motion.div>
   );
 };

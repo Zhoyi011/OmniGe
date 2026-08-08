@@ -146,6 +146,12 @@ const connectDatabase = () => {
     } catch (err) {
       console.error('❌ [NewbieChannel] 初始化/自动加入失败:', err);
     }
+    try {
+      const { initShop } = require('./utils/initShop');
+      await initShop();
+    } catch (err) {
+      console.error('❌ [initShop] 商城可销商品同步失败:', err);
+    }
   })
   .catch(err => console.error('❌ [MongoDB] 连接失败:', err.message));
 };
@@ -338,6 +344,7 @@ app.use('/api/persona', standardLimit, personaRoutes);
 app.use('/api/room', standardLimit, roomRoutes);
 app.use('/api/user', standardLimit, userRoutes);
 app.use('/api/changelog', strictLimit, changelogRoutes);
+app.use('/api/webhooks/discord-changelog', changelogRoutes);
 app.use('/api/search', standardLimit, searchRoutes);
 app.use('/api/diamond', standardLimit, diamondRoutes);
 app.use('/api/translate', standardLimit, translateRoutes);
@@ -415,9 +422,50 @@ app.post('/api/security/alert', async (req, res) => {
   res.json({ received: true });
 });
 
-// ===== 通知与消息占位端点 (兼容客户端) =====
-app.get('/api/notifications', (req, res) => {
-  res.json({ success: true, notifications: [], unreadCount: 0 });
+// ===== 通知与消息真实端点 (连接 Notification 模型) =====
+const Notification = require('./models/Notification');
+
+app.get('/api/notifications', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader) return res.json({ success: true, notifications: [], unreadCount: 0 });
+    const token = authHeader.split(' ')[1];
+    const { verifyToken } = require('./middlewares/authMiddleware');
+    const decoded = verifyToken(token);
+    if (!decoded || !decoded.userId) return res.json({ success: true, notifications: [], unreadCount: 0 });
+
+    const notifications = await Notification.find({ userId: decoded.userId }).sort({ createdAt: -1 }).limit(100);
+    const unreadCount = notifications.filter(n => !n.read).length;
+
+    res.json({ success: true, notifications, unreadCount });
+  } catch (err) {
+    res.json({ success: true, notifications: [], unreadCount: 0 });
+  }
+});
+
+app.put('/api/notifications/read-all', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader) return res.json({ success: true });
+    const token = authHeader.split(' ')[1];
+    const { verifyToken } = require('./middlewares/authMiddleware');
+    const decoded = verifyToken(token);
+    if (decoded && decoded.userId) {
+      await Notification.updateMany({ userId: decoded.userId, read: false }, { $set: { read: true } });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.json({ success: true });
+  }
+});
+
+app.put('/api/notifications/:id/read', async (req, res) => {
+  try {
+    await Notification.findByIdAndUpdate(req.params.id, { $set: { read: true } });
+    res.json({ success: true });
+  } catch (err) {
+    res.json({ success: true });
+  }
 });
 
 // ===== 404 处理 =====

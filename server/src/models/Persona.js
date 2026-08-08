@@ -42,6 +42,13 @@ const personaSchema = new mongoose.Schema({
     default: 1
   },
   
+  // 角色类型模式: 'normal' 普通角色 | 'oc' 原创角色
+  roleMode: {
+    type: String,
+    enum: ['normal', 'oc'],
+    default: 'normal'
+  },
+  
   // 统计数据
   usageCount: {
     type: Number,
@@ -285,6 +292,7 @@ personaSchema.methods.toSafeObject = function() {
     tags: this.tags,
     status: this.status,
     sameNameNumber: this.sameNameNumber,
+    roleMode: this.roleMode || 'normal',
     userId: this.userId,
     usageCount: this.usageCount,
     viewCount: this.viewCount,

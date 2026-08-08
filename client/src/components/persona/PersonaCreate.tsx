@@ -13,7 +13,8 @@ const PersonaCreate = () => {
     name: '',
     description: '',
     tags: '',
-    avatar: ''
+    avatar: '',
+    roleMode: 'normal' as 'normal' | 'oc'
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -86,7 +87,8 @@ const PersonaCreate = () => {
         name: formData.name.trim(),
         description: formData.description.trim(),
         tags: tagValidation.tags,
-        avatar: formData.avatar  // 🔥 传递头像 URL
+        avatar: formData.avatar,  // 🔥 传递头像 URL
+        roleMode: formData.roleMode // 🔥 角色模式
       });
       
       toast.success('角色申请已提交，等待审核');
@@ -167,6 +169,50 @@ const PersonaCreate = () => {
                   <p className="text-xs text-red-500 mt-1">请上传角色头像</p>
                 )}
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">建议使用 1:1 比例的图片，支持 JPG、PNG、GIF</p>
+              </div>
+
+              {/* 角色类型模式 */}
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  角色模式 <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <div
+                    onClick={() => setFormData({ ...formData, roleMode: 'normal' })}
+                    className={`cursor-pointer p-3.5 rounded-2xl border transition-all flex flex-col justify-between ${
+                      formData.roleMode === 'normal'
+                        ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 shadow-md ring-2 ring-blue-500/30'
+                        : 'bg-gray-50 dark:bg-gray-700/40 border-gray-200 dark:border-gray-600 hover:border-blue-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-bold text-sm text-gray-800 dark:text-gray-100">🎭 普通角色</span>
+                      {formData.roleMode === 'normal' && (
+                        <span className="text-xs bg-blue-500 text-white px-2 py-0.5 rounded-full font-bold">已选</span>
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">衍生角色/同人产物或经典网络设定</p>
+                  </div>
+
+                  <div
+                    onClick={() => setFormData({ ...formData, roleMode: 'oc' })}
+                    className={`cursor-pointer p-3.5 rounded-2xl border transition-all flex flex-col justify-between ${
+                      formData.roleMode === 'oc'
+                        ? 'bg-amber-50 dark:bg-amber-900/30 border-amber-500 shadow-md ring-2 ring-amber-500/30'
+                        : 'bg-gray-50 dark:bg-gray-700/40 border-gray-200 dark:border-gray-600 hover:border-amber-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-bold text-sm text-amber-600 dark:text-amber-300 flex items-center gap-1">
+                        ✨ 原创角色 <span className="text-[10px] bg-gradient-to-r from-orange-500 to-amber-500 text-white font-extrabold px-1.5 py-0.2 rounded-full">原创</span>
+                      </span>
+                      {formData.roleMode === 'oc' && (
+                        <span className="text-xs bg-amber-500 text-white px-2 py-0.5 rounded-full font-bold">已选</span>
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">自主原创设计 OC，主页独有橙色【原创】标识</p>
+                  </div>
+                </div>
               </div>
 
               {/* 角色名称 */}

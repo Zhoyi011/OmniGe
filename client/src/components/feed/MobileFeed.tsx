@@ -324,7 +324,11 @@ export const MobileFeed: React.FC = () => {
         <div className="flex items-start gap-3">
           <AvatarFrame
             avatarUrl={post.personaId?.avatar || 'https://ui-avatars.com/api/?name=U&background=3b82f6&color=fff&size=128'}
-            frameName={post.personaId?.equipped?.avatarFrame?.image || post.personaId?.equipped?.avatarFrame?.name || null}
+            frameName={
+              typeof post.personaId?.equipped?.avatarFrame === 'object'
+                ? (post.personaId?.equipped?.avatarFrame?.image || post.personaId?.equipped?.avatarFrame?.name || null)
+                : (post.personaId?.equipped?.avatarFrame || post.personaId?.avatarFrame || null)
+            }
             size="md"
           />
           <div className="flex-1 min-w-0">

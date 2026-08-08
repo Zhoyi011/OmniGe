@@ -1,9 +1,10 @@
 // client/src/components/auth/LoginNew.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { auth } from '../../firebase/config';
 import toast from 'react-hot-toast';
+import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
@@ -35,6 +36,9 @@ const LoginNew = () => {
     toast.error('验证码加载失败，请刷新页面');
   }, []);
   const [checkingAuth, setCheckingAuth] = useState(true);
+
+  const [showLegalModal, setShowLegalModal] = useState(false);
+  const [legalTab, setLegalTab] = useState('tab1');
 
   // 自动检测登录状态
   useEffect(() => {
@@ -396,13 +400,19 @@ const LoginNew = () => {
           <div className="mt-6 text-center">
             <p className="text-white/60 text-xs">
               继续即表示你同意我们的
-              <span onClick={() => navigate('/terms')} className="text-white/90 hover:text-white underline mx-1 cursor-pointer">服务条款</span>
+              <span onClick={() => { setLegalTab('tab1'); setShowLegalModal(true); }} className="text-white/90 hover:text-white underline mx-1 cursor-pointer">服务条款</span>
               和
-              <span onClick={() => navigate('/privacy')} className="text-white/90 hover:text-white underline mx-1 cursor-pointer">隐私政策</span>
+              <span onClick={() => { setLegalTab('tab5'); setShowLegalModal(true); }} className="text-white/90 hover:text-white underline mx-1 cursor-pointer">隐私政策</span>
             </p>
           </div>
         </div>
       </div>
+
+      <TermsAndPrivacyModal
+        isOpen={showLegalModal}
+        onClose={() => setShowLegalModal(false)}
+        defaultTab={legalTab}
+      />
 
       <style>{`
         @keyframes blob {
