@@ -82,8 +82,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[10000] p-4">
-      <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden transform transition-all border border-gray-100 dark:border-gray-800">
+    <div 
+      className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-[10000] p-4"
+      onClick={onClose}
+    >
+      <div 
+        className="bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl shadow-2xl shadow-sky-900/10 w-full max-w-md overflow-hidden transform transition-all text-slate-800"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="bg-gradient-to-r from-red-500 to-rose-600 px-6 py-5 flex items-center justify-between text-white">
           <div className="flex items-center gap-2">
             <svg className="w-5 h-5 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -93,7 +99,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           </div>
           <button 
             onClick={onClose}
-            className="text-white/80 hover:text-white transition-colors p-1 hover:bg-white/10 rounded-full"
+            className="text-white/80 hover:text-white transition-colors p-1 hover:bg-white/10 rounded-full cursor-pointer"
           >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

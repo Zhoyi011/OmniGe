@@ -143,6 +143,8 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
     if (currentStep < steps.length - 1) {
       setCurrentStep(prev => prev + 1);
     } else {
+      localStorage.setItem('has_seen_guide_v1', 'true');
+      localStorage.setItem('hasCompletedDesktopTour_v1', 'true');
       onComplete?.();
       onClose();
     }
@@ -154,33 +156,43 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
     }
   };
 
+  const handleClose = () => {
+    localStorage.setItem('has_seen_guide_v1', 'true');
+    localStorage.setItem('hasCompletedDesktopTour_v1', 'true');
+    onClose();
+  };
+
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+      <div 
+        className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
+        onClick={handleClose}
+      >
         <motion.div
           initial={{ opacity: 0, scale: 0.92, y: 20 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.92, y: 20 }}
-          className="relative w-full max-w-3xl bg-gray-900/95 border border-gray-700/80 rounded-3xl shadow-2xl overflow-hidden text-white flex flex-col max-h-[90vh]"
+          onClick={(e) => e.stopPropagation()}
+          className="relative w-full max-w-3xl bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl shadow-2xl shadow-sky-900/10 overflow-hidden text-slate-800 flex flex-col max-h-[90vh]"
         >
           {/* Top Header Bar */}
-          <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/60 flex-shrink-0">
+          <div className="px-6 py-4 border-b border-sky-100 flex items-center justify-between bg-sky-50/80 flex-shrink-0">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-purple-600 flex items-center justify-center text-white shadow-md">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-500 flex items-center justify-center text-white shadow-md shadow-sky-500/20">
                 <Sparkles className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-gray-100 flex items-center gap-2">
-                  万物阁桌面大屏深度功能指南
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
+                <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                  万物阁大屏功能深度指南
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200 font-semibold">
                     Step {currentStep + 1} / {steps.length}
                   </span>
                 </h3>
               </div>
             </div>
             <button
-              onClick={onClose}
-              className="text-gray-400 hover:text-white p-1.5 rounded-full hover:bg-gray-800 transition"
+              onClick={handleClose}
+              className="text-slate-400 hover:text-slate-700 p-1.5 rounded-full hover:bg-slate-100 transition cursor-pointer"
               title="关闭指南"
             >
               <X className="w-5 h-5" />
@@ -188,7 +200,7 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
           </div>
 
           {/* Modal Body */}
-          <div className={`p-6 sm:p-8 flex-1 overflow-y-auto bg-gradient-to-b ${stepData.bgGradient}`}>
+          <div className="p-6 sm:p-8 flex-1 overflow-y-auto bg-slate-50/50">
             <AnimatePresence mode="wait">
               <motion.div
                 key={currentStep}
@@ -200,22 +212,22 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
               >
                 {/* Title Section */}
                 <div>
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 backdrop-blur-md border border-white/15 text-xs font-semibold mb-3">
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-100 border border-sky-200 text-sky-800 text-xs font-semibold mb-3">
                     {stepData.icon}
                     <span>{stepData.badge}</span>
                   </div>
-                  <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mb-2">
+                  <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-800 mb-2">
                     {stepData.title}
                   </h2>
-                  <p className="text-sm sm:text-base text-gray-300 leading-relaxed">
+                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
                     {stepData.subtitle}
                   </p>
                 </div>
 
                 {/* Shortcut Tip banner if present */}
                 {stepData.shortcutTip && (
-                  <div className="p-3.5 rounded-2xl bg-purple-500/15 border border-purple-500/30 flex items-center gap-3 text-purple-200 text-xs sm:text-sm font-medium shadow-inner">
-                    <Command className="w-5 h-5 text-purple-400 flex-shrink-0" />
+                  <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex items-center gap-3 text-sky-800 text-xs sm:text-sm font-medium shadow-inner">
+                    <Command className="w-5 h-5 text-sky-600 flex-shrink-0" />
                     <span>{stepData.shortcutTip}</span>
                   </div>
                 )}
@@ -228,12 +240,12 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
                       initial={{ opacity: 0, y: 15 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: idx * 0.1 }}
-                      className="p-4 rounded-2xl bg-gray-800/60 border border-gray-700/60 hover:border-gray-600 transition flex flex-col justify-between"
+                      className="p-4 rounded-2xl bg-white border border-slate-100 shadow-sm hover:shadow-md transition flex flex-col justify-between"
                     >
                       <div>
                         <div className="text-2xl mb-2.5">{item.icon}</div>
-                        <h4 className="text-sm font-bold text-gray-100 mb-1.5">{item.title}</h4>
-                        <p className="text-xs text-gray-400 leading-relaxed">{item.desc}</p>
+                        <h4 className="text-sm font-bold text-slate-800 mb-1.5">{item.title}</h4>
+                        <p className="text-xs text-slate-500 leading-relaxed">{item.desc}</p>
                       </div>
                     </motion.div>
                   ))}
@@ -243,15 +255,15 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
           </div>
 
           {/* Footer Controls */}
-          <div className="px-6 py-4 border-t border-gray-800 bg-gray-950/80 flex items-center justify-between flex-shrink-0">
+          <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between flex-shrink-0">
             {/* Step indicators */}
             <div className="flex items-center gap-2">
               {steps.map((_, i) => (
                 <button
                   key={i}
                   onClick={() => setCurrentStep(i)}
-                  className={`h-2 rounded-full transition-all duration-300 ${
-                    i === currentStep ? 'w-8 bg-blue-500' : 'w-2 bg-gray-700 hover:bg-gray-600'
+                  className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                    i === currentStep ? 'w-8 bg-sky-500' : 'w-2 bg-slate-200 hover:bg-slate-300'
                   }`}
                   title={`跳至第 ${i + 1} 步`}
                 />
@@ -263,14 +275,14 @@ export const DesktopOnboardingModal: React.FC<DesktopOnboardingModalProps> = ({
               {currentStep > 0 && (
                 <button
                   onClick={handleBack}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 transition flex items-center gap-1"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 transition flex items-center gap-1 cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" /> 上一步
                 </button>
               )}
               <button
                 onClick={handleNext}
-                className={`px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r ${stepData.accentColor} hover:opacity-90 transition shadow-lg flex items-center gap-1.5`}
+                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-sky-500 hover:bg-sky-600 transition shadow-md shadow-sky-500/20 flex items-center gap-1.5 cursor-pointer"
               >
                 {currentStep === steps.length - 1 ? (
                   <>

@@ -48,23 +48,24 @@ body {
   height: 100%;
 }
 
-/* ========== 浅色模式（默认）========== */
+/* ========== 浅色/默认模式 (清新蓝白主题) ========== */
 html, 
 html.light,
 html.light body,
 html.light #root {
-  background-color: #f9fafb;
+  background-color: #f0f9ff;
+  background-image: linear-gradient(135deg, #f8fafc 0%, #f0f9ff 50%, #eff6ff 100%);
   color-scheme: light;
-  color: #1f2937;
+  color: #1e293b;
 }
 
-/* ========== 深色模式 ========== */
+/* ========== 深色模式柔和玻璃调 ========== */
 html.dark,
 html.dark body,
 html.dark #root {
   background-color: #0f172a;
   color-scheme: dark;
-  color: #e2e8f0;
+  color: #f1f5f9;
 }
 
 /* ========== 深色模式全局覆盖 ========== */

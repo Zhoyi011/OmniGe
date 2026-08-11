@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 750" width="1200" height="750">
+  <defs>
+    <linearGradient id="bg3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#311042"/>
+      <stop offset="50%" stop-color="#4c1d95"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="mailG" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="750" fill="url(#bg3)"/>
+  <circle cx="600" cy="350" r="320" fill="#c084fc" opacity="0.15" filter="blur(90px)"/>
+
+  <!-- Window Frame -->
+  <rect x="60" y="50" width="1080" height="650" rx="20" fill="rgba(15, 23, 42, 0.85)" stroke="rgba(192, 132, 252, 0.25)" stroke-width="2"/>
+  <rect x="60" y="50" width="1080" height="48" rx="20" fill="rgba(255, 255, 255, 0.06)"/>
+  <circle cx="95" cy="74" r="7" fill="#ef4444"/>
+  <circle cx="120" cy="74" r="7" fill="#eab308"/>
+  <circle cx="145" cy="74" r="7" fill="#22c55e"/>
+  <text x="600" y="79" fill="#94a3b8" font-family="sans-serif" font-size="14" text-anchor="middle" font-weight="500">万物阁 · 跨时空信封邮箱与角色来信</text>
+
+  <!-- Letter Modal -->
+  <rect x="250" y="130" width="700" height="500" rx="24" fill="rgba(255, 255, 255, 0.95)" shadow="0 25px 50px rgba(0,0,0,0.5)"/>
+  <text x="600" y="190" fill="#4c1d95" font-family="serif" font-size="26" text-anchor="middle" font-weight="bold">✉️ 来自【白狐千寻】的跨时空信件</text>
+  <line x1="300" y1="210" x2="900" y2="210" stroke="#e9d5ff" stroke-width="2"/>
+  <text x="320" y="260" fill="#334155" font-family="sans-serif" font-size="16">亲爱的主公：</text>
+  <text x="320" y="300" fill="#475569" font-family="sans-serif" font-size="15">见字如面。今日闻说凡间飘起了初雪，千寻便寄来这封藏有红梅香气的信笺。</text>
+  <text x="320" y="335" fill="#475569" font-family="sans-serif" font-size="15">附赠给主公的系统福利，请收下千寻为你准备的 20 颗璀璨钻石。</text>
+  <text x="320" y="370" fill="#475569" font-family="sans-serif" font-size="15">愿你此后风雪不侵，常伴欢愉。</text>
+
+  <!-- Gift Box in Letter -->
+  <rect x="320" y="420" width="560" height="70" rx="16" fill="#f3e8ff" stroke="#c084fc" stroke-width="1.5"/>
+  <text x="360" y="460" fill="#7e22ce" font-family="sans-serif" font-size="18" font-weight="bold">💎 附件：钻石大礼包 (+20 钻石)</text>
+  <rect x="730" y="435" width="130" height="40" rx="20" fill="url(#mailG)"/>
+  <text x="795" y="460" fill="#ffffff" font-family="sans-serif" font-size="14" text-anchor="middle" font-weight="bold">一键领取</text>
+</svg>

@@ -204,9 +204,10 @@ const NovelHome: React.FC = () => {
     if (isLoggedIn) {
       navigate('/chat');
     } else {
-      navigate('/login');
+      const redirectParam = encodeURIComponent(location.pathname + location.search);
+      navigate(`/login?redirect=${redirectParam}`);
     }
-  }, [isLoggedIn, navigate]);
+  }, [isLoggedIn, navigate, location]);
 
   // 🔥 检查登录状态
   const checkAuth = useCallback((): boolean => {
@@ -787,7 +788,10 @@ const NovelHome: React.FC = () => {
             ) : (
               <button 
                 className="btn-login" 
-                onClick={() => navigate('/login')}
+                onClick={() => {
+                  const redirectParam = encodeURIComponent(location.pathname + location.search);
+                  navigate(`/login?redirect=${redirectParam}`);
+                }}
                 style={{
                   background: 'var(--primary-color, #d4a574)',
                   color: '#fff',
@@ -962,7 +966,14 @@ const NovelHome: React.FC = () => {
                         </div>
                       </div>
                       <div className="menu-footer">
-                        <button className="logout-btn" onClick={() => navigate('/login')} style={{ background: 'var(--primary-color)', color: '#fff' }}>
+                        <button 
+                          className="logout-btn" 
+                          onClick={() => {
+                            const redirectParam = encodeURIComponent(location.pathname + location.search);
+                            navigate(`/login?redirect=${redirectParam}`);
+                          }} 
+                          style={{ background: 'var(--primary-color)', color: '#fff' }}
+                        >
                           <i className="fas fa-sign-in-alt"></i> 去登录
                         </button>
                       </div>

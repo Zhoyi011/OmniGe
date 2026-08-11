@@ -976,4 +976,197 @@ router.post('/users/:id/unban', adminMiddleware, async (req, res) => {
   }
 });
 
+// 🔥 概览与统计 Tab: 4块毛玻璃指标卡数据
+router.get('/overview-stats', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Message = require('../models/Message');
+    const Persona = require('../models/Persona');
+
+    const totalUsers = await User.countDocuments();
+    const totalMessages = await Message.countDocuments();
+    const totalPersonas = await Persona.countDocuments();
+    const activeUsersToday = await User.countDocuments({
+      lastLogin: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
+    });
+
+    const memoryUsage = process.memoryUsage();
+    const heapUsedMB = (memoryUsage.heapUsed / 1024 / 1024).toFixed(1);
+
+    res.json({
+      success: true,
+      stats: {
+        totalUsers,
+        totalMessages,
+        totalPersonas,
+        activeUsersToday,
+        systemHealth: {
+          status: 'healthy',
+          uptimeSeconds: Math.floor(process.uptime()),
+          heapUsedMB: `${heapUsedMB} MB`
+        }
+      }
+    });
+  } catch (error) {
+    console.error('获取概览统计失败:', error);
+    res.status(500).json({ error: '获取概览统计失败' });
+  }
+});
+
+// 🔥 修改用户角色 (提升 / 降级)
+router.put('/users/:id/role', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const { role } = req.body;
+    if (!['user', 'admin', 'super_admin'].includes(role)) {
+      return res.status(400).json({ error: '无效的角色类型' });
+    }
+
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: '用户未找到' });
+
+    if (user.role === 'owner') {
+      return res.status(403).json({ error: '无法修改创始人 (Owner) 角色' });
+    }
+
+    user.role = role;
+    await user.save();
+
+    res.json({ success: true, message: `用户 ${user.username} 角色已调整为: ${role}`, user: user.toSafeObject() });
+  } catch (error) {
+    console.error('调整用户角色失败:', error);
+    res.status(500).json({ error: '调整用户角色失败' });
+  }
+});
+
+// 🔥 管理员直接发放或扣除喜糖 (钻石/积分)
+router.post('/users/:id/adjust-candies', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Notification = require('../models/Notification');
+    const { amount, reason = '管理员调整' } = req.body;
+
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: '用户未找到' });
+
+    const numAmount = parseInt(amount, 10);
+    if (isNaN(numAmount) || numAmount === 0) {
+      return res.status(400).json({ error: '请输入有效的数量' });
+    }
+
+    if (numAmount > 0) {
+      await user.addFreeDiamonds(numAmount);
+    } else {
+      await user.deductDiamonds(Math.abs(numAmount));
+    }
+
+    // 自动下发系统通知
+    await Notification.create({
+      userId: user._id,
+      title: numAmount > 0 ? '🍬 喜糖奖励发放通知' : '🍬 喜糖变动通知',
+      content: `管理员为您${numAmount > 0 ? `发放了 ${numAmount}` : `扣除了 ${Math.abs(numAmount)}`} 颗喜糖！\n• 变动原因: ${reason}\n• 当前总喜糖数: ${user.getTotalDiamonds()}`,
+      type: 'system_notice'
+    });
+
+    res.json({
+      success: true,
+      message: `已成功给用户 ${user.username} ${numAmount > 0 ? '增加' : '扣除'} ${Math.abs(numAmount)} 喜糖`,
+      diamonds: user.getTotalDiamonds()
+    });
+  } catch (error) {
+    console.error('调整喜糖失败:', error);
+    res.status(500).json({ error: error.message || '调整喜糖失败' });
+  }
+});
+
+// 🔥 Portal 门户 CMS 配置获取 & 更新
+router.get('/portal-config', async (req, res) => {
+  try {
+    const SystemSettings = require('../models/SystemSettings');
+    const setting = await SystemSettings.findOne({ key: 'portal_config' });
+    res.json({ success: true, config: setting ? setting.value : null });
+  } catch (error) {
+    res.status(500).json({ error: '获取 Portal 配置失败' });
+  }
+});
+
+router.put('/portal-config', adminMiddleware, async (req, res) => {
+  try {
+    const SystemSettings = require('../models/SystemSettings');
+    const { config } = req.body;
+    if (!config) return res.status(400).json({ error: '配置参数缺失' });
+
+    await SystemSettings.findOneAndUpdate(
+      { key: 'portal_config' },
+      { value: config, updatedAt: new Date(), updatedBy: req.userId },
+      { upsert: true, new: true }
+    );
+
+    res.json({ success: true, message: 'Portal 门户 CMS 配置更新成功', config });
+  } catch (error) {
+    console.error('更新 Portal 配置失败:', error);
+    res.status(500).json({ error: '更新 Portal 配置失败' });
+  }
+});
+
+// 🔥 全站最新公告广播获取接口（公开）
+router.get('/latest-broadcast', async (req, res) => {
+  try {
+    const Notification = require('../models/Notification');
+    const latest = await Notification.findOne({ type: 'system_notice' })
+      .sort({ createdAt: -1 })
+      .lean();
+      
+    if (!latest) {
+      return res.json({ success: true, broadcast: null });
+    }
+
+    res.json({
+      success: true,
+      broadcast: {
+        id: latest._id ? latest._id.toString() : String(latest.createdAt),
+        title: latest.title,
+        content: latest.content,
+        createdAt: latest.createdAt
+      }
+    });
+  } catch (error) {
+    res.json({ success: false, broadcast: null });
+  }
+});
+
+// 🔥 全站公告广播接口
+router.post('/broadcast', adminMiddleware, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    const Notification = require('../models/Notification');
+    const { title, content } = req.body;
+
+    if (!title || !content) {
+      return res.status(400).json({ error: '标题与内容不能为空' });
+    }
+
+    const allUsers = await User.find({ status: { $ne: 'banned' } }).select('_id');
+    const notifications = allUsers.map(u => ({
+      userId: u._id,
+      title: `📢 ${title}`,
+      content: content,
+      type: 'system_notice',
+      createdAt: new Date()
+    }));
+
+    if (notifications.length > 0) {
+      await Notification.insertMany(notifications);
+    }
+
+    res.json({
+      success: true,
+      message: `广播成功！已向全站 ${notifications.length} 位用户推送公告。`
+    });
+  } catch (error) {
+    console.error('发布广播失败:', error);
+    res.status(500).json({ error: '发布广播失败' });
+  }
+});
+
 module.exports = router;

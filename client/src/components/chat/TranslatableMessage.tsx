@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { translateApi } from '../../services/translateApi';
 import AudioPlayer from './AudioPlayer';
 import MusicCard from './MusicCard';
+import { Languages, Globe, Check, Loader2 } from 'lucide-react';
 
 interface TranslatableMessageProps {
   content: string;
@@ -51,6 +52,13 @@ const renderRoleplayText = (text: string, isOwn: boolean) => {
   });
 };
 
+const LANG_OPTIONS = [
+  { code: 'zh', name: '中文 (zh)' },
+  { code: 'en', name: 'English (en)' },
+  { code: 'ja', name: '日本語 (ja)' },
+  { code: 'ko', name: '한국어 (ko)' },
+];
+
 const TranslatableMessage: React.FC<TranslatableMessageProps> = ({ 
   content, 
   isOwn = false,
@@ -64,6 +72,7 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [targetLang, setTargetLang] = useState<string>('zh');
+  const [showLangPicker, setShowLangPicker] = useState(false);
 
   const isMountedRef = useRef(true);
 
@@ -81,7 +90,6 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
     return null;
   }, [content]);
 
-  // 组件生命周期：内存泄露防护
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -89,14 +97,6 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
     };
   }, []);
 
-  // 重置翻译状态（当 content 或 targetLang 变更时）
-  useEffect(() => {
-    setIsTranslated(false);
-    setTranslatedContent('');
-    setErrorMsg(null);
-  }, [content, targetLang]);
-
-  // 获取用户设置的翻译目标语言
   useEffect(() => {
     const savedLang = localStorage.getItem('translateTargetLang');
     if (savedLang) {
@@ -129,34 +129,27 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
     );
   }
 
-  const handleTranslate = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleTranslate = async (langCode?: string) => {
+    const selectedLang = langCode || targetLang;
 
-    if (isTranslated) {
+    if (isTranslated && (!langCode || langCode === targetLang)) {
       setIsTranslated(false);
-      return;
-    }
-
-    if (translatedContent) {
-      setIsTranslated(true);
       return;
     }
 
     setIsLoading(true);
     setErrorMsg(null);
+    setShowLangPicker(false);
 
     try {
-      const res = await translateApi.lang(content, targetLang);
-      
+      const res = await translateApi.lang(content, selectedLang);
       if (!isMountedRef.current) return;
 
-      if (res && res.result && res.result !== content) {
+      if (res && res.result) {
         setTranslatedContent(res.result);
         setIsTranslated(true);
-      } else if (res && res.result === content) {
-        // 已经与原文相同
-        setTranslatedContent(res.result);
-        setIsTranslated(true);
+        setTargetLang(selectedLang);
+        localStorage.setItem('translateTargetLang', selectedLang);
       } else {
         setErrorMsg('未能获取翻译结果');
       }
@@ -172,41 +165,23 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
     }
   };
 
-  // 普通文本消息：判断是否需要显示翻译按钮
-  const needsTranslation = () => {
-    if (isOwn || !content || !content.trim()) return false;
-    
-    if (targetLang === 'zh' || targetLang === 'zh-CN' || targetLang === 'zh-TW') {
-      const hasChinese = /[\u4e00-\u9fa5]/.test(content);
-      if (hasChinese) {
-        const hasJapaneseKana = /[\u3040-\u309F\u30A0-\u30FF]/.test(content);
-        if (!hasJapaneseKana) return false;
-      }
-    }
-    
-    if (targetLang === 'en') {
-      const isEnglish = /^[a-zA-Z0-9\s\.,!?;:'"()-]+$/.test(content);
-      if (isEnglish) return false;
-    }
-    
-    return true;
-  };
-
-  if (!needsTranslation()) {
-    return <div className={className}>{renderRoleplayText(content, isOwn)}</div>;
-  }
-
   return (
     <div className="relative group inline-block max-w-full">
       <div className={`transition-all duration-200 ${className}`}>
         {isTranslated && translatedContent ? (
           <div>
             <span>{renderRoleplayText(translatedContent, isOwn)}</span>
-            <div className="text-[10px] text-blue-500/80 mt-1 flex items-center gap-1 select-none">
-              <span className="px-1 py-0.5 rounded bg-blue-500/10 font-medium">已翻译</span>
-              <span className="opacity-60 cursor-pointer hover:underline" onClick={handleTranslate}>
-                (查看原文)
+            <div className="text-[10px] text-blue-500/90 dark:text-blue-300 mt-1 flex items-center gap-1.5 select-none font-medium">
+              <span className="px-1.5 py-0.5 rounded bg-blue-500/15 dark:bg-blue-400/20 font-bold border border-blue-500/20">
+                已翻译 ({targetLang.toUpperCase()})
               </span>
+              <button 
+                type="button"
+                className="opacity-75 hover:opacity-100 hover:underline cursor-pointer" 
+                onClick={() => setIsTranslated(false)}
+              >
+                (还原原文)
+              </button>
             </div>
           </div>
         ) : (
@@ -214,31 +189,63 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
         )}
 
         {errorMsg && (
-          <div className="text-[10px] text-red-400 mt-1">{errorMsg}</div>
+          <div className="text-[10px] text-rose-400 mt-1 font-mono">{errorMsg}</div>
         )}
       </div>
-      
-      <button
-        onClick={handleTranslate}
-        disabled={isLoading}
-        className={`absolute -top-2 -right-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 p-1.5 rounded-full shadow-sm text-xs ${
-          isOwn 
-            ? 'bg-white/20 text-white hover:bg-white/30' 
-            : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-blue-500 hover:text-white'
-        }`}
-        title={isTranslated ? '还原原文' : '智能翻译'}
-      >
-        {isLoading ? (
-          <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-          </svg>
-        ) : (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
-          </svg>
+
+      {/* 翻译触发按钮与语言切换点阵 */}
+      <div className="absolute -top-3 -right-3 opacity-0 group-hover:opacity-100 transition-all duration-200 flex items-center gap-1 z-10">
+        <button
+          type="button"
+          onClick={() => handleTranslate()}
+          disabled={isLoading}
+          className={`p-1.5 rounded-full shadow-md text-xs transition cursor-pointer ${
+            isOwn 
+              ? 'bg-white/20 text-white hover:bg-white/30 backdrop-blur-md' 
+              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-purple-600 hover:text-white border border-slate-200 dark:border-slate-700'
+          }`}
+          title={isTranslated ? '还原原文' : '智能翻译'}
+        >
+          {isLoading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Globe className="w-3.5 h-3.5" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowLangPicker(!showLangPicker)}
+          className={`p-1.5 rounded-full shadow-md text-xs transition cursor-pointer ${
+            isOwn 
+              ? 'bg-white/20 text-white hover:bg-white/30' 
+              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
+          }`}
+          title="切换翻译语言"
+        >
+          <Languages className="w-3.5 h-3.5" />
+        </button>
+
+        {/* 语言选择下拉点阵 */}
+        {showLangPicker && (
+          <div className="absolute top-8 right-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-1.5 min-w-[120px] space-y-1 z-30 backdrop-blur-xl">
+            {LANG_OPTIONS.map(opt => (
+              <button
+                key={opt.code}
+                onClick={() => handleTranslate(opt.code)}
+                className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium transition flex items-center justify-between cursor-pointer ${
+                  targetLang === opt.code
+                    ? 'bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-bold'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span>{opt.name}</span>
+                {targetLang === opt.code && <Check className="w-3 h-3 text-purple-600 dark:text-purple-400" />}
+              </button>
+            ))}
+          </div>
         )}
-      </button>
+      </div>
     </div>
   );
 };

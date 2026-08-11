@@ -2091,6 +2091,31 @@ const ChatHome = () => {
     }
   }, [roomId, targetPersonaId, tabParam, isMobile]);
 
+  // ⚡ 全局 Smart Polling 触发房间最新消息静默拉取与平滑增量追加
+  useEffect(() => {
+    const handleSmartPollChat = async () => {
+      if (!selectedRoom || !selectedRoom._id) return;
+      try {
+        const response = await roomApi.getMessagesWithLimit(selectedRoom._id, 30);
+        if (response && Array.isArray(response.messages) && response.messages.length > 0) {
+          setMessages(prev => {
+            const existingIds = new Set(prev.map(m => m._id));
+            const newMsgs = response.messages.filter((m: any) => !existingIds.has(m._id));
+            if (newMsgs.length === 0) return prev;
+            return [...prev, ...newMsgs];
+          });
+        }
+      } catch (err) {
+        // 静默失败
+      }
+    };
+
+    window.addEventListener('smart_poll_chat_messages', handleSmartPollChat);
+    return () => {
+      window.removeEventListener('smart_poll_chat_messages', handleSmartPollChat);
+    };
+  }, [selectedRoom?._id]);
+
   useEffect(() => {
     // 立即同步重置，防止切换房间时短暂使用旧权限引发 403 API 异常
     setIsRoomAdmin(false);

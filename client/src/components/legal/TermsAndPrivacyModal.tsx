@@ -8,7 +8,7 @@ interface Props {
   isOpen?: boolean;
   onClose?: () => void;
   defaultTab?: string;
-  isStandalone?: boolean; // 如果作为路由独立页面使用
+  isStandalone?: boolean;
 }
 
 export const TermsAndPrivacyModal: React.FC<Props> = ({
@@ -22,11 +22,11 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
 
   if (!isOpen && !isStandalone) return null;
 
-  // 对应 5 个核心章节的多语言文本字典
+  // 对应 5 个核心章节的多语言文本字典（增加账号数据加密、精细化冻结与虚拟资产归属说明）
   const legalSections = [
     {
       id: 'tab1',
-      icon: <ShieldCheck className="w-5 h-5 text-cyan-400" />,
+      icon: <ShieldCheck className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />,
       badge: '01',
       title: {
         'zh-CN': '1. 服务条款概览与账号安全',
@@ -35,28 +35,28 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
       },
       content: {
         'zh-CN': [
-          '欢迎来到万物阁 (OmniGe)！本服务条款是您（用户）与万物阁平台之间关于使用万物阁服务所订立的契约。',
-          '【账号注册与安全】：用户须使用真实且有效的身份注册账号，妥善保管账号密码及身份令牌。因个人保管不善导致的数据泄露或财产损失，由用户自行承担。',
-          '【行为准则】：严禁在平台传播违法违规、侵害他人隐私、仇恨言论或未经授权的商业广告。违反规则的账号将面临限制发言、暂扣虚拟财产直至永久封禁处理。',
-          '【设备与环境】：万物阁支持 Web、PWA 以及 Capacitor Native 多端无缝互通，请确保从平台官方渠道获取客户端程序，以防遭遇恶意木马注入。'
+          '欢迎来到万物阁 (OmniGe)！本服务条款是您（用户）与万物阁平台之间关于使用万物阁服务所订立的法定契约。',
+          '【账号注册与安全】：用户须使用真实且有效的电子邮箱注册账号。全站密码在 MongoDB 数据库中采用强单向 Salt 散列存储，任何第三方无权获取明文。请妥善保管账号密码及 Token。',
+          '【社区规则与限制】：严禁传播违规违法言论、人身攻击、仇恨言论或未经授权的广告。违规账号将根据具体情节承受【精细化冻结】（包含禁言、冻结发帖、冻结评论）或【全站封禁】。',
+          '【设备与多端互通】：万物阁支持 Web、PWA 以及 Capacitor Native Android 多端无缝互通，请确保从平台官方渠道获取客户端应用，防止遭遇恶意注入。'
         ],
         'zh-TW': [
-          '歡迎來到萬物閣 (OmniGe)！本服務條款是您（使用者）與萬物閣平台之間關於使用萬物閣服務所訂立的契約。',
-          '【帳號註冊與安全】：使用者須使用真實且有效的身份註冊帳號，妥善保管帳號密碼及身份令牌。因個人保管不善導致的資料洩露或財產損失，由使用者自行承擔。',
-          '【行為準則】：嚴禁在平台傳播違法違規、侵害他人隱私、仇恨言論或未經授權的商業廣告。違反規則的帳號將面臨限制發言、暫扣虛擬財產直至永久封禁處理。',
-          '【設備與環境】：萬物閣支援 Web、PWA 以及 Capacitor Native 多端無縫互通，請確保從平台官方渠道獲取用戶端程序，以防遭遇惡意木馬注入。'
+          '歡迎來到萬物閣 (OmniGe)！本服務條款是您（使用者）與萬物閣平台之間關於使用萬物閣服務所訂立的法定契約。',
+          '【帳號註冊與安全】：使用者須使用真實且有效的電子郵箱註冊帳號。全站密碼在 MongoDB 資料庫中採用強單向 Salt 散列儲存，任何第三方無權獲取明文。請妥善保管帳號密碼及 Token。',
+          '【社區規則與限制】：嚴禁傳播違規違法言論、人身攻擊、仇恨言論或未經授權的廣告。違規帳號將根據具體情節承受【精細化凍結】（包含禁言、凍結發帖、凍結評論）或【全站封禁】。',
+          '【設備與多端互通】：萬物閣支援 Web、PWA 以及 Capacitor Native Android 多端無縫互通，請確保從平台官方渠道獲取用戶端應用，防止遭遇惡意注入。'
         ],
         'en-US': [
-          'Welcome to OmniGe Realm! These Terms of Service constitute a binding contract between you (the user) and the OmniGe Platform.',
-          '【Account Registration & Security】: Users must register with valid information and keep their credentials secure. Any loss caused by negligence in safeguarding credentials shall be the user responsibility.',
-          '【User Code of Conduct】: Transmitting unlawful, hateful, privacy-violating, or unauthorized advertising content is strictly prohibited. Violators face mute penalties, item restrictions, or permanent bans.',
-          '【Platform Interoperability】: OmniGe supports Web, PWA, and Capacitor Native apps. Please ensure client software is downloaded from official domains to prevent security threats.'
+          'Welcome to OmniGe! These Terms of Service constitute a legally binding agreement between you (the user) and the OmniGe Platform.',
+          '【Account Registration & Security】: Users must register with valid email credentials. Passwords are salted and hashed in MongoDB. Users must keep their credentials safe.',
+          '【Community Rules & Enforcement】: Unlawful, hateful, or abusive content is strictly prohibited. Violators will face refined permission freezing (chat, post, or comment blocks) or full bans.',
+          '【Multi-Device Compatibility】: OmniGe supports Web, PWA, and Capacitor Native Android platforms. Please download software exclusively from official domains.'
         ]
       }
     },
     {
       id: 'tab2',
-      icon: <Sparkles className="w-5 h-5 text-amber-400" />,
+      icon: <Sparkles className="w-5 h-5 text-amber-600 dark:text-amber-400" />,
       badge: '02',
       title: {
         'zh-CN': '2. OC (Original Character) 原创角色版权保护',
@@ -86,7 +86,7 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
     },
     {
       id: 'tab3',
-      icon: <Cpu className="w-5 h-5 text-purple-400" />,
+      icon: <Cpu className="w-5 h-5 text-purple-600 dark:text-purple-400" />,
       badge: '03',
       title: {
         'zh-CN': '3. AI 生成内容免责与合规声明',
@@ -95,20 +95,20 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
       },
       content: {
         'zh-CN': [
-          '万物阁嵌入了先进的前沿大语言模型 (如 Gemini API 及内置 AI Agent 交互引擎)，用于辅助生成剧情、辅助对话与文案演绎。',
+          '万物阁嵌入了前沿大语言模型 (如 Gemini API 及内置 AI Agent 交互引擎)，用于辅助生成剧情、对话与文案演绎。',
           '【AI 输出免责】：AI 导出的对话文本、故事演练及角色表达均为大模型基于特定提示词的拟真演绎，不代表万物阁平台的官方观点或立场。',
           '【合规与安全防护】：平台已配置严格的敏感词过滤与安全风控网关，禁止利用 AI 生成违反法律法规、暴力血腥或极端的违法不良信息。',
           '【AI 模型训练隐私隔离】：万物阁承诺，用户的私密对话数据不会被公开用于通用大模型的未经授权训练。'
         ],
         'zh-TW': [
-          '萬物閣嵌入了先進的前沿大語言模型 (如 Gemini API 及內置 AI Agent 互動引擎)，用於輔助生成劇情、輔助對話與文案演譯。',
+          '萬物閣嵌入了前沿大語言模型 (如 Gemini API 及內置 AI Agent 互動引擎)，用於輔助生成劇情、對話與文案演譯。',
           '【AI 輸出免責】：AI 導出的對話文本、故事演練及角色表達均為大模型基於特定提示詞的擬真演譯，不代表萬物閣平台的官方觀點或立場。',
           '【合規與安全防護】：平台已配置嚴格的敏感詞過濾與安全風控網關，禁止利用 AI 生成違反法律法規、暴力血腥或極端的違法不良資訊。',
           '【AI 模型訓練隱私隔離】：萬物閣承諾，使用者的私密對話資料不會被公開用於通用大模型的未經授權訓練。'
         ],
         'en-US': [
-          'OmniGe integrates state-of-the-art Large Language Models (including Gemini API and AI Agent engines) for roleplay dialogs and creative storytelling.',
-          '【AI Output Disclaimer】: AI-generated responses and story loops are machine simulations and do not reflect the official views or endorsements of OmniGe.',
+          'OmniGe integrates Large Language Models (including Gemini API and AI Agent engines) for roleplay dialogs and creative storytelling.',
+          '【AI Output Disclaimer】: AI-generated responses and story loops are machine simulations and do not reflect official views of OmniGe.',
           '【Content Safety Shield】: Automated filters actively inspect AI requests to prevent unlawful, violent, or policy-violating content creation.',
           '【Model Training Privacy Isolation】: Private user chat logs are NEVER used for public un-consented AI model training.'
         ]
@@ -116,58 +116,58 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
     },
     {
       id: 'tab4',
-      icon: <Coins className="w-5 h-5 text-emerald-400" />,
+      icon: <Coins className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />,
       badge: '04',
       title: {
-        'zh-CN': '4. 虚拟货币（钻石/道具）使用规则',
-        'zh-TW': '4. 虛擬貨幣（鑽石/道具）使用規則',
-        'en-US': '4. Virtual Currency & Items Trading Rules'
+        'zh-CN': '4. 虚拟资产（喜糖/道具/挂件）与最终解释权',
+        'zh-TW': '4. 虛擬資產（喜糖/道具/掛件）與最終解釋權',
+        'en-US': '4. Virtual Assets & Final Interpretation Rights'
       },
       content: {
         'zh-CN': [
-          '【万物阁虚拟货币】：平台内部包含钻石 (Diamonds)、糖果 (Candy) 及各类角色挂件/婚礼信物道具。虚拟货币仅供在万物阁平台内体验增值服务。',
-          '【禁私下线下交易】：严禁利用平台虚拟道具或钻石进行现实货币的私下返现、赌博或非法资金洗钱套现。一经发现，平台有权冻结相关账号财产。',
-          '【道具消费与不可逆】：虚拟道具与婚礼特权一经购买或兑换绑定，除非因平台系统级重叠故障，原则上不支持退款或逆向兑现。'
+          '【虚拟资产范畴】：平台内部包含喜糖/糖果 (Candy)、钻石 (Diamonds)、婚礼信物以及角色挂件/立绘特权。上述资产均属万物阁增值体验工具。',
+          '【交易限制】：严禁利用平台虚拟道具或钻石进行现实货币的私下返现、线下买卖、赌博或非法资金套现。一经查实，平台有权冻结资产并对相关账号采取封禁。',
+          '【最终解释权与不可逆】：虚拟道具与结婚特权一经兑换或绑定使用，原则上不可逆向退款或兑现。平台拥有虚拟资产配置与功能的最终官方解释权。'
         ],
         'zh-TW': [
-          '【萬物閣虛擬貨幣】：平台內部包含鑽石 (Diamonds)、糖果 (Candy) 及各類角色掛件/婚禮信物道具。虛擬貨幣僅供在萬物閣平台內體驗增值服務。',
-          '【禁私下線下交易】：嚴禁利用平台虛擬道具或鑽石進行現實貨幣的私下返現、賭博或非法資金洗錢套現。一經發現，平台有權凍結相關帳號財產。',
-          '【道具消費與不可逆】：虛擬道具與婚禮特權一經購買或兌換綁定，除非因平台系統級重疊故障，原則上不支援退款或逆向兌現。'
+          '【虛擬資產範疇】：平台內部包含喜糖/糖果 (Candy)、鑽石 (Diamonds)、婚禮信物以及角色掛件/立繪特權。上述資產均屬萬物閣增值體驗工具。',
+          '【交易限制】：嚴禁利用平台虛擬道具或鑽石進行現實貨幣的私下返現、線下買賣、賭博或非法資金套現。一經查實，平台有權凍結資產並對相關帳號採取封禁。',
+          '【最終解釋權與不可逆】：虛擬道具與結婚特權一經兌換或綁定使用，原則上不可逆向退款或兌現。平台擁有虛擬資產配置與功能的最終官方解釋權。'
         ],
         'en-US': [
-          '【Virtual Assets】: OmniGe virtual assets include Diamonds, Candy drops, and custom avatar frames/rings. They are designed solely for in-app features.',
-          '【Prohibition of RMT & Cashout】: Off-platform real-money trading, gambling, or illicit financial transactions using virtual assets are strictly prohibited.',
-          '【Transaction Finality】: Purchased or redeemed virtual items are non-refundable once applied, except in cases of technical platform duplicate errors.'
+          '【Virtual Assets Category】: Assets include Candy drops, Diamonds, wedding artifacts, and avatar frames. They are purely for in-app enhancement.',
+          '【No Off-Platform RMT】: Real-money trading, gambling, or cashout operations using virtual assets are strictly prohibited.',
+          '【Final Interpretation & Irreversibility】: Redeemed virtual items are final and non-refundable. OmniGe retains final interpretation rights over asset configurations.'
         ]
       }
     },
     {
       id: 'tab5',
-      icon: <Lock className="w-5 h-5 text-rose-400" />,
+      icon: <Lock className="w-5 h-5 text-rose-600 dark:text-rose-400" />,
       badge: '05',
       title: {
         'zh-CN': '5. 隐私政策与数据加密存储说明',
         'zh-TW': '5. 隱私政策與資料加密儲存說明',
-        'en-US': '5. Privacy Policy & Data Encryption Storage'
+        'en-US': '5. Privacy Policy & Data Encryption Standards'
       },
       content: {
         'zh-CN': [
           '万物阁高度重视用户的个人隐私与数据安全，严格遵守通用数据保护准则。',
-          '【传输与存储加密】：平台全站采用 HTTPS / WSS SSL 通信加密传输。关键敏感字段（如密码哈希、二步验证 Token）在 MongoDB 中采用强单向 Salt 散列存储。',
-          '【数据访问与查阅权限】：平台不会向任何第三方出卖或泄露用户的个人聊天记录、好友关系链或角色档案。',
-          '【账号注销与数据抹除】：用户拥有对自己账号数据的完全控制权，可通过系统设置提出账号注销，平台将永久抹除关联的所有个人身份信息。'
+          '【传输与存储加密】：平台全站采用 HTTPS / WSS SSL 加密通信。密码采用 Salt 散列存储。平台实施严格数据隔离机制，绝不泄漏或出卖用户数据。',
+          '【数据访问与隐私保护】：平台绝不会向第三方出卖或非法共享用户的私密聊天记录、关系链及个人信息。',
+          '【账号注销与数据抹除】：用户随时可在系统设置界面提交账号注销，系统将在核实后抹除关联的个人身份信息。'
         ],
         'zh-TW': [
           '萬物閣高度重視使用者的個人隱私與資料安全，嚴格遵守通用資料保護準則。',
-          '【傳輸與儲存加密】：平台全站採用 HTTPS / WSS SSL 通訊加密傳輸。關鍵敏感欄位（如密碼雜湊、二步驗證 Token）在 MongoDB 中採用強單向 Salt 散列儲存。',
-          '【資料存取與查閱權限】：平台不會向任何第三方出售或洩露使用者的個人對話記錄、好友關係鏈或角色檔案。',
-          '【帳號註銷與資料抹除】：使用者擁有對自己帳號資料的完全控制權，可透過系統設定提出帳號註銷，平台將永久抹除關聯的所有個人身份資訊。'
+          '【傳輸與儲存加密】：平台全站採用 HTTPS / WSS SSL 加密通訊。密碼採用 Salt 散列儲存。平台實施嚴格資料隔離機制，絕不洩漏或出售使用者資料。',
+          '【資料存取與隱私保護】：平台絕不會向第三方出售或非法共享使用者的私密對話記錄、關係鏈及個人資訊。',
+          '【帳號註銷與資料抹除】：使用者隨時可在系統設定界面提交帳號註銷，系統將在核實後抹除關聯的個人身份資訊。'
         ],
         'en-US': [
-          'OmniGe places paramount importance on safeguarding user privacy and personal data security.',
-          '【Encryption Standards】: All communications utilize SSL/TLS HTTPS & Secure WebSockets. Sensitive fields such as passwords are salted and hashed in MongoDB.',
-          '【No Third-Party Data Selling】: Personal chat logs, friendship networks, and persona archives are NEVER sold or shared with third-party advertisers.',
-          '【Account Erasure Rights】: Users retain full ownership over their data and can request complete account deletion from the Settings panel.'
+          'OmniGe prioritizes privacy and personal data protection under security standards.',
+          '【Encryption Standards】: SSL/TLS HTTPS and WSS protocols encrypt all data in transit. Passwords are salted in MongoDB with strict privacy isolation.',
+          '【No Third-Party Selling】: Personal chat logs, friend networks, and persona profiles are NEVER sold or unlawfully shared.',
+          '【Right to Erasure】: Users retain complete control to request account deletion and data erasure from the Settings page.'
         ]
       }
     }
@@ -176,33 +176,33 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
   const currentTab = legalSections.find(s => s.id === activeTab) || legalSections[0];
 
   const modalContent = (
-    <div className="relative w-full max-w-4xl max-h-[88vh] md:max-h-[85vh] flex flex-col rounded-3xl bg-slate-900/90 text-slate-100 border border-slate-800/80 backdrop-blur-xl shadow-2xl overflow-hidden">
+    <div className="relative w-full max-w-4xl max-h-[88vh] md:max-h-[85vh] flex flex-col rounded-3xl bg-white/90 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 backdrop-blur-xl shadow-2xl overflow-hidden">
       
-      {/* 顶栏 Header */}
-      <div className="px-6 py-4 bg-slate-900/90 border-b border-slate-800/80 flex items-center justify-between shrink-0">
+      {/* 顶栏 Header (固定浅色系 Header) */}
+      <div className="px-5 py-4 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400">
+          <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/20 text-purple-600 dark:text-purple-400">
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
               {t('legal.title', '服务条款与隐私政策')}
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 font-mono">
                 v2026.8
               </span>
             </h2>
-            <p className="text-xs text-slate-400">
-              {t('legal.subtitle', '万物阁用户合规协议、原创角色 (OC) 版权与隐私数据说明')}
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('legal.subtitle', '万物阁合规协议、数据加密保护、行为规范与虚拟资产条款')}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           <LanguageSelector variant="inline" className="scale-90" />
           {onClose && (
             <button
               onClick={onClose}
-              className="p-2 rounded-full hover:bg-white/10 text-slate-400 hover:text-white transition"
+              className="p-2 rounded-full bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white transition cursor-pointer"
               title={t('common.close', '关闭')}
             >
               <X className="w-5 h-5" />
@@ -211,11 +211,11 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 主体内容区 (三端适配 Split Panel) */}
+      {/* 主体内容区 (适应 Mobile / Tablet / Desktop) */}
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
         
         {/* 左侧/顶部 章节目录 Tabs */}
-        <div className="w-full md:w-80 bg-slate-950/60 border-b md:border-b-0 md:border-r border-slate-800/80 p-3 overflow-y-auto shrink-0 space-y-1.5">
+        <div className="w-full md:w-80 bg-slate-100/60 dark:bg-slate-950/60 border-b md:border-b-0 md:border-r border-slate-200/80 dark:border-slate-800 p-3 overflow-y-auto shrink-0 space-y-1.5 custom-scrollbar">
           {legalSections.map(section => {
             const isSelected = activeTab === section.id;
             const tabTitle = section.title[language] || section.title['zh-CN'];
@@ -223,43 +223,43 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
               <button
                 key={section.id}
                 onClick={() => setActiveTab(section.id)}
-                className={`w-full flex items-center justify-between p-3 rounded-2xl text-left text-xs font-medium transition-all duration-200 group ${
+                className={`w-full flex items-center justify-between p-3 rounded-2xl text-left text-xs font-medium transition-all duration-200 cursor-pointer ${
                   isSelected
-                    ? 'bg-gradient-to-r from-purple-600/30 to-pink-600/20 text-white border border-purple-500/40 shadow-lg shadow-purple-950/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
+                    ? 'bg-purple-600 text-white shadow-md shadow-purple-500/20'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-white/5'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className={`p-1.5 rounded-lg shrink-0 ${isSelected ? 'bg-purple-500/20' : 'bg-slate-800/60 group-hover:bg-slate-800'}`}>
+                  <span className={`p-1.5 rounded-lg shrink-0 ${isSelected ? 'bg-white/20' : 'bg-slate-200/60 dark:bg-slate-800'}`}>
                     {section.icon}
                   </span>
                   <span className="truncate">{tabTitle}</span>
                 </div>
-                <ChevronRight className={`w-4 h-4 shrink-0 transition-transform ${isSelected ? 'rotate-90 text-purple-400' : 'opacity-40'}`} />
+                <ChevronRight className={`w-4 h-4 shrink-0 transition-transform ${isSelected ? 'rotate-90 text-white' : 'opacity-40'}`} />
               </button>
             );
           })}
         </div>
 
         {/* 右侧/下侧 条款正文展板 */}
-        <div className="flex-1 p-6 overflow-y-auto space-y-6 bg-slate-900/40">
-          <div className="flex items-center gap-3 pb-4 border-b border-slate-800/80">
-            <div className="p-3 rounded-2xl bg-slate-800/80 border border-slate-700/60">
+        <div className="flex-1 p-5 md:p-6 overflow-y-auto space-y-5 bg-white/50 dark:bg-slate-900/40 custom-scrollbar">
+          <div className="flex items-center gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+            <div className="p-2.5 rounded-2xl bg-purple-50 dark:bg-slate-800 border border-purple-100 dark:border-slate-700">
               {currentTab.icon}
             </div>
             <div>
-              <span className="text-xs font-mono text-purple-400">SECTION {currentTab.badge}</span>
-              <h3 className="text-lg font-bold text-white">
+              <span className="text-xs font-mono text-purple-600 dark:text-purple-400 font-bold">SECTION {currentTab.badge}</span>
+              <h3 className="text-base md:text-lg font-bold text-slate-800 dark:text-white">
                 {currentTab.title[language] || currentTab.title['zh-CN']}
               </h3>
             </div>
           </div>
 
-          <div className="space-y-4 text-xs md:text-sm text-slate-300 leading-relaxed">
+          <div className="space-y-3.5 text-xs md:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
             {(currentTab.content[language] || currentTab.content['zh-CN']).map((paragraph, idx) => (
               <div
                 key={idx}
-                className="p-4 rounded-2xl bg-slate-800/40 border border-slate-800/80 hover:border-slate-700/80 transition"
+                className="p-4 rounded-2xl bg-white dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800/80 shadow-sm hover:border-purple-300 dark:hover:border-slate-700 transition"
               >
                 <p className="whitespace-pre-wrap">{paragraph}</p>
               </div>
@@ -267,12 +267,12 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
           </div>
 
           {/* 版权与合规尾巴 */}
-          <div className="mt-8 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2">
-            <span className="flex items-center gap-1">
-              <UserCheck className="w-4 h-4 text-purple-400" />
+          <div className="mt-6 pt-4 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400 gap-2">
+            <span className="flex items-center gap-1 font-medium">
+              <UserCheck className="w-4 h-4 text-purple-600 dark:text-purple-400" />
               {t('legal.lastUpdated', '最后更新于 2026年8月')}
             </span>
-            <span>OmniGe Realm © 2026 All Rights Reserved</span>
+            <span>OmniGe Studio © 2026 All Rights Reserved</span>
           </div>
         </div>
 
@@ -280,14 +280,14 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
 
       {/* 底部确认按钮栏 */}
       {onClose && (
-        <div className="p-4 bg-slate-950/80 border-t border-slate-800/80 flex items-center justify-between shrink-0">
-          <div className="text-xs text-slate-400 flex items-center gap-1.5">
-            <Globe className="w-4 h-4 text-cyan-400" />
+        <div className="p-4 bg-slate-50/90 dark:bg-slate-950/80 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <Globe className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
             <span>{t('legal.agree', '我已阅读并了解相关条款')}</span>
           </div>
           <button
             onClick={onClose}
-            className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-purple-600 to-pink-600 text-white font-medium text-xs hover:from-purple-500 hover:to-pink-500 shadow-lg shadow-purple-950/50 transition active:scale-95"
+            className="px-6 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-medium text-xs shadow-md transition active:scale-95 cursor-pointer"
           >
             {t('common.confirm', '确认已阅')}
           </button>
@@ -299,7 +299,7 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
 
   if (isStandalone) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 md:p-8">
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-3 md:p-6">
         {modalContent}
       </div>
     );
@@ -307,11 +307,11 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/80 backdrop-blur-md">
+      <div className="fixed inset-0 z-[10000] flex items-center justify-center p-3 md:p-6 bg-slate-900/60 backdrop-blur-md">
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 20 }}
+          initial={{ opacity: 0, scale: 0.96, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 20 }}
+          exit={{ opacity: 0, scale: 0.96, y: 15 }}
           className="w-full flex justify-center"
         >
           {modalContent}

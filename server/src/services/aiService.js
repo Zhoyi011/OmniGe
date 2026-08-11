@@ -1,21 +1,16 @@
 // server/src/services/aiService.js
 const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { decrypt } = require('../utils/crypto');
 
 // ========== 模型配置（按优先级排序）==========
 const MODELS = {
-  primary: 'gemini-3.5-flash',      // 主模型：最新，5 RPM
-  fallback1: 'gemini-2.5-flash',    // 备用1：稳定，2 RPM
-  fallback2: 'gemini-3.1-flash-lite', // 备用2：轻量，15 RPM
+  primary: 'gemini-1.5-flash',       // 主模型
+  fallback1: 'gemini-2.0-flash',     // 备用1
+  fallback2: 'gemini-1.5-pro',       // 备用2
 };
 
-// 获取 API Key
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
-
-// 初始化客户端
-let genAI = null;
-if (GEMINI_API_KEY) {
-  genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
-}
+// 全局默认 API Key
+const SYSTEM_GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 
 // 限流重试配置
 const MAX_RETRIES_PER_MODEL = 2;  // 每个模型最多重试2次
@@ -57,11 +52,27 @@ const sanitizeAIResponse = (rawText) => {
   return clean.trim();
 };
 
-// 带模型降级和重试的 API 调用
-const callWithFallback = async (prompt, generationConfig, modelIndex = 0, retryCount = 0) => {
-  if (!genAI) {
-    throw new Error('Gemini API 未配置');
+/**
+ * 解析有效 API Key (优先用户自备 Key，兜底系统 Key)
+ */
+const resolveApiKey = (user) => {
+  if (user && user.apiKeys && user.apiKeys.geminiKey) {
+    const userKey = decrypt(user.apiKeys.geminiKey);
+    if (userKey) return userKey;
   }
+  return SYSTEM_GEMINI_KEY;
+};
+
+// 带模型降级和重试的 API 调用 (支持 BYOK 动态密钥)
+const callWithFallback = async (prompt, generationConfig, modelIndex = 0, retryCount = 0, apiKeyOverride = '') => {
+  const effectiveKey = apiKeyOverride || SYSTEM_GEMINI_KEY;
+  if (!effectiveKey) {
+    const err = new Error('NO_API_KEY: 未配置 API 密钥，请前往【设置 ➔ API 密钥】配置后使用');
+    err.code = 'NO_API_KEY';
+    throw err;
+  }
+
+  const client = new GoogleGenerativeAI(effectiveKey);
 
   // 确保包含 stopSequences 防越界
   const safeConfig = {
@@ -89,7 +100,7 @@ const callWithFallback = async (prompt, generationConfig, modelIndex = 0, retryC
   try {
     console.log(`🔍 尝试模型: ${currentModel} (尝试 ${retryCount + 1}/2)`);
     
-    const model = genAI.getGenerativeModel({ model: currentModel });
+    const model = client.getGenerativeModel({ model: currentModel });
     const result = await model.generateContent({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: safeConfig,
@@ -117,14 +128,14 @@ const callWithFallback = async (prompt, generationConfig, modelIndex = 0, retryC
       const waitTime = INITIAL_RETRY_DELAY * Math.pow(2, retryCount);
       console.log(`⏳ 限流，${waitTime}ms 后重试 ${currentModel} (${retryCount + 1}/${MAX_RETRIES_PER_MODEL})`);
       await delay(waitTime);
-      return callWithFallback(prompt, safeConfig, modelIndex, retryCount + 1);
+      return callWithFallback(prompt, safeConfig, modelIndex, retryCount + 1, apiKeyOverride);
     }
     
     // 模型错误或重试用尽：切换到下一个模型
     if (modelIndex < MAX_MODEL_SWITCH - 1) {
       console.log(`🔄 切换到下一个模型 (${modelList[modelIndex + 1]})`);
       await delay(500); // 切换模型前短暂等待
-      return callWithFallback(prompt, safeConfig, modelIndex + 1, 0);
+      return callWithFallback(prompt, safeConfig, modelIndex + 1, 0, apiKeyOverride);
     }
     
     throw error;
@@ -238,10 +249,7 @@ ${formattedMessages || '（这是一个新群聊，还没有消息）'}
 
 // 使用 Gemini 进行对话 (带辅助动作模式)
 const chatWithAIPersona = async (aiPersona, message, history = [], userPersona = null, relationshipType = 'friend', options = {}) => {
-  if (!genAI) {
-    console.error('Gemini API 未配置');
-    return '(AI 服务未配置，请联系管理员)';
-  }
+  const userApiKey = options.apiKey || resolveApiKey(options.user);
 
   try {
     const systemPrompt = buildSystemPrompt(aiPersona, userPersona, relationshipType);
@@ -275,7 +283,7 @@ const chatWithAIPersona = async (aiPersona, message, history = [], userPersona =
       maxOutputTokens: getMaxTokensByStyle(aiPersona.replyStyle),
     };
 
-    const result = await callWithFallback(fullChat, generationConfig);
+    const result = await callWithFallback(fullChat, generationConfig, 0, 0, userApiKey);
     let reply = result.response.text();
     reply = sanitizeAIResponse(reply);
     
@@ -292,10 +300,13 @@ const chatWithAIPersona = async (aiPersona, message, history = [], userPersona =
 
     return reply;
   } catch (error) {
+    if (error.code === 'NO_API_KEY' || error.message?.includes('NO_API_KEY')) {
+      throw error;
+    }
     console.error('Gemini API 错误:', error);
     
     if (error.message?.includes('API key')) {
-      return '(Gemini API 密钥无效，请联系管理员)';
+      return '(Gemini API 密钥无效，请前往【设置 ➔ API 密钥】更新配置)';
     }
     if (error.message?.includes('quota') || error.message?.includes('429')) {
       return '(API 繁忙，请稍后再试)';
@@ -381,10 +392,8 @@ const getFallbackSuggestion = () => {
 };
 
 // 生成角色扮演初次开场白
-const generateInitialGreeting = async (aiPersona, userPersona = null, relationshipType = 'friend') => {
-  if (!genAI) {
-    return `*微笑着看着你* 你好呀，我是 ${aiPersona.name}。`;
-  }
+const generateInitialGreeting = async (aiPersona, userPersona = null, relationshipType = 'friend', options = {}) => {
+  const userApiKey = options.apiKey || resolveApiKey(options.user);
 
   try {
     const getPersonaUniqueName = (p) => {
@@ -439,7 +448,7 @@ const generateInitialGreeting = async (aiPersona, userPersona = null, relationsh
       maxOutputTokens: 150,
     };
 
-    const result = await callWithFallback(prompt, generationConfig);
+    const result = await callWithFallback(prompt, generationConfig, 0, 0, userApiKey);
     let reply = result.response.text();
     reply = sanitizeAIResponse(reply);
 

@@ -107,7 +107,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const [showQRGenerator, setShowQRGenerator] = useState(false);
 
   useEffect(() => {
-    const hasCompleted = localStorage.getItem('hasCompletedDesktopTour_v1');
+    const hasCompleted = localStorage.getItem('hasCompletedDesktopTour_v1') || localStorage.getItem('has_seen_guide_v1');
     if (!hasCompleted && window.innerWidth >= 1024) {
       setShowDesktopTour(true);
     }
@@ -354,12 +354,12 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   }, [currentPersona?.exp, currentPersona?.level]);
 
   return (
-    <div className="flex h-screen bg-gradient-to-br from-gray-50 via-gray-100 to-gray-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900">
+    <div className="flex h-screen bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50">
       {/* ========== 侧边栏 ========== */}
       <motion.aside 
         variants={sidebarVariants}
         animate={collapsed ? "collapsed" : "expanded"}
-        className="relative bg-gradient-to-b from-white via-gray-50/90 to-white dark:from-slate-900 dark:via-slate-900/95 dark:to-slate-950/90 backdrop-blur-xl border-r border-gray-200/60 dark:border-slate-800/80 flex flex-col z-20 shadow-lg"
+        className="relative bg-white/80 backdrop-blur-xl border-r border-sky-100/80 flex flex-col z-20 shadow-lg shadow-sky-900/5"
       >
         {/* 折叠按钮 */}
         <motion.button
@@ -981,7 +981,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
           }
         }}
         onRequireAuth={() => {
-          navigate('/login');
+          const redirectParam = encodeURIComponent(location.pathname + location.search);
+          navigate(`/login?redirect=${redirectParam}`);
         }}
       />
 

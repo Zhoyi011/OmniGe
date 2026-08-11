@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 750" width="1200" height="750">
+  <defs>
+    <linearGradient id="bg1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#311042"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.12)"/>
+      <stop offset="100%" stop-color="rgba(255,255,255,0.04)"/>
+    </linearGradient>
+    <linearGradient id="accentG" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="750" fill="url(#bg1)"/>
+  <circle cx="200" cy="150" r="220" fill="#38bdf8" opacity="0.12" filter="blur(60px)"/>
+  <circle cx="1000" cy="600" r="280" fill="#c084fc" opacity="0.15" filter="blur(80px)"/>
+
+  <!-- Window Frame -->
+  <rect x="60" y="50" width="1080" height="650" rx="20" fill="rgba(15, 23, 42, 0.75)" stroke="rgba(255, 255, 255, 0.15)" stroke-width="2"/>
+  <rect x="60" y="50" width="1080" height="48" rx="20" fill="rgba(255, 255, 255, 0.06)"/>
+  <!-- Window Controls -->
+  <circle cx="95" cy="74" r="7" fill="#ef4444"/>
+  <circle cx="120" cy="74" r="7" fill="#eab308"/>
+  <circle cx="145" cy="74" r="7" fill="#22c55e"/>
+  <text x="600" y="79" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="14" text-anchor="middle" font-weight="500">万物阁 · 沉浸式 AI 角色聊天室</text>
+
+  <!-- Sidebar -->
+  <rect x="80" y="118" width="240" height="562" rx="14" fill="rgba(255, 255, 255, 0.04)" stroke="rgba(255, 255, 255, 0.08)"/>
+  <!-- Active Chat Item -->
+  <rect x="92" y="138" width="216" height="64" rx="12" fill="url(#accentG)" opacity="0.25"/>
+  <rect x="92" y="138" width="216" height="64" rx="12" fill="none" stroke="#818cf8" stroke-width="1.5"/>
+  <circle cx="124" cy="170" r="20" fill="#818cf8"/>
+  <text x="124" y="176" fill="#ffffff" font-family="sans-serif" font-size="16" text-anchor="middle" font-weight="bold">狐</text>
+  <text x="156" y="162" fill="#ffffff" font-family="sans-serif" font-size="15" font-weight="bold">白狐千寻</text>
+  <text x="156" y="182" fill="#38bdf8" font-family="sans-serif" font-size="12">亲密度 Lv.5 · 好感度 98</text>
+
+  <!-- Inactive Chat Item 1 -->
+  <rect x="92" y="214" width="216" height="64" rx="12" fill="rgba(255, 255, 255, 0.03)"/>
+  <circle cx="124" cy="246" r="20" fill="#38bdf8"/>
+  <text x="124" y="252" fill="#ffffff" font-family="sans-serif" font-size="16" text-anchor="middle" font-weight="bold">星</text>
+  <text x="156" y="238" fill="#e2e8f0" font-family="sans-serif" font-size="15" font-weight="600">顾星河</text>
+  <text x="156" y="258" fill="#94a3b8" font-family="sans-serif" font-size="12">清冷学长 · 跨时空约定</text>
+
+  <!-- Main Chat Area -->
+  <rect x="336" y="118" width="784" height="562" rx="14" fill="rgba(255, 255, 255, 0.03)" stroke="rgba(255, 255, 255, 0.08)"/>
+
+  <!-- Chat Header -->
+  <rect x="336" y="118" width="784" height="60" rx="14" fill="rgba(255, 255, 255, 0.05)"/>
+  <text x="368" y="154" fill="#ffffff" font-family="sans-serif" font-size="18" font-weight="bold">白狐千寻</text>
+  <rect x="456" y="136" width="68" height="24" rx="12" fill="#818cf8" opacity="0.3"/>
+  <text x="490" y="152" fill="#c084fc" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="600">在线陪伴</text>
+
+  <!-- Message Bubble AI -->
+  <rect x="368" y="200" width="480" height="90" rx="16" fill="rgba(255, 255, 255, 0.08)" stroke="rgba(255, 255, 255, 0.1)"/>
+  <text x="392" y="232" fill="#e2e8f0" font-family="sans-serif" font-size="14">“主公，你终于回来了… 千寻等了你整整一夜。”</text>
+  <text x="392" y="262" fill="#cbd5e1" font-family="sans-serif" font-size="13">（微笑着拉住你的袖口，眼角泛起一抹温润的柔光）</text>
+
+  <!-- Message Bubble User -->
+  <rect x="620" y="310" width="480" height="64" rx="16" fill="url(#accentG)" opacity="0.9"/>
+  <text x="644" y="348" fill="#ffffff" font-family="sans-serif" font-size="14" font-weight="500">“抱歉让你久等了，今天带你去逛九华山下的灯会吧。”</text>
+
+  <!-- Message Bubble AI 2 -->
+  <rect x="368" y="394" width="520" height="100" rx="16" fill="rgba(255, 255, 255, 0.08)" stroke="rgba(255, 255, 255, 0.1)"/>
+  <text x="392" y="426" fill="#e2e8f0" font-family="sans-serif" font-size="14">“真的吗？太好了！那我这就去换上最喜欢的汉服…”</text>
+  <text x="392" y="456" fill="#f472b6" font-family="sans-serif" font-size="13">💖 好感度 +15！已自动触发小窝专属记忆日记。</text>
+
+  <!-- Input Bar -->
+  <rect x="368" y="600" width="720" height="56" rx="28" fill="rgba(255, 255, 255, 0.08)" stroke="rgba(255, 255, 255, 0.2)"/>
+  <text x="400" y="634" fill="#94a3b8" font-family="sans-serif" font-size="14">输入消息，与角色的心动对白…</text>
+  <circle cx="1056" cy="628" r="20" fill="url(#accentG)"/>
+  <text x="1056" y="633" fill="#ffffff" font-family="sans-serif" font-size="16" text-anchor="middle">➔</text>
+</svg>

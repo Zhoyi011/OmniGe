@@ -26,6 +26,7 @@ import { WifiOff, RefreshCw, LogOut } from 'lucide-react';
 // ============================================================
 // ✅ 公开页面（直接导入）
 // ============================================================
+import LandingPage from './pages/LandingPage';
 import Login from './components/auth/Login';
 import Register from './components/auth/Register';
 import InviteCode from './components/auth/InviteCode';
@@ -530,7 +531,8 @@ const ProtectedRoute: React.FC<{
   if (!isAuthenticated || !hasAccess) {
     localStorage.removeItem('token');
     localStorage.removeItem('lastUsedPersonaId');
-    return <Navigate to="/" state={{ from: location }} replace />;
+    const redirectTarget = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${redirectTarget}`} replace />;
   }
 
   if (needOnboardingRedirect) {
@@ -753,7 +755,7 @@ function AppContent() {
         {/* ==========================================================
         公开页面
         ========================================================== */}
-        <Route path="/" element={<Login />} />
+        <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/invite" element={<InviteCode />} />

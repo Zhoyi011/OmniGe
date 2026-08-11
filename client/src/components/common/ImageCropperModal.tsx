@@ -85,24 +85,30 @@ export const ImageCropperModal: React.FC<Props> = ({
   if (!isOpen || !imageSrc) return null;
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-6 animate-fadeIn">
-      <div className="w-full max-w-lg bg-slate-900/95 border border-purple-500/40 rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+    <div 
+      className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-900/60 backdrop-blur-md p-3 sm:p-6 animate-fadeIn"
+      onClick={onCancel}
+    >
+      <div 
+        className="w-full max-w-lg bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl overflow-hidden shadow-2xl shadow-sky-900/10 flex flex-col max-h-[90vh] text-slate-800"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-900/80">
-          <div className="flex items-center gap-2 text-purple-200 font-bold text-sm">
-            <Crop className="w-4 h-4 text-purple-400" />
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/80">
+          <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
+            <Crop className="w-4 h-4 text-sky-500" />
             <span>{title}</span>
           </div>
           <button
             onClick={onCancel}
-            className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Cropper Container */}
-        <div className="relative w-full h-[320px] sm:h-[380px] bg-slate-950/90 overflow-hidden">
+        <div className="relative w-full h-[320px] sm:h-[380px] bg-slate-900/10 overflow-hidden">
           <Cropper
             image={imageSrc}
             crop={crop}
@@ -118,7 +124,7 @@ export const ImageCropperModal: React.FC<Props> = ({
         </div>
 
         {/* Zoom Slider */}
-        <div className="px-5 py-2 bg-slate-900/90 border-t border-slate-800 flex items-center gap-3">
+        <div className="px-5 py-2.5 bg-slate-50/90 border-t border-slate-100 flex items-center gap-3">
           <ZoomOut className="w-4 h-4 text-slate-400" />
           <input
             type="range"
@@ -127,29 +133,29 @@ export const ImageCropperModal: React.FC<Props> = ({
             step={0.05}
             value={zoom}
             onChange={(e) => setZoom(Number(e.target.value))}
-            className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-purple-500"
+            className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-500"
           />
           <ZoomIn className="w-4 h-4 text-slate-400" />
         </div>
 
         {/* Toolbar & Actions Bar */}
-        <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-2">
+        <div className="p-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-2">
           {/* Controls */}
           <div className="flex items-center gap-2">
             <button
               onClick={handleRotate}
               type="button"
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-purple-900/40 text-purple-200 border border-purple-500/30 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95"
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-sky-50 text-slate-700 hover:text-sky-600 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
               title="旋转"
             >
-              <RotateCw className="w-3.5 h-3.5 text-purple-400" />
+              <RotateCw className="w-3.5 h-3.5 text-sky-500" />
               <span className="hidden sm:inline">旋转</span>
             </button>
 
             <button
               onClick={handleReset}
               type="button"
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95"
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
               title="还原"
             >
               <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
@@ -162,7 +168,7 @@ export const ImageCropperModal: React.FC<Props> = ({
             <button
               onClick={onCancel}
               type="button"
-              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition flex items-center gap-1"
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>取消</span>
@@ -172,7 +178,7 @@ export const ImageCropperModal: React.FC<Props> = ({
               onClick={handleConfirm}
               disabled={isSaving}
               type="button"
-              className="px-5 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white text-xs font-extrabold shadow-lg shadow-purple-500/30 transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+              className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold shadow-lg shadow-sky-500/20 transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50 cursor-pointer"
             >
               <Check className="w-4 h-4" />
               <span>{isSaving ? '处理中...' : '确认裁剪'}</span>

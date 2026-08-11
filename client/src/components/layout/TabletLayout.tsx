@@ -301,9 +301,9 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   }, [currentPersona, navigate, enterAFKManually]);
 
   return (
-    <div className="h-screen bg-gradient-to-br from-gray-50 via-gray-100 to-gray-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col overflow-hidden">
+    <div className="h-screen bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 flex flex-col overflow-hidden">
       {/* 顶部导航栏 (平板专属：干净简约，仅保留菜单、标题、状态、角色切换) */}
-      <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-b border-gray-200/80 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between sticky top-0 z-20 shadow-sm safe-top">
+      <div className="bg-white/80 backdrop-blur-xl border-b border-sky-100/80 px-4 py-3 flex items-center justify-between sticky top-0 z-20 shadow-sm shadow-sky-900/5 safe-top">
         <div className="flex items-center gap-3">
           <motion.button
             onClick={() => setSidebarOpen(!sidebarOpen)}

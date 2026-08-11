@@ -22,9 +22,9 @@ class EmailService {
           user,
           pass
         },
-        connectionTimeout: 2500,
-        greetingTimeout: 2500,
-        socketTimeout: 2500
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 10000
       });
     } else {
       this.transporter = null;
@@ -32,18 +32,24 @@ class EmailService {
   }
 
   /**
-   * 发送万物阁高颜值验证码邮件
+   * 发送万物阁验证码邮件 (带 10s 超时与全局 catch)
    */
   async sendVerificationCodeEmail(toEmail, code) {
+    const isDev = process.env.NODE_ENV !== 'production';
+
     console.log(`\n==================================================`);
     console.log(`📧 [万物阁 EmailService] 验证码触发：`);
     console.log(`目标邮箱: ${toEmail}`);
-    console.log(`验证码: [ ${code} ]`);
+    console.log(`[DEBUG CODE]: [ ${code} ]`);
     console.log(`==================================================\n`);
 
     if (!this.transporter || !this.user || !this.pass) {
-      console.log(`ℹ️ [EmailService] 开发者模式/无SMTP：验证码为 [ ${code} ]`);
-      return { success: true, mode: 'fallback_console' };
+      console.log(`ℹ️ [EmailService] 未配置完整SMTP服务：验证码调试放行 [DEBUG CODE: ${code}]`);
+      return { 
+        success: true, 
+        mode: 'fallback_console', 
+        debugCode: isDev ? code : undefined 
+      };
     }
 
     const htmlContent = `
@@ -77,16 +83,26 @@ class EmailService {
 
       const sendPromise = this.transporter.sendMail(mailOptions);
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('SMTP 发送超时')), 2500)
+        setTimeout(() => reject(new Error('SMTP 发送 10 秒超时')), 10000)
       );
 
       const info = await Promise.race([sendPromise, timeoutPromise]);
       console.log(`✅ [EmailService] 邮件发送成功: ${info.messageId}`);
-      return { success: true, messageId: info.messageId, mode: 'smtp' };
+      return { 
+        success: true, 
+        messageId: info.messageId, 
+        mode: 'smtp', 
+        debugCode: isDev ? code : undefined 
+      };
     } catch (error) {
-      console.error(`❌ [EmailService] 邮件发送失败或超时:`, error.message);
-      console.log(`ℹ️ [EmailService] 自动降级：验证码已打印到控制台 [ ${code} ]`);
-      return { success: true, mode: 'fallback_console', error: error.message };
+      console.error(`❌ [EmailService] 邮件发送失败或 10s 超时:`, error.message);
+      console.log(`ℹ️ [EmailService] 自动降级放行：[DEBUG CODE: ${code}]`);
+      return { 
+        success: true, 
+        mode: 'fallback_console', 
+        error: error.message, 
+        debugCode: isDev ? code : undefined 
+      };
     }
   }
 }

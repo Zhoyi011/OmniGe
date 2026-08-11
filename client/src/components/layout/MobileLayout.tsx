@@ -387,7 +387,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
       variants={containerVariants}
       initial="hidden"
       animate="visible"
-      className="relative h-screen w-full overflow-hidden bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800"
+      className="relative h-screen w-full overflow-hidden bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50"
       style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
     >
       {/* 顶部导航栏 */}
@@ -395,7 +395,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         variants={headerVariants}
         initial="hidden"
         animate="visible"
-        className="fixed top-0 left-0 right-0 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl border-b border-gray-100 dark:border-gray-800 z-20"
+        className="fixed top-0 left-0 right-0 bg-white/80 backdrop-blur-xl border-b border-sky-100/80 z-20 shadow-sm shadow-sky-900/5"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
       >
         <div className="flex items-center justify-between px-3 py-2">
@@ -558,7 +558,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children }) => {
         variants={tabBarVariants}
         initial="hidden"
         animate="visible"
-        className="fixed left-0 right-0 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl border-t border-gray-100 dark:border-gray-800 z-20 transition-all duration-300 tour-mobile-tabs"
+        className="fixed left-0 right-0 bg-white/80 backdrop-blur-xl border-t border-sky-100/80 z-20 transition-all duration-300 tour-mobile-tabs shadow-lg shadow-sky-900/5"
         style={{ bottom: 'env(safe-area-inset-bottom, 0px)', height: '56px' }}
       >
         <div className="flex justify-around items-center h-full">

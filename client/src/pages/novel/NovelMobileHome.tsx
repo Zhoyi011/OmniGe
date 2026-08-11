@@ -173,9 +173,10 @@ const NovelMobileHome: React.FC = () => {
     if (isLoggedIn) {
       navigate('/chat');
     } else {
-      navigate('/login');
+      const redirectParam = encodeURIComponent(location.pathname + location.search);
+      navigate(`/login?redirect=${redirectParam}`);
     }
-  }, [isLoggedIn, navigate]);
+  }, [isLoggedIn, navigate, location]);
 
   // ========== 检查登录 ==========
   const checkAuth = useCallback((): boolean => {
@@ -721,7 +722,11 @@ const NovelMobileHome: React.FC = () => {
                 
                 <div className="menu-divider"></div>
                 
-                <button className="menu-item" onClick={() => { navigate('/login'); setShowMenu(false); }} style={{ color: 'var(--primary-color)' }}>
+                <button className="menu-item" onClick={() => { 
+                  const redirectParam = encodeURIComponent(location.pathname + location.search);
+                  navigate(`/login?redirect=${redirectParam}`); 
+                  setShowMenu(false); 
+                }} style={{ color: 'var(--primary-color)' }}>
                   <LogOut size={18} />
                   <span>去登录</span>
                 </button>

@@ -84,6 +84,9 @@ router.post('/maintenance-passcode', async (req, res) => {
   }
 });
 
+// 存储验证码发送频率控制
+const lastSendMap = new Map();
+
 // ========== 发送邮箱验证码 ==========
 router.post(['/send-captcha', '/send-verification-code'], async (req, res) => {
   try {
@@ -92,16 +95,34 @@ router.post(['/send-captcha', '/send-verification-code'], async (req, res) => {
       return res.status(400).json({ error: '请输入有效的电子邮箱地址' });
     }
     const normalizedEmail = email.trim().toLowerCase();
+
+    // 60 秒限流校验
+    const now = Date.now();
+    const lastTime = lastSendMap.get(normalizedEmail) || 0;
+    if (now - lastTime < 60000) {
+      const waitSec = Math.ceil((60000 - (now - lastTime)) / 1000);
+      return res.status(429).json({ error: `验证码发送太频繁，请 ${waitSec} 秒后再试` });
+    }
+    lastSendMap.set(normalizedEmail, now);
+
     const code = generateCode();
     storeCode(normalizedEmail, code, 'register');
 
+    let sendResult = { success: true };
     try {
-      await sendVerificationCode(normalizedEmail, code);
+      sendResult = await sendVerificationCode(normalizedEmail, code);
     } catch (sendErr) {
       console.warn('⚠️ [send-captcha] 邮件服务发送过程捕获异常，已降级处理:', sendErr?.message || sendErr);
     }
 
-    return res.json({ success: true, message: '验证码已发送至邮箱，请注意查收' });
+    const isDev = process.env.NODE_ENV !== 'production';
+    console.log(`[DEBUG CODE]: ${code}`);
+
+    return res.json({ 
+      success: true, 
+      message: '验证码已发送至邮箱，请查收',
+      ...(isDev || sendResult?.debugCode ? { debugCode: code } : {})
+    });
   } catch (error) {
     console.error('❌ [send-captcha] 发送验证码路由失败:', error);
     return res.status(500).json({ error: '发送验证码处理失败，请稍后重试' });

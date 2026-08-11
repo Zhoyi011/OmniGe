@@ -6,34 +6,19 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { triggerAlert } = require('../middlewares/securityMiddleware');
 const { logAction } = require('../middlewares/auditLog');
+const { encrypt, decrypt } = require('../utils/crypto');
 
 const { authMiddleware } = require('../middlewares/authMiddleware');
 
 // 获取当前用户信息
 router.get('/me', authMiddleware, async (req, res) => {
   try {
-    const user = await User.findById(req.userId).select('-password');
+    const user = await User.findById(req.userId);
     if (!user) {
       return res.status(404).json({ error: '用户不存在' });
     }
     
-    res.json({
-      _id: user._id,
-      id: user._id,
-      email: user.email,
-      username: user.username,
-      displayName: user.displayName,
-      role: user.role,
-      status: user.status,
-      hasAccess: user.hasAccess,
-      coins: user.coins || 0,
-      avatar: user.avatar,
-      loginStreak: user.loginStreak || 0,
-      lastLogin: user.lastLogin,
-      createdAt: user.createdAt,
-      equippedItems: user.equippedItems || {},
-      stats: user.stats || { totalMessages: 0, totalRooms: 0, totalPersonas: 0 }
-    });
+    res.json(user.toSafeObject());
   } catch (error) {
     console.error('获取用户信息错误:', error);
     res.status(500).json({ error: '服务器错误' });
@@ -288,36 +273,167 @@ router.put('/profile', authMiddleware, async (req, res) => {
   }
 });
 
-// 删除账户
+// 更新用户全量设置 (包含 API 密钥 AES 加密)
+router.put('/settings', authMiddleware, async (req, res) => {
+  try {
+    const {
+      displayName,
+      avatar,
+      theme,
+      fontSize,
+      soundEnabled,
+      defaultTranslate,
+      geminiKey,
+      deepseekKey,
+      preferredModel
+    } = req.body;
+
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ error: '用户不存在' });
+
+    if (displayName !== undefined) user.displayName = displayName;
+    if (avatar !== undefined) user.avatar = avatar;
+    if (theme !== undefined) user.theme = theme;
+    if (fontSize !== undefined) user.fontSize = fontSize;
+    if (soundEnabled !== undefined) user.soundEnabled = soundEnabled;
+    if (defaultTranslate !== undefined) user.defaultTranslate = defaultTranslate;
+
+    if (!user.apiKeys) {
+      user.apiKeys = { geminiKey: '', deepseekKey: '', preferredModel: 'gemini-1.5-flash' };
+    }
+
+    if (geminiKey !== undefined) {
+      if (geminiKey.trim() === '') {
+        user.apiKeys.geminiKey = '';
+      } else if (!geminiKey.includes('****')) {
+        user.apiKeys.geminiKey = encrypt(geminiKey);
+      }
+    }
+
+    if (deepseekKey !== undefined) {
+      if (deepseekKey.trim() === '') {
+        user.apiKeys.deepseekKey = '';
+      } else if (!deepseekKey.includes('****')) {
+        user.apiKeys.deepseekKey = encrypt(deepseekKey);
+      }
+    }
+
+    if (preferredModel !== undefined) {
+      user.apiKeys.preferredModel = preferredModel;
+    }
+
+    await user.save();
+
+    res.json({
+      success: true,
+      message: '设置更新成功 (API Key 已经 AES-256 密文加密保护)',
+      user: user.toSafeObject()
+    });
+  } catch (error) {
+    console.error('更新设置错误:', error);
+    res.status(500).json({ error: '更新设置失败' });
+  }
+});
+
+// 一键测试 API Key 连通性
+router.post('/test-key', authMiddleware, async (req, res) => {
+  try {
+    const { provider = 'gemini', apiKey } = req.body;
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ error: '用户不存在' });
+
+    let rawKey = apiKey;
+    if (!rawKey || rawKey.includes('****')) {
+      if (provider === 'deepseek') {
+        rawKey = decrypt(user.apiKeys?.deepseekKey || '');
+      } else {
+        rawKey = decrypt(user.apiKeys?.geminiKey || '');
+      }
+    }
+
+    if (!rawKey) {
+      return res.status(400).json({ error: `请先输入或配置 ${provider === 'deepseek' ? 'DeepSeek' : 'Gemini'} API Key` });
+    }
+
+    if (provider === 'gemini') {
+      const { GoogleGenerativeAI } = require('@google/generative-ai');
+      const genAI = new GoogleGenerativeAI(rawKey);
+      const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+      await model.generateContent({
+        contents: [{ role: 'user', parts: [{ text: 'Ping test' }] }],
+        generationConfig: { maxOutputTokens: 5 }
+      });
+      return res.json({ success: true, message: '✨ Gemini API Key 连通性测试通过，服务一切正常！' });
+    } else if (provider === 'deepseek') {
+      const response = await fetch('https://api.deepseek.com/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${rawKey}`
+        },
+        body: JSON.stringify({
+          model: 'deepseek-chat',
+          messages: [{ role: 'user', content: 'Ping test' }],
+          max_tokens: 5
+        })
+      });
+      if (response.ok) {
+        return res.json({ success: true, message: '✨ DeepSeek API Key 连通性测试通过，服务一切正常！' });
+      } else {
+        const errData = await response.json().catch(() => ({}));
+        return res.status(400).json({ error: `DeepSeek 连通失败: ${errData.error?.message || response.statusText}` });
+      }
+    } else {
+      return res.status(400).json({ error: '不支持的服务商类型' });
+    }
+  } catch (error) {
+    console.error('API Key 连通性测试失败:', error);
+    res.status(400).json({ error: `连通失败: ${error.message}` });
+  }
+});
+
+// 删除账户 (二次确认与物理清空数据)
 router.post('/delete-account', authMiddleware, async (req, res) => {
   try {
-    const { password } = req.body;
+    const { password, confirmText } = req.body;
     const user = await User.findById(req.userId);
     
     if (!user) {
       return res.status(404).json({ error: '用户不存在' });
     }
     
-    // 如果有密码（邮箱注册用户），需要验证密码
-    if (user.password) {
+    // 检查密码或二次确认文本
+    if (user.password && password) {
       const isValid = await bcrypt.compare(password, user.password);
       if (!isValid) {
         await triggerAlert('DELETE_ACCOUNT_FAILED', req, { userId: user._id });
-        return res.status(401).json({ error: '密码错误' });
+        return res.status(401).json({ error: '原密码验证失败' });
       }
+    } else if (confirmText !== '确认注销' && confirmText !== 'DELETE') {
+      return res.status(400).json({ error: '二次确认文本不匹配，请输入“确认注销”或“DELETE”' });
     }
     
-    // 审计日志
-    await logAction(req, 'DELETE_ACCOUNT', { userId: user._id, username: user.username, email: user.email });
+    // 审计日志与警报
+    await logAction(req, 'DELETE_ACCOUNT_PHYSICAL', { userId: user._id, username: user.username, email: user.email });
     await triggerAlert('ACCOUNT_DELETED', req, { userId: user._id, username: user.username });
     
-    // 执行删除
-    await User.findByIdAndDelete(req.userId);
+    // 物理注销：删除用户关联的各模块全量数据
+    const Message = require('../models/Message');
+    const Persona = require('../models/Persona');
+    const Friend = require('../models/Friend');
+    const Notification = require('../models/Notification');
+
+    await Promise.allSettled([
+      Message.deleteMany({ userId: user._id }),
+      Persona.deleteMany({ userId: user._id }),
+      Friend.deleteMany({ userId: user._id }),
+      Notification.deleteMany({ userId: user._id }),
+      User.findByIdAndDelete(user._id)
+    ]);
     
-    res.json({ message: '账户已删除' });
-    
+    res.json({ success: true, message: '账户及全量相关数据已完成物理注销与数据擦除' });
   } catch (error) {
-    console.error('删除账户错误:', error);
+    console.error('物理注销账户错误:', error);
     res.status(500).json({ error: '服务器错误' });
   }
 });

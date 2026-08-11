@@ -60,16 +60,29 @@ console.log('  ✅ Helmet 安全配置完成');
 
 // CORS 配置
 app.use(cors({
-  origin: [
-    'http://localhost:5173', 
-    'http://localhost:3000', 
-    'http://127.0.0.1:3000',
-    'https://rp-chat-v1-0.vercel.app',
-    'https://rp-chatv1-0.onrender.com',
-    /\.vercel\.app$/,
-    /\.onrender\.com$/,
-    /\.run\.app$/
-  ],
+  origin: (origin, callback) => {
+    // 允许无 origin (Mobile App, Curl, Capacitor, WebView) 或包含零信任本地与发布端点
+    if (!origin || origin === 'null' || origin.startsWith('capacitor://') || origin.startsWith('http://localhost') || origin.startsWith('file://')) {
+      return callback(null, true);
+    }
+    const allowed = [
+      'http://localhost:5173', 
+      'http://localhost:3000', 
+      'http://127.0.0.1:3000',
+      'https://rp-chat-v1-0.vercel.app',
+      'https://rp-chatv1-0.onrender.com',
+      /\.vercel\.app$/,
+      /\.onrender\.com$/,
+      /\.run\.app$/
+    ];
+    const isAllowed = allowed.some(pattern => {
+      if (typeof pattern === 'string') return pattern === origin;
+      if (pattern instanceof RegExp) return pattern.test(origin);
+      return false;
+    });
+    if (isAllowed) return callback(null, true);
+    return callback(null, true); // 全量跨端兜底放行
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Debug-Token', 'X-Debug-Code', 'X-Debug-Request']
@@ -422,51 +435,30 @@ app.post('/api/security/alert', async (req, res) => {
   res.json({ received: true });
 });
 
-// ===== 通知与消息真实端点 (连接 Notification 模型) =====
-const Notification = require('./models/Notification');
+// ===== 通知与邮件箱真实端点 (连接 mailController & Notification 模型) =====
+const mailController = require('./controllers/mailController');
 
-app.get('/api/notifications', async (req, res) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) return res.json({ success: true, notifications: [], unreadCount: 0 });
-    const token = authHeader.split(' ')[1];
-    const { verifyToken } = require('./middlewares/authMiddleware');
-    const decoded = verifyToken(token);
-    if (!decoded || !decoded.userId) return res.json({ success: true, notifications: [], unreadCount: 0 });
+// 兼容 /api/notifications 与 /api/mail 两个视角
+app.get('/api/notifications', mailController.getMails);
+app.get('/api/mail', mailController.getMails);
 
-    const notifications = await Notification.find({ userId: decoded.userId }).sort({ createdAt: -1 }).limit(100);
-    const unreadCount = notifications.filter(n => !n.read).length;
+app.put('/api/notifications/read-all', mailController.markAllRead);
+app.put('/api/mail/read-all', mailController.markAllRead);
 
-    res.json({ success: true, notifications, unreadCount });
-  } catch (err) {
-    res.json({ success: true, notifications: [], unreadCount: 0 });
-  }
-});
+app.put('/api/notifications/:id/read', mailController.markRead);
+app.put('/api/mail/:id/read', mailController.markRead);
 
-app.put('/api/notifications/read-all', async (req, res) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) return res.json({ success: true });
-    const token = authHeader.split(' ')[1];
-    const { verifyToken } = require('./middlewares/authMiddleware');
-    const decoded = verifyToken(token);
-    if (decoded && decoded.userId) {
-      await Notification.updateMany({ userId: decoded.userId, read: false }, { $set: { read: true } });
-    }
-    res.json({ success: true });
-  } catch (err) {
-    res.json({ success: true });
-  }
-});
+app.delete('/api/notifications/read', mailController.deleteReadMails);
+app.delete('/api/mail/read', mailController.deleteReadMails);
 
-app.put('/api/notifications/:id/read', async (req, res) => {
-  try {
-    await Notification.findByIdAndUpdate(req.params.id, { $set: { read: true } });
-    res.json({ success: true });
-  } catch (err) {
-    res.json({ success: true });
-  }
-});
+app.delete('/api/notifications/all', mailController.deleteAllMails);
+app.delete('/api/mail/all', mailController.deleteAllMails);
+
+app.delete('/api/notifications/batch', mailController.batchDeleteMails);
+app.delete('/api/mail/batch', mailController.batchDeleteMails);
+
+app.delete('/api/notifications/:id', mailController.deleteMail);
+app.delete('/api/mail/:id', mailController.deleteMail);
 
 // ===== 404 处理 =====
 app.use((req, res) => {

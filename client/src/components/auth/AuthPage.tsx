@@ -28,6 +28,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
 
+  // 解析安全重定向目标路径（来自 query 中的 redirect 参数）
+  const getRedirectTarget = (defaultTarget: string = '/chat'): string => {
+    const params = new URLSearchParams(location.search);
+    const redirect = params.get('redirect');
+    if (redirect) {
+      try {
+        const decoded = decodeURIComponent(redirect);
+        // 安全校验：只允许以单个 '/' 开头的相对路径，防止跨站/协议相对路径攻击
+        if (decoded.startsWith('/') && !decoded.startsWith('//')) {
+          return decoded;
+        }
+      } catch (e) {
+        console.error('Invalid redirect param:', redirect);
+      }
+    }
+    return defaultTarget;
+  };
+
   // 检查未登录扫码/深度链接意图暂存
   useEffect(() => {
     const action = getPendingAction();
@@ -36,7 +54,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     }
   }, []);
   
-  // Sync mode with route
+  // Sync mode with route while preserving search query
   useEffect(() => {
     if (location.pathname === '/register') {
       setMode('register');
@@ -52,10 +70,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
       setRegisterStep(1);
       setCodeDigits(['', '', '', '', '', '']);
     }
+    const currentSearch = location.search;
     if (newMode === 'register' && location.pathname !== '/register') {
-      navigate('/register', { replace: true });
+      navigate('/register' + currentSearch, { replace: true });
     } else if (newMode === 'login' && location.pathname !== '/login' && location.pathname !== '/') {
-      navigate('/login', { replace: true });
+      navigate('/login' + currentSearch, { replace: true });
     }
   };
 
@@ -168,11 +187,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         });
         if (response.ok) {
           const userData = await response.json();
-          if (userData.hasAccess) {
-            navigate('/chat');
-          } else {
-            navigate('/invite');
-          }
+          const target = userData.hasAccess ? getRedirectTarget('/chat') : '/invite';
+          navigate(target, { replace: true });
           return;
         }
         localStorage.removeItem('token');
@@ -180,7 +196,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
       setCheckingAuth(false);
     };
     checkAuth();
-  }, [navigate]);
+  }, [navigate, location.search]);
 
   // 触发成功登录/注册浪花突袭转场
   const handleAuthSuccess = (token: string, userId: string, targetPath: string, msg: string) => {
@@ -251,8 +267,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
       if (response.ok) {
         toast.success('登录成功');
-        const target = data.needsInvite ? '/invite' : (data.user?.onboarded ? '/chat' : '/onboarding');
-        handleAuthSuccess(data.token, data.user._id, target, '登录成功！即将开启对话大厅...');
+        const redirectTarget = getRedirectTarget('/chat');
+        const target = data.needsInvite ? '/invite' : (data.user?.onboarded ? redirectTarget : '/onboarding');
+        handleAuthSuccess(data.token, data.user._id, target, '登录成功！即将回到原页面...');
       } else {
         setError(data.error || '登录失败');
         toast.error(data.error || '登录失败');
@@ -302,7 +319,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         toast.success(data.message || '验证码已发送至您的邮箱！');
         setCaptchaCountdown(60);
         setRegisterStep(2);
-        setCodeDigits(['', '', '', '', '', '']);
+        if (data.debugCode) {
+          const digits = String(data.debugCode).split('').slice(0, 6);
+          setCodeDigits(digits);
+          toast.success(`[调试模式] 已自动填入验证码: ${data.debugCode}`, { duration: 4000 });
+        } else {
+          setCodeDigits(['', '', '', '', '', '']);
+        }
         setTimeout(() => {
           codeInputRefs.current[0]?.focus();
         }, 150);
@@ -333,6 +356,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
       if (res.ok) {
         toast.success('验证码重发成功！');
         setCaptchaCountdown(60);
+        if (data.debugCode) {
+          const digits = String(data.debugCode).split('').slice(0, 6);
+          setCodeDigits(digits);
+          toast.success(`[调试模式] 已自动填入验证码: ${data.debugCode}`, { duration: 4000 });
+        }
       } else {
         setError(data.error || '发送验证码失败');
         toast.error(data.error || '发送验证码失败');
@@ -415,8 +443,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
       if (response.ok) {
         toast.success('注册成功！');
-        const target = data.user?.onboarded ? '/chat' : '/onboarding';
-        handleAuthSuccess(data.token, data.user._id, target, '注册成功！正在进入新手引导向导...');
+        const redirectTarget = getRedirectTarget('/chat');
+        const target = data.user?.onboarded ? redirectTarget : '/onboarding';
+        handleAuthSuccess(data.token, data.user._id, target, '注册成功！即将回到原页面...');
       } else {
         setError(data.error || '注册失败');
         toast.error(data.error || '注册失败');
@@ -523,8 +552,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
       if (response.ok) {
         toast.success('Google 登录成功');
-        const target = data.needsInvite ? '/invite' : (data.user?.onboarded ? '/chat' : '/onboarding');
-        handleAuthSuccess(data.token, data.user._id, target, '登录成功！即将开启对话大厅...');
+        const redirectTarget = getRedirectTarget('/chat');
+        const target = data.needsInvite ? '/invite' : (data.user?.onboarded ? redirectTarget : '/onboarding');
+        handleAuthSuccess(data.token, data.user._id, target, '登录成功！即将回到原页面...');
       } else {
         setError(data.error || 'Google 登录失败');
         toast.error(data.error || 'Google 登录失败');
@@ -556,7 +586,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
       const data = await response.json();
       if (response.ok) {
         toast.success('🚀 沙箱特权通行证使用成功！');
-        handleAuthSuccess(data.token, data.user._id, '/chat', '特权通道开启！即将进入万物阁对话大厅...');
+        const redirectTarget = getRedirectTarget('/chat');
+        handleAuthSuccess(data.token, data.user._id, redirectTarget, '特权通道开启！即将回到原页面...');
       } else {
         setError('沙箱特权通行证失败，请重试');
       }
@@ -569,43 +600,43 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
-        <div className="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-screen bg-sky-50 flex items-center justify-center">
+        <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-4 relative overflow-hidden">
-      {/* 动态梦幻背景流光粒子 */}
-      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/20 rounded-full mix-blend-screen filter blur-3xl animate-blob pointer-events-none" />
-      <div className="absolute top-1/3 right-1/4 w-96 h-96 bg-purple-600/20 rounded-full mix-blend-screen filter blur-3xl animate-blob animation-delay-2000 pointer-events-none" />
-      <div className="absolute bottom-1/4 left-1/3 w-96 h-96 bg-emerald-600/20 rounded-full mix-blend-screen filter blur-3xl animate-blob animation-delay-4000 pointer-events-none" />
+    <div className="min-h-screen bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 flex items-center justify-center p-4 relative overflow-hidden selection:bg-sky-200">
+      {/* 动态梦幻弥散浮动光晕 */}
+      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-pink-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob pointer-events-none" />
+      <div className="absolute top-1/3 right-1/4 w-96 h-96 bg-purple-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob animation-delay-2000 pointer-events-none" />
+      <div className="absolute bottom-1/4 left-1/3 w-96 h-96 bg-sky-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob animation-delay-4000 pointer-events-none" />
 
-      {/* 主卡片容器：稳定半透明暗色深沉高阶玻璃质感，绝不白屏 */}
+      {/* 主卡片容器：高透光白晶毛玻璃质感 */}
       <motion.div
         initial={{ opacity: 0, y: 20, scale: 0.95 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.5, ease: 'easeOut' }}
-        className="relative bg-slate-900/85 backdrop-blur-2xl rounded-3xl shadow-2xl w-full max-w-md border border-white/15 overflow-hidden"
+        className="relative bg-white/80 backdrop-blur-2xl rounded-3xl shadow-2xl shadow-purple-500/10 w-full max-w-md border border-white/90 overflow-hidden text-slate-800"
       >
-        {/* 顶部彩色渐变条 */}
-        <div className={`h-2 transition-colors duration-500 ${mode === 'login' ? 'bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400' : 'bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400'}`} />
+        {/* 顶部海盐彩虹渐变条 */}
+        <div className={`h-2 transition-colors duration-500 ${mode === 'login' ? 'bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400' : 'bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400'}`} />
 
         <div className="p-7">
           {/* Logo 与 标题 */}
           <div className="text-center mb-6">
-            <div className="inline-block p-3.5 bg-white/10 rounded-2xl backdrop-blur-md mb-3 border border-white/20 hover:scale-105 transition duration-300 shadow-xl">
-              <img src="/favicon.svg" alt="万物阁" className="w-14 h-14 drop-shadow-md" />
+            <div className="inline-block p-3.5 bg-gradient-to-br from-sky-50 to-blue-50/80 rounded-2xl backdrop-blur-md mb-3 border border-sky-100 hover:scale-105 transition duration-300 shadow-md">
+              <img src="/favicon.svg" alt="万物阁" className="w-14 h-14 drop-shadow-sm" />
             </div>
-            <h1 className="text-3xl font-extrabold text-white tracking-tight">万物阁</h1>
-            <p className="text-white/70 text-xs mt-1">角色扮演聊天室 · 开启你的第二人生</p>
+            <h1 className="text-3xl font-extrabold text-slate-800 tracking-tight">万物阁</h1>
+            <p className="text-slate-500 text-xs mt-1 font-medium">角色扮演聊天室 · 开启你的第二人生</p>
           </div>
 
           {/* 🎯 未登录扫码/深度链接 意图暂存提示 Banner */}
           {pendingAction && (
-            <div className="mb-5 p-3 rounded-2xl bg-gradient-to-r from-purple-900/80 to-indigo-900/80 border border-purple-400/40 text-purple-200 text-xs flex items-center gap-2.5 shadow-lg animate-fadeIn">
-              <Sparkles className="w-5 h-5 text-amber-300 shrink-0 animate-spin-slow" />
+            <div className="mb-5 p-3 rounded-2xl bg-sky-50/90 border border-sky-200 text-sky-800 text-xs flex items-center gap-2.5 shadow-sm animate-fadeIn">
+              <Sparkles className="w-5 h-5 text-sky-500 shrink-0 animate-spin-slow" />
               <p className="flex-1 leading-relaxed font-medium">
                 {pendingAction.bannerHint}
               </p>
@@ -613,15 +644,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           )}
 
           {/* 丝滑 Tab 切换按钮 */}
-          <div className="flex bg-black/30 p-1 rounded-2xl border border-white/10 mb-6 relative">
+          <div className="flex bg-slate-100/80 p-1 rounded-2xl border border-slate-200/60 mb-6 relative">
             <button
               onClick={() => switchMode('login')}
-              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition duration-200 relative z-10 ${mode === 'login' ? 'text-white' : 'text-white/60 hover:text-white'}`}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition duration-200 relative z-10 ${mode === 'login' ? 'text-white' : 'text-slate-600 hover:text-slate-900'}`}
             >
               {mode === 'login' && (
                 <motion.div
                   layoutId="authActiveTab"
-                  className="absolute inset-0 bg-gradient-to-r from-indigo-500 to-purple-600 rounded-xl shadow-md -z-10"
+                  className="absolute inset-0 bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 rounded-xl shadow-md -z-10"
                   transition={{ type: 'spring', damping: 24, stiffness: 350 }}
                 />
               )}
@@ -629,12 +660,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             </button>
             <button
               onClick={() => switchMode('register')}
-              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition duration-200 relative z-10 ${mode === 'register' ? 'text-white' : 'text-white/60 hover:text-white'}`}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition duration-200 relative z-10 ${mode === 'register' ? 'text-white' : 'text-slate-600 hover:text-slate-900'}`}
             >
               {mode === 'register' && (
                 <motion.div
                   layoutId="authActiveTab"
-                  className="absolute inset-0 bg-gradient-to-r from-emerald-500 to-teal-600 rounded-xl shadow-md -z-10"
+                  className="absolute inset-0 bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500 rounded-xl shadow-md -z-10"
                   transition={{ type: 'spring', damping: 24, stiffness: 350 }}
                 />
               )}
@@ -686,9 +717,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   <div className="space-y-3">
                     <button
                       onClick={() => setShowEmailLogin(true)}
-                      className="w-full bg-white/10 backdrop-blur-md border border-white/20 text-white py-3 rounded-xl text-sm font-medium hover:bg-white/20 transition duration-300 flex items-center justify-center gap-2.5 hover:scale-[1.01] active:scale-[0.99] shadow-md"
+                      className="w-full bg-white/90 border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 py-3 rounded-xl text-sm font-medium transition duration-300 flex items-center justify-center gap-2.5 hover:scale-[1.01] active:scale-[0.99] shadow-sm"
                     >
-                      <svg className="w-4 h-4 text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <svg className="w-4 h-4 text-sky-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                       </svg>
                       <span>使用邮箱登录</span>
@@ -699,7 +730,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                       disabled={loading}
                       onMouseEnter={() => setHoveredButton('google')}
                       onMouseLeave={() => setHoveredButton(null)}
-                      className="w-full bg-white/10 backdrop-blur-md border border-white/20 text-white py-3 rounded-xl text-sm font-medium hover:bg-white/20 transition duration-300 flex items-center justify-center gap-2.5 disabled:opacity-50 hover:scale-[1.01] active:scale-[0.99] shadow-md"
+                      className="w-full bg-white/90 border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 py-3 rounded-xl text-sm font-medium transition duration-300 flex items-center justify-center gap-2.5 disabled:opacity-50 hover:scale-[1.01] active:scale-[0.99] shadow-sm"
                     >
                       <svg className="w-4 h-4 transition-transform duration-300"
                         style={{ transform: hoveredButton === 'google' ? 'rotate(-10deg) scale(1.1)' : 'rotate(0deg)' }}
@@ -715,11 +746,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 ) : (
                   <form onSubmit={handleEmailLogin} className="space-y-3.5">
                     <div className="flex justify-between items-center px-1">
-                      <span className="text-xs text-white/70 font-medium">邮箱密码登录</span>
+                      <span className="text-xs text-slate-600 font-medium">邮箱密码登录</span>
                       <button
                         type="button"
                         onClick={() => setShowEmailLogin(false)}
-                        className="text-[11px] text-indigo-300 hover:text-white transition"
+                        className="text-[11px] text-sky-600 hover:text-sky-700 transition"
                       >
                         返回其它方式 ↩
                       </button>
@@ -731,7 +762,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder="电子邮箱 或 用户名"
-                        className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-indigo-400 outline-none transition"
+                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
                         required
                       />
                       {email.length > 0 && !email.includes('@') && (
@@ -741,7 +772,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                               key={domain}
                               type="button"
                               onClick={() => applyEmailDomain(domain, false)}
-                              className="px-2.5 py-1 text-[11px] bg-white/10 hover:bg-indigo-500/30 border border-white/15 hover:border-indigo-400 text-indigo-200 rounded-lg transition"
+                              className="px-2.5 py-1 text-[11px] bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-700 rounded-lg transition"
                             >
                               {domain}
                             </button>
@@ -754,13 +785,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="密码"
-                      className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-indigo-400 outline-none transition"
+                      className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
                       required
                     />
                     <button
                       type="submit"
                       disabled={loading}
-                      className="w-full bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-lg"
+                      className="w-full bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-md shadow-sky-500/20"
                     >
                       {loading ? '正在登录...' : '立即登录'}
                     </button>
@@ -768,11 +799,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 )}
 
                 <div className="text-center pt-2">
-                  <p className="text-white/50 text-xs">
+                  <p className="text-slate-500 text-xs">
                     还没有账号？{' '}
                     <button
                       onClick={() => switchMode('register')}
-                      className="text-white hover:underline underline-offset-2 font-medium transition"
+                      className="text-sky-600 hover:text-sky-700 font-semibold hover:underline underline-offset-2 transition"
                     >
                       立即注册 ➔
                     </button>
@@ -791,13 +822,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   /* ===== 注册第一步：先填邮箱密码 ===== */
                   <form onSubmit={handleStep1Next} className="space-y-3.5">
                     <div>
-                      <label className="block text-xs text-white/70 font-medium mb-1.5">电子邮箱</label>
+                      <label className="block text-xs text-slate-600 font-medium mb-1.5">电子邮箱</label>
                       <input
                         type="email"
                         value={regEmail}
                         onChange={(e) => setRegEmail(e.target.value)}
                         placeholder="请输入您的电子邮箱"
-                        className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
+                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-teal-400 focus:border-transparent focus:bg-white outline-none transition"
                         required
                       />
                       {regEmail.length > 0 && !regEmail.includes('@') && (
@@ -807,7 +838,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                               key={domain}
                               type="button"
                               onClick={() => applyEmailDomain(domain, true)}
-                              className="px-2.5 py-1 text-[11px] bg-white/10 hover:bg-emerald-500/30 border border-white/15 hover:border-emerald-400 text-emerald-200 rounded-lg transition"
+                              className="px-2.5 py-1 text-[11px] bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-700 rounded-lg transition"
                             >
                               {domain}
                             </button>
@@ -817,34 +848,34 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                     </div>
 
                     <div>
-                      <label className="block text-xs text-white/70 font-medium mb-1.5">设置密码 (至少 6 位)</label>
+                      <label className="block text-xs text-slate-600 font-medium mb-1.5">设置密码 (至少 6 位)</label>
                       <input
                         type="password"
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
                         placeholder="密码"
-                        className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
+                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-teal-400 focus:border-transparent focus:bg-white outline-none transition"
                         required
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs text-white/70 font-medium mb-1.5">确认密码</label>
+                      <label className="block text-xs text-slate-600 font-medium mb-1.5">确认密码</label>
                       <input
                         type="password"
                         value={regConfirmPassword}
                         onChange={(e) => setRegConfirmPassword(e.target.value)}
                         placeholder="确认密码"
-                        className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white text-sm placeholder:text-white/40 focus:ring-2 focus:ring-emerald-400 outline-none transition"
+                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-teal-400 focus:border-transparent focus:bg-white outline-none transition"
                         required
                       />
                     </div>
 
-                    <div className="p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/20 text-left space-y-1">
-                      <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
+                    <div className="p-3 bg-teal-50 rounded-xl border border-teal-200/60 text-left space-y-1">
+                      <div className="text-[11px] font-bold text-teal-700 flex items-center gap-1">
                         <span>⚡ 极速注册提效</span>
                       </div>
-                      <p className="text-[10.5px] text-white/80 leading-relaxed">
+                      <p className="text-[10.5px] text-teal-800/80 leading-relaxed">
                         先填好基本信息，下一步直接自动发送验证码并输入解锁！
                       </p>
                     </div>
@@ -852,7 +883,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                     <button
                       type="submit"
                       disabled={captchaSending}
-                      className="w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-lg mt-1 flex items-center justify-center gap-2"
+                      className="w-full bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-md mt-1 flex items-center justify-center gap-2"
                     >
                       {captchaSending ? '正在发送验证码...' : '下一步：获取验证码 ➔'}
                     </button>
@@ -862,15 +893,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
                       <div>
-                        <h3 className="text-sm font-bold text-white">验证您的邮箱</h3>
-                        <p className="text-xs text-emerald-300/90 mt-0.5 truncate max-w-[220px]">
+                        <h3 className="text-sm font-bold text-slate-800">验证您的邮箱</h3>
+                        <p className="text-xs text-teal-600 mt-0.5 truncate max-w-[220px]">
                           验证码已发至: <span className="font-mono underline">{regEmail}</span>
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setRegisterStep(1)}
-                        className="text-[11px] text-emerald-300 hover:text-white transition"
+                        className="text-[11px] text-teal-600 hover:text-teal-800 transition font-medium"
                       >
                         ← 修改邮箱/密码
                       </button>
@@ -888,18 +919,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                           onChange={(e) => handleBoxChange(index, e.target.value)}
                           onKeyDown={(e) => handleBoxKeyDown(index, e)}
                           onPaste={handleBoxPaste}
-                          className="w-11 h-12 text-center text-xl font-mono font-bold bg-white/10 border border-white/20 rounded-xl focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/50 text-white outline-none transition"
+                          className="w-11 h-12 text-center text-xl font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:border-teal-400 focus:ring-2 focus:ring-teal-300 text-slate-800 outline-none transition"
                         />
                       ))}
                     </div>
 
-                    <div className="flex items-center justify-between text-xs text-white/60">
+                    <div className="flex items-center justify-between text-xs text-slate-500">
                       <span>未收到验证码？</span>
                       <button
                         type="button"
                         disabled={captchaSending || captchaCountdown > 0}
                         onClick={handleResendCaptcha}
-                        className="text-emerald-300 hover:text-emerald-200 font-medium transition disabled:opacity-50"
+                        className="text-teal-600 hover:text-teal-700 font-semibold transition disabled:opacity-50"
                       >
                         {captchaSending
                           ? '发送中...'
@@ -913,7 +944,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                       type="button"
                       disabled={loading || codeDigits.join('').length !== 6}
                       onClick={() => handleEmailRegisterWithCode()}
-                      className="w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-lg mt-2"
+                      className="w-full bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-md mt-2"
                     >
                       {loading ? '正在验证注册...' : '完成注册并登录'}
                     </button>
@@ -921,11 +952,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 )}
 
                 <div className="text-center pt-3">
-                  <p className="text-white/50 text-xs">
+                  <p className="text-slate-500 text-xs">
                     已有账号？{' '}
                     <button
                       onClick={() => switchMode('login')}
-                      className="text-white hover:underline underline-offset-2 font-medium transition"
+                      className="text-sky-600 hover:text-sky-700 font-semibold hover:underline underline-offset-2 transition"
                     >
                       返回登录 ➔
                     </button>
@@ -937,17 +968,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
           {/* 服务条款 & 24h通行口令 */}
           <div className="mt-5 text-center space-y-2.5">
-            <p className="text-white/40 text-[11px]">
+            <p className="text-slate-400 text-[11px]">
               继续即表示你同意我们的
-              <span onClick={() => { setLegalTab('tab1'); setShowLegalModal(true); }} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">服务条款</span>
+              <span onClick={() => { setLegalTab('tab1'); setShowLegalModal(true); }} className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer">服务条款</span>
               和
-              <span onClick={() => { setLegalTab('tab5'); setShowLegalModal(true); }} className="text-white/60 hover:text-white underline mx-1 cursor-pointer">隐私政策</span>
+              <span onClick={() => { setLegalTab('tab5'); setShowLegalModal(true); }} className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer">隐私政策</span>
             </p>
             <div>
               <button
                 type="button"
                 onClick={() => setShowPasscodeModal(true)}
-                className="inline-flex items-center gap-1.5 text-[11px] text-white/50 hover:text-white/90 transition border border-white/10 hover:border-white/30 px-3 py-1 rounded-full bg-white/5"
+                className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 hover:text-slate-800 transition border border-slate-200/80 px-3 py-1 rounded-full bg-slate-50 hover:bg-slate-100 shadow-sm"
               >
                 <span>🔑</span>
                 <span>管理员 24h 维护通行口令</span>
@@ -964,7 +995,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+            className="fixed inset-0 z-[9999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4"
             onClick={() => setShowPasscodeModal(false)}
           >
             <motion.div
@@ -972,35 +1003,35 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
               onClick={(e) => e.stopPropagation()}
-              className="bg-slate-900 border border-white/20 rounded-3xl p-6 max-w-sm w-full text-white shadow-2xl relative"
+              className="bg-white/95 backdrop-blur-2xl border border-sky-100 rounded-3xl p-6 max-w-sm w-full text-slate-800 shadow-2xl relative"
             >
               <button
                 onClick={() => setShowPasscodeModal(false)}
-                className="absolute top-4 right-4 text-white/50 hover:text-white text-lg transition"
+                className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 text-lg transition"
               >
                 ✕
               </button>
 
               <div className="text-center mb-5">
-                <div className="w-12 h-12 bg-blue-500/20 text-blue-400 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-blue-500/30">
+                <div className="w-12 h-12 bg-sky-50 text-sky-600 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-sky-100">
                   🔑
                 </div>
-                <h3 className="text-lg font-bold text-white">管理员 24h 通行口令</h3>
-                <p className="text-xs text-white/60 mt-1">输入通行口令即可获得 24 小时维护期访问权限</p>
+                <h3 className="text-lg font-bold text-slate-800">管理员 24h 通行口令</h3>
+                <p className="text-xs text-slate-500 mt-1">输入通行口令即可获得 24 小时维护期访问权限</p>
               </div>
 
               <form onSubmit={handleVerifyPasscode} className="space-y-4">
                 <div>
-                  <label className="block text-xs text-white/70 font-medium mb-1.5">通行密码 (Passcode)</label>
+                  <label className="block text-xs text-slate-600 font-medium mb-1.5">通行密码 (Passcode)</label>
                   <input
                     type="password"
                     value={passcode}
                     onChange={(e) => setPasscode(e.target.value)}
                     placeholder="请输入管理员通行密码"
-                    className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-white/30 text-sm focus:outline-none focus:border-blue-500/80 transition"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400 transition"
                     autoFocus
                   />
-                  <p className="text-[11px] text-emerald-400/80 mt-1.5 flex items-center gap-1">
+                  <p className="text-[11px] text-teal-600 mt-1.5 flex items-center gap-1 font-medium">
                     <span>💡</span> 校验通过后系统将发放 24 小时有效的豁免 Token
                   </p>
                 </div>
@@ -1009,7 +1040,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   <button
                     type="submit"
                     disabled={verifyingPasscode}
-                    className="w-full py-3 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-blue-500/25 transition duration-300 disabled:opacity-50"
+                    className="w-full py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 font-semibold rounded-xl text-white text-sm shadow-md shadow-sky-500/20 transition duration-300 disabled:opacity-50"
                   >
                     {verifyingPasscode ? '正在校验...' : '解锁 24h 维护期通行'}
                   </button>
@@ -1027,7 +1058,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
+            className="fixed inset-0 z-[9999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4"
             onClick={() => setShowRulesModal(false)}
           >
             <motion.div
@@ -1035,24 +1066,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
               onClick={(e) => e.stopPropagation()}
-              className="bg-slate-900 border border-white/20 rounded-3xl p-6 max-w-sm w-full text-white shadow-2xl relative overflow-hidden"
+              className="bg-white/95 backdrop-blur-2xl border border-sky-100 rounded-3xl p-6 max-w-sm w-full text-slate-800 shadow-2xl relative overflow-hidden"
             >
-              <h3 className="text-xl font-bold mb-3 flex items-center gap-2">
+              <h3 className="text-xl font-bold mb-3 flex items-center gap-2 text-slate-800">
                 <span>🎁</span> 邀请与迎新特权规则
               </h3>
-              <div className="space-y-3 text-xs text-white/80 leading-relaxed max-h-80 overflow-y-auto pr-1">
-                <div className="p-3 bg-white/5 rounded-xl border border-white/10">
-                  <p className="font-bold text-emerald-400 mb-1">🎁 迎新大礼包 (10 钻石)</p>
-                  <p>新用户填写推荐码完成注册，即可即时获得系统赠送的 <span className="text-yellow-300 font-bold">10 钻石</span> 礼包。</p>
+              <div className="space-y-3 text-xs text-slate-600 leading-relaxed max-h-80 overflow-y-auto pr-1">
+                <div className="p-3 bg-sky-50/80 rounded-xl border border-sky-100">
+                  <p className="font-bold text-sky-700 mb-1">🎁 迎新大礼包 (10 钻石)</p>
+                  <p>新用户填写推荐码完成注册，即可即时获得系统赠送的 <span className="text-amber-600 font-bold">10 钻石</span> 礼包。</p>
                 </div>
-                <div className="p-3 bg-white/5 rounded-xl border border-white/10">
-                  <p className="font-bold text-emerald-400 mb-1">🚀 邀请好友大礼包 (最高 50 钻石/人)</p>
-                  <p>每成功邀请一名新用户，最高可获得 <span className="text-yellow-300 font-bold">50 钻石</span> 奖励！公开透明记录在设置页。</p>
+                <div className="p-3 bg-sky-50/80 rounded-xl border border-sky-100">
+                  <p className="font-bold text-sky-700 mb-1">🚀 邀请好友大礼包 (最高 50 钻石/人)</p>
+                  <p>每成功邀请一名新用户，最高可获得 <span className="text-amber-600 font-bold">50 钻石</span> 奖励！公开透明记录在设置页。</p>
                 </div>
               </div>
               <button
                 onClick={() => setShowRulesModal(false)}
-                className="w-full mt-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-medium rounded-xl text-xs hover:opacity-90 transition"
+                className="w-full mt-4 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 text-white font-medium rounded-xl text-xs hover:opacity-90 transition shadow-sm"
               >
                 我知道了
               </button>

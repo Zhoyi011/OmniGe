@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { usePolling } from '../hooks/usePolling';
+import { useSmartPolling } from '../hooks/useSmartPolling';
 import { userApi } from '../services/userApi';
 import { 
   authApi, 
@@ -109,6 +110,9 @@ export interface AppDataContextType extends AppData {
   setNovels: React.Dispatch<React.SetStateAction<Novel[]>>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
+  deleteNotification: (id: string) => Promise<void>;
+  deleteReadNotifications: () => Promise<void>;
+  deleteAllNotifications: () => Promise<void>;
   addNotification: (notification: Notification) => void;
   pausePolling: () => void;
   resumePolling: () => void;
@@ -660,14 +664,22 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
   ]);
 
   // ============================================================
-  // 5. 注册全局轮询
+  // 5. 注册全局智能轮询增强引擎 (Smart Polling Engine)
   // ============================================================
 
-  // ⚡ 极速聚合单链接快取轮询 (30秒静默间隔，自带 In-Flight 锁与 3 秒防抖)
-  usePolling(loadQuickSync, () => {}, { 
-    id: 'global_quick_sync', 
-    interval: 30000,
-    enabled: !!getToken()
+  // ⚡ 全局 3 秒 (前台) / 15 秒 (后台) 智能自适应轮询引擎：同步邮件箱、系统通知、钻石余额与群消息
+  useSmartPolling({
+    enabled: !!getToken(),
+    activeInterval: 3000,
+    hiddenInterval: 15000,
+    notifications,
+    setNotifications,
+    setUnreadNotificationCount,
+    diamonds,
+    setDiamonds,
+    setPaidDiamonds,
+    setFreeDiamonds,
+    setUnreadTotal
   });
 
   // 🔥 其它所有普通轮询全部禁用，等系统稳定后再逐步恢复
@@ -886,14 +898,75 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
       prev.map(n => n._id === id ? { ...n, read: true } : n)
     );
     setUnreadNotificationCount(prev => Math.max(0, prev - 1));
-  }, []);
+    const token = getToken();
+    if (token) {
+      fetch(`${API_BASE}/notifications/${id}/read`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` }
+      }).catch(() => {});
+    }
+  }, [getToken]);
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications(prev =>
       prev.map(n => ({ ...n, read: true }))
     );
     setUnreadNotificationCount(0);
-  }, []);
+    const token = getToken();
+    if (token) {
+      fetch(`${API_BASE}/notifications/read-all`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` }
+      }).catch(() => {});
+    }
+  }, [getToken]);
+
+  const deleteNotification = useCallback(async (id: string) => {
+    setNotifications(prev => prev.filter(n => n._id !== id));
+    setUnreadNotificationCount(prev => Math.max(0, prev - 1));
+    const token = getToken();
+    if (token) {
+      try {
+        await fetch(`${API_BASE}/notifications/${id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+      } catch (err) {
+        console.error('删除通知失败:', err);
+      }
+    }
+  }, [getToken]);
+
+  const deleteReadNotifications = useCallback(async () => {
+    setNotifications(prev => prev.filter(n => !n.read));
+    const token = getToken();
+    if (token) {
+      try {
+        await fetch(`${API_BASE}/notifications/read`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+      } catch (err) {
+        console.error('清空已读通知失败:', err);
+      }
+    }
+  }, [getToken]);
+
+  const deleteAllNotifications = useCallback(async () => {
+    setNotifications([]);
+    setUnreadNotificationCount(0);
+    const token = getToken();
+    if (token) {
+      try {
+        await fetch(`${API_BASE}/notifications/all`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+      } catch (err) {
+        console.error('清空全量通知失败:', err);
+      }
+    }
+  }, [getToken]);
 
   const addNotification = useCallback((notification: Notification) => {
     setNotifications(prev => [notification, ...prev]);
@@ -1020,6 +1093,9 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
 
     markNotificationRead,
     markAllNotificationsRead,
+    deleteNotification,
+    deleteReadNotifications,
+    deleteAllNotifications,
     addNotification,
 
     pausePolling,
@@ -1062,6 +1138,9 @@ export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) =>
     switchPersona,
     markNotificationRead,
     markAllNotificationsRead,
+    deleteNotification,
+    deleteReadNotifications,
+    deleteAllNotifications,
     addNotification,
     pausePolling,
     resumePolling,

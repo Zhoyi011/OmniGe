@@ -455,7 +455,7 @@ export const MobileFeed: React.FC = () => {
             <span>全部动态</span>
           </button>
 
-          {popularTags.map((tag) => {
+          {popularTags.length > 0 && popularTags.map((tag) => {
             const isTagActive = selectedTag === tag.name;
             return (
               <button
@@ -463,17 +463,19 @@ export const MobileFeed: React.FC = () => {
                 onClick={() => setSelectedTag(tag.name)}
                 className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold transition flex-shrink-0 active:scale-95 border ${
                   isTagActive
-                    ? 'bg-gradient-to-r from-purple-600 to-indigo-600 border-transparent text-white shadow-md shadow-purple-500/20'
-                    : 'bg-gray-50 dark:bg-gray-950 border-gray-100 dark:border-gray-800/80 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:border-gray-300 dark:hover:border-gray-700'
+                    ? 'bg-gradient-to-r from-sky-500 to-indigo-600 border-transparent text-white shadow-md shadow-sky-500/20'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300'
                 }`}
               >
-                <Hash className={`w-3 h-3 ${isTagActive ? 'text-white' : 'text-purple-400'}`} />
+                <Hash className={`w-3 h-3 ${isTagActive ? 'text-white' : 'text-sky-500'}`} />
                 <span>{tag.name}</span>
-                <span className={`text-[9px] px-1 rounded-full ${
-                  isTagActive ? 'bg-white/20 text-white' : 'bg-purple-500/10 text-purple-500 dark:text-purple-400'
-                }`}>
-                  {tag.count}
-                </span>
+                {tag.count > 0 && (
+                  <span className={`text-[9px] px-1 rounded-full ${
+                    isTagActive ? 'bg-white/20 text-white' : 'bg-sky-500/10 text-sky-600'
+                  }`}>
+                    {tag.count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -564,10 +566,10 @@ export const MobileFeed: React.FC = () => {
               <p className="text-gray-500 dark:text-gray-400 mt-3 text-xs">加载动态中...</p>
             </div>
           ) : posts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 px-4 text-center">
-              <UserPlus className="w-16 h-16 text-gray-300 dark:text-gray-600 mb-3" />
-              <p className="text-gray-500 dark:text-gray-400 font-semibold mb-1">暂无好友动态</p>
-              <p className="text-sm text-gray-400">添加好友或发布角色动态后，这里会显示精彩内容</p>
+            <div className="flex flex-col items-center justify-center py-20 px-6 text-center m-4 bg-white/80 border border-sky-100 shadow-xl shadow-sky-900/5 rounded-3xl backdrop-blur-xl">
+              <Sparkles className="w-12 h-12 text-sky-400 mb-3 animate-pulse" />
+              <p className="text-slate-700 font-bold mb-1 text-base">暂无动态，快来发布第一条墨香动态吧~</p>
+              <p className="text-xs text-slate-400">关注好友或使用角色化身发表感悟，展现专属精彩故事</p>
             </div>
           ) : (
             posts.map((post, idx) => renderPostCard(post, idx))
@@ -681,33 +683,28 @@ export const MobileFeed: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 3. 热门话题快捷添加 (新玩法) */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
-                    <TrendingUp className="w-3.5 h-3.5 text-purple-500" />
-                    <span>快捷添加热门标签:</span>
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(popularTags.length > 0 ? popularTags : [
-                      { name: '修炼', count: 0 },
-                      { name: '日常', count: 0 },
-                      { name: '吐槽', count: 0 },
-                      { name: '仙侠', count: 0 },
-                      { name: '魔法', count: 0 },
-                      { name: '傲娇', count: 0 }
-                    ]).map((tag) => (
-                      <button
-                        key={tag.name}
-                        type="button"
-                        onClick={() => handleQuickAddTag(tag.name)}
-                        className="flex items-center text-[11px] font-bold text-purple-600 dark:text-purple-400 bg-purple-500/5 hover:bg-purple-500/10 border border-purple-500/10 px-2 py-0.5 rounded-full transition active:scale-95"
-                      >
-                        <Plus className="w-2.5 h-2.5 mr-0.5" />
-                        <span>#{tag.name}</span>
-                      </button>
-                    ))}
+                {/* 3. 热门话题快捷添加 */}
+                {popularTags.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
+                      <TrendingUp className="w-3.5 h-3.5 text-sky-500" />
+                      <span>快捷添加热门标签:</span>
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {popularTags.map((tag) => (
+                        <button
+                          key={tag.name}
+                          type="button"
+                          onClick={() => handleQuickAddTag(tag.name)}
+                          className="flex items-center text-[11px] font-bold text-sky-600 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-0.5 rounded-full transition active:scale-95 cursor-pointer"
+                        >
+                          <Plus className="w-2.5 h-2.5 mr-0.5" />
+                          <span>#{tag.name}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* 4. 上传图片附件 */}
                 <div>

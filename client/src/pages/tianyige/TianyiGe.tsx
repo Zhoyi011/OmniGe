@@ -165,7 +165,8 @@ export const TianyiGe: React.FC = () => {
     if (isLoggedIn) {
       navigate('/chat');
     } else {
-      navigate('/login');
+      const redirectParam = encodeURIComponent(location.pathname + location.search);
+      navigate(`/login?redirect=${redirectParam}`);
     }
   };
 

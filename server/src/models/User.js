@@ -1,6 +1,7 @@
 // server/src/models/User.js
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { maskKey } = require('../utils/crypto');
 
 const userSchema = new mongoose.Schema({
   firebaseUid: { 
@@ -138,8 +139,20 @@ const userSchema = new mongoose.Schema({
   },
   defaultTranslate: {
     type: String,
-    enum: ['off', 'simplified', 'traditional'],
+    enum: ['off', 'simplified', 'traditional', 'english'],
     default: 'off'
+  },
+  fontSize: {
+    type: String,
+    enum: ['small', 'medium', 'large', 'xlarge'],
+    default: 'medium'
+  },
+
+  // ===== API 密钥 & AI 架构 (BYOK AES-256 加密存储) =====
+  apiKeys: {
+    geminiKey: { type: String, default: '' },
+    deepseekKey: { type: String, default: '' },
+    preferredModel: { type: String, default: 'gemini-1.5-flash' }
   },
   
   birthday: { type: Date, default: null },
@@ -477,9 +490,17 @@ userSchema.methods.toSafeObject = function() {
     dailyDiamondStreak: this.dailyDiamondStreak || 0,
     loginStreak: this.loginStreak || 0,
     theme: this.theme || 'light',
+    fontSize: this.fontSize || 'medium',
     notifications: this.notifications !== false,
     soundEnabled: this.soundEnabled !== false,
     defaultTranslate: this.defaultTranslate || 'off',
+    apiKeys: {
+      geminiKeyMasked: maskKey(this.apiKeys?.geminiKey),
+      deepseekKeyMasked: maskKey(this.apiKeys?.deepseekKey),
+      hasGeminiKey: !!(this.apiKeys?.geminiKey),
+      hasDeepseekKey: !!(this.apiKeys?.deepseekKey),
+      preferredModel: this.apiKeys?.preferredModel || 'gemini-1.5-flash'
+    },
     equippedItems: this.equippedItems || {},
     lastLogin: this.lastLogin,
     createdAt: this.createdAt,

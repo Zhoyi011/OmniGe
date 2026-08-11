@@ -498,12 +498,21 @@ const RoomSettings = () => {
 
       {/* 设置头衔弹窗 */}
       {showTitleModal && selectedMember && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md overflow-hidden">
-            <div className="h-2 bg-gradient-to-r from-emerald-500 to-teal-600"></div>
+        <div 
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          onClick={() => {
+            setShowTitleModal(false);
+            setSelectedMember(null);
+          }}
+        >
+          <div 
+            className="bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl shadow-sky-900/10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-2 bg-gradient-to-r from-sky-400 to-blue-500"></div>
             <div className="p-6">
               <div className="flex justify-between items-center mb-4">
-                <h3 className="text-lg font-semibold text-gray-800">
+                <h3 className="text-lg font-bold text-slate-800">
                   设置 {selectedMember.personaId?.name} 的头衔
                 </h3>
                 <button
@@ -511,7 +520,7 @@ const RoomSettings = () => {
                     setShowTitleModal(false);
                     setSelectedMember(null);
                   }}
-                  className="text-gray-400 hover:text-gray-600"
+                  className="text-slate-400 hover:text-slate-600 p-1 rounded-full hover:bg-slate-100 transition cursor-pointer"
                 >
                   ✕
                 </button>
@@ -522,10 +531,10 @@ const RoomSettings = () => {
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="输入头衔（例如：元老、活跃分子）"
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none transition mb-4"
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 outline-none transition mb-2 text-sm text-slate-800 placeholder-slate-400"
                 maxLength={20}
               />
-              <p className="text-xs text-gray-400 mb-4">头衔会显示在成员列表中</p>
+              <p className="text-xs text-slate-400 mb-6">头衔会显示在成员列表中</p>
               
               <div className="flex gap-3">
                 <button
@@ -533,13 +542,13 @@ const RoomSettings = () => {
                     setShowTitleModal(false);
                     setSelectedMember(null);
                   }}
-                  className="flex-1 px-4 py-2 border border-gray-200 text-gray-600 rounded-xl hover:bg-gray-50 transition"
+                  className="flex-1 px-4 py-2.5 border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-100 transition text-xs font-semibold cursor-pointer"
                 >
                   取消
                 </button>
                 <button
                   onClick={handleSetTitle}
-                  className="flex-1 bg-gradient-to-r from-emerald-500 to-teal-600 text-white px-4 py-2 rounded-xl hover:from-emerald-600 hover:to-teal-700 transition shadow-md"
+                  className="flex-1 bg-sky-500 hover:bg-sky-600 text-white px-4 py-2.5 rounded-xl transition shadow-md shadow-sky-500/20 text-xs font-bold cursor-pointer"
                 >
                   确认设置
                 </button>

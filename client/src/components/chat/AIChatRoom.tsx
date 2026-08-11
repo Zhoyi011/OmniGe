@@ -321,12 +321,18 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
 
       {/* 剧本/心理/场景 插入弹窗 */}
       {actionInputModal.open && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-slate-900 border border-purple-500/30 rounded-2xl p-6 shadow-2xl space-y-4">
-            <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+        <div 
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
+          onClick={() => setActionInputModal({ open: false, type: null })}
+        >
+          <div 
+            className="w-full max-w-md bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl p-6 shadow-2xl shadow-sky-900/10 space-y-4 text-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
               {actionInputModal.type === 'action_insert' ? '🎭 插入剧本 / 心理活动描写' : '🎬 切换剧情场景'}
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500">
               {actionInputModal.type === 'action_insert'
                 ? '输入角色当下的内心独白或神情动作，引导 AI 产生特定情绪反应。'
                 : '描述新的场景环境（例如：深夜雨后的咖啡馆、静谧的露台）。'}
@@ -335,19 +341,19 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
               value={actionPromptText}
               onChange={(e) => setActionPromptText(e.target.value)}
               placeholder={actionInputModal.type === 'action_insert' ? '例如：心里感到一阵莫名的酸楚，表面却强装镇定...' : '例如：海边黄昏，夕阳将沙滩染成金色...'}
-              className="w-full h-24 p-3 rounded-xl bg-slate-950 border border-purple-500/20 text-white text-sm focus:outline-none focus:border-purple-500"
+              className="w-full h-24 p-3 rounded-2xl bg-slate-50 border border-slate-200 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition resize-none placeholder-slate-400"
             />
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setActionInputModal({ open: false, type: null })}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 text-xs font-semibold hover:bg-slate-200 transition cursor-pointer"
               >
                 取消
               </button>
               <button
                 onClick={submitActionPrompt}
                 disabled={!actionPromptText.trim()}
-                className="px-4 py-2 rounded-xl bg-purple-600 text-white text-xs font-medium hover:bg-purple-500 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-sky-500 text-white text-xs font-bold hover:bg-sky-600 transition disabled:opacity-50 cursor-pointer shadow-md shadow-sky-500/20"
               >
                 确定提交
               </button>

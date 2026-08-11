@@ -137,16 +137,16 @@ const PersonaSwitchPanel: React.FC<Props> = ({
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: -10, scale: 0.95 }}
       transition={{ duration: 0.15 }}
-      className={`fixed z-[9999] backdrop-blur-xl bg-slate-900/90 text-slate-100 border border-slate-800/80 rounded-3xl shadow-2xl p-4 w-80 max-w-sm flex flex-col gap-3 ${
+      className={`fixed z-[9999] backdrop-blur-2xl bg-white/90 text-slate-800 border border-sky-100 rounded-3xl shadow-2xl shadow-sky-900/10 p-4 w-80 max-w-sm flex flex-col gap-3 ${
         position === 'top-right' ? 'top-16 right-4' : 'top-16 left-4'
       }`}
     >
       {/* 头部 */}
-      <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-        <span className="font-bold text-sm bg-gradient-to-r from-purple-200 to-pink-200 bg-clip-text text-transparent">
+      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        <span className="font-bold text-sm text-slate-800">
           切换角色 ({personas.length})
         </span>
-        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/20 text-purple-300 border border-purple-500/30 flex items-center gap-1 font-semibold">
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-100 text-sky-700 border border-sky-200 flex items-center gap-1 font-semibold">
           Tab 切换
         </span>
       </div>
@@ -159,14 +159,14 @@ const PersonaSwitchPanel: React.FC<Props> = ({
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           autoFocus
-          className="w-full bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500/60 transition"
+          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition"
         />
       </div>
 
       {/* 角色列表 */}
       <div className="max-h-60 overflow-y-auto space-y-1.5 custom-scrollbar pr-1">
         {sortedPersonas.length === 0 ? (
-          <div className="py-6 text-center text-xs text-slate-500">暂无匹配角色</div>
+          <div className="py-6 text-center text-xs text-slate-400">暂无匹配角色</div>
         ) : (
           sortedPersonas.map(persona => {
             const isCurrent = currentPersona?._id === persona._id;
@@ -176,8 +176,8 @@ const PersonaSwitchPanel: React.FC<Props> = ({
                 key={persona._id}
                 className={`w-full p-2.5 rounded-2xl flex items-center justify-between gap-3 text-left transition cursor-pointer ${
                   isCurrent 
-                    ? 'bg-purple-600/20 border border-purple-500/40 text-purple-200 font-bold' 
-                    : 'bg-slate-950/40 border border-slate-800/60 hover:bg-slate-800/60 text-slate-300'
+                    ? 'bg-sky-500 text-white shadow-md shadow-sky-500/20 font-bold' 
+                    : 'bg-slate-50 border border-slate-100 hover:bg-slate-100 text-slate-700'
                 }`}
                 onClick={() => {
                   saveRecent(persona._id);
@@ -193,11 +193,11 @@ const PersonaSwitchPanel: React.FC<Props> = ({
                   />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold truncate">{persona.displayName || persona.name}</div>
-                    <div className="text-[10px] text-slate-400 font-mono">#{persona.sameNameNumber || '?'}</div>
+                    <div className={`text-[10px] font-mono ${isCurrent ? 'text-sky-100' : 'text-slate-400'}`}>#{persona.sameNameNumber || '?'}</div>
                   </div>
                 </div>
                 {isCurrent && (
-                  <span className="text-emerald-400 text-xs flex-shrink-0">✓ 当前</span>
+                  <span className="text-white text-xs flex-shrink-0 font-bold">✓ 当前</span>
                 )}
               </button>
             );
@@ -205,16 +205,16 @@ const PersonaSwitchPanel: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 底部提示: 使用 Flex 优雅对齐防止换行 */}
-      <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400 font-mono whitespace-nowrap">
+      {/* 底部提示 */}
+      <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-mono whitespace-nowrap">
         <span className="flex items-center gap-1">
-          <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] font-bold text-slate-200">Tab</kbd> 切换
+          <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px] font-bold text-slate-700">Tab</kbd> 切换
         </span>
         <span className="flex items-center gap-1">
-          <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] font-bold text-slate-200">Shift+Tab</kbd> 上一个
+          <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px] font-bold text-slate-700">Shift+Tab</kbd> 上一个
         </span>
         <span className="flex items-center gap-1">
-          <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] font-bold text-slate-200">Esc</kbd> 关闭
+          <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px] font-bold text-slate-700">Esc</kbd> 关闭
         </span>
       </div>
     </motion.div>

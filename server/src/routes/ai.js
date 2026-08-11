@@ -79,6 +79,9 @@ router.post('/chat-with-persona', authMiddleware, async (req, res) => {
     const aiPersona = await AIPersona.findById(aiPersonaId);
     if (!aiPersona) return res.status(404).json({ error: 'AI 角色不存在' });
 
+    const User = require('../models/User');
+    const user = await User.findById(req.userId);
+
     // 获取用户自己的角色（如果前端没有传）
     let userPersonaData = userPersona;
     if (!userPersonaData) {
@@ -91,13 +94,16 @@ router.post('/chat-with-persona', authMiddleware, async (req, res) => {
       history || [],
       userPersonaData,
       relationshipType || 'friend',
-      { action: action || 'chat' }
+      { action: action || 'chat', user }
     );
 
     res.json({ reply });
   } catch (error) {
     console.error('AI 对话失败:', error);
-    res.status(500).json({ error: '服务器错误' });
+    if (error.code === 'NO_API_KEY' || error.message?.includes('NO_API_KEY')) {
+      return res.status(400).json({ code: 'NO_API_KEY', error: '未配置 API 密钥，请前往【设置 ➔ API 密钥】配置后使用' });
+    }
+    res.status(500).json({ error: error.message || '服务器错误' });
   }
 });
 
@@ -110,17 +116,23 @@ router.post('/init-chat', authMiddleware, async (req, res) => {
     const aiPersona = await AIPersona.findById(aiPersonaId);
     if (!aiPersona) return res.status(404).json({ error: 'AI 角色不存在' });
 
+    const User = require('../models/User');
+    const user = await User.findById(req.userId);
+
     // 获取用户自己的角色（如果前端没有传）
     let userPersonaData = userPersona;
     if (!userPersonaData) {
       userPersonaData = await UserPersonaForAI.findOne({ userId: req.userId });
     }
 
-    const reply = await aiService.generateInitialGreeting(aiPersona, userPersonaData);
+    const reply = await aiService.generateInitialGreeting(aiPersona, userPersonaData, 'friend', { user });
     res.json({ reply });
   } catch (error) {
     console.error('生成开场白失败:', error);
-    res.status(500).json({ error: '服务器错误' });
+    if (error.code === 'NO_API_KEY' || error.message?.includes('NO_API_KEY')) {
+      return res.status(400).json({ code: 'NO_API_KEY', error: '未配置 API 密钥，请前往【设置 ➔ API 密钥】配置后使用' });
+    }
+    res.status(500).json({ error: error.message || '服务器错误' });
   }
 });
 
