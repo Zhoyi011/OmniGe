@@ -1,237 +1,283 @@
 // client/src/services/socket.ts
-import { io, Socket } from 'socket.io-client';
+// 基于 Supabase Realtime（Postgres Changes + Presence + Broadcast）的实时通信服务
 
-console.log('🔧 [SocketService] 模块加载');
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { mapDbMessage } from './mappers';
+
+type Listener = (...args: any[]) => void;
 
 class SocketService {
-  private socket: Socket | null = null;
+  private listeners: Map<string, Set<Listener>> = new Map();
+  private roomChannels: Map<string, RealtimeChannel> = new Map();
+  private userChannel: RealtimeChannel | null = null;
+  private connectedUserId: string | null = null;
+  private currentRoomId: string | null = null;
 
-  connect(token: string, userId?: string) {
-    console.log('🔌 [SocketService] Connecting socket...');
-    
-    const getBaseUrl = () => {
-      const env = import.meta.env || {};
-      if (env.VITE_API_URL) {
-        return env.VITE_API_URL.replace(/\/api$/, '');
-      }
-      if (env.VITE_API_BASE_URL) {
-        return env.VITE_API_BASE_URL.replace(/\/api$/, '');
-      }
-      if (env.VITE_SERVER_URL) {
-        return env.VITE_SERVER_URL.replace(/\/api$/, '');
-      }
+  connect(_token: string, userId?: string) {
+    if (!isSupabaseConfigured || !userId) return null;
+    if (this.connectedUserId === userId && this.userChannel) {
+      return this.userChannel;
+    }
 
-      return 'https://rp-chatv1-0.onrender.com';
-    };
-    const socketUrl = getBaseUrl();
-    
-    this.socket = io(socketUrl, {
-      auth: { 
-        token,
-        userId,
-      },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: 10,
-      reconnectionDelay: 1000,
-      timeout: 20000,
-    });
+    this.disconnectUserChannel();
+    this.connectedUserId = userId;
 
-    this.socket.on('connect', () => {
-      console.log('✅ [SocketService] Socket connected, ID:', this.socket?.id);
-    });
+    const channel = supabase
+      .channel(`user-events:${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          this.emit('notification', payload.new);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'friendships',
+        },
+        (payload) => {
+          const row = (payload.new || payload.old) as Record<string, any> | undefined;
+          if (!row) return;
+          if (payload.eventType === 'INSERT' && row.status === 'pending') {
+            this.emit('friend-request-received', row);
+          } else if (payload.eventType === 'UPDATE' && row.status === 'accepted') {
+            this.emit('friend-request-accepted', row);
+          } else if (payload.eventType === 'DELETE') {
+            this.emit('friend-removed', row);
+          }
+        }
+      )
+      .subscribe();
 
-    this.socket.on('reconnect', (attemptNumber: number) => {
-      console.log('🔄 [SocketService] Socket reconnected successfully on attempt:', attemptNumber);
-    });
+    this.userChannel = channel;
+    return channel;
+  }
 
-    this.socket.on('reconnect_attempt', (attemptNumber: number) => {
-      console.log('🔄 [SocketService] Socket attempting reconnection...', attemptNumber);
-    });
-
-    this.socket.on('reconnect_error', (error: any) => {
-      console.warn('⚠️ [SocketService] Socket reconnection error:', error);
-    });
-
-    this.socket.on('reconnect_failed', () => {
-      console.warn('⚠️ [SocketService] Socket reconnection failed completely');
-    });
-
-    this.socket.on('connect_error', (error: any) => {
-      console.warn('⚠️ [SocketService] Socket connection error:', error?.message || error);
-    });
-
-    this.socket.on('disconnect', (reason: string) => {
-      console.log('🔴 [SocketService] Socket disconnected:', reason);
-    });
-
-    return this.socket;
+  private disconnectUserChannel() {
+    if (this.userChannel) {
+      void supabase.removeChannel(this.userChannel);
+      this.userChannel = null;
+    }
+    this.connectedUserId = null;
   }
 
   disconnect() {
-    if (this.socket) {
-      console.log('🔌 [SocketService] Disconnecting socket...');
-      this.socket.disconnect();
-      this.socket = null;
+    this.disconnectUserChannel();
+    for (const ch of this.roomChannels.values()) {
+      void supabase.removeChannel(ch);
     }
+    this.roomChannels.clear();
+    this.currentRoomId = null;
+    this.listeners.clear();
   }
 
-  on(event: string, callback: (...args: any[]) => void) {
-    console.log(`👂 [SocketService] 注册事件监听: ${event}`);
-    this.socket?.on(event, callback);
-  }
-
-  off(event: string, callback?: (...args: any[]) => void) {
-    console.log(`🔇 [SocketService] 移除事件监听: ${event}`);
-    if (callback) {
-      this.socket?.off(event, callback);
-    } else {
-      this.socket?.off(event);
+  on(event: string, callback: Listener) {
+    if (!this.listeners.has(event)) {
+      this.listeners.set(event, new Set());
     }
+    this.listeners.get(event)!.add(callback);
   }
 
-  private lastTypingEmitted = 0;
+  off(event: string, callback?: Listener) {
+    if (!callback) {
+      this.listeners.delete(event);
+      return;
+    }
+    this.listeners.get(event)?.delete(callback);
+  }
 
   emit(event: string, ...args: any[]) {
-    if (event === 'typing') {
-      const now = Date.now();
-      if (now - this.lastTypingEmitted < 3000) {
-        return; // 防抖降频：3秒内重复输入不重复向服务端与控制台刷屏
+    const set = this.listeners.get(event);
+    if (!set) return;
+    set.forEach((fn) => {
+      try {
+        fn(...args);
+      } catch {
+        // isolate listener errors
       }
-      this.lastTypingEmitted = now;
-    } else {
-      console.log(`📤 [SocketService] 发射事件: ${event}`, args);
+    });
+  }
+
+  private async hydrateAndEmitMessage(rawRow: Record<string, any>) {
+    try {
+      const { data } = await supabase
+        .from('messages')
+        .select(
+          '*, personas(id, name, display_name, avatar_url, same_name_number, equipped, level, title)'
+        )
+        .eq('id', rawRow.id)
+        .maybeSingle();
+
+      if (data) {
+        this.emit('new-message', mapDbMessage(data as Record<string, any>));
+        return;
+      }
+    } catch {
+      // fallback to raw payload
     }
-    this.socket?.emit(event, ...args);
+    this.emit('new-message', mapDbMessage(rawRow));
   }
 
   joinRoom(roomId: string, userId: string, personaId: string) {
-    console.log(`📡 [SocketService] Joining room ${roomId} as persona ${personaId}`);
-    this.socket?.emit('join-room', { roomId, userId, personaId });
+    if (!isSupabaseConfigured || !roomId) return;
+
+    if (this.currentRoomId && this.currentRoomId !== roomId) {
+      this.leaveRoom(this.currentRoomId);
+    }
+    this.currentRoomId = roomId;
+
+    if (this.roomChannels.has(roomId)) {
+      return;
+    }
+
+    const channel = supabase.channel(`room:${roomId}`, {
+      config: { presence: { key: `${userId}:${personaId}` } },
+    });
+
+    channel
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          void this.hydrateAndEmitMessage(payload.new as Record<string, any>);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Record<string, any>;
+          if (updated.is_recalled) {
+            this.emit('message-recalled', { messageId: updated.id, roomId });
+          } else if (updated.is_deleted) {
+            this.emit('message-deleted', { messageId: updated.id, roomId });
+          }
+        }
+      )
+      .on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState();
+        const count = Object.keys(state).length;
+        this.emit('room-online-count', { roomId, count });
+      })
+      .on('broadcast', { event: 'user-typing' }, (payload) => {
+        this.emit('user-typing', payload.payload);
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED' && userId) {
+          await channel.track({ userId, personaId, onlineAt: new Date().toISOString() });
+        }
+      });
+
+    this.roomChannels.set(roomId, channel);
   }
 
   leaveRoom(roomId?: string) {
-    console.log(`📡 [SocketService] Leaving room ${roomId || ''}`);
-    this.socket?.emit('leave-room', { roomId });
+    const targetId = roomId || this.currentRoomId;
+    if (!targetId) return;
+    const ch = this.roomChannels.get(targetId);
+    if (ch) {
+      void supabase.removeChannel(ch);
+      this.roomChannels.delete(targetId);
+    }
+    if (this.currentRoomId === targetId) {
+      this.currentRoomId = null;
+    }
   }
 
-  sendMessage(roomId: string, userId: string, personaId: string, content: string, isAction = false, replyToId?: string, mentions?: string[]) {
-    console.log(`📨 [SocketService] Sending message to ${roomId}:`, content.substring(0, 50));
-    this.socket?.emit('send-message', { roomId, userId, personaId, content, isAction, replyToId, mentions });
+  sendTyping(roomId: string, data: { personaId?: string; personaName: string; isTyping: boolean }) {
+    const ch = this.roomChannels.get(roomId);
+    if (!ch) return;
+    const payload = { roomId, ...data };
+    if (ch.state === 'joined') {
+      void ch.send({
+        type: 'broadcast',
+        event: 'user-typing',
+        payload,
+      });
+    } else if (typeof ch.httpSend === 'function') {
+      void ch.httpSend('user-typing', payload).catch(() => undefined);
+    }
   }
 
-  switchPersona(userId: string, newPersonaId: string) {
-    console.log(`🔄 [SocketService] Switching to persona ${newPersonaId}`);
-    this.socket?.emit('switch-persona', { userId, newPersonaId });
-  }
+  sendMessage(..._args: any[]) {}
+  switchPersona(..._args: any[]) {}
 
   onNewMessage(callback: (message: any) => void) {
-    console.log(`👂 [SocketService] 注册 new-message 监听`);
-    this.socket?.on('new-message', callback);
+    this.on('new-message', callback);
   }
-
   onUserJoined(callback: (data: any) => void) {
-    console.log(`👂 [SocketService] 注册 user-joined 监听`);
-    this.socket?.on('user-joined', callback);
+    this.on('user-joined', callback);
   }
-
   onUserLeft(callback: (data: any) => void) {
-    console.log(`👂 [SocketService] 注册 user-left 监听`);
-    this.socket?.on('user-left', callback);
+    this.on('user-left', callback);
   }
-
   onPersonaSwitched(callback: (data: any) => void) {
-    console.log(`👂 [SocketService] 注册 persona-switched 监听`);
-    this.socket?.on('persona-switched', callback);
+    this.on('persona-switched', callback);
   }
-
   onRoomOnlineCount(callback: (data: { roomId: string; count: number }) => void) {
-    console.log(`👂 [SocketService] 注册 room-online-count 监听`);
-    this.socket?.on('room-online-count', callback);
+    this.on('room-online-count', callback);
   }
-
-  // 好友相关事件监听
   onFriendRequestReceived(callback: (data: any) => void) {
-    console.log(`👂 [SocketService] 注册 friend-request-received 监听`);
-    this.socket?.on('friend-request-received', callback);
+    this.on('friend-request-received', callback);
   }
-
   onFriendRequestAccepted(callback: (data: any) => void) {
-    console.log(`👂 [SocketService] 注册 friend-request-accepted 监听`);
-    this.socket?.on('friend-request-accepted', callback);
+    this.on('friend-request-accepted', callback);
   }
-
   onFriendRemoved(callback: (data: any) => void) {
-    console.log(`👂 [SocketService] 注册 friend-removed 监听`);
-    this.socket?.on('friend-removed', callback);
+    this.on('friend-removed', callback);
   }
 
-  // 移除消息监听
   offNewMessage(callback?: (message: any) => void) {
-    console.log(`🔇 [SocketService] 移除 new-message 监听`);
-    if (callback) {
-      this.socket?.off('new-message', callback);
-    } else {
-      this.socket?.off('new-message');
-    }
+    this.off('new-message', callback);
   }
-
   offRoomOnlineCount(callback?: (data: { roomId: string; count: number }) => void) {
-    console.log(`🔇 [SocketService] 移除 room-online-count 监听`);
-    if (callback) {
-      this.socket?.off('room-online-count', callback);
-    } else {
-      this.socket?.off('room-online-count');
-    }
+    this.off('room-online-count', callback);
   }
-
-  // 移除好友事件监听
   offFriendRequestReceived(callback?: (data: any) => void) {
-    console.log(`🔇 [SocketService] 移除 friend-request-received 监听`);
-    if (callback) {
-      this.socket?.off('friend-request-received', callback);
-    } else {
-      this.socket?.off('friend-request-received');
-    }
+    this.off('friend-request-received', callback);
   }
-
   offFriendRequestAccepted(callback?: (data: any) => void) {
-    console.log(`🔇 [SocketService] 移除 friend-request-accepted 监听`);
-    if (callback) {
-      this.socket?.off('friend-request-accepted', callback);
-    } else {
-      this.socket?.off('friend-request-accepted');
-    }
+    this.off('friend-request-accepted', callback);
   }
-
   offFriendRemoved(callback?: (data: any) => void) {
-    console.log(`🔇 [SocketService] 移除 friend-removed 监听`);
-    if (callback) {
-      this.socket?.off('friend-removed', callback);
-    } else {
-      this.socket?.off('friend-removed');
-    }
+    this.off('friend-removed', callback);
   }
 
   removeAllListeners() {
-    console.log(`🧹 [SocketService] 移除所有监听器`);
-    this.socket?.removeAllListeners();
+    this.listeners.clear();
   }
 
   isConnected(): boolean {
-    return this.socket?.connected || false;
+    return Boolean(this.userChannel || this.roomChannels.size > 0);
   }
 
   getSocketId(): string | undefined {
-    return this.socket?.id;
+    return this.connectedUserId || undefined;
   }
 
-  getSocketInstance(): Socket | null {
-    return this.socket;
+  getSocketInstance(): any {
+    return this.userChannel;
   }
 }
 
 export const socketService = new SocketService();
 export const getSocket = () => socketService.getSocketInstance();
-
-console.log('✅ [SocketService] 模块加载完成');

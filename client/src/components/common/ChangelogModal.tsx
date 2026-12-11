@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Sparkles, GitCommit, Calendar, User, RefreshCw, Layers, ExternalLink, Plus } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { usePermissions } from '../../hooks/usePermissions';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import SmartBackButton from './SmartBackButton';
 import toast from 'react-hot-toast';
 
 interface CommitEntry {
@@ -25,64 +27,68 @@ interface Props {
   isStandalone?: boolean;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 export const ChangelogModal: React.FC<Props> = ({
   isOpen = true,
   onClose,
-  isStandalone = false
+  isStandalone = false,
 }) => {
   const { t } = useI18n();
   const { isAdmin, isOwner } = usePermissions();
 
   const [entries, setEntries] = useState<CommitEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualTitle, setManualTitle] = useState('');
   const [manualContent, setManualContent] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (isOpen || isStandalone) {
-      fetchChangelog();
+  const loadChangelog = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setEntries([]);
+      return;
     }
-  }, [isOpen, isStandalone]);
-
-  const fetchChangelog = async () => {
+    setLoading(true);
     try {
-      setLoading(true);
-      const response = await fetch(`${API_BASE}/changelog`);
-      const data = await response.json();
-      setEntries(data.entries || []);
-    } catch (error) {
-      console.error('获取更新日志失败:', error);
-      toast.error('更新日志加载失败');
+      const { data, error } = await supabase
+        .from('changelogs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (error) throw error;
+
+      setEntries(
+        (data || []).map((row: any) => ({
+          _id: String(row.id),
+          type: row.type === 'commit' ? 'auto' : 'manual',
+          sha: row.sha || undefined,
+          title: String(row.title || '系统更新'),
+          content: String(row.content || ''),
+          date: String(row.created_at),
+          author: String(row.author || 'OmniGe Team'),
+          url: row.url || undefined,
+          commitType: String(row.commit_type || 'feat'),
+        }))
+      );
+    } catch (err: any) {
+      console.error('加载更新日志失败:', err);
+      toast.error(err?.message || '加载更新日志失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const handleSyncGithub = async () => {
+  useEffect(() => {
+    if (isOpen || isStandalone) {
+      void loadChangelog();
+    }
+  }, [isOpen, isStandalone, loadChangelog]);
+
+  const handleSync = async () => {
     setSyncing(true);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/changelog/sync-github`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      const data = await response.json();
-      if (response.ok) {
-        toast.success(data.message || '应急同步成功');
-        fetchChangelog();
-      } else {
-        toast.error(data.error || '同步失败');
-      }
-    } catch (error) {
-      console.error('应急同步失败:', error);
-      toast.error('同步失败');
+      await loadChangelog();
+      toast.success('已同步最新云端更新日志');
     } finally {
       setSyncing(false);
     }
@@ -97,32 +103,35 @@ export const ChangelogModal: React.FC<Props> = ({
 
     setSubmitting(true);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/changelog/manual`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          title: manualTitle,
-          content: manualContent
+      const { data, error } = await supabase
+        .from('changelogs')
+        .insert({
+          type: 'notice',
+          title: manualTitle.trim(),
+          content: manualContent.trim(),
+          author: '管理员',
+          commit_type: 'manual',
         })
-      });
+        .select('*')
+        .single();
+      if (error) throw error;
 
-      if (response.ok) {
-        toast.success('更新日志添加成功');
-        setManualTitle('');
-        setManualContent('');
-        setShowManualForm(false);
-        fetchChangelog();
-      } else {
-        const data = await response.json();
-        toast.error(data.error || '添加失败');
-      }
-    } catch (error) {
-      console.error('添加日志失败:', error);
-      toast.error('添加日志失败');
+      const newEntry: CommitEntry = {
+        _id: String(data.id),
+        type: 'manual',
+        title: String(data.title),
+        content: String(data.content),
+        date: String(data.created_at),
+        author: String(data.author || '管理员'),
+        commitType: 'manual',
+      };
+      setEntries((prev) => [newEntry, ...prev]);
+      toast.success('更新公告发布成功');
+      setManualTitle('');
+      setManualContent('');
+      setShowManualForm(false);
+    } catch (err: any) {
+      toast.error(err?.message || '发布更新公告失败');
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +166,7 @@ export const ChangelogModal: React.FC<Props> = ({
         month: '2-digit',
         day: '2-digit',
         hour: '2-digit',
-        minute: '2-digit'
+        minute: '2-digit',
       });
     } catch {
       return dateStr;
@@ -168,22 +177,28 @@ export const ChangelogModal: React.FC<Props> = ({
 
   const contentBody = (
     <div className="relative w-full max-w-3xl max-h-[85vh] flex flex-col rounded-3xl bg-slate-900/90 text-slate-100 border border-slate-800/80 backdrop-blur-xl shadow-2xl overflow-hidden">
-      
-      {/* Header */}
-      <div className="px-6 py-4 bg-slate-900/95 border-b border-slate-800/80 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-purple-400">
+      <div className="px-4 sm:px-6 py-4 bg-slate-900/95 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          {isStandalone && !onClose && (
+            <SmartBackButton
+              variant="dark"
+              className="!rounded-xl"
+              title="返回"
+              ariaLabel="返回"
+            />
+          )}
+          <div className="p-2.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-purple-400 shrink-0">
             <Layers className="w-6 h-6" />
           </div>
           <div>
             <h2 className="text-lg font-bold text-white flex items-center gap-2">
               {t('changelog.title', '万物阁更新日志')}
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-mono">
-                Discord Live
+                Cloud Live
               </span>
             </h2>
             <p className="text-xs text-slate-400">
-              {t('changelog.subtitle', '实时同步版本迭代动态、功能演进与 Discord 节点记录')}
+              {t('changelog.subtitle', '实时同步版本迭代动态、功能演进与系统公告记录')}
             </p>
           </div>
         </div>
@@ -192,18 +207,18 @@ export const ChangelogModal: React.FC<Props> = ({
           {(isAdmin || isOwner) && (
             <>
               <button
-                onClick={handleSyncGithub}
+                onClick={handleSync}
                 disabled={syncing}
                 className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition flex items-center gap-1.5 text-xs"
-                title="应急同步 GitHub"
+                title="刷新云端日志"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">同步</span>
+                <span className="hidden sm:inline">刷新</span>
               </button>
               <button
                 onClick={() => setShowManualForm(!showManualForm)}
                 className="p-2 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 text-purple-300 border border-purple-500/40 transition flex items-center gap-1.5 text-xs"
-                title="手动添加公告"
+                title="发布更新公告"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">添加</span>
@@ -222,7 +237,6 @@ export const ChangelogModal: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 手动添加公告 Form Drawer */}
       <AnimatePresence>
         {showManualForm && (
           <motion.div
@@ -234,7 +248,7 @@ export const ChangelogModal: React.FC<Props> = ({
             <form onSubmit={handleAddManual} className="space-y-3">
               <h4 className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4" />
-                发布系统更新/重要公告
+                发布系统更新 / 重要公告
               </h4>
               <input
                 type="text"
@@ -271,7 +285,6 @@ export const ChangelogModal: React.FC<Props> = ({
         )}
       </AnimatePresence>
 
-      {/* Timeline Stream */}
       <div className="flex-1 p-6 overflow-y-auto min-h-0 space-y-6">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-16 text-slate-500 space-y-3">
@@ -282,7 +295,7 @@ export const ChangelogModal: React.FC<Props> = ({
           <div className="text-center py-16 text-slate-500 space-y-2">
             <div className="text-4xl">📜</div>
             <p className="text-sm font-medium">{t('changelog.empty', '暂无更新日志记录')}</p>
-            <p className="text-xs text-slate-600">后端通过 Discord Webhook 接收最新提交后将实时更新</p>
+            <p className="text-xs text-slate-600">研发更新节点将持续同步至云端</p>
           </div>
         ) : (
           <div className="relative border-l-2 border-purple-500/30 ml-4 pl-6 space-y-6">
@@ -299,10 +312,8 @@ export const ChangelogModal: React.FC<Props> = ({
                   transition={{ delay: Math.min(idx * 0.03, 0.3) }}
                   className="relative group"
                 >
-                  {/* Timeline Node Dot */}
                   <div className="absolute -left-[31px] top-1.5 w-4 h-4 rounded-full bg-slate-900 border-2 border-purple-500 group-hover:scale-125 group-hover:border-pink-400 transition-all shadow-lg shadow-purple-950/80" />
 
-                  {/* Card Panel */}
                   <div className="p-4 rounded-2xl bg-slate-800/50 border border-slate-700/60 hover:border-purple-500/40 hover:bg-slate-800/80 transition-all duration-200 shadow-md">
                     <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
                       <div className="flex items-center gap-2">
@@ -322,7 +333,7 @@ export const ChangelogModal: React.FC<Props> = ({
                       <div className="flex items-center gap-3 text-[11px] text-slate-400">
                         <span className="flex items-center gap-1">
                           <User className="w-3 h-3 text-slate-500" />
-                          {entry.author || 'Developer'}
+                          {entry.author || 'OmniGe Team'}
                         </span>
                         <span className="flex items-center gap-1 text-slate-500">
                           <Calendar className="w-3 h-3" />
@@ -348,7 +359,7 @@ export const ChangelogModal: React.FC<Props> = ({
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline mt-2.5"
                       >
-                        <span>查看 Commit 详情</span>
+                        <span>查看详情</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     )}
@@ -359,7 +370,6 @@ export const ChangelogModal: React.FC<Props> = ({
           </div>
         )}
       </div>
-
     </div>
   );
 

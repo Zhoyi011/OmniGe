@@ -2,8 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import GlassDatePicker from '../common/GlassDatePicker';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 
 interface MaintenanceControlProps {
   isSuperAdmin: boolean;
@@ -15,28 +14,23 @@ const MaintenanceControl: React.FC<MaintenanceControlProps> = ({ isSuperAdmin })
   const [maintenanceEndTime, setMaintenanceEndTime] = useState<Date | null>(null);
   const [togglingMaintenance, setTogglingMaintenance] = useState(false);
 
-  // 加载维护模式状态
   const loadMaintenanceStatus = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/admin/maintenance/status`);
-      const data = await res.json();
-      setMaintenanceEnabled(data.maintenanceMode);
-      setMaintenanceMessage(data.message || '服务器正在维护中，请稍后再试。');
-      if (data.endTime) {
-        setMaintenanceEndTime(new Date(data.endTime));
-      }
-    } catch (error) {
-      console.error('加载维护状态失败:', error);
-    }
+    const { data } = await readSystemSetting<{
+      enabled?: boolean;
+      message?: string;
+      estimatedEnd?: string | null;
+    }>('maintenance', {});
+    setMaintenanceEnabled(Boolean(data?.enabled));
+    setMaintenanceMessage(data?.message || '系统正在常规巡检中，请稍后再试。');
+    setMaintenanceEndTime(data?.estimatedEnd ? new Date(data.estimatedEnd) : null);
   };
 
   useEffect(() => {
     if (isSuperAdmin) {
-      loadMaintenanceStatus();
+      void loadMaintenanceStatus();
     }
   }, [isSuperAdmin]);
 
-  // 切换维护模式
   const [newPasscode, setNewPasscode] = useState('');
   const [savingPasscode, setSavingPasscode] = useState(false);
 
@@ -47,24 +41,16 @@ const MaintenanceControl: React.FC<MaintenanceControlProps> = ({ isSuperAdmin })
     }
     setSavingPasscode(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/passcode`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ passcode: newPasscode.trim() })
+      const { data: prev } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prev,
+        passcode: newPasscode.trim(),
       });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || '维护通行密码已更新！');
-        setNewPasscode('');
-      } else {
-        toast.error(data.error || '更新失败');
-      }
-    } catch (err) {
-      toast.error('网络请求失败');
+      if (!res.ok) throw new Error(res.errorMessage);
+      toast.success('维护通行密码已更新！');
+      setNewPasscode('');
+    } catch (err: any) {
+      toast.error(err?.message || '更新通行密码失败');
     } finally {
       setSavingPasscode(false);
     }
@@ -73,58 +59,38 @@ const MaintenanceControl: React.FC<MaintenanceControlProps> = ({ isSuperAdmin })
   const toggleMaintenance = async () => {
     setTogglingMaintenance(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/toggle`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          enabled: !maintenanceEnabled,
-          message: maintenanceMessage,
-          endTime: maintenanceEndTime ? maintenanceEndTime.toISOString() : null
-        })
+      const next = !maintenanceEnabled;
+      const { data: prev } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prev,
+        enabled: next,
+        message: maintenanceMessage || '系统正在常规巡检中，请稍后再试。',
+        estimatedEnd: maintenanceEndTime ? maintenanceEndTime.toISOString() : null,
       });
-      const data = await res.json();
-      if (res.ok) {
-        setMaintenanceEnabled(!maintenanceEnabled);
-        toast.success(data.message);
-        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
-      } else {
-        toast.error(data.error || '操作失败');
-      }
-    } catch (error) {
-      toast.error('操作失败');
+      if (!res.ok) throw new Error(res.errorMessage);
+      setMaintenanceEnabled(next);
+      toast.success(next ? '已开启维护模式' : '已关闭维护模式');
+    } catch (err: any) {
+      toast.error(err?.message || '切换维护模式失败');
     } finally {
       setTogglingMaintenance(false);
     }
   };
 
-  // 保存维护模式设置
   const saveMaintenanceSettings = async () => {
     setTogglingMaintenance(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/settings`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          message: maintenanceMessage,
-          endTime: maintenanceEndTime ? maintenanceEndTime.toISOString() : null
-        })
+      const { data: prev } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prev,
+        enabled: maintenanceEnabled,
+        message: maintenanceMessage || '系统正在常规巡检中，请稍后再试。',
+        estimatedEnd: maintenanceEndTime ? maintenanceEndTime.toISOString() : null,
       });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('设置已保存');
-      } else {
-        toast.error(data.error || '保存失败');
-      }
-    } catch (error) {
-      toast.error('保存失败');
+      if (!res.ok) throw new Error(res.errorMessage);
+      toast.success('设置已保存');
+    } catch (err: any) {
+      toast.error(err?.message || '保存设置失败');
     } finally {
       setTogglingMaintenance(false);
     }

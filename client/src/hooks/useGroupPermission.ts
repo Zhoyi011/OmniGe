@@ -1,14 +1,21 @@
 // client/src/hooks/useGroupPermission.ts
 import { useState, useEffect, useCallback } from 'react';
-import { request } from '../services/api';
+import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { useAppData } from '../contexts/AppDataContext';
 
 export interface GroupMember {
   _id: string;
+  userId?: string;
   personaId: {
     _id: string;
     name: string;
     displayName: string;
     avatar?: string;
+    category?: 'public' | 'original' | 'ai';
+    roleMode?: 'normal' | 'oc';
+    aiOrigin?: 'public' | 'original' | null;
+    instanceNumber?: number | null;
     sameNameNumber?: number;
     globalNumber?: number;
   } | null;
@@ -30,52 +37,100 @@ export interface GroupPermission {
 }
 
 export function useGroupPermission(roomId: string | undefined): GroupPermission {
+  const { currentPersona, userInfo } = useAppData();
   const [isLoading, setIsLoading] = useState(true);
   const [userRole, setUserRole] = useState<'owner' | 'admin' | 'member' | null>(null);
   const [members, setMembers] = useState<GroupMember[]>([]);
-  const [currentPersonaId, setCurrentPersonaId] = useState<string | null>(null);
+  const [currentPersonaId, setCurrentPersonaId] = useState<string | null>(
+    currentPersona?._id || null
+  );
 
   const loadData = useCallback(async () => {
-    if (!roomId) return;
-    
+    if (!roomId || !isSupabaseConfigured) {
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     try {
-      // 1. 获取当前激活的角色
-      const activeData = await request<any>('/room/active-persona');
-      const currentId = activeData.activePersona?.personaId?._id || activeData.activePersona?._id;
-      setCurrentPersonaId(currentId);
-      
-      // 2. 获取成员列表（唯一数据源）
-      const membersData = await request<GroupMember[]>(`/room/${roomId}/members`);
-      const membersList = Array.isArray(membersData) ? membersData : [];
-      setMembers(membersList);
-      
-      // 3. 从成员列表中查找当前用户的角色
-      const currentMember = membersList.find((m: GroupMember) => m.personaId?._id === currentId);
-      const role = currentMember?.role || 'member';
-      setUserRole(role);
-      
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const activePid = currentPersona?._id || null;
+      setCurrentPersonaId(activePid);
+
+      const { data: rows, error } = await supabase
+        .from('room_members')
+        .select(
+          'id, user_id, persona_id, role, title, joined_at, status, personas(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number)'
+        )
+        .eq('room_id', roomId)
+        .eq('status', 'active')
+        .order('joined_at', { ascending: true });
+
+      if (error) throw error;
+
+      const mapped: GroupMember[] = (rows || []).map((row: any) => {
+        const p = row.personas;
+        const category: 'public' | 'original' | 'ai' =
+          p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
+            ? p.category
+            : p?.role_mode === 'oc'
+            ? 'original'
+            : 'public';
+        const aiOrigin: 'public' | 'original' | null =
+          category === 'ai' ? (p?.ai_origin === 'public' ? 'public' : 'original') : null;
+        const isOrig = category === 'original' || (category === 'ai' && aiOrigin === 'original');
+        const instNum = isOrig ? null : (p?.instance_number ?? p?.same_name_number ?? 1);
+        return {
+          _id: String(row.id),
+          userId: String(row.user_id),
+          personaId: p
+            ? {
+                _id: String(p.id),
+                name: String(p.name || '旅人'),
+                displayName: String(p.display_name || p.name || '旅人'),
+                avatar: p.avatar_url || DEFAULT_AVATAR_URL,
+                category,
+                roleMode: category === 'original' || p.role_mode === 'oc' ? 'oc' : 'normal',
+                aiOrigin,
+                instanceNumber: instNum != null ? Number(instNum) : null,
+                sameNameNumber: instNum != null ? Number(instNum) : undefined,
+              }
+            : null,
+          role: (row.role as GroupMember['role']) || 'member',
+          title: String(row.title || ''),
+          joinedAt: String(row.joined_at || new Date().toISOString()),
+        };
+      });
+
+      setMembers(mapped);
+
+      const uid = user?.id || userInfo?._id;
+      const currentMember = mapped.find(
+        (m) => (uid && m.userId === uid) || (activePid && m.personaId?._id === activePid)
+      );
+      setUserRole(currentMember?.role || null);
     } catch (error) {
       console.error('加载群组权限失败:', error);
       setUserRole(null);
     } finally {
       setIsLoading(false);
     }
-  }, [roomId]);
-  
+  }, [currentPersona?._id, roomId, userInfo?._id]);
+
   useEffect(() => {
-    setUserRole(null);
-    setMembers([]);
-    loadData();
-  }, [roomId, loadData]);
-  
-  const ownerInfo = members.find(m => m.role === 'owner') || null;
-  const creatorName = ownerInfo?.personaId?.displayName || ownerInfo?.personaId?.name || '?';
-  
+    void loadData();
+  }, [loadData]);
+
+  const ownerInfo = members.find((m) => m.role === 'owner') || null;
+  const creatorName =
+    ownerInfo?.personaId?.displayName || ownerInfo?.personaId?.name || '群主';
+
   const refresh = useCallback(async () => {
     await loadData();
   }, [loadData]);
-  
+
   return {
     isLoading,
     userRole,
@@ -85,6 +140,6 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
     members,
     ownerInfo,
     currentPersonaId,
-    refresh
+    refresh,
   };
 }

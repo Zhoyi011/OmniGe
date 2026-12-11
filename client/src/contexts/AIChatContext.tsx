@@ -1,11 +1,21 @@
 // client/src/contexts/AIChatContext.tsx
-
-import React, { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import toast from 'react-hot-toast';
 import { type AIPersona, type UserPersonaForAI, type AIMessage } from '../types/ai';
+import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { invokeAiProxy, ByokRequiredError } from '../utils/aiProxyClient';
+import { useByokPrompt } from './ByokPromptContext';
+import {
+  groupAiService,
+  mapDbAiPersona,
+  type CreateAiPersonaPayload,
+} from '../services/groupAiService';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const LAST_AI_STORAGE_KEY = 'omnige_last_ai_id';
 
 interface AIChatContextType {
+  currentUserId: string | null;
   currentAI: AIPersona | null;
   messages: AIMessage[];
   inputValue: string;
@@ -25,304 +35,429 @@ interface AIChatContextType {
   setShowMySettings: (show: boolean) => void;
   setCooldownTime: (time: number) => void;
   handleSwitchAI: (ai: AIPersona) => Promise<void>;
+  createCustomAI: (payload: CreateAiPersonaPayload) => Promise<AIPersona>;
+  updateCustomAI: (id: string, payload: Partial<CreateAiPersonaPayload>) => Promise<AIPersona>;
+  deleteCustomAI: (id: string) => Promise<void>;
   loadData: () => Promise<void>;
   handleSend: () => Promise<void>;
-  handleRoleplayAction: (actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene', payloadText?: string) => Promise<void>;
-  handleClearHistory: () => void;
+  handleRoleplayAction: (
+    actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene',
+    payloadText?: string
+  ) => Promise<void>;
+  handleClearHistory: () => Promise<void>;
 }
 
-const AIChatContext = createContext<AIChatContextType | undefined>(undefined);
+const noop = () => {};
+const noopAsync = async () => {};
 
-export const useAIChat = () => {
-  const context = useContext(AIChatContext);
-  if (!context) {
-    throw new Error('useAIChat must be used within an AIChatProvider');
-  }
-  return context;
+const FALLBACK_AI_CHAT_CONTEXT: AIChatContextType = {
+  currentUserId: null,
+  currentAI: null,
+  messages: [],
+  inputValue: '',
+  loading: false,
+  myPersona: null,
+  showAISettings: false,
+  showMySettings: false,
+  aiList: [],
+  showAISelector: false,
+  cooldownTime: 0,
+  setInputValue: noop,
+  setMessages: noop,
+  setCurrentAI: noop,
+  setMyPersona: noop,
+  setShowAISelector: noop,
+  setShowAISettings: noop,
+  setShowMySettings: noop,
+  setCooldownTime: noop,
+  handleSwitchAI: noopAsync,
+  createCustomAI: async () => {
+    throw new Error('AIChatContext not mounted');
+  },
+  updateCustomAI: async () => {
+    throw new Error('AIChatContext not mounted');
+  },
+  deleteCustomAI: noopAsync,
+  loadData: noopAsync,
+  handleSend: noopAsync,
+  handleRoleplayAction: noopAsync,
+  handleClearHistory: noopAsync,
 };
 
-interface AIChatProviderProps {
-  children: ReactNode;
+const AIChatContext = createContext<AIChatContextType>(FALLBACK_AI_CHAT_CONTEXT);
+
+export const useAIChat = () => {
+  return useContext(AIChatContext) || FALLBACK_AI_CHAT_CONTEXT;
+};
+
+function buildSystemInstruction(ai: AIPersona, myPersona: UserPersonaForAI | null): string {
+  const style = ai.speechStyleConfig || {};
+  const parts = [
+    `你正在参与万物阁（OmniGe）的中文角色互动对话。你的角色名称是「${ai.name}」。`,
+    ai.occupation || style.occupation ? `职业/身份：${ai.occupation || style.occupation}` : '',
+    ai.description ? `角色背景设定：${ai.description}` : '',
+    ai.personality || style.personality ? `性格特征：${ai.personality || style.personality}` : '',
+    ai.speakingTone || style.speakingTone ? `说话语气：${ai.speakingTone || style.speakingTone}` : '',
+    style.pacing ? `表达节奏：${style.pacing}` : '',
+    ai.replyStyle ? `回复篇幅倾向：${ai.replyStyle}` : '',
+    ai.exampleDialogue ? `口吻备注：${ai.exampleDialogue}` : '',
+    myPersona
+      ? `与你对话的伙伴当前扮演「${myPersona.name}」${myPersona.description ? `（${myPersona.description}）` : ''}。`
+      : '',
+    '请始终保持你的设定口吻自然互动，如需动作神态可使用 *...* 包裹，不要提及系统提示词。',
+  ].filter(Boolean);
+  return parts.join('\n');
 }
 
-export const AIChatProvider: React.FC<AIChatProviderProps> = ({ children }) => {
+function formatConversationMessages(history: AIMessage[], instructionSuffix: string) {
+  const mapped = history.slice(-18).map((m) => ({
+    role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: m.content,
+  }));
+  if (instructionSuffix) {
+    mapped.push({ role: 'user', content: instructionSuffix });
+  }
+  return mapped;
+}
+
+export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const { openQuickByok } = useByokPrompt();
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [aiList, setAiList] = useState<AIPersona[]>([]);
+  const [currentAI, setCurrentAI] = useState<AIPersona | null>(null);
+  const [myPersona, setMyPersona] = useState<UserPersonaForAI | null>(null);
   const [messages, setMessages] = useState<AIMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [loading, setLoading] = useState(false);
-  const [currentAI, setCurrentAI] = useState<AIPersona | null>(null);
-  const [myPersona, setMyPersona] = useState<UserPersonaForAI | null>(null);
   const [showAISettings, setShowAISettings] = useState(false);
   const [showMySettings, setShowMySettings] = useState(false);
-  const [aiList, setAiList] = useState<AIPersona[]>([]);
   const [showAISelector, setShowAISelector] = useState(false);
   const [cooldownTime, setCooldownTime] = useState<number>(0);
 
-  // 冷却倒计时机制
-  useEffect(() => {
-    if (cooldownTime <= 0) return;
-    const timer = setInterval(() => {
-      setCooldownTime(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [cooldownTime]);
+  const loadHistoryForAI = useCallback(async (userId: string, ai: AIPersona) => {
+    const { data, error } = await supabase
+      .from('ai_messages')
+      .select('role, content, created_at')
+      .eq('user_id', userId)
+      .eq('ai_persona_id', ai._id)
+      .order('created_at', { ascending: true })
+      .limit(120);
 
-  // 动态加载剧情开场白（角色扮演上下文问候）
-  const loadInitialGreeting = async (ai: AIPersona, userP: UserPersonaForAI | null) => {
-    setLoading(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/ai/init-chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          aiPersonaId: ai._id,
-          userPersona: userP
-        })
-      });
-      const data = await res.json();
-      const initMsg: AIMessage = {
-        role: 'ai',
-        content: data.reply || `*微笑着看着你* 你好！我是 ${ai.name}。`,
-        timestamp: new Date()
-      };
-      setMessages([initMsg]);
-      localStorage.setItem(`ai_chat_${ai._id}`, JSON.stringify([initMsg]));
-    } catch (e) {
-      console.error('加载开场白失败:', e);
-      const fallbackMsg: AIMessage = {
-        role: 'ai',
-        content: `*微笑着看着你* 你好！我是 ${ai.name}。`,
-        timestamp: new Date()
-      };
-      setMessages([fallbackMsg]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // 全局加载 AI 数据与用户扮演角色
-  const loadData = useCallback(async () => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-    try {
-      // 1. 加载所有 AI 列表
-      const listRes = await fetch(`${API_BASE}/ai-persona/list`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const list = await listRes.json();
-      setAiList(list);
-
-      // 2. 加载用户自己的 AI 聊天身份（用户扮演角色）
-      const myRes = await fetch(`${API_BASE}/ai-persona/my-persona`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const myData = await myRes.json();
-      setMyPersona(myData);
-
-      // 3. 加载当前活跃/默认 AI
-      const defaultRes = await fetch(`${API_BASE}/ai-persona/default`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const defaultAI = await defaultRes.json();
-      
-      // 如果没有选中的 AI，或者选中的 AI 不在列表中，默认使用默认 AI
-      setCurrentAI((prev) => {
-        const activeAI = prev || defaultAI;
-        // 加载对应对话记录
-        const savedMessages = localStorage.getItem(`ai_chat_${activeAI._id}`);
-        if (savedMessages) {
-          setMessages(JSON.parse(savedMessages));
-        } else {
-          loadInitialGreeting(activeAI, myData);
-        }
-        return activeAI;
-      });
-
-    } catch (error) {
-      console.error('全局加载 AI 数据失败:', error);
-    }
-  }, []);
-
-  // 彻底清理旧对话上下文并彻底无缝切换角色
-  const handleSwitchAI = async (ai: AIPersona) => {
-    // 立即重置所有与旧 AI 相关的临时状态，确保页面无缝更新且不卡顿
-    setLoading(true);
-    setCurrentAI(ai);
-    setShowAISelector(false);
-    setInputValue(''); // 同步清理/重置输入框缓存
-
-    // 彻底清理对话状态，然后再根据新角色的本地缓存加载或初始化
-    setMessages([]);
-
-    const savedMessages = localStorage.getItem(`ai_chat_${ai._id}`);
-    if (savedMessages) {
-      setMessages(JSON.parse(savedMessages));
-      setLoading(false);
-    } else {
-      await loadInitialGreeting(ai, myPersona);
-    }
-  };
-
-  // 保存消息到本地缓存
-  const saveMessages = useCallback((aiId: string, newMessages: AIMessage[]) => {
-    localStorage.setItem(`ai_chat_${aiId}`, JSON.stringify(newMessages));
-  }, []);
-
-  // 发送消息，并在界面上支持倒计时冷却状态
-  const handleSend = async () => {
-    if (!inputValue.trim() || loading || cooldownTime > 0 || !currentAI) return;
-
-    const currentMsgText = inputValue;
-    const userMsg: AIMessage = { role: 'user', content: currentMsgText, timestamp: new Date() };
-    const newMessages = [...messages, userMsg];
-    
-    // 同步更新消息流并重置输入框
-    setMessages(newMessages);
-    saveMessages(currentAI._id, newMessages);
-    setInputValue('');
-    setLoading(true);
-
-    try {
-      const token = localStorage.getItem('token');
-      const history = messages.slice(-10).map(m => ({
-        role: m.role === 'user' ? 'user' : 'assistant',
-        content: m.content
-      }));
-
-      const res = await fetch(`${API_BASE}/ai/chat-with-persona`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          aiPersonaId: currentAI._id,
-          message: currentMsgText,
-          history,
-          userPersona: myPersona
-        })
-      });
-
-      const data = await res.json();
-      
-      const aiMsg: AIMessage = {
-        role: 'ai',
-        content: data.reply || `*${currentAI.name} 微微低下头，思索了片刻，并没有回答*`,
-        timestamp: new Date()
-      };
-      
-      const finalMessages = [...newMessages, aiMsg];
-      setMessages(finalMessages);
-      saveMessages(currentAI._id, finalMessages);
-    } catch (error) {
-      console.error('发送 AI 消息失败:', error);
-      const errorMsg: AIMessage = {
-        role: 'ai',
-        content: `*网络似乎有些波动，${currentAI.name} 的声音在风中变得模糊不清... (请检查网络并稍后再试)*`,
-        timestamp: new Date()
-      };
-      const finalMessages = [...newMessages, errorMsg];
-      setMessages(finalMessages);
-      saveMessages(currentAI._id, finalMessages);
-    } finally {
-      setLoading(false);
-      setCooldownTime(8); // 请求发送成功或失败后，强制进入 8 秒的全局 Token 防超频冷却，并在界面上实时倒计时
-    }
-  };
-
-  // 🎭 对戏专属辅助动作 (重生成、继续描述、剧本插入、场景切换)
-  const handleRoleplayAction = async (actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene', payloadText?: string) => {
-    if (loading || cooldownTime > 0 || !currentAI) return;
-
-    let targetMessage = payloadText || '';
-    let updatedMessages = [...messages];
-
-    if (actionType === 'regenerate') {
-      // 移除上一条 AI 回复
-      if (updatedMessages.length > 0 && updatedMessages[updatedMessages.length - 1].role === 'ai') {
-        updatedMessages.pop();
-      }
-      // 找到最近的一条 user 消息
-      const lastUserMsg = [...updatedMessages].reverse().find(m => m.role === 'user');
-      targetMessage = lastUserMsg ? lastUserMsg.content : '继续';
-    } else if (actionType === 'action_insert') {
-      if (!targetMessage.trim()) return;
-      const userMsg: AIMessage = { role: 'user', content: `【剧本动作】 ${targetMessage}`, timestamp: new Date() };
-      updatedMessages.push(userMsg);
-    } else if (actionType === 'change_scene') {
-      if (!targetMessage.trim()) return;
-      const userMsg: AIMessage = { role: 'user', content: `🎬 [场景切换提示] ${targetMessage}`, timestamp: new Date() };
-      updatedMessages.push(userMsg);
-    }
-
-    setMessages(updatedMessages);
-    saveMessages(currentAI._id, updatedMessages);
-    setLoading(true);
-
-    try {
-      const token = localStorage.getItem('token');
-      const history = updatedMessages.slice(-10).map(m => ({
-        role: m.role === 'user' ? 'user' : 'assistant',
-        content: m.content
-      }));
-
-      const res = await fetch(`${API_BASE}/ai/chat-with-persona`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          aiPersonaId: currentAI._id,
-          message: targetMessage,
-          history,
-          userPersona: myPersona,
-          action: actionType
-        })
-      });
-
-      const data = await res.json();
-      
-      const aiMsg: AIMessage = {
-        role: 'ai',
-        content: data.reply || `*${currentAI.name} 微微思考，未作反应*`,
-        timestamp: new Date()
-      };
-      
-      const finalMessages = [...updatedMessages, aiMsg];
-      setMessages(finalMessages);
-      saveMessages(currentAI._id, finalMessages);
-    } catch (error) {
-      console.error('对戏动作处理失败:', error);
-    } finally {
-      setLoading(false);
-      setCooldownTime(5);
-    }
-  };
-
-  // 清空聊天记录并清理对应的本地缓存
-  const handleClearHistory = () => {
-    if (!currentAI) return;
-    if (confirm(`确定要清空与 ${currentAI.name} 的所有对话记录吗？`)) {
+    if (error || !data || data.length === 0) {
       setMessages([]);
-      localStorage.removeItem(`ai_chat_${currentAI._id}`);
-      // 重新生成一个开场白
-      loadInitialGreeting(currentAI, myPersona);
+      return;
     }
-  };
+
+    setMessages(
+      data.map((row: any) => ({
+        role: row.role === 'user' ? 'user' : 'ai',
+        content: String(row.content || ''),
+        timestamp: new Date(row.created_at),
+      }))
+    );
+  }, []);
+
+  const loadData = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return;
+    setCurrentUserId(user.id);
+
+    const [{ data: aiRows }, { data: profileRow }, { data: myPersonas }] = await Promise.all([
+      supabase
+        .from('ai_personas')
+        .select('*')
+        .order('is_default', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase.from('profiles').select('active_persona_id').eq('id', user.id).maybeSingle(),
+      supabase
+        .from('personas')
+        .select('id, name, display_name, description, avatar_url, created_at, updated_at')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true }),
+    ]);
+
+    const mappedAIs = (aiRows || []).map((r) => mapDbAiPersona(r as Record<string, any>));
+    setAiList(mappedAIs);
+
+    const matchedPersona =
+      (myPersonas || []).find((p: any) => p.id === profileRow?.active_persona_id) ||
+      (myPersonas || [])[0];
+    if (matchedPersona) {
+      setMyPersona({
+        _id: String(matchedPersona.id),
+        name: String(matchedPersona.display_name || matchedPersona.name),
+        description: String(matchedPersona.description || ''),
+        avatar: matchedPersona.avatar_url || DEFAULT_AVATAR_URL,
+        createdAt: String(matchedPersona.created_at),
+        updatedAt: String(matchedPersona.updated_at),
+      });
+    }
+
+    const savedAiId = localStorage.getItem(LAST_AI_STORAGE_KEY);
+    const preferredId = currentAI?._id || savedAiId;
+    const activeAI = preferredId
+      ? mappedAIs.find((a) => a._id === preferredId) || mappedAIs[0] || null
+      : mappedAIs[0] || null;
+    setCurrentAI(activeAI);
+
+    if (activeAI) {
+      localStorage.setItem(LAST_AI_STORAGE_KEY, activeAI._id);
+      await loadHistoryForAI(user.id, activeAI);
+    } else {
+      setMessages([]);
+    }
+  }, [currentAI?._id, loadHistoryForAI]);
+
+  useEffect(() => {
+    void loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSwitchAI = useCallback(
+    async (ai: AIPersona) => {
+      setCurrentAI(ai);
+      localStorage.setItem(LAST_AI_STORAGE_KEY, ai._id);
+      setShowAISelector(false);
+      setInputValue('');
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        await loadHistoryForAI(user.id, ai);
+      } else {
+        setMessages([]);
+      }
+    },
+    [loadHistoryForAI]
+  );
+
+  const createCustomAI = useCallback(
+    async (payload: CreateAiPersonaPayload): Promise<AIPersona> => {
+      const created = await groupAiService.createAiPersona(payload);
+      setAiList((prev) => [created, ...prev]);
+      setCurrentAI(created);
+      localStorage.setItem(LAST_AI_STORAGE_KEY, created._id);
+      setMessages([]);
+      return created;
+    },
+    []
+  );
+
+  const updateCustomAI = useCallback(
+    async (id: string, payload: Partial<CreateAiPersonaPayload>): Promise<AIPersona> => {
+      const updated = await groupAiService.updateAiPersona(id, payload);
+      setAiList((prev) => prev.map((item) => (item._id === id ? updated : item)));
+      if (currentAI?._id === id) {
+        setCurrentAI(updated);
+      }
+      return updated;
+    },
+    [currentAI?._id]
+  );
+
+  const deleteCustomAI = useCallback(
+    async (id: string): Promise<void> => {
+      await groupAiService.deleteAiPersona(id);
+      const remaining = aiList.filter((item) => item._id !== id);
+      setAiList(remaining);
+      if (currentAI?._id === id) {
+        const nextAI = remaining[0] || null;
+        setCurrentAI(nextAI);
+        if (nextAI) {
+          localStorage.setItem(LAST_AI_STORAGE_KEY, nextAI._id);
+          const {
+            data: { user },
+          } = await supabase.auth.getUser();
+          if (user) {
+            await loadHistoryForAI(user.id, nextAI);
+          } else {
+            setMessages([]);
+          }
+        } else {
+          localStorage.removeItem(LAST_AI_STORAGE_KEY);
+          setMessages([]);
+        }
+      }
+    },
+    [aiList, currentAI?._id, loadHistoryForAI]
+  );
+
+  const invokeGemini = useCallback(
+    async (ai: AIPersona, history: AIMessage[], instructionSuffix: string): Promise<string> => {
+      const res = await invokeAiProxy({
+        byokOnly: true,
+        systemPrompt: buildSystemInstruction(ai, myPersona),
+        messages: formatConversationMessages(history, instructionSuffix),
+      });
+      return res.reply.trim();
+    },
+    [myPersona]
+  );
+
+  const requestAiReplyRef = useRef<
+    ((ai: AIPersona, history: AIMessage[], instructionSuffix: string) => Promise<void>) | null
+  >(null);
+  const roleplayActionRef = useRef<
+    ((
+      actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene',
+      payloadText?: string
+    ) => Promise<void>) | null
+  >(null);
+
+  const requestAiReplyForHistory = useCallback(
+    async (ai: AIPersona, history: AIMessage[], instructionSuffix: string) => {
+      setLoading(true);
+      try {
+        const replyText = await invokeGemini(ai, history, instructionSuffix);
+        const aiReply: AIMessage = { role: 'ai', content: replyText, timestamp: new Date() };
+        setMessages((prev) => [...prev, aiReply]);
+
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (user) {
+          await supabase.from('ai_messages').insert({
+            user_id: user.id,
+            ai_persona_id: ai._id,
+            role: 'assistant',
+            content: replyText,
+          });
+        }
+      } catch (err: any) {
+        if (err instanceof ByokRequiredError) {
+          openQuickByok({
+            reason: '与 AI 对话需要配置您个人的 AI API Key（仅消耗个人额度）',
+            onSuccess: () => requestAiReplyRef.current?.(ai, history, instructionSuffix),
+          });
+          return;
+        }
+        toast.error(err?.message || 'AI 回复失败，请检查密钥设置或稍后再试');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [invokeGemini, openQuickByok]
+  );
+
+  useEffect(() => {
+    requestAiReplyRef.current = requestAiReplyForHistory;
+  }, [requestAiReplyForHistory]);
+
+  const handleSend = useCallback(async () => {
+    if (!inputValue.trim() || loading || !currentAI) return;
+    const text = inputValue.trim();
+    const userMsg: AIMessage = { role: 'user', content: text, timestamp: new Date() };
+    const nextHistory = [...messages, userMsg];
+
+    setInputValue('');
+    setMessages(nextHistory);
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        await supabase.from('ai_messages').insert({
+          user_id: user.id,
+          ai_persona_id: currentAI._id,
+          role: 'user',
+          content: text,
+        });
+      }
+    } catch {
+      // ignore local history sync error
+    }
+
+    await requestAiReplyForHistory(
+      currentAI,
+      nextHistory,
+      `请以「${currentAI.name}」的身份自然回应。`
+    );
+  }, [inputValue, loading, currentAI, messages, requestAiReplyForHistory]);
+
+  const handleRoleplayAction = useCallback(
+    async (
+      actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene',
+      payloadText?: string
+    ) => {
+      if (!currentAI || loading) return;
+      setLoading(true);
+
+      const baseHistory =
+        actionType === 'regenerate' && messages.length > 0 && messages[messages.length - 1].role === 'ai'
+          ? messages.slice(0, -1)
+          : messages;
+
+      let suffix = '请顺着当前上下文自然推进下一段回应。';
+      if (actionType === 'regenerate') {
+        suffix = '请换一种更贴合你设定的表达方式重新生成上一句回应。';
+      } else if (actionType === 'action_insert') {
+        suffix = `对方加入了动作/旁白提示：「${payloadText || ''}」。请自然衔接。`;
+      } else if (actionType === 'change_scene') {
+        suffix = `场景切换为：「${payloadText || ''}」。请基于新场景自然开启回应。`;
+      }
+
+      try {
+        const replyText = await invokeGemini(currentAI, baseHistory, suffix);
+        const aiReply: AIMessage = { role: 'ai', content: replyText, timestamp: new Date() };
+
+        setMessages([...baseHistory, aiReply]);
+
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (user) {
+          await supabase.from('ai_messages').insert({
+            user_id: user.id,
+            ai_persona_id: currentAI._id,
+            role: 'assistant',
+            content: replyText,
+          });
+        }
+      } catch (err: any) {
+        if (err instanceof ByokRequiredError) {
+          openQuickByok({
+            reason: '使用 AI 推演功能需配置您个人的 AI API Key（仅消耗个人额度）',
+            onSuccess: () => roleplayActionRef.current?.(actionType, payloadText),
+          });
+          return;
+        }
+        toast.error(err?.message || 'AI 推演失败，请稍后重试');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [currentAI, loading, messages, invokeGemini, openQuickByok]
+  );
+
+  useEffect(() => {
+    roleplayActionRef.current = handleRoleplayAction;
+  }, [handleRoleplayAction]);
+
+  const handleClearHistory = useCallback(async () => {
+    if (!currentAI) return;
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user) {
+      await supabase
+        .from('ai_messages')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('ai_persona_id', currentAI._id);
+    }
+    setMessages([]);
+    toast.success('已开启新的对话章节');
+  }, [currentAI]);
 
   return (
     <AIChatContext.Provider
       value={{
+        currentUserId,
         currentAI,
         messages,
         inputValue,
@@ -342,10 +477,13 @@ export const AIChatProvider: React.FC<AIChatProviderProps> = ({ children }) => {
         setShowMySettings,
         setCooldownTime,
         handleSwitchAI,
+        createCustomAI,
+        updateCustomAI,
+        deleteCustomAI,
         loadData,
         handleSend,
         handleRoleplayAction,
-        handleClearHistory
+        handleClearHistory,
       }}
     >
       {children}

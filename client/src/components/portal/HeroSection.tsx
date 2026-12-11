@@ -5,6 +5,7 @@ import { motion } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Sparkles, MessageSquare, Download, Heart, Zap, ArrowRight, ShieldCheck, Flame } from 'lucide-react';
 import type { User, Persona } from '../../services/api';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface HeroSectionProps {
   userInfo: User | null;
@@ -16,11 +17,14 @@ interface HeroSectionProps {
 export const HeroSection: React.FC<HeroSectionProps> = ({
   userInfo,
   personas,
-  slogan = 'AI 角色扮演聊天室 · 开启你的第二人生',
-  subSlogan = '海量高灵性 AI 角色，跨时空心动对白，沉浸式互动小说与浪漫 CP 小窝。'
+  slogan,
+  subSlogan,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { t } = useI18n();
+  const displaySlogan = slogan || t('auth.tagline');
+  const displaySubSlogan = subSlogan || t('nav.chatDesc');
 
   const getRedirectParam = () => {
     return encodeURIComponent(location.pathname + location.search);
@@ -68,21 +72,21 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <span className="flex h-2 w-2 rounded-full bg-sky-500 animate-ping" />
             <Sparkles className="w-4 h-4 text-sky-500" />
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-              万物阁 1.0 全新升级 · 沉浸式 AI 社交 Portal
+              {t('portal.heroBadge')}
             </span>
           </div>
 
           {/* Main Title */}
           <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15]">
-            {slogan.split('·')[0]} <br />
+            {displaySlogan.split('·')[0]} <br />
             <span className="bg-gradient-to-r from-sky-500 via-blue-600 to-purple-600 bg-clip-text text-transparent">
-              {slogan.split('·')[1] || '开启你的第二人生'}
+              {displaySlogan.split('·')[1] || t('portal.heroFallback')}
             </span>
           </h1>
 
           {/* Sub Title */}
           <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base max-w-2xl mx-auto lg:mx-0 leading-relaxed font-medium">
-            {subSlogan}
+            {displaySubSlogan}
           </p>
 
           {/* Action Buttons */}
@@ -98,7 +102,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               className="px-7 py-3.5 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-sm shadow-xl shadow-sky-500/25 hover:shadow-sky-500/35 hover:scale-[1.02] active:scale-[0.98] transition flex items-center gap-2"
             >
               <Zap className="w-4 h-4 text-amber-200 fill-amber-200" />
-              <span>🌐 网页端体验</span>
+              <span>🌐 {t('portal.webExperience')}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -110,7 +114,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               className="px-6 py-3.5 bg-white/80 dark:bg-slate-800/80 backdrop-blur-md text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-sm shadow-md hover:bg-slate-50 dark:hover:bg-slate-700 transition flex items-center gap-2"
             >
               <Download className="w-4 h-4 text-sky-500" />
-              <span>📲 客户端下载</span>
+              <span>📲 {t('portal.downloadClient')}</span>
             </button>
           </div>
 
@@ -118,15 +122,15 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           <div className="pt-6 border-t border-slate-200/60 dark:border-slate-800 flex flex-wrap items-center justify-center lg:justify-start gap-6 text-xs text-slate-500 dark:text-slate-400 font-medium">
             <div className="flex items-center gap-1.5">
               <Flame className="w-4 h-4 text-rose-500" />
-              <span><strong className="text-slate-800 dark:text-slate-200 font-bold">100,000+</strong> 活跃 AI 角色</span>
+              <span><strong className="text-slate-800 dark:text-slate-200 font-bold">100,000+</strong> {t('portal.metricRoles')}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <MessageSquare className="w-4 h-4 text-sky-500" />
-              <span><strong className="text-slate-800 dark:text-slate-200 font-bold">1,000,000+</strong> 每日跨时空对白</span>
+              <span><strong className="text-slate-800 dark:text-slate-200 font-bold">1,000,000+</strong> {t('portal.metricDialogues')}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-teal-500" />
-              <span>双核隔离 · 状态私密保护</span>
+              <span>{t('portal.metricPrivacy')}</span>
             </div>
           </div>
         </div>
@@ -143,10 +147,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold text-sky-600 dark:text-sky-400 flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5" />
-                {userInfo ? '已感知登录态 · 最近角色' : '高光体验 · 热门 AI 角色'}
+                {userInfo ? t('portal.recentPersonaHeader') : t('portal.hotPersonaHeader')}
               </span>
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200">
-                在线响应 100%
+                {t('portal.onlineBadge')}
               </span>
             </div>
 
@@ -181,7 +185,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   className="w-full py-3 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-xs shadow-lg shadow-sky-500/25 hover:opacity-95 transition flex items-center justify-center gap-2"
                 >
                   <Zap className="w-4 h-4 text-amber-300 fill-amber-300" />
-                  <span>【⚡ 一键唤醒对话】</span>
+                  <span>{t('portal.wakeChatBtn')}</span>
                 </button>
               </div>
             ) : (
@@ -203,7 +207,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       </div>
                     </div>
                     <button className="px-2.5 py-1 text-[11px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-xl group-hover:bg-sky-500 group-hover:text-white transition">
-                      对话 ➔
+                      {t('portal.chatAction')}
                     </button>
                   </div>
                 ))}
@@ -213,7 +217,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   className="w-full mt-2 py-3 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-xs shadow-md hover:opacity-95 transition flex items-center justify-center gap-1.5"
                 >
                   <Heart className="w-3.5 h-3.5 fill-rose-300 text-rose-300" />
-                  <span>登录以开启属于你的专属角色</span>
+                  <span>{t('portal.loginUnlockBtn')}</span>
                 </button>
               </div>
             )}

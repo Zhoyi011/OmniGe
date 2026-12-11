@@ -1,6 +1,4 @@
 // client/src/services/linkPreviewApi.ts
-import { request } from './api';
-
 export interface LinkPreview {
   originalUrl: string;
   expandedUrl?: string;
@@ -19,51 +17,31 @@ export interface LinkPreview {
   error?: boolean;
 }
 
-export interface BatchLinkPreviewResponse {
-  previews: LinkPreview[];
-}
-
-export interface SingleLinkPreviewResponse {
-  preview: LinkPreview;
-}
-
-export interface ExpandUrlResponse {
-  originalUrl: string;
-  expandedUrl?: string;
-  isShortUrl: boolean;
-}
+const buildLocalPreview = (url: string): LinkPreview => {
+  let domain = 'omnige.app';
+  try {
+    domain = new URL(url).hostname;
+  } catch {}
+  return {
+    originalUrl: url,
+    url,
+    title: domain,
+    description: '外部链接预览（纯前端展示模式）',
+    image: '',
+    favicon: '/favicon.svg',
+    siteName: domain,
+    type: 'website',
+    linkType: 'website',
+    domain,
+    riskLevel: 'safe',
+    warnings: [],
+    isShortUrl: false,
+  };
+};
 
 export const linkPreviewApi = {
-  /**
-   * 批量获取链接预览信息
-   */
-  getBatchPreviews: async (urls: string[]): Promise<LinkPreview[]> => {
-    if (!urls || urls.length === 0) return [];
-    const data = await request<BatchLinkPreviewResponse>('/link-preview/batch', {
-      method: 'POST',
-      body: JSON.stringify({ urls })
-    });
-    return data.previews || [];
-  },
-
-  /**
-   * 获取单个链接预览信息
-   */
-  getSinglePreview: async (url: string): Promise<LinkPreview> => {
-    const data = await request<SingleLinkPreviewResponse>('/link-preview/single', {
-      method: 'POST',
-      body: JSON.stringify({ url })
-    });
-    return data.preview;
-  },
-
-  /**
-   * 展开短链接
-   */
-  expandUrl: (url: string): Promise<ExpandUrlResponse> => {
-    return request<ExpandUrlResponse>('/link-preview/expand', {
-      method: 'POST',
-      body: JSON.stringify({ url })
-    });
-  }
+  getBatchPreviews: async (urls: string[]): Promise<LinkPreview[]> =>
+    (urls || []).map(buildLocalPreview),
+  getSinglePreview: async (url: string): Promise<LinkPreview> => buildLocalPreview(url),
+  expandUrl: async (url: string) => ({ originalUrl: url, expandedUrl: url, isShortUrl: false }),
 };

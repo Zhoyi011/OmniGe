@@ -1,23 +1,21 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { request } from '../../services/api';
-import { 
-  Search, ArrowLeft, Sparkles, Heart, Award, Check, 
-  Loader2, Gift, ShieldAlert, BadgeInfo, Star, Clock, 
-  ArrowUpRight, ArrowDownLeft, Send, MessageSquare, BookOpen
+import { personaApi, shopApi } from '../../services/api';
+import {
+  Search, Sparkles, Heart, Award, Check,
+  Loader2, Star, Clock, Send, Gift
 } from 'lucide-react';
 import AvatarFrame from '../common/AvatarFrame';
+import SmartBackButton from '../common/SmartBackButton';
 import { GiftModal } from '../gift/GiftModal';
-import { ProposalModal } from '../wedding/ProposalModal';
-import { CoupleNestModal } from '../wedding/CoupleNestModal';
 
 
 interface ShopItemDetails {
   _id: string;
   name: string;
-  type: 'avatarFrame' | 'ring' | 'relationshipCard' | 'badge';
+  type: 'avatarFrame' | 'relationshipCard' | 'badge';
   price: number;
   currency: 'diamonds' | 'coins';
   rarity: 'common' | 'rare' | 'epic' | 'legendary';
@@ -103,7 +101,6 @@ const RARITY_CONFIG = {
 const TYPE_CONFIG: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
   avatarFrame: { label: '头像框', icon: <Star className="w-3.5 h-3.5" />, color: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' },
   avatar_frame: { label: '头像框', icon: <Star className="w-3.5 h-3.5" />, color: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' },
-  ring: { label: '守护戒指', icon: <Gift className="w-3.5 h-3.5" />, color: 'bg-pink-500/10 text-pink-400 border border-pink-500/20' },
   relationshipCard: { label: '结伴卡', icon: <Heart className="w-3.5 h-3.5" />, color: 'bg-rose-500/10 text-rose-400 border border-rose-500/20' },
   relationship_card: { label: '结伴卡', icon: <Heart className="w-3.5 h-3.5" />, color: 'bg-rose-500/10 text-rose-400 border border-rose-500/20' },
   badge: { label: '专属徽章', icon: <Award className="w-3.5 h-3.5" />, color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' }
@@ -133,7 +130,7 @@ const Inventory: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [equipping, setEquipping] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'avatarFrame' | 'ring' | 'relationshipCard' | 'badge' | 'receivedGifts' | 'sentGifts'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'avatarFrame' | 'relationshipCard' | 'badge' | 'receivedGifts' | 'sentGifts'>('all');
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
   
   // 角色选择相关状态
@@ -143,10 +140,6 @@ const Inventory: React.FC = () => {
   // Gifting Modal State
   const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
   const [giftTargetItem, setGiftTargetItem] = useState<{ id: string; name: string; image: string; price: number } | null>(null);
-
-  // Proposal & Couple Nest Modals
-  const [isProposalModalOpen, setIsProposalModalOpen] = useState(false);
-  const [isCoupleNestModalOpen, setIsCoupleNestModalOpen] = useState(false);
 
   const isMountedRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -192,7 +185,7 @@ const Inventory: React.FC = () => {
 
   const loadMyPersonas = async () => {
     try {
-      const data = await request<any[]>('/persona/my');
+      const data = await personaApi.getMyPersonas();
       if (!isMountedRef.current) return;
       setMyPersonas(data || []);
       if (data && data.length > 0) {
@@ -261,9 +254,6 @@ const Inventory: React.FC = () => {
         setSelectedItem(prev => prev ? { ...prev, isEquipped: true } : null);
       }
       window.dispatchEvent(new Event('personaChanged'));
-      setTimeout(() => {
-        window.location.reload();
-      }, 800);
     } catch (error: any) {
       if (!isMountedRef.current) return;
       toast.error(error.message || '装备失败');
@@ -292,9 +282,6 @@ const Inventory: React.FC = () => {
         setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
       }
       window.dispatchEvent(new Event('personaChanged'));
-      setTimeout(() => {
-        window.location.reload();
-      }, 800);
     } catch (error: any) {
       if (!isMountedRef.current) return;
       toast.error(error.message || '卸下失败');
@@ -357,13 +344,14 @@ const Inventory: React.FC = () => {
       {/* 头部导航 */}
       <div className="sticky top-0 z-30 bg-zinc-900/90 backdrop-blur-md border-b border-zinc-800/80 px-4 py-4 flex items-center justify-between">
         <div className="flex items-center gap-3.5">
-          <button 
-            onClick={() => navigate(-1)} 
-            className="p-2 hover:bg-zinc-800 rounded-2xl text-zinc-400 hover:text-zinc-100 transition duration-200 active:scale-95 border border-zinc-800"
+          <SmartBackButton
             id="back-to-shop-or-home"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
+            fallback="/chat"
+            variant="dark"
+            className="!rounded-2xl"
+            title="返回"
+            ariaLabel="返回"
+          />
           <div>
             <h1 className="text-lg font-black text-zinc-100 flex items-center gap-2">
               <span>🎒</span> 我的阁楼背包
@@ -401,7 +389,7 @@ const Inventory: React.FC = () => {
           
           {/* 分类快捷标签 */}
           <div className="flex gap-2 overflow-x-auto scrollbar-none pb-1 xl:pb-0 scroll-smooth">
-            {(['all', 'avatarFrame', 'ring', 'relationshipCard', 'badge', 'receivedGifts', 'sentGifts'] as const).map((tab) => {
+            {(['all', 'avatarFrame', 'relationshipCard', 'badge', 'receivedGifts', 'sentGifts'] as const).map((tab) => {
               let count = 0;
               if (tab === 'receivedGifts') count = receivedGifts.length;
               else if (tab === 'sentGifts') count = sentGifts.length;
@@ -410,7 +398,6 @@ const Inventory: React.FC = () => {
               const labels = {
                 all: '全部宝物',
                 avatarFrame: '头像框',
-                ring: '戒指',
                 relationshipCard: '结伴卡',
                 badge: '徽章',
                 receivedGifts: '🎁 收到的礼物',
@@ -803,17 +790,6 @@ const Inventory: React.FC = () => {
 
                     {/* 动作按键组 */}
                     <div className="flex flex-col gap-2 pt-2">
-                      {/* 如果选中的是戒指，增加使用戒指求婚的极炫高亮按钮 */}
-                      {(selectedItem.itemType === 'ring' || selectedItem.itemType === 'wedding_ring' || getNormalizedType(selectedItem.itemType) === 'ring') && (
-                        <button
-                          onClick={() => setIsProposalModalOpen(true)}
-                          className="w-full py-3 rounded-2xl text-xs font-black tracking-wide transition flex items-center justify-center gap-1.5 bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:opacity-90 text-white shadow-lg shadow-pink-500/25 border border-pink-300/40 active:scale-[0.98]"
-                        >
-                          <Heart className="w-4 h-4 fill-white animate-pulse" />
-                          <span>💍 使用戒指求婚 (绑定 CP 小窝)</span>
-                        </button>
-                      )}
-
                       <button
                         onClick={() => selectedItem.isEquipped ? handleUnequip(selectedItem) : handleEquip(selectedItem)}
                         disabled={equipping === selectedItem._id || selectedItem.itemType === 'badge'}
@@ -889,26 +865,6 @@ const Inventory: React.FC = () => {
         />
       )}
 
-      {/* Proposal Modal */}
-      {isProposalModalOpen && (
-        <ProposalModal
-          isOpen={isProposalModalOpen}
-          onClose={() => setIsProposalModalOpen(false)}
-          ringItem={selectedItem}
-          onSuccess={() => {
-            loadData();
-            setIsCoupleNestModalOpen(true);
-          }}
-        />
-      )}
-
-      {/* Couple Nest Modal */}
-      {isCoupleNestModalOpen && (
-        <CoupleNestModal
-          isOpen={isCoupleNestModalOpen}
-          onClose={() => setIsCoupleNestModalOpen(false)}
-        />
-      )}
     </div>
   );
 };

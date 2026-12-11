@@ -1,4 +1,5 @@
-import { API_BASE } from './api';
+// client/src/services/lyricsApi.ts
+// 歌词搜索服务（直连公开 LrcLib API，无本地 Mock 数据）
 
 export interface LyricSearchResult {
   id: string;
@@ -18,38 +19,43 @@ export interface LyricsResponse {
 }
 
 export const lyricsApi = {
-  /**
-   * 搜索歌词 (按歌词片段、歌名、歌手)
-   */
   async searchLyrics(query: string): Promise<LyricSearchResult[]> {
-    if (!query || !query.trim()) return [];
+    const clean = query?.trim();
+    if (!clean) return [];
     try {
-      const response = await fetch(`${API_BASE}/lyrics/search?q=${encodeURIComponent(query.trim())}`);
-      if (!response.ok) {
-        throw new Error('网络搜索失败');
-      }
-      const data = await response.json();
-      return data.results || [];
-    } catch (error) {
-      console.error('搜索歌词失败:', error);
+      const resp = await fetch(
+        `https://lrclib.net/api/search?q=${encodeURIComponent(clean)}`
+      );
+      if (!resp.ok) return [];
+      const rows = (await resp.json()) as Array<Record<string, any>>;
+      if (!Array.isArray(rows)) return [];
+      return rows.slice(0, 15).map((r) => ({
+        id: String(r.id),
+        trackName: String(r.trackName || r.name || ''),
+        artistName: String(r.artistName || ''),
+        albumName: r.albumName ? String(r.albumName) : undefined,
+        duration: typeof r.duration === 'number' ? r.duration : undefined,
+        plainLyrics: r.plainLyrics ? String(r.plainLyrics) : undefined,
+        syncedLyrics: r.syncedLyrics ? String(r.syncedLyrics) : undefined,
+      }));
+    } catch {
       return [];
     }
   },
 
-  /**
-   * 获取某首歌曲的精确歌词
-   */
-  async getLyrics(title: string, artist: string, durationSeconds?: number): Promise<LyricsResponse> {
-    try {
-      const response = await fetch(`${API_BASE}/lyrics`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, artist, durationSeconds }),
-      });
-      return await response.json();
-    } catch (error) {
-      console.error('获取歌词异常:', error);
-      return { success: false, error: '网络异常' };
+  async getLyrics(trackName?: string, artistName?: string): Promise<LyricsResponse> {
+    if (!trackName?.trim()) {
+      return { success: false, error: '缺少曲目名称' };
     }
-  }
+    const list = await lyricsApi.searchLyrics(`${trackName} ${artistName || ''}`.trim());
+    const best = list[0];
+    if (!best) {
+      return { success: false, error: '未检索到匹配歌词' };
+    }
+    return {
+      success: true,
+      synced: best.syncedLyrics,
+      plain: best.plainLyrics,
+    };
+  },
 };

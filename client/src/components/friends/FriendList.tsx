@@ -1,128 +1,294 @@
 // client/src/components/friends/FriendList.tsx
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useFriend } from '../../contexts/FriendContext';
+import { useAppData } from '../../contexts/AppDataContext';
+import { useCropDraft } from '../../contexts/CropDraftContext';
 import AvatarFrame from '../common/AvatarFrame';
-import { Search, Users, MessageCircle, Trash2 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { RoleIdentityBadges } from '../common/RoleBadge';
+import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from '../chat/AISettings';
+import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
+import { useI18n } from '../../i18n/I18nContext';
+import { Search, Users, MessageCircle, Trash2, RefreshCw, X, Bot, Plus } from 'lucide-react';
 
 interface FriendListProps {
-  onSelectFriend: (personaId: string, personaName: string, personaAvatar?: string, personaNumber?: number) => void;
-  onClose: () => void;
+  onSelectFriend: (
+    personaId: string,
+    personaName: string,
+    personaAvatar?: string,
+    personaNumber?: number
+  ) => void;
+  onClose?: () => void;
 }
 
 const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
-  const { friends, removeFriend } = useFriend();
+  const { friends, loading, fetchFriends, removeFriend } = useFriend();
+  const { userInfo } = useAppData();
+  const { t } = useI18n();
+  const { getDraft, hasCropResult, clearDraft } = useCropDraft();
   const [searchTerm, setSearchTerm] = useState('');
-
-  const filteredFriends = friends.filter(f => {
-    const name = f.friend.displayName || f.friend.name;
-    return name.toLowerCase().includes(searchTerm.toLowerCase());
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [showCreateAiModal, setShowCreateAiModal] = useState<boolean>(() => {
+    const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
+    return Boolean((draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE));
   });
 
-  const handleRemove = async (friendId: string, name: string) => {
-    if (confirm(`确定删除好友 ${name} 吗？`)) {
-      await removeFriend(friendId);
+  useEffect(() => {
+    const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
+    if ((draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE)) {
+      setShowCreateAiModal(true);
     }
+  }, [getDraft, hasCropResult]);
+
+  const filteredFriends = friends.filter((f) => {
+    const name = f.friend?.displayName || f.friend?.name || '';
+    const code = f.friend?.friendCode || '';
+    const q = searchTerm.trim().toLowerCase();
+    return !q || name.toLowerCase().includes(q) || code.toLowerCase().includes(q);
+  });
+
+  const aiContacts = filteredFriends.filter((f) => f.friend?.category === 'ai');
+  const humanContacts = filteredFriends.filter((f) => f.friend?.category !== 'ai');
+
+  const handleConfirmRemove = async (friendPersonaId: string) => {
+    setRemovingId(friendPersonaId);
+    await removeFriend(friendPersonaId);
+    setRemovingId(null);
+    setConfirmRemoveId(null);
+  };
+
+  const renderContactRow = (friend: (typeof filteredFriends)[number]) => {
+    const displayName = friend.friend.displayName || friend.friend.name;
+    const fid = friend.friend.id;
+    const isConfirming = confirmRemoveId === fid;
+    const isDefaultOrSelfAi =
+      fid === OFFICIAL_WEIMING_PERSONA_ID ||
+      (friend.friend.category === 'ai' &&
+        friend.friend.userId &&
+        friend.friend.userId === userInfo?._id &&
+        String(friend.id).startsWith('ai-contact-'));
+    const frameName =
+      friend.friend.avatarFrame ||
+      (typeof friend.friend.equipped?.avatarFrame === 'object'
+        ? friend.friend.equipped?.avatarFrame?.image ||
+          friend.friend.equipped?.avatarFrame?.name ||
+          null
+        : friend.friend.equipped?.avatarFrame || null);
+
+    return (
+      <div
+        key={friend.id}
+        className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-sky-50/50 dark:hover:bg-slate-800/60 transition"
+      >
+        <div
+          className="flex items-center gap-3 flex-1 min-w-[180px] cursor-pointer"
+          onClick={() =>
+            onSelectFriend(
+              fid,
+              displayName,
+              friend.friend.avatar,
+              friend.friend.sameNameNumber ?? undefined
+            )
+          }
+        >
+          <AvatarFrame
+            avatarUrl={friend.friend.avatar || ''}
+            frameName={frameName}
+            size="md"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 truncate">
+                {displayName}
+              </span>
+              <RoleIdentityBadges
+                category={friend.friend.category}
+                roleMode={friend.friend.roleMode}
+                aiOrigin={friend.friend.aiOrigin}
+                instanceNumber={friend.friend.instanceNumber}
+                sameNameNumber={friend.friend.sameNameNumber}
+              />
+              {friend.friend.friendCode && (
+                <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono shrink-0">
+                  {friend.friend.friendCode}
+                </span>
+              )}
+            </div>
+            {friend.friend.signature ? (
+              <p
+                className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5"
+                title={friend.friend.signature}
+              >
+                {friend.friend.signature}
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-400 dark:text-slate-500 italic mt-0.5">
+                {friend.friend.category === 'ai' ? t('friends.aiChatHint') : t('friends.noSignature')}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {isConfirming ? (
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            <button
+              type="button"
+              onClick={() => void handleConfirmRemove(fid)}
+              disabled={removingId === fid}
+              className="min-h-[40px] px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+            >
+              {removingId === fid ? t('friends.removing') : t('friends.confirmRemove')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmRemoveId(null)}
+              className="min-h-[40px] px-3 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium whitespace-nowrap"
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onSelectFriend(
+                  fid,
+                  displayName,
+                  friend.friend.avatar,
+                  friend.friend.sameNameNumber ?? undefined
+                )
+              }
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-900/30 transition"
+              title={t('friends.startChat')}
+              aria-label={t('friends.startChat')}
+            >
+              <MessageCircle className="w-5 h-5" />
+            </button>
+            {!isDefaultOrSelfAi && (
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveId(fid)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-900/30 transition"
+                title={t('friends.removeFriend')}
+                aria-label={t('friends.removeFriend')}
+              >
+                <Trash2 className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-gray-900">
-      <div className="flex items-center justify-between p-4 border-b">
-        <h2 className="text-lg font-semibold flex items-center gap-2">
-          <Users className="w-5 h-5" />
-          好友 ({friends.length})
+    <div className="flex-1 h-full min-h-0 flex flex-col bg-white dark:bg-slate-900 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 min-w-0 truncate">
+          <Users className="w-5 h-5 text-sky-500 shrink-0" />
+          <span className="truncate">{t('friends.listTitle', { count: friends.length })}</span>
         </h2>
-        <button onClick={onClose} className="p-1 rounded-full hover:bg-gray-100">
-          <svg className="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowCreateAiModal(true)}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1 shadow-sm whitespace-nowrap transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{t('friends.createAi')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void fetchFriends()}
+            disabled={loading}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            title={t('friends.refreshList')}
+            aria-label={t('friends.refreshList')}
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-sky-500' : ''}`} />
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              aria-label={t('common.close')}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="p-3 border-b">
+      <div className="p-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input
             type="text"
-            placeholder="搜索好友..."
+            placeholder={t('friends.searchPlaceholder')}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-800 outline-none"
+            className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base sm:text-sm outline-none focus:ring-2 focus:ring-sky-500"
           />
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
-        {filteredFriends.length === 0 ? (
-          <div className="text-center py-12 text-gray-500">暂无好友</div>
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {loading && friends.length === 0 ? (
+          <div className="text-center py-12 text-sm text-slate-400">{t('friends.syncing')}</div>
+        ) : filteredFriends.length === 0 ? (
+          <div className="text-center py-12 px-4 text-sm text-slate-500 dark:text-slate-400">
+            {searchTerm.trim() ? t('friends.noMatches') : t('friends.empty')}
+          </div>
         ) : (
-          filteredFriends.map((friend) => {
-            const displayName = friend.friend.displayName || friend.friend.name;
-            return (
-              <div key={friend.id} className="flex items-center justify-between p-3 border-b hover:bg-gray-50">
-                <div 
-                  className="flex items-center gap-3 flex-1 cursor-pointer"
-                  onClick={() => onSelectFriend(
-                    friend.friend.id, 
-                    displayName, 
-                    friend.friend.avatar,
-                    friend.friend.sameNameNumber
-                  )}
-                >
-                  <AvatarFrame 
-                    avatarUrl={friend.friend.avatar || ''} 
-                    frameName={friend.friend.avatarFrame || friend.friend.equipped?.avatarFrame} 
-                    size="md" 
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-medium text-gray-800 dark:text-gray-200 truncate">{displayName}</span>
-                      {friend.friend.friendCode && (
-                        <span className="text-[9px] px-1 rounded bg-gray-100 dark:bg-gray-800 text-gray-500 font-mono flex-shrink-0">
-                          码: {friend.friend.friendCode}
-                        </span>
-                      )}
-                      {friend.friend.sameNameNumber && (
-                        <span className="text-xs text-gray-400 flex-shrink-0">#{friend.friend.sameNameNumber}</span>
-                      )}
-                    </div>
-                    {friend.friend.signature ? (
-                      <p className="text-xs text-gray-400 dark:text-gray-500 truncate mt-0.5" title={friend.friend.signature}>
-                        {friend.friend.signature}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-gray-300 dark:text-gray-600 italic mt-0.5">
-                        暂无个性签名
-                      </p>
-                    )}
-                  </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {aiContacts.length > 0 && (
+              <div>
+                <div className="px-4 py-2 bg-sky-50/70 dark:bg-sky-950/30 text-[11px] font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>{t('friends.aiGroup', { count: aiContacts.length })}</span>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => onSelectFriend(
-                      friend.friend.id, 
-                      displayName, 
-                      friend.friend.avatar,
-                      friend.friend.sameNameNumber
-                    )}
-                    className="p-2 rounded-full text-gray-400 hover:text-purple-500 hover:bg-purple-50"
-                    title="发消息"
-                  >
-                    <MessageCircle className="w-5 h-5" />
-                  </button>
-                  <button
-                    onClick={() => handleRemove(friend.friend.id, displayName)}
-                    className="p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50"
-                    title="删除"
-                  >
-                    <Trash2 className="w-5 h-5" />
-                  </button>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {aiContacts.map(renderContactRow)}
                 </div>
               </div>
-            );
-          })
+            )}
+
+            {humanContacts.length > 0 && (
+              <div>
+                <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/50 text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5" />
+                  <span>{t('friends.humanGroup', { count: humanContacts.length })}</span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {humanContacts.map(renderContactRow)}
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
+
+      {showCreateAiModal && (
+        <AISettings
+          aiPersona={null}
+          mode="create"
+          onClose={() => {
+            clearDraft(AI_SETTINGS_DRAFT_KEY);
+            setShowCreateAiModal(false);
+          }}
+          onSaved={(saved) => {
+            clearDraft(AI_SETTINGS_DRAFT_KEY);
+            setShowCreateAiModal(false);
+            void fetchFriends();
+            const targetId = saved.linkedPersonaId || saved._id;
+            if (targetId) {
+              onSelectFriend(targetId, saved.name, saved.avatar, saved.instanceNumber ?? undefined);
+            }
+          }}
+        />
+      )}
     </div>
   );
 };

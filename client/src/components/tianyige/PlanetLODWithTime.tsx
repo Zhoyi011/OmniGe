@@ -29,7 +29,7 @@ interface PlanetLODWithTimeProps {
  * 低细节行星组件（支持时间引擎）
  */
 const PlanetLowWithTime: React.FC<PlanetLODWithTimeProps> = ({ 
-  data, onSelect, isSelected, timeEngineState, calculatePlanetPosition 
+  data, onSelect, isSelected, globalPositionsRef, timeEngineState, calculatePlanetPosition 
 }) => {
   const meshRef = useRef<THREE.Mesh>(null);
   const orbitRef = useRef<THREE.Group>(null);
@@ -91,7 +91,7 @@ const PlanetLowWithTime: React.FC<PlanetLODWithTimeProps> = ({
  * 中等细节行星组件（支持时间引擎）
  */
 const PlanetMediumWithTime: React.FC<PlanetLODWithTimeProps> = ({ 
-  data, onSelect, isSelected, quality, timeEngineState, calculatePlanetPosition 
+  data, onSelect, isSelected, quality, globalPositionsRef, timeEngineState, calculatePlanetPosition 
 }) => {
   const meshRef = useRef<THREE.Mesh>(null);
   const orbitRef = useRef<THREE.Group>(null);
@@ -148,7 +148,7 @@ const PlanetMediumWithTime: React.FC<PlanetLODWithTimeProps> = ({
  * 高细节行星组件（支持时间引擎）
  */
 const PlanetHighWithTime: React.FC<PlanetLODWithTimeProps> = ({ 
-  data, onSelect, isSelected, quality, textureManager, timeEngineState, calculatePlanetPosition 
+  data, onSelect, isSelected, quality, globalPositionsRef, textureManager, timeEngineState, calculatePlanetPosition 
 }) => {
   const meshRef = useRef<THREE.Mesh>(null);
   const orbitRef = useRef<THREE.Group>(null);
@@ -291,6 +291,7 @@ export const SimplePlanetWithTime: React.FC<PlanetLODWithTimeProps> = ({
   onSelect,
   isSelected,
   quality,
+  globalPositionsRef,
   timeEngineState,
   calculatePlanetPosition,
 }) => {

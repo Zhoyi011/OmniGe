@@ -44,12 +44,10 @@ export const PortalAdminModal: React.FC<PortalAdminModalProps> = ({
   };
 
   const handleRestoreDefault = () => {
-    if (window.confirm('确定要恢复 Portal 默认初始配置吗？')) {
-      setConfig(DEFAULT_PORTAL_CONFIG);
-      savePortalConfig(DEFAULT_PORTAL_CONFIG);
-      onConfigSaved(DEFAULT_PORTAL_CONFIG);
-      toast.success('已恢复默认配置');
-    }
+    setConfig(DEFAULT_PORTAL_CONFIG);
+    savePortalConfig(DEFAULT_PORTAL_CONFIG);
+    onConfigSaved(DEFAULT_PORTAL_CONFIG);
+    toast.success('已恢复默认配置');
   };
 
   /* ----- Team Member Management Handlers ----- */

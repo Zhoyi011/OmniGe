@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
+import SmartBackButton from '../../components/common/SmartBackButton';
 
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
@@ -31,7 +32,6 @@ import {
   Lock, 
   Globe,
   Loader2,
-  ArrowLeft,
   Settings
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -136,12 +136,14 @@ export const VoiceRooms: React.FC = () => {
       <header className="sticky top-0 z-10 backdrop-blur-md bg-black/30 border-b border-white/5 px-4 py-4 sm:px-6">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <button 
-              onClick={() => navigate('/chat')}
-              className="p-2 rounded-full hover:bg-white/5 active:bg-white/10 transition-colors cursor-pointer"
-            >
-              <ArrowLeft className="w-5 h-5 text-zinc-400" />
-            </button>
+            <SmartBackButton
+              fallback="/chat"
+              variant="glass"
+              className="!rounded-full !bg-transparent !border-transparent hover:!bg-white/10"
+              iconClassName="w-5 h-5 text-zinc-300"
+              title="返回"
+              ariaLabel="返回"
+            />
             <div className="flex items-center gap-2">
               <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-violet-600 to-fuchsia-600 flex items-center justify-center shadow-lg shadow-violet-500/20">
                 <Mic className="w-5 h-5 text-white" />

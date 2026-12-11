@@ -1,6 +1,4 @@
 // client/src/services/musicApi.ts
-import { fetchWithAuth } from './api';
-
 export interface MusicItem {
   id: string;
   title: string;
@@ -36,59 +34,30 @@ export interface LyricsResponse {
 }
 
 export const musicApi = {
-  /**
-   * 搜索平台音乐/视频 (YouTube / Bilibili)
-   */
-  async searchMusic(query: string, platform: 'youtube' | 'bilibili'): Promise<MusicItem[]> {
-    const response = await fetchWithAuth(
-      `/api/music/search?q=${encodeURIComponent(query)}&platform=${platform}`
-    );
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.error || '搜索失败');
-    }
-    return data.items || [];
+  async searchMusic(): Promise<MusicItem[]> {
+    return [];
   },
 
-  /**
-   * 获取 Bilibili 视频详情
-   */
   async getBilibiliInfo(videoId: string): Promise<VideoInfoResponse> {
-    const response = await fetchWithAuth(
-      `/api/music/bilibili/info?videoId=${encodeURIComponent(videoId)}`
-    );
-    if (!response.ok) {
-      throw new Error('获取 Bilibili 视频信息失败');
-    }
-    return response.json();
+    return {
+      title: `示例视频 ${videoId}`,
+      channelName: '万物阁音乐厅',
+      duration: 180,
+    };
   },
 
-  /**
-   * 获取 YouTube 视频详情
-   */
   async getYouTubeInfo(videoId: string): Promise<VideoInfoResponse> {
-    const response = await fetchWithAuth(
-      `/api/youtube/info?videoId=${encodeURIComponent(videoId)}`
-    );
-    if (!response.ok) {
-      throw new Error('获取 YouTube 视频信息失败');
-    }
-    return response.json();
+    return {
+      title: `示例视频 ${videoId}`,
+      channelName: 'OmniGe Lounge',
+      duration: 180,
+    };
   },
 
-  /**
-   * 获取并智能清洗歌曲歌词
-   */
-  async fetchLyrics(title: string, artist: string, durationSeconds?: number): Promise<LyricsResponse> {
-    const response = await fetchWithAuth('/api/lyrics', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title,
-        artist,
-        durationSeconds: durationSeconds && durationSeconds > 0 ? Math.floor(durationSeconds) : 180,
-      }),
-    });
-    return response.json();
+  async fetchLyrics(): Promise<LyricsResponse> {
+    return {
+      success: true,
+      plain: '纯前端展示模式 · 暂未接入外部歌词服务',
+    };
   },
 };

@@ -2,8 +2,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { supabase } from '../../lib/supabase';
+import { readSystemSetting } from '../../utils/systemSettings';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface MaintenancePageProps {
   message?: string;
@@ -12,6 +13,7 @@ interface MaintenancePageProps {
 }
 
 const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onAdminLoginSuccess }) => {
+  const { t } = useI18n();
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [activeTab, setActiveTab] = useState<'passcode' | 'account'>('passcode');
   const [passcode, setPasscode] = useState('');
@@ -36,28 +38,19 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
     }
     setVerifyingPasscode(true);
     try {
-      const res = await fetch(`${API_BASE}/auth/maintenance-passcode`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() })
-      });
-      const data = await res.json();
-      if (res.ok && data.token) {
-        localStorage.setItem('maintenance_bypass_token', data.token);
-        toast.success(data.message || '已获得 24 小时维护期通行权限！');
-        setShowAdminLogin(false);
-        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
-        if (onAdminLoginSuccess) {
-          onAdminLoginSuccess();
-        } else {
-          window.location.reload();
-        }
-      } else {
-        toast.error(data.error || '通行密码错误，请重新输入');
+      const { data } = await readSystemSetting<{ passcode?: string }>('maintenance', {});
+      const configuredPasscode = data?.passcode;
+      if (!configuredPasscode || passcode.trim() !== String(configuredPasscode)) {
+        toast.error('通行口令无效，请使用管理员账号登录');
+        return;
       }
-    } catch (err) {
-      console.error('通行密码验证异常:', err);
-      toast.error('网络请求异常，请重试');
+      localStorage.setItem('admin_maintenance_bypass_until', String(Date.now() + 24 * 60 * 60 * 1000));
+      toast.success('口令验证通过，已解锁 24 小时管理通行权限');
+      setShowAdminLogin(false);
+      window.dispatchEvent(new CustomEvent('maintenanceToggled'));
+      onAdminLoginSuccess?.();
+    } catch (err: any) {
+      toast.error(err?.message || '验证失败，请稍后重试');
     } finally {
       setVerifyingPasscode(false);
     }
@@ -66,41 +59,35 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminEmail.trim() || !adminPassword.trim()) {
-      toast.error('请输入管理员邮箱/账号和密码');
+      toast.error('请输入管理员邮箱和密码');
       return;
     }
 
     setLoggingIn(true);
     try {
-      const res = await fetch(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: adminEmail.trim(), password: adminPassword })
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: adminEmail.trim(),
+        password: adminPassword,
       });
+      if (error || !data.user) {
+        throw new Error(error?.message || '登录失败');
+      }
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', data.user.id)
+        .maybeSingle();
 
-      const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || '登录失败');
-        return;
+      if (!profile || !['admin', 'super_admin', 'owner'].includes(String(profile.role))) {
+        throw new Error('该账号不具备管理员权限');
       }
 
-      const role = data.user?.role;
-      if (['admin', 'super_admin', 'owner'].includes(role)) {
-        localStorage.setItem('token', data.token);
-        toast.success('管理员验证成功！正在解锁维护模式...');
-        setShowAdminLogin(false);
-        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
-        if (onAdminLoginSuccess) {
-          onAdminLoginSuccess();
-        } else {
-          window.location.reload();
-        }
-      } else {
-        toast.error('您输入的账号非管理员账户，维护期间暂无法登录');
-      }
-    } catch (err) {
-      console.error('管理员登录异常:', err);
-      toast.error('网络请求异常，请重试');
+      toast.success('管理员身份验证通过');
+      setShowAdminLogin(false);
+      window.dispatchEvent(new CustomEvent('maintenanceToggled'));
+      onAdminLoginSuccess?.();
+    } catch (err: any) {
+      toast.error(err?.message || '管理员验证失败');
     } finally {
       setLoggingIn(false);
     }
@@ -292,7 +279,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
           className="flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/20 text-white/80 hover:text-white rounded-xl backdrop-blur-md border border-white/20 text-xs font-medium transition duration-300 shadow-lg"
         >
           <span>🔐</span>
-          <span>管理员通道</span>
+          <span>{t('maintenance.adminChannel')}</span>
         </button>
       </div>
 
@@ -317,8 +304,8 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                 <div className="w-12 h-12 bg-blue-500/20 text-blue-400 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-blue-500/30">
                   🔐
                 </div>
-                <h3 className="text-xl font-bold text-white">管理员专有解锁通道</h3>
-                <p className="text-xs text-white/60 mt-1">验证通行口令或登录管理员账号后即可解锁系统</p>
+                <h3 className="text-xl font-bold text-white">{t('maintenance.adminModalTitle')}</h3>
+                <p className="text-xs text-white/60 mt-1">{t('maintenance.adminModalDesc')}</p>
               </div>
 
               {/* 选项卡切换 */}
@@ -332,7 +319,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                       : 'text-white/60 hover:text-white'
                   }`}
                 >
-                  🔑 24h 通行口令
+                  {t('maintenance.tabPasscode')}
                 </button>
                 <button
                   type="button"
@@ -343,7 +330,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                       : 'text-white/60 hover:text-white'
                   }`}
                 >
-                  🔐 管理员账号登录
+                  {t('maintenance.tabAccount')}
                 </button>
               </div>
 
@@ -441,7 +428,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
           transition={{ delay: 0.2 }}
           className="text-4xl font-bold text-white mb-4"
         >
-          服务器维护中
+          {t('maintenance.title')}
         </motion.h1>
         
         {/* 提示消息 */}
@@ -451,7 +438,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
           transition={{ delay: 0.3 }}
           className="text-white/70 text-lg mb-6 leading-relaxed"
         >
-          {message || '服务器正在维护中，请稍后再试。'}
+          {message || t('maintenance.defaultMsg')}
         </motion.p>
         
         {/* 预计恢复时间 */}
@@ -462,7 +449,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
             transition={{ delay: 0.35 }}
             className="mb-6 p-3 bg-white/10 rounded-xl backdrop-blur-sm border border-white/20 inline-block mx-auto"
           >
-            <p className="text-white/60 text-sm">预计恢复时间</p>
+            <p className="text-white/60 text-sm">{t('maintenance.estimatedEnd')}</p>
             <p className="text-white font-medium">{formattedEndTime}</p>
           </motion.div>
         )}
@@ -478,7 +465,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
             <div className="bg-white/5 rounded-2xl p-6 backdrop-blur-sm border border-white/10">
               <p className="text-white/50 text-sm mb-3 flex items-center justify-center gap-2">
                 <span className="inline-block w-2 h-2 bg-green-400 rounded-full animate-pulse"></span>
-                距离恢复还有
+                {t('maintenance.countdownLabel')}
               </p>
               <div className="flex justify-center gap-4">
                 {timeLeft.days > 0 && (
@@ -486,20 +473,20 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                     <div className="w-16 h-16 bg-gradient-to-br from-blue-500/20 to-cyan-500/20 rounded-xl flex items-center justify-center border border-blue-500/30">
                       <span className="text-2xl font-bold text-white">{formatNumber(timeLeft.days)}</span>
                     </div>
-                    <p className="text-xs text-white/50 mt-2">天</p>
+                    <p className="text-xs text-white/50 mt-2">{t('maintenance.dayUnit')}</p>
                   </div>
                 )}
                 <div className="text-center">
                   <div className="w-16 h-16 bg-gradient-to-br from-blue-500/20 to-cyan-500/20 rounded-xl flex items-center justify-center border border-blue-500/30">
                     <span className="text-2xl font-bold text-white">{formatNumber(timeLeft.hours)}</span>
                   </div>
-                  <p className="text-xs text-white/50 mt-2">小时</p>
+                  <p className="text-xs text-white/50 mt-2">{t('maintenance.hourUnit')}</p>
                 </div>
                 <div className="text-center">
                   <div className="w-16 h-16 bg-gradient-to-br from-blue-500/20 to-cyan-500/20 rounded-xl flex items-center justify-center border border-blue-500/30">
                     <span className="text-2xl font-bold text-white">{formatNumber(timeLeft.minutes)}</span>
                   </div>
-                  <p className="text-xs text-white/50 mt-2">分钟</p>
+                  <p className="text-xs text-white/50 mt-2">{t('maintenance.minUnit')}</p>
                 </div>
                 <div className="text-center">
                   <div className="w-16 h-16 bg-gradient-to-br from-blue-500/20 to-cyan-500/20 rounded-xl flex items-center justify-center border border-blue-500/30">
@@ -512,7 +499,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                       {formatNumber(timeLeft.seconds)}
                     </motion.span>
                   </div>
-                  <p className="text-xs text-white/50 mt-2">秒</p>
+                  <p className="text-xs text-white/50 mt-2">{t('maintenance.secUnit')}</p>
                 </div>
               </div>
             </div>
@@ -539,8 +526,8 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
                 </svg>
               </div>
               <div className="text-left">
-                <p className="text-white font-bold text-lg">加入 Discord 社区</p>
-                <p className="text-white/70 text-sm">获取最新动态 · 反馈问题 · 交流互动</p>
+                <p className="text-white font-bold text-lg">{t('maintenance.joinDiscord')}</p>
+                <p className="text-white/70 text-sm">{t('maintenance.discordHint')}</p>
               </div>
               <div className="text-white/50 group-hover:translate-x-1 transition-transform duration-300">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -554,7 +541,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
         {/* 备用链接 */}
         <div className="text-center">
           <p className="text-white/20 text-xs">
-            邀请链接永久有效 · {DISCORD_SERVER_NAME}
+            {DISCORD_SERVER_NAME}
           </p>
         </div>
         
@@ -566,14 +553,14 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
             <div className="w-2 h-2 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '0.4s' }}></div>
           </div>
           <p className="text-white/30 text-sm">
-            感谢您的耐心等待
+            {t('maintenance.waiting')}
           </p>
         </div>
         
         {/* 联系管理员 */}
         <div className="mt-8 text-center">
           <p className="text-white/20 text-xs">
-            如需帮助，请加入 Discord 联系管理员
+            {t('maintenance.contactHelp')}
           </p>
         </div>
       </div>

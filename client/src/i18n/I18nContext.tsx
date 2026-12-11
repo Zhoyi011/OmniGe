@@ -1,27 +1,39 @@
 // client/src/i18n/I18nContext.tsx
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { translations, type Language } from './translations';
+import { convertSimplifiedToTraditionalSync } from '../services/translateApi';
+
+export type TranslationParams = Record<string, string | number>;
 
 interface I18nContextType {
   language: Language;
   setLanguage: (lang: Language) => void;
-  t: (key: string, fallback?: string) => string;
+  t: (
+    key: string,
+    fallbackOrParams?: string | TranslationParams,
+    extraParams?: TranslationParams
+  ) => string;
 }
 
 const I18nContext = createContext<I18nContextType | undefined>(undefined);
 
 const STORAGE_KEY = 'omnige_lang';
 
+function interpolate(template: string, params?: TranslationParams): string {
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (_, token: string) =>
+    params[token] !== undefined ? String(params[token]) : `{${token}}`
+  );
+}
+
 function getInitialLanguage(): Language {
   if (typeof window === 'undefined') return 'zh-CN';
-  
-  // 1. localStorage
+
   const saved = localStorage.getItem(STORAGE_KEY) as Language;
   if (saved && (saved === 'zh-CN' || saved === 'zh-TW' || saved === 'en-US')) {
     return saved;
   }
 
-  // 2. navigator.language
   const navLang = navigator.language || '';
   if (navLang.startsWith('zh-TW') || navLang.startsWith('zh-HK') || navLang.startsWith('zh-MO')) {
     return 'zh-TW';
@@ -33,35 +45,53 @@ function getInitialLanguage(): Language {
     return 'en-US';
   }
 
-  // 3. Fallback default
   return 'zh-CN';
 }
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(getInitialLanguage);
 
-  const setLanguage = (lang: Language) => {
+  const setLanguage = useCallback((lang: Language) => {
     setLanguageState(lang);
     localStorage.setItem(STORAGE_KEY, lang);
-  };
+  }, []);
 
   useEffect(() => {
-    // 同步设置 html lang tag
     document.documentElement.lang = language;
   }, [language]);
 
-  const t = (key: string, fallback?: string): string => {
-    const dict = translations[language] || translations['zh-CN'];
-    if (dict && key in dict) {
-      return (dict as Record<string, string>)[key];
-    }
-    // Fallback to zh-CN if missing in current lang
-    const fallbackDict = translations['zh-CN'];
-    if (fallbackDict && key in fallbackDict) {
-      return (fallbackDict as Record<string, string>)[key];
-    }
-    return fallback || key;
-  };
+  const t = useCallback(
+    (
+      key: string,
+      fallbackOrParams?: string | TranslationParams,
+      extraParams?: TranslationParams
+    ): string => {
+      const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined;
+      const params =
+        typeof fallbackOrParams === 'object' && fallbackOrParams !== null
+          ? fallbackOrParams
+          : extraParams;
+
+      const currentDict = translations[language];
+      if (currentDict && key in currentDict) {
+        return interpolate(currentDict[key], params);
+      }
+
+      const zhCnDict = translations['zh-CN'];
+      if (zhCnDict && key in zhCnDict) {
+        const base = zhCnDict[key];
+        const converted =
+          language === 'zh-TW' ? convertSimplifiedToTraditionalSync(base) : base;
+        return interpolate(converted, params);
+      }
+
+      const rawFallback = fallback || key;
+      const convertedFallback =
+        language === 'zh-TW' ? convertSimplifiedToTraditionalSync(rawFallback) : rawFallback;
+      return interpolate(convertedFallback, params);
+    },
+    [language]
+  );
 
   return (
     <I18nContext.Provider value={{ language, setLanguage, t }}>
@@ -73,11 +103,17 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 export const useI18n = (): I18nContextType => {
   const context = useContext(I18nContext);
   if (!context) {
-    // Provide safe fallback if used outside provider
     return {
       language: 'zh-CN',
       setLanguage: () => {},
-      t: (key: string, fallback?: string) => fallback || key
+      t: (key: string, fallbackOrParams?: string | TranslationParams, extraParams?: TranslationParams) => {
+        const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined;
+        const params =
+          typeof fallbackOrParams === 'object' && fallbackOrParams !== null
+            ? fallbackOrParams
+            : extraParams;
+        return interpolate(fallback || key, params);
+      },
     };
   }
   return context;

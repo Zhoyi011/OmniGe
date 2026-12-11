@@ -1,5 +1,6 @@
 // client/src/services/redpacketApi.ts
-import { request } from './api';
+// 红包功能接口（已按重构规范关闭模拟红包）
+
 import type {
   RedPacket,
   SendRedPacketRequest,
@@ -7,7 +8,6 @@ import type {
   ClaimRedPacketResponse,
 } from '../types/gift';
 
-// 🔥 重新定义红包详情返回类型
 export interface RedPacketDetailResponse {
   redPacket: {
     _id: string;
@@ -43,40 +43,33 @@ export interface RedPacketDetailResponse {
   isExpired: boolean;
 }
 
-/**
- * 发红包
- */
-export const sendRedPacket = (data: SendRedPacketRequest): Promise<SendRedPacketResponse> => {
-  return request('/redpacket/send', {
-    method: 'POST',
-    body: JSON.stringify(data),
-  });
+export const sendRedPacket = async (
+  _data: SendRedPacketRequest
+): Promise<SendRedPacketResponse> => {
+  throw new Error('聊天室红包功能暂未开放云端派发');
 };
 
-/**
- * 抢红包
- */
-export const claimRedPacket = (redPacketId: string): Promise<ClaimRedPacketResponse> => {
-  return request(`/redpacket/${redPacketId}/claim`, {
-    method: 'POST',
-  });
+export const claimRedPacket = async (): Promise<ClaimRedPacketResponse> => {
+  throw new Error('暂无可领取的云端红包');
 };
 
-/**
- * 获取红包详情
- */
-export const getRedPacketDetail = (redPacketId: string): Promise<RedPacketDetailResponse> => {
-  return request(`/redpacket/${redPacketId}`);
+export const getRedPacketDetail = async (
+  redPacketId: string
+): Promise<RedPacketDetailResponse> => {
+  throw new Error(`未找到红包记录 (${redPacketId})`);
 };
 
-/**
- * 获取房间红包列表
- */
-export const getRoomRedPackets = (roomId: string, page = 1, limit = 20): Promise<{
+export const getRoomRedPackets = async (
+  _roomId: string,
+  page = 1
+): Promise<{
   redPackets: RedPacket[];
   total: number;
   page: number;
   totalPages: number;
-}> => {
-  return request(`/redpacket/room/${roomId}?page=${page}&limit=${limit}`);
-};
+}> => ({
+  redPackets: [],
+  total: 0,
+  page,
+  totalPages: 1,
+});

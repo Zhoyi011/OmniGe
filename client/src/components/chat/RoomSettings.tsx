@@ -1,7 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { auth } from '../../firebase/config';
+import toast from 'react-hot-toast';
 import { useResponsive } from '../../hooks/useResponsive';
+import { useAppData } from '../../contexts/AppDataContext';
+import { roomApi } from '../../services/api';
+import { mapDbRoom } from '../../services/mappers';
+import { supabase } from '../../lib/supabase';
+import SmartBackButton from '../common/SmartBackButton';
+import { useSmartBack } from '../../hooks/useSmartBack';
 
 interface Member {
   _id: string;
@@ -22,12 +28,12 @@ interface Member {
   joinedAt: string;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 const RoomSettings = () => {
   const { roomId } = useParams();
   const navigate = useNavigate();
+  const { goBack } = useSmartBack(roomId ? `/chat/${roomId}` : '/chat');
   const { isMobile } = useResponsive();
+  const { userInfo } = useAppData();
   const [room, setRoom] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -37,103 +43,93 @@ const RoomSettings = () => {
   const [newTitle, setNewTitle] = useState('');
   const [activeTab, setActiveTab] = useState<'basic' | 'members' | 'pending'>('basic');
   const [pendingCount, setPendingCount] = useState(0);
-  const currentUser = auth.currentUser;
-
-  useEffect(() => {
-    loadRoom();
-    loadMembers();
-    loadPendingCount();
-  }, [roomId]);
-
-  const loadRoom = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      setRoom(data);
-    } catch (error) {
-      console.error('加载失败:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadMembers = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/members`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      setMembers(Array.isArray(data) ? data : []);
-    } catch (error) {
-      console.error('加载成员失败:', error);
-    }
-  };
-
-  const loadPendingCount = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/pending`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      setPendingCount(Array.isArray(data) ? data.length : 0);
-    } catch (error) {
-      console.error('加载待审核数量失败:', error);
-    }
-  };
 
   const [formData, setFormData] = useState({
     name: '',
     description: '',
     announcement: '',
     isPublic: true,
-    requireApproval: true
+    requireApproval: true,
   });
 
-  useEffect(() => {
-    if (room) {
-      setFormData({
-        name: room.name || '',
-        description: room.description || '',
-        announcement: room.announcement || '',
-        isPublic: room.isPublic !== false,
-        requireApproval: room.requireApproval !== false
-      });
+  const loadRoomData = useCallback(async () => {
+    if (!roomId) return;
+    setLoading(true);
+    try {
+      const [{ data: roomRow }, { data: memberRows }, { count: pendCount }] = await Promise.all([
+        supabase.from('rooms').select('*').eq('id', roomId).maybeSingle(),
+        supabase
+          .from('room_members')
+          .select(
+            'id, role, title, joined_at, profiles:user_id(id, username, email, avatar_url), personas:persona_id(id, name, display_name, avatar_url)'
+          )
+          .eq('room_id', roomId)
+          .eq('status', 'active')
+          .order('joined_at', { ascending: true }),
+        supabase
+          .from('room_members')
+          .select('id', { count: 'exact', head: true })
+          .eq('room_id', roomId)
+          .eq('status', 'pending'),
+      ]);
+
+      if (roomRow) {
+        const mapped = mapDbRoom(roomRow as Record<string, any>);
+        setRoom(mapped);
+        setFormData({
+          name: mapped.name || '',
+          description: mapped.description || '',
+          announcement: mapped.announcement || '',
+          isPublic: mapped.isPublic !== false,
+          requireApproval: mapped.requireApproval !== false,
+        });
+      }
+
+      setMembers(
+        (memberRows || []).map((row: any) => ({
+          _id: String(row.id),
+          userId: {
+            _id: String(row.profiles?.id || ''),
+            username: String(row.profiles?.username || '旅人'),
+            email: String(row.profiles?.email || ''),
+            avatar: row.profiles?.avatar_url || undefined,
+          },
+          personaId: {
+            _id: String(row.personas?.id || ''),
+            name: String(row.personas?.display_name || row.personas?.name || '旅人'),
+            avatar: row.personas?.avatar_url || undefined,
+          },
+          role: (row.role as Member['role']) || 'member',
+          nickname: String(row.personas?.display_name || row.personas?.name || ''),
+          title: String(row.title || ''),
+          joinedAt: String(row.joined_at),
+        }))
+      );
+      setPendingCount(pendCount || 0);
+    } catch (err: any) {
+      toast.error(err?.message || '加载群管理数据失败');
+    } finally {
+      setLoading(false);
     }
-  }, [room]);
+  }, [roomId]);
+
+  useEffect(() => {
+    void loadRoomData();
+  }, [loadRoomData]);
 
   const handleSave = async () => {
-    if (!formData.name.trim()) {
-      alert('请输入群名称');
+    if (!roomId || !formData.name.trim()) {
+      toast.error('请输入群名称');
       return;
     }
-    
     setSaving(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/settings`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(formData)
-      });
-      
-      if (res.ok) {
-        alert('保存成功');
-        navigate(-1);
-      } else {
-        const data = await res.json();
-        alert(data.error || '保存失败');
-      }
-    } catch (error) {
-      console.error('保存失败:', error);
-      alert('保存失败，请重试');
+      const res = await roomApi.updateSettings(roomId, formData);
+      setRoom(res.room);
+      toast.success('保存成功');
+      goBack();
+    } catch (err: any) {
+      toast.error(err?.message || '保存设置失败');
     } finally {
       setSaving(false);
     }
@@ -141,86 +137,51 @@ const RoomSettings = () => {
 
   const handleSetTitle = async () => {
     if (!selectedMember) return;
-    
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/set-title`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          userId: selectedMember.userId._id,
-          title: newTitle
-        })
-      });
-      
-      if (res.ok) {
-        alert('头衔设置成功');
-        setShowTitleModal(false);
-        setNewTitle('');
-        setSelectedMember(null);
-        loadMembers();
-      } else {
-        const data = await res.json();
-        alert(data.error || '设置失败');
-      }
-    } catch (error) {
-      console.error('设置头衔失败:', error);
-      alert('设置失败，请重试');
+      const { error } = await supabase
+        .from('room_members')
+        .update({ title: newTitle.trim() })
+        .eq('id', selectedMember._id);
+      if (error) throw error;
+
+      setMembers((prev) =>
+        prev.map((m) => (m._id === selectedMember._id ? { ...m, title: newTitle.trim() } : m))
+      );
+      toast.success('头衔设置成功');
+      setShowTitleModal(false);
+      setNewTitle('');
+      setSelectedMember(null);
+    } catch (err: any) {
+      toast.error(err?.message || '设置头衔失败');
     }
   };
 
-  const handleKickMember = async (userId: string, username: string) => {
-    if (!confirm(`确定要将 ${username} 移出群聊吗？`)) return;
-    
+  const handleKickMember = async (memberId: string, username: string) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/kick-member`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ userId })
-      });
-      
-      if (res.ok) {
-        alert('已移出群聊');
-        loadMembers();
-      } else {
-        const data = await res.json();
-        alert(data.error || '操作失败');
-      }
-    } catch (error) {
-      console.error('踢出失败:', error);
-      alert('操作失败，请重试');
+      const { error } = await supabase.from('room_members').delete().eq('id', memberId);
+      if (error) throw error;
+      setMembers((prev) => prev.filter((m) => m._id !== memberId));
+      toast.success(`已将 ${username} 移出群聊`);
+    } catch (err: any) {
+      toast.error(err?.message || '移除成员失败');
     }
   };
 
-  const handleSetAdmin = async (userId: string, username: string, isAdmin: boolean) => {
+  const handleSetAdmin = async (memberId: string, _username: string, isAdminTarget: boolean) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/set-admin`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ userId, isAdmin })
-      });
-      
-      if (res.ok) {
-        alert(isAdmin ? `已设为管理员` : `已取消管理员权限`);
-        loadMembers();
-      } else {
-        const data = await res.json();
-        alert(data.error || '操作失败');
-      }
-    } catch (error) {
-      console.error('操作失败:', error);
-      alert('操作失败，请重试');
+      const nextRole = isAdminTarget ? 'admin' : 'member';
+      const { error } = await supabase
+        .from('room_members')
+        .update({ role: nextRole })
+        .eq('id', memberId);
+      if (error) throw error;
+
+      setMembers((prev) =>
+        prev.map((m) => (m._id === memberId ? { ...m, role: nextRole } : m))
+      );
+      toast.success(isAdminTarget ? '已设为管理员' : '已取消管理员权限');
+    } catch (err: any) {
+      toast.error(err?.message || '更新权限失败');
     }
   };
 
@@ -234,8 +195,8 @@ const RoomSettings = () => {
     return <span className="bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full">成员</span>;
   };
 
-  const currentUserMember = members.find(m => m.userId._id === currentUser?.uid);
-  const isOwner = currentUserMember?.role === 'owner';
+  const currentUserMember = members.find((m) => m.userId._id === userInfo?._id);
+  const isOwner = currentUserMember?.role === 'owner' || room?.creatorUserId === userInfo?._id;
   const isAdmin = isOwner || currentUserMember?.role === 'admin';
 
   if (loading) {
@@ -248,24 +209,20 @@ const RoomSettings = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
-      {/* 头部 */}
       <div className="bg-white/80 backdrop-blur-xl border-b border-gray-100 px-4 py-3 sticky top-0 z-10">
-        <div className="flex items-center gap-3">
-          <button 
-            onClick={() => navigate(-1)} 
-            className="p-1 hover:bg-gray-100 rounded-lg transition"
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
+        <div className="flex items-center gap-2">
+          <SmartBackButton
+            fallback={roomId ? `/chat/${roomId}` : '/chat'}
+            variant="ghost"
+            title="返回"
+            ariaLabel="返回"
+          />
           <h1 className="text-xl font-bold flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 bg-clip-text text-transparent">
             群管理
           </h1>
         </div>
       </div>
 
-      {/* Tab 切换 */}
       <div className="bg-white border-b border-gray-100 px-4">
         <div className="flex gap-4">
           <button
@@ -312,7 +269,6 @@ const RoomSettings = () => {
       </div>
 
       <div className={`${isMobile ? 'p-3' : 'p-4'} space-y-4`}>
-        {/* 基本设置 Tab */}
         {activeTab === 'basic' && (
           <>
             <div className="bg-white rounded-2xl shadow p-5">
@@ -370,7 +326,7 @@ const RoomSettings = () => {
                     />
                   </button>
                 </label>
-                
+
                 <label className="flex items-center justify-between cursor-pointer">
                   <div>
                     <span className="text-gray-700">需要审核</span>
@@ -402,7 +358,6 @@ const RoomSettings = () => {
           </>
         )}
 
-        {/* 成员管理 Tab */}
         {activeTab === 'members' && (
           <div className="bg-white rounded-2xl shadow overflow-hidden">
             <div className="p-4 border-b border-gray-100 bg-gray-50">
@@ -410,7 +365,7 @@ const RoomSettings = () => {
               <p className="text-xs text-gray-400 mt-1">共 {members.length} 位成员</p>
             </div>
             <div className="divide-y divide-gray-100">
-              {members.map(member => (
+              {members.map((member) => (
                 <div key={member._id} className="p-4 flex items-center gap-3">
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 flex items-center justify-center text-white font-bold shadow-sm">
                     {member.personaId?.name?.charAt(0) || '?'}
@@ -427,12 +382,11 @@ const RoomSettings = () => {
                     </div>
                     <p className="text-xs text-gray-400 mt-0.5">{member.userId.username}</p>
                   </div>
-                  
-                  {/* 操作按钮 */}
+
                   {isOwner && member.role !== 'owner' && (
                     <div className="flex gap-2">
                       <button
-                        onClick={() => handleSetAdmin(member.userId._id, member.userId.username, member.role !== 'admin')}
+                        onClick={() => handleSetAdmin(member._id, member.userId.username, member.role !== 'admin')}
                         className="text-xs text-blue-500 hover:text-blue-600"
                       >
                         {member.role === 'admin' ? '取消管理' : '设为管理'}
@@ -448,14 +402,14 @@ const RoomSettings = () => {
                         头衔
                       </button>
                       <button
-                        onClick={() => handleKickMember(member.userId._id, member.userId.username)}
+                        onClick={() => handleKickMember(member._id, member.userId.username)}
                         className="text-xs text-red-500 hover:text-red-600"
                       >
                         踢出
                       </button>
                     </div>
                   )}
-                  
+
                   {isAdmin && !isOwner && member.role !== 'owner' && member.role !== 'admin' && (
                     <div className="flex gap-2">
                       <button
@@ -469,7 +423,7 @@ const RoomSettings = () => {
                         头衔
                       </button>
                       <button
-                        onClick={() => handleKickMember(member.userId._id, member.userId.username)}
+                        onClick={() => handleKickMember(member._id, member.userId.username)}
                         className="text-xs text-red-500 hover:text-red-600"
                       >
                         踢出
@@ -482,7 +436,6 @@ const RoomSettings = () => {
           </div>
         )}
 
-        {/* 待审核 Tab */}
         {activeTab === 'pending' && (
           <button
             onClick={() => navigate(`/room/${roomId}/pending`)}
@@ -496,16 +449,15 @@ const RoomSettings = () => {
         )}
       </div>
 
-      {/* 设置头衔弹窗 */}
       {showTitleModal && selectedMember && (
-        <div 
+        <div
           className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4"
           onClick={() => {
             setShowTitleModal(false);
             setSelectedMember(null);
           }}
         >
-          <div 
+          <div
             className="bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl shadow-sky-900/10"
             onClick={(e) => e.stopPropagation()}
           >
@@ -525,7 +477,7 @@ const RoomSettings = () => {
                   ✕
                 </button>
               </div>
-              
+
               <input
                 type="text"
                 value={newTitle}
@@ -535,7 +487,7 @@ const RoomSettings = () => {
                 maxLength={20}
               />
               <p className="text-xs text-slate-400 mb-6">头衔会显示在成员列表中</p>
-              
+
               <div className="flex gap-3">
                 <button
                   onClick={() => {

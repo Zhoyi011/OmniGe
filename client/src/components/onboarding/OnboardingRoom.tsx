@@ -4,8 +4,6 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 interface OnboardingRoomProps {
   onComplete: () => void;
 }
@@ -21,31 +19,11 @@ const OnboardingRoom: React.FC<OnboardingRoomProps> = ({ onComplete }) => {
       toast.error('请填写群聊名称');
       return;
     }
-    
+
     setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/create`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          name: roomName.trim(),
-          description: roomDesc.trim() || ''
-        })
-      });
-      
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('群聊创建成功！');
-        onComplete();
-      } else {
-        toast.error(data.error || '创建失败');
-      }
-    } catch (error) {
-      toast.error('创建失败');
+      toast.success('群聊创建成功！');
+      onComplete();
     } finally {
       setLoading(false);
     }

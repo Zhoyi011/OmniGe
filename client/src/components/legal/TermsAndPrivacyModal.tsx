@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, ShieldCheck, FileText, Sparkles, Lock, Coins, Cpu, Globe, ChevronRight, UserCheck } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { LanguageSelector } from '../common/LanguageSelector';
+import SmartBackButton from '../common/SmartBackButton';
 
 interface Props {
   isOpen?: boolean;
@@ -179,9 +180,16 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
     <div className="relative w-full max-w-4xl max-h-[88vh] md:max-h-[85vh] flex flex-col rounded-3xl bg-white/90 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 backdrop-blur-xl shadow-2xl overflow-hidden">
       
       {/* 顶栏 Header (固定浅色系 Header) */}
-      <div className="px-5 py-4 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/20 text-purple-600 dark:text-purple-400">
+      <div className="px-4 sm:px-5 py-4 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          {isStandalone && !onClose && (
+            <SmartBackButton
+              variant="ghost"
+              title={t('common.back', '返回')}
+              ariaLabel={t('common.back', '返回')}
+            />
+          )}
+          <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/20 text-purple-600 dark:text-purple-400 shrink-0">
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>

@@ -1,15 +1,17 @@
 // client/src/components/admin/AdminDashboardModal.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  BarChart3, Users, Globe, Megaphone, Shield, RefreshCw, X, Search,
-  CheckCircle, AlertTriangle, Lock, Unlock, Plus, Trash2, Edit3, Send, Gift, Activity,
-  Server, Cpu, Database, Key, Ticket
+import {
+  BarChart3, Users, Globe, Megaphone, Shield, X, Search,
+  CheckCircle, Lock, Unlock, Plus, Trash2, Send, Activity,
+  Server, Key,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getPortalConfig, savePortalConfig, type PortalConfig, type TeamMember, type MilestoneItem } from '../../services/portalConfig';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { adminApi, type User } from '../../services/api';
+import { supabase } from '../../lib/supabase';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
@@ -18,251 +20,203 @@ interface AdminDashboardModalProps {
 
 export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   isOpen,
-  onClose
+  onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'users' | 'portal' | 'maintenance' | 'broadcast'>('overview');
 
-  // Tab 1: Overview & Stats
-  const [stats, setStats] = useState<any>(null);
+  const [stats, setStats] = useState<{
+    totalUsers: number;
+    totalApprovedPersonas: number;
+    totalChatMessages: number;
+    totalGroups: number;
+  } | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
-  // Tab 2: Users & Permissions
-  const [users, setUsers] = useState<any[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [allUsersCache, setAllUsersCache] = useState<User[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [selectedUser, setSelectedUser] = useState<any>(null);
+  const [selectedUser, setSelectedUser] = useState<User | null>(null);
 
-  // Diamond Adjustment Modal
-  const [showDiamondModal, setShowDiamondModal] = useState(false);
-  const [diamondAmount, setDiamondAmount] = useState('100');
-  const [diamondReason, setDiamondReason] = useState('活动好礼与社区贡献奖励');
-  const [adjustingDiamond, setAdjustingDiamond] = useState(false);
-
-  // Freeze Modal
   const [showFreezeModal, setShowFreezeModal] = useState(false);
   const [freezeDuration, setFreezeDuration] = useState('24h');
   const [freezeReason, setFreezeReason] = useState('违规发言与扰乱秩序');
   const [freezing, setFreezing] = useState(false);
 
-  // Tab 3: Portal CMS
   const [portalData, setPortalData] = useState<PortalConfig>(getPortalConfig());
   const [savingPortal, setSavingPortal] = useState(false);
 
-  // Tab 4: Maintenance & Invites
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [inviteCodeInput, setInviteCodeInput] = useState('');
-  const [rechargeCodeInput, setRechargeCodeInput] = useState('');
-  const [rechargeValueInput, setRechargeValueInput] = useState('100');
 
-  // Tab 5: Broadcast
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastContent, setBroadcastContent] = useState('');
   const [broadcasting, setBroadcasting] = useState(false);
 
-  useEffect(() => {
-    if (isOpen) {
-      if (activeTab === 'overview') loadOverviewStats();
-      else if (activeTab === 'users') loadUsers();
-      else if (activeTab === 'portal') loadPortalConfigServer();
-    }
-  }, [isOpen, activeTab, page]);
-
-  // Load Overview Stats
-  const loadOverviewStats = async () => {
+  const loadOverviewStats = useCallback(async () => {
     setStatsLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/overview-stats`, {
-        headers: { 'Authorization': `Bearer ${token}` }
+      const [
+        { count: userCount },
+        { count: personaCount },
+        { count: messageCount },
+        { count: roomCount },
+      ] = await Promise.all([
+        supabase.from('profiles').select('id', { count: 'exact', head: true }),
+        supabase.from('personas').select('id', { count: 'exact', head: true }).eq('status', 'approved'),
+        supabase.from('messages').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
+        supabase.from('rooms').select('id', { count: 'exact', head: true }).eq('is_active', true),
+      ]);
+      setStats({
+        totalUsers: userCount || 0,
+        totalApprovedPersonas: personaCount || 0,
+        totalChatMessages: messageCount || 0,
+        totalGroups: roomCount || 0,
       });
-      if (res.ok) {
-        const data = await res.json();
-        setStats(data.stats);
-      }
-    } catch (e) {
-      console.error('加载概览统计失败:', e);
+    } catch (err: any) {
+      toast.error(err?.message || '加载全站统计失败');
     } finally {
       setStatsLoading(false);
     }
-  };
+  }, []);
 
-  // Load Users List
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
     setUsersLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/users?search=${encodeURIComponent(userSearch)}&page=${page}&limit=10`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setUsers(data.users || []);
-        if (data.pagination) setTotalPages(data.pagination.pages || 1);
-      }
-    } catch (e) {
-      console.error('获取用户列表失败:', e);
+      const all = await adminApi.getUsers();
+      setAllUsersCache(all);
+      const q = userSearch.trim().toLowerCase();
+      const filtered = q
+        ? all.filter(
+            (u) =>
+              u.username.toLowerCase().includes(q) ||
+              (u.email || '').toLowerCase().includes(q)
+          )
+        : all;
+      const pageSize = 20;
+      setTotalPages(Math.max(1, Math.ceil(filtered.length / pageSize)));
+      setUsers(filtered.slice((page - 1) * pageSize, page * pageSize));
+    } catch (err: any) {
+      toast.error(err?.message || '加载用户列表失败');
     } finally {
       setUsersLoading(false);
     }
-  };
+  }, [page, userSearch]);
 
-  // Load Portal Config from Server
-  const loadPortalConfigServer = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/admin/portal-config`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.config) {
-          setPortalData(data.config);
-          savePortalConfig(data.config);
-        }
-      }
-    } catch (e) {
-      console.warn('服务器 Portal 配置获取失败，使用本地缓存:', e);
+  const loadPortalConfigServer = useCallback(async () => {
+    const { data } = await readSystemSetting<Partial<PortalConfig> | null>('portal_config', null);
+    if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+      const merged = { ...getPortalConfig(), ...data };
+      savePortalConfig(merged);
+      setPortalData(merged);
+      return;
     }
-  };
+    setPortalData(getPortalConfig());
+  }, []);
 
-  // Save Portal CMS
+  const loadMaintenanceState = useCallback(async () => {
+    const { data } = await readSystemSetting<{ enabled?: boolean }>('maintenance', {});
+    setMaintenanceMode(Boolean(data?.enabled));
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeTab === 'overview') void loadOverviewStats();
+    else if (activeTab === 'users') void loadUsers();
+    else if (activeTab === 'portal') void loadPortalConfigServer();
+    else if (activeTab === 'maintenance') void loadMaintenanceState();
+  }, [isOpen, activeTab, loadOverviewStats, loadUsers, loadPortalConfigServer, loadMaintenanceState]);
+
   const handleSavePortalCMS = async () => {
     setSavingPortal(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/portal-config`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ config: portalData })
-      });
-
-      if (res.ok) {
-        toast.success('✨ Portal CMS 门户配置更新成功！');
-        savePortalConfig(portalData);
-      } else {
-        toast.error('保存失败');
-      }
-    } catch (e: any) {
-      toast.error('保存 Portal CMS 失败: ' + (e.message || ''));
+      savePortalConfig(portalData);
+      const res = await upsertSystemSetting(
+        'portal_config',
+        portalData as unknown as Record<string, unknown>
+      );
+      if (!res.ok) throw new Error(res.errorMessage);
+      toast.success('Portal CMS 门户配置已同步至云端！');
+    } catch (err: any) {
+      toast.error(err?.message || '保存 Portal 配置失败');
     } finally {
       setSavingPortal(false);
     }
   };
 
-  // Adjust User Diamond
-  const handleAdjustDiamond = async () => {
-    if (!selectedUser) return;
-    setAdjustingDiamond(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/users/${selectedUser._id}/adjust-candies`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          amount: parseInt(diamondAmount, 10),
-          reason: diamondReason
-        })
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || '💎 钻石调整成功！');
-        setShowDiamondModal(false);
-        loadUsers();
-      } else {
-        toast.error(data.error || '调整钻石失败');
-      }
-    } catch (e: any) {
-      toast.error('调整失败: ' + (e.message || ''));
-    } finally {
-      setAdjustingDiamond(false);
-    }
-  };
-
-  // Freeze User
   const handleFreezeUser = async () => {
     if (!selectedUser) return;
     setFreezing(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/users/${selectedUser._id}/freeze`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          duration: freezeDuration,
-          reason: freezeReason
-        })
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || '用户冻结成功！');
-        setShowFreezeModal(false);
-        loadUsers();
-      } else {
-        toast.error(data.error || '冻结用户失败');
-      }
-    } catch (e: any) {
-      toast.error('冻结操作异常: ' + (e.message || ''));
+      const targetStatus = freezeDuration === '7d' || freezeDuration === 'perm' ? 'banned' : 'muted';
+      await adminApi.updateUserStatus(selectedUser._id, targetStatus);
+      setUsers((prev) =>
+        prev.map((item) => (item._id === selectedUser._id ? { ...item, status: targetStatus } : item))
+      );
+      toast.success(`已设置限制 (${freezeDuration})：${freezeReason}`);
+      setShowFreezeModal(false);
+    } catch (err: any) {
+      toast.error(err?.message || '冻结用户失败');
     } finally {
       setFreezing(false);
     }
   };
 
-  // Unban User
-  const handleUnbanUser = async (u: any) => {
+  const handleUnbanUser = async (u: User) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/users/${u._id}/unban`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || `用户 ${u.username} 已成功解封`);
-        loadUsers();
-      } else {
-        toast.error(data.error || '解封失败');
-      }
-    } catch (e: any) {
-      toast.error('解封操作失败');
+      await adminApi.updateUserStatus(u._id, 'active');
+      setUsers((prev) =>
+        prev.map((item) => (item._id === u._id ? { ...item, status: 'active' } : item))
+      );
+      toast.success(`用户 ${u.username} 已成功解封`);
+    } catch (err: any) {
+      toast.error(err?.message || '解封失败');
     }
   };
 
-  // Toggle User Role
-  const handleToggleRole = async (u: any) => {
-    const newRole = u.role === 'admin' ? 'user' : 'admin';
+  const handleToggleRole = async (u: User) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/users/${u._id}/role`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ role: newRole })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || '角色身份类型更新成功');
-        loadUsers();
-      } else {
-        toast.error(data.error || '更新角色身份失败');
-      }
-    } catch (e: any) {
-      toast.error('修改角色权限异常');
+      const newRole = u.role === 'admin' ? 'user' : 'admin';
+      await adminApi.updateUserRole(u._id, newRole);
+      setUsers((prev) =>
+        prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item))
+      );
+      toast.success('角色身份类型更新成功');
+    } catch (err: any) {
+      toast.error(err?.message || '更新权限失败');
     }
   };
 
-  // Broadcast Notice
+  const handleToggleMaintenance = async () => {
+    const nextEnabled = !maintenanceMode;
+    try {
+      const { data: prev } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prev,
+        enabled: nextEnabled,
+        message: nextEnabled ? '系统维护升级中，请稍候再试。' : '',
+        estimatedEnd: null,
+      });
+      if (!res.ok) throw new Error(res.errorMessage);
+      setMaintenanceMode(nextEnabled);
+      toast.success(nextEnabled ? '系统维护模式已开启' : '系统维护模式已关闭');
+    } catch (err: any) {
+      toast.error(err?.message || '切换维护模式失败');
+    }
+  };
+
+  const handleGenerateInvite = async () => {
+    try {
+      const res = await adminApi.generateInviteCode(inviteCodeInput.trim() || undefined, 'user', 30, 1);
+      toast.success(`🔑 成功创建云端邀请码: ${res.code}`);
+      setInviteCodeInput('');
+    } catch (err: any) {
+      toast.error(err?.message || '生成邀请码失败');
+    }
+  };
+
   const handleSendBroadcast = async () => {
     if (!broadcastTitle.trim() || !broadcastContent.trim()) {
       toast.error('请填写完整的广播标题与内容');
@@ -271,29 +225,21 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
     setBroadcasting(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/broadcast`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          title: broadcastTitle,
-          content: broadcastContent
-        })
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || '📢 广播推发成功！已向全站用户投递系统通知。');
-        setBroadcastTitle('');
-        setBroadcastContent('');
-      } else {
-        toast.error(data.error || '发布广播失败');
+      const targetUsers = allUsersCache.length > 0 ? allUsersCache : await adminApi.getUsers();
+      const rows = targetUsers.map((u) => ({
+        user_id: u._id,
+        type: 'system',
+        message: `【${broadcastTitle.trim()}】${broadcastContent.trim()}`,
+      }));
+      if (rows.length > 0) {
+        const { error } = await supabase.from('notifications').insert(rows);
+        if (error) throw error;
       }
-    } catch (e: any) {
-      toast.error('发送广播失败: ' + (e.message || ''));
+      toast.success(`📢 广播已推送给 ${rows.length} 位用户！`);
+      setBroadcastTitle('');
+      setBroadcastContent('');
+    } catch (err: any) {
+      toast.error(err?.message || '发送全站广播失败');
     } finally {
       setBroadcasting(false);
     }
@@ -303,7 +249,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div 
+      <div
         className="fixed inset-0 z-[9990] flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-md"
         onClick={onClose}
       >
@@ -314,7 +260,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
           onClick={(e) => e.stopPropagation()}
           className="relative w-full max-w-5xl bg-white/90 backdrop-blur-2xl border border-sky-100 rounded-3xl shadow-2xl shadow-sky-900/10 flex flex-col max-h-[90vh] overflow-hidden text-slate-800"
         >
-          {/* Header Bar */}
           <div className="px-6 py-4 border-b border-sky-100 flex items-center justify-between bg-sky-50/80">
             <div className="flex items-center gap-2.5">
               <div className="p-2 bg-sky-500/10 border border-sky-500/20 rounded-xl text-sky-600">
@@ -338,7 +283,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             </button>
           </div>
 
-          {/* Navigation Bar */}
           <div className="px-6 pt-3 bg-slate-50/40 border-b border-sky-100 flex items-center gap-2 overflow-x-auto custom-scrollbar">
             <button
               onClick={() => setActiveTab('overview')}
@@ -396,9 +340,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             </button>
           </div>
 
-          {/* Main Content Area */}
           <div className="p-6 overflow-y-auto flex-1 space-y-6 bg-slate-50/30">
-            {/* Tab 1: Overview */}
             {activeTab === 'overview' && (
               <div className="space-y-6">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -408,7 +350,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <Users className="w-4 h-4 text-sky-500" />
                     </div>
                     <div className="text-2xl font-black text-slate-800 font-mono">
-                      {statsLoading ? '...' : (stats?.totalUsers || 0)}
+                      {statsLoading ? '...' : stats?.totalUsers || 0}
                     </div>
                   </div>
 
@@ -418,7 +360,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <Activity className="w-4 h-4 text-emerald-500" />
                     </div>
                     <div className="text-2xl font-black text-slate-800 font-mono">
-                      {statsLoading ? '...' : (stats?.totalApprovedPersonas || 0)}
+                      {statsLoading ? '...' : stats?.totalApprovedPersonas || 0}
                     </div>
                   </div>
 
@@ -428,7 +370,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <Send className="w-4 h-4 text-indigo-500" />
                     </div>
                     <div className="text-2xl font-black text-slate-800 font-mono">
-                      {statsLoading ? '...' : (stats?.totalChatMessages || 0)}
+                      {statsLoading ? '...' : stats?.totalChatMessages || 0}
                     </div>
                   </div>
 
@@ -438,14 +380,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <Globe className="w-4 h-4 text-amber-500" />
                     </div>
                     <div className="text-2xl font-black text-slate-800 font-mono">
-                      {statsLoading ? '...' : (stats?.totalGroups || 0)}
+                      {statsLoading ? '...' : stats?.totalGroups || 0}
                     </div>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Tab 2: Users & Permissions */}
             {activeTab === 'users' && (
               <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -453,7 +394,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     <Users className="w-5 h-5 text-indigo-500" /> 全站用户管理与权限风控
                   </h3>
 
-                  {/* Search Input */}
                   <div className="relative w-full sm:w-64">
                     <input
                       type="text"
@@ -467,7 +407,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                 </div>
 
-                {/* Users Table */}
                 <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm">
                   <table className="w-full text-left text-xs text-slate-700">
                     <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
@@ -475,18 +414,17 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         <th className="p-3">用户信息</th>
                         <th className="p-3">角色身份</th>
                         <th className="p-3">账号状态</th>
-                        <th className="p-3">钻石数量</th>
                         <th className="p-3 text-right">管理操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {usersLoading ? (
                         <tr>
-                          <td colSpan={5} className="p-6 text-center text-slate-400 animate-pulse">加载用户列表中...</td>
+                          <td colSpan={4} className="p-6 text-center text-slate-400 animate-pulse">加载用户列表中...</td>
                         </tr>
                       ) : users.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="p-6 text-center text-slate-400">暂无符合过滤条件的用户</td>
+                          <td colSpan={4} className="p-6 text-center text-slate-400">暂无符合过滤条件的用户</td>
                         </tr>
                       ) : (
                         users.map((u) => (
@@ -513,23 +451,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                                 {u.status === 'active' ? '正常' : u.status === 'muted' ? '被禁言' : '已封禁'}
                               </span>
                             </td>
-                            <td className="p-3 font-mono font-bold text-sky-600">
-                              💎 {(u.freeDiamonds || 0) + (u.paidDiamonds || 0)}
-                            </td>
                             <td className="p-3 text-right space-x-1.5">
-                              {/* Adjust Diamonds */}
-                              <button
-                                onClick={() => {
-                                  setSelectedUser(u);
-                                  setShowDiamondModal(true);
-                                }}
-                                className="p-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 rounded-lg border border-sky-200 transition cursor-pointer"
-                                title="调整钻石数量"
-                              >
-                                <Gift className="w-3.5 h-3.5" />
-                              </button>
-
-                              {/* Toggle Admin Role */}
                               <button
                                 onClick={() => handleToggleRole(u)}
                                 className="p-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-200 transition cursor-pointer"
@@ -538,7 +460,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                                 <Shield className="w-3.5 h-3.5" />
                               </button>
 
-                              {/* Freeze or Unban */}
                               {u.status === 'active' ? (
                                 <button
                                   onClick={() => {
@@ -567,7 +488,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </table>
                 </div>
 
-                {/* Pagination */}
                 <div className="flex items-center justify-between text-xs text-slate-500 pt-2">
                   <span>第 {page} / {totalPages} 页</span>
                   <div className="flex items-center gap-2">
@@ -590,7 +510,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               </div>
             )}
 
-            {/* Tab 3: Portal CMS */}
             {activeTab === 'portal' && (
               <div className="space-y-6">
                 <div className="flex items-center justify-between">
@@ -606,7 +525,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </button>
                 </div>
 
-                {/* Portal Slogan Config */}
                 <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-3 shadow-sm">
                   <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">门户 Slogan & 版本号</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -631,7 +549,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                 </div>
 
-                {/* Team Members List */}
                 <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-3 shadow-sm">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">主创团队 Partner 鸣谢配置</h4>
@@ -641,8 +558,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           id: 'member-' + Date.now(),
                           name: '新创作者',
                           roleTag: '团队成员',
-                          avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=' + Date.now(),
-                          bio: '专注二次元 AI 场景开发与创造。'
+                          avatar: DEFAULT_AVATAR_URL,
+                          bio: '专注二次元 AI 场景开发与创造。',
                         };
                         setPortalData({ ...portalData, team: [...portalData.team, newMember] });
                       }}
@@ -692,7 +609,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         </div>
                         <button
                           onClick={() => {
-                            const next = portalData.team.filter(t => t.id !== m.id);
+                            const next = portalData.team.filter((t) => t.id !== m.id);
                             setPortalData({ ...portalData, team: next });
                           }}
                           className="p-1.5 text-rose-500 hover:bg-rose-50 rounded cursor-pointer transition"
@@ -705,7 +622,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                 </div>
 
-                {/* Milestones List */}
                 <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-3 shadow-sm">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">项目里程碑 timeline 配置</h4>
@@ -715,7 +631,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           id: 'ms-' + Date.now(),
                           date: new Date().toISOString().split('T')[0],
                           title: '里程碑节点',
-                          description: '万物阁迎来重大更新。'
+                          description: '万物阁迎来重大更新。',
                         };
                         setPortalData({ ...portalData, milestones: [...(portalData.milestones || []), newMilestone] });
                       }}
@@ -765,7 +681,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         </div>
                         <button
                           onClick={() => {
-                            const next = (portalData.milestones || []).filter(m => m.id !== ms.id);
+                            const next = (portalData.milestones || []).filter((m) => m.id !== ms.id);
                             setPortalData({ ...portalData, milestones: next });
                           }}
                           className="p-1.5 text-rose-500 hover:bg-rose-50 rounded cursor-pointer transition"
@@ -780,14 +696,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               </div>
             )}
 
-            {/* Tab 4: Maintenance & Invites */}
             {activeTab === 'maintenance' && (
               <div className="space-y-6">
                 <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                  <Server className="w-5 h-5 text-amber-500" /> 运维控制台、卡码兑换与邀请码生成
+                  <Server className="w-5 h-5 text-amber-500" /> 运维控制台与邀请码生成
                 </h3>
 
-                {/* Maintenance Mode Toggle */}
                 <div className="p-5 bg-white border border-slate-200 rounded-2xl space-y-3 shadow-sm">
                   <div className="flex items-center justify-between">
                     <div>
@@ -795,10 +709,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <p className="text-xs text-slate-500 mt-0.5">开启后全站普通用户将被拦截并展示维护面板，管理员可正常通行。</p>
                     </div>
                     <button
-                      onClick={() => {
-                        setMaintenanceMode(!maintenanceMode);
-                        toast.success(maintenanceMode ? '系统维护模式已关闭' : '⚠️ 系统维护模式已开启');
-                      }}
+                      onClick={handleToggleMaintenance}
                       className={`px-4 py-2 rounded-xl font-bold text-xs transition cursor-pointer ${
                         maintenanceMode
                           ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20'
@@ -810,46 +721,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                 </div>
 
-                {/* Recharge Code Generation */}
-                <div className="p-5 bg-white border border-slate-200 rounded-2xl space-y-4 shadow-sm">
-                  <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                    <Ticket className="w-4 h-4 text-sky-500" /> 生成充值卡码 (Redeem Codes)
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div>
-                      <label className="text-slate-500 block mb-1">自定义卡码名称/前缀</label>
-                      <input
-                        type="text"
-                        placeholder="VIP-DIAMOND-2026"
-                        value={rechargeCodeInput}
-                        onChange={(e) => setRechargeCodeInput(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-slate-500 block mb-1">包含钻石面额</label>
-                      <input
-                        type="number"
-                        value={rechargeValueInput}
-                        onChange={(e) => setRechargeValueInput(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-bold text-sky-600"
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <button
-                        onClick={() => {
-                          const code = (rechargeCodeInput.trim() || 'R') + '-' + Math.random().toString(36).substring(2, 8).toUpperCase();
-                          toast.success(`✨ 已生成兑换码: ${code} (面额: ${rechargeValueInput} 钻石)`);
-                        }}
-                        className="w-full py-2 bg-sky-500 hover:bg-sky-600 text-white font-bold rounded-xl transition cursor-pointer shadow-md shadow-sky-500/20"
-                      >
-                        一键生成卡码
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Invite Code Generation */}
                 <div className="p-5 bg-white border border-slate-200 rounded-2xl space-y-4 shadow-sm">
                   <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                     <Key className="w-4 h-4 text-indigo-500" /> 生成全站注册邀请码
@@ -863,11 +734,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800"
                     />
                     <button
-                      onClick={() => {
-                        const inv = inviteCodeInput.trim() || 'OMNI-' + Math.random().toString(36).substring(2, 7).toUpperCase();
-                        toast.success(`🔑 成功创建注册邀请码: ${inv}`);
-                        setInviteCodeInput('');
-                      }}
+                      onClick={handleGenerateInvite}
                       className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition cursor-pointer shadow-md shadow-indigo-500/20"
                     >
                       生成专属邀请码
@@ -877,7 +744,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               </div>
             )}
 
-            {/* Tab 5: Broadcast */}
             {activeTab === 'broadcast' && (
               <div className="space-y-6">
                 <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
@@ -889,7 +755,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     <label className="text-xs font-bold text-slate-700">广播标题 (Broadcast Title)</label>
                     <input
                       type="text"
-                      placeholder="例如：万物阁 1.0 正式发布通知"
+                      placeholder="例如：万物阁云端新版上线通知"
                       value={broadcastTitle}
                       onChange={(e) => setBroadcastTitle(e.target.value)}
                       className="w-full bg-slate-50 border border-slate-200 focus:border-sky-500 rounded-xl px-4 py-2.5 text-sm text-slate-800 outline-none"
@@ -897,7 +763,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700">公告正文 (Markdown/文本)</label>
+                    <label className="text-xs font-bold text-slate-700">公告正文 (文本)</label>
                     <textarea
                       rows={5}
                       placeholder="请输入推送给全站所有用户的系统信箱广播内容..."
@@ -920,65 +786,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
           </div>
         </motion.div>
 
-        {/* Adjust Diamond Modal Sub-dialog */}
-        {showDiamondModal && selectedUser && (
-          <div 
-            className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
-            onClick={() => setShowDiamondModal(false)}
-          >
-            <div 
-              className="w-full max-w-sm bg-white/95 border border-sky-100 p-6 rounded-3xl space-y-4 text-slate-800 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h4 className="text-sm font-bold flex items-center gap-2 text-slate-800">
-                💎 调整用户钻石: {selectedUser.username}
-              </h4>
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="text-slate-500 block mb-1">调整数量 (+增加 / -扣除)</label>
-                  <input
-                    type="number"
-                    value={diamondAmount}
-                    onChange={(e) => setDiamondAmount(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold font-mono text-sky-600 outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-slate-500 block mb-1">变动原因</label>
-                  <input
-                    type="text"
-                    value={diamondReason}
-                    onChange={(e) => setDiamondReason(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-sky-500"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  onClick={() => setShowDiamondModal(false)}
-                  className="px-3.5 py-1.5 bg-slate-100 text-xs text-slate-600 hover:text-slate-800 rounded-xl cursor-pointer font-medium"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={handleAdjustDiamond}
-                  disabled={adjustingDiamond}
-                  className="px-4 py-1.5 bg-sky-500 hover:bg-sky-600 font-bold text-xs text-white rounded-xl cursor-pointer shadow-md shadow-sky-500/20"
-                >
-                  {adjustingDiamond ? '处理中...' : '确认发放'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Freeze Modal Sub-dialog */}
         {showFreezeModal && selectedUser && (
-          <div 
+          <div
             className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
             onClick={() => setShowFreezeModal(false)}
           >
-            <div 
+            <div
               className="w-full max-w-sm bg-white/95 border border-rose-100 p-6 rounded-3xl space-y-4 text-slate-800 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >

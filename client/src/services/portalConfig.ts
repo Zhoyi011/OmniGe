@@ -33,7 +33,7 @@ export interface PortalConfig {
 export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
   version: 'v1.0.0',
   slogan: 'AI 角色扮演聊天室 · 开启你的第二人生',
-  subSlogan: '海量高灵性 AI 角色，跨时空心动对白，沉浸式互动小说与浪漫 CP 小窝。',
+  subSlogan: '海量高灵性 AI 角色，跨时空心动对白，星海语音大厅与墨香阁独立站联动宇宙。',
   team: [
     {
       id: 'member-1',

@@ -1,11 +1,11 @@
 // client/src/utils/qrProtocol.ts
+import { getPublicWebOrigin } from './platform';
 
 export type QRType = 
   | 'APP_SHARE' 
   | 'ROOM_INVITE' 
   | 'USER_PROFILE' 
   | 'POST_DETAIL' 
-  | 'WEDDING_HALL' 
   | 'EXTERNAL_URL' 
   | 'PLAIN_TEXT';
 
@@ -20,7 +20,7 @@ export interface QRParseResult {
 
 /**
  * 统一二维码 Schema 解析器
- * 支持内部协议 (omnige://...)、网页深链接 (https://omnige.app/...) 和 外部 URL / 纯文本
+ * 支持内部协议 (omnige://...)、网页深链接 (https://omnige.ai.studio/...) 和 外部 URL / 纯文本
  */
 export function parseQRCode(text: string): QRParseResult {
   if (!text || typeof text !== 'string') {
@@ -31,7 +31,7 @@ export function parseQRCode(text: string): QRParseResult {
 
   // 1. 处理自定义协议 omnige://
   if (trimmed.startsWith('omnige://')) {
-    const urlStr = trimmed.replace('omnige://', 'https://omnige.app/');
+    const urlStr = trimmed.replace('omnige://', 'https://omnige.ai.studio/');
     try {
       const url = new URL(urlStr);
       const pathname = url.pathname.replace(/\/$/, '');
@@ -75,16 +75,6 @@ export function parseQRCode(text: string): QRParseResult {
           bannerHint: '您查看的动态内容，登录后即可参与互动！'
         };
       }
-
-      if (parts[0] === 'wedding' && parts[1]) {
-        return {
-          type: 'WEDDING_HALL',
-          targetId: parts[1],
-          rawUrl: trimmed,
-          redirectUrl: `/wedding/${parts[1]}`,
-          bannerHint: '您收到了一份婚礼大厅邀请函，登录后将自动进入婚礼大殿！'
-        };
-      }
     } catch {
       // ignore parse fail
     }
@@ -94,7 +84,11 @@ export function parseQRCode(text: string): QRParseResult {
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);
-      const isOmniGeHost = url.hostname.includes('omnige') || url.hostname.includes('localhost') || url.hostname.includes('run.app');
+      const isOmniGeHost =
+        url.hostname.includes('omnige') ||
+        url.hostname.includes('ai.studio') ||
+        url.hostname.includes('localhost') ||
+        url.hostname.includes('run.app');
 
       if (isOmniGeHost) {
         const pathname = url.pathname.replace(/\/$/, '');
@@ -130,16 +124,6 @@ export function parseQRCode(text: string): QRParseResult {
           };
         }
 
-        if (parts[0] === 'wedding' && parts[1]) {
-          return {
-            type: 'WEDDING_HALL',
-            targetId: parts[1],
-            rawUrl: trimmed,
-            redirectUrl: `/wedding/${parts[1]}`,
-            bannerHint: '您收到了一份婚礼大厅邀请函，登录后将自动进入婚礼大殿！'
-          };
-        }
-
         if (parts[0] === 'download') {
           return {
             type: 'APP_SHARE',
@@ -172,10 +156,10 @@ export function parseQRCode(text: string): QRParseResult {
 }
 
 /**
- * 生成内部 Schema 标准 URL
+ * 生成内部 Schema 标准 URL（以当前运行域名或 omnige.ai.studio 为基准）
  */
 export function generateQRUrl(type: QRType, targetId?: string): string {
-  const origin = 'https://omnige.vercel.app';
+  const origin = getPublicWebOrigin();
   switch (type) {
     case 'APP_SHARE':
       return `${origin}/download`;
@@ -185,8 +169,6 @@ export function generateQRUrl(type: QRType, targetId?: string): string {
       return `${origin}/user/${targetId || ''}`;
     case 'POST_DETAIL':
       return `${origin}/post/${targetId || ''}`;
-    case 'WEDDING_HALL':
-      return `${origin}/wedding/${targetId || ''}`;
     default:
       return origin;
   }

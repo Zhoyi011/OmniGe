@@ -2,6 +2,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { audioRecorder, type AudioRecording } from '../../services/audioRecorderService';
+import toast from 'react-hot-toast';
 
 interface AudioRecorderButtonProps {
   onSendAudio: (audioBlob: Blob, duration: number) => Promise<void>;
@@ -63,7 +64,7 @@ const AudioRecorderButton: React.FC<AudioRecorderButtonProps> = ({ onSendAudio, 
       }
     } catch (error) {
       console.error('录音失败:', error);
-      alert('无法获取麦克风权限，请检查浏览器设置');
+      toast.error('无法获取麦克风权限，请检查浏览器设置');
     }
   };
 
@@ -79,7 +80,7 @@ const AudioRecorderButton: React.FC<AudioRecorderButtonProps> = ({ onSendAudio, 
       
       // 检查时长是否足够
       if (recording.duration < MIN_DURATION) {
-        alert('录音时间太短，请至少录制1秒');
+        toast.error('录音时间太短，请至少录制1秒');
         URL.revokeObjectURL(recording.url);
         return;
       }

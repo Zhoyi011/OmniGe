@@ -1,5 +1,8 @@
 // client/src/services/statsApi.ts
-import { request } from './api';
+// 角色等级经验与排行榜 Supabase 查询接口
+
+import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 export interface UserStats {
   level: number;
@@ -27,19 +30,117 @@ export interface LeaderboardEntry {
   title: string;
 }
 
+function expForLevel(level: number): number {
+  return Math.max(100, level * 150);
+}
+
+function buildStatsFromPersonaRow(row?: Record<string, any> | null): UserStats {
+  if (!row) {
+    return {
+      level: 1,
+      exp: 0,
+      totalExp: 0,
+      expNeeded: 150,
+      title: '初入星海',
+      unlockedTitles: ['初入星海'],
+      dailyExpGained: 0,
+      dailyLimit: 500,
+      hasPersona: false,
+    };
+  }
+  const level = Number(row.level ?? 1);
+  const totalExp = Number(row.exp ?? 0);
+  const title = String(row.title || '初入星海');
+  return {
+    level,
+    exp: totalExp % expForLevel(level),
+    totalExp,
+    expNeeded: expForLevel(level),
+    title,
+    unlockedTitles: [title],
+    dailyExpGained: 0,
+    dailyLimit: 500,
+    hasPersona: true,
+    personaId: String(row.id),
+    personaName: String(row.display_name || row.name),
+    avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+  };
+}
+
 export const statsApi = {
-  // 获取当前角色的统计数据
-  getMyStats: (): Promise<UserStats> => {
-    return request<UserStats>('/stats/me');
+  getMyStats: async (): Promise<UserStats> => {
+    if (!isSupabaseConfigured) return buildStatsFromPersonaRow(null);
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return buildStatsFromPersonaRow(null);
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('active_persona_id')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profile?.active_persona_id) {
+      const { data: activeRow } = await supabase
+        .from('personas')
+        .select('id, name, display_name, avatar_url, level, exp, title')
+        .eq('id', profile.active_persona_id)
+        .maybeSingle();
+      if (activeRow) {
+        return buildStatsFromPersonaRow(activeRow as Record<string, any>);
+      }
+    }
+
+    const { data: firstRow } = await supabase
+      .from('personas')
+      .select('id, name, display_name, avatar_url, level, exp, title')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    return buildStatsFromPersonaRow(firstRow as Record<string, any> | null);
   },
 
-  // 获取指定角色的统计数据
-  getPersonaStats: (personaId: string): Promise<UserStats & { personaId: string }> => {
-    return request<UserStats & { personaId: string }>(`/stats/persona/${personaId}`);
+  getPersonaStats: async (personaId: string): Promise<UserStats & { personaId: string }> => {
+    if (!isSupabaseConfigured) {
+      return { ...buildStatsFromPersonaRow(null), personaId };
+    }
+    const { data } = await supabase
+      .from('personas')
+      .select('id, name, display_name, avatar_url, level, exp, title')
+      .eq('id', personaId)
+      .maybeSingle();
+
+    return {
+      ...buildStatsFromPersonaRow(data as Record<string, any> | null),
+      personaId,
+    };
   },
 
-  // 获取排行榜
-  getLeaderboard: (limit: number = 50): Promise<{ leaderboard: LeaderboardEntry[] }> => {
-    return request<{ leaderboard: LeaderboardEntry[] }>(`/stats/leaderboard?limit=${limit}`);
+  getLeaderboard: async (): Promise<{ leaderboard: LeaderboardEntry[] }> => {
+    if (!isSupabaseConfigured) return { leaderboard: [] };
+    const { data, error } = await supabase
+      .from('personas')
+      .select('id, name, display_name, avatar_url, level, exp, title')
+      .eq('status', 'approved')
+      .order('level', { ascending: false })
+      .order('exp', { ascending: false })
+      .limit(30);
+
+    if (error) throw error;
+    const leaderboard: LeaderboardEntry[] = (data || []).map((row: any, idx: number) => ({
+      rank: idx + 1,
+      personaId: String(row.id),
+      personaName: String(row.display_name || row.name),
+      avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+      level: Number(row.level ?? 1),
+      exp: Number(row.exp ?? 0),
+      totalExp: Number(row.exp ?? 0),
+      title: String(row.title || '初入星海'),
+    }));
+
+    return { leaderboard };
   },
 };

@@ -7,7 +7,7 @@ export const AFK_CONFIG = {
   ...(import.meta.env.DEV && { TIMEOUT_MS: 3 * 60 * 1000 }), // 开发环境 3 分钟
 };
 
-// 全局禁用标志（用于墨香阁等不需要 AFK 的页面）
+// 全局禁用标志（用于特定沉浸式场景，可临时禁用 AFK）
 let globalAFKDisabled = false;
 
 export const setGlobalAFKDisabled = (disabled: boolean) => {

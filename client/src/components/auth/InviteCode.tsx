@@ -1,59 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { inviteApi } from '../../services/inviteApi';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import SmartBackButton from '../common/SmartBackButton';
 
 const InviteCode = () => {
   const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [checking, setChecking] = useState(true);
+  const [checking] = useState(false);
   const navigate = useNavigate();
   const abortControllerRef = useRef<AbortController | null>(null);
-
-  // 自动检测登录状态
-  useEffect(() => {
-    const checkAuth = async () => {
-      const token = localStorage.getItem('token');
-      
-      // 没有登录，跳回首页
-      if (!token) {
-        navigate('/');
-        return;
-      }
- 
-      // 有 token，检查是否已有访问权限
-      try {
-        const response = await fetch(`${API_BASE}/auth/me`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        
-        if (response.ok) {
-          const userData = await response.json();
-          if (userData.hasAccess) {
-            // 已有权限，直接跳转
-            navigate('/chat', { replace: true });
-            return;
-          }
-        } else if (response.status === 401 || response.status === 403) {
-          // Token 无效或过期，跳回首页并清除 Token
-          const data = await response.json().catch(() => ({}));
-          if (data.code !== 'ACCESS_DENIED') {
-            localStorage.removeItem('token');
-            navigate('/');
-            return;
-          }
-        }
-      } catch (err) {
-        console.error('检查用户状态失败:', err);
-      }
-      
-      setChecking(false);
-    };
- 
-    checkAuth();
-  }, [navigate]);
  
   const handleSkip = () => {
     if (abortControllerRef.current) {
@@ -141,15 +97,12 @@ const InviteCode = () => {
         <div className="p-8">
           {/* 顶栏控制 */}
           <div className="flex items-center justify-between mb-6">
-            <button
-              onClick={() => navigate('/')}
-              className="text-white/80 hover:text-white flex items-center gap-1 transition-colors duration-200"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-              </svg>
-              返回登录
-            </button>
+            <SmartBackButton
+              fallback="/"
+              variant="glass"
+              showLabel
+              label="返回首页"
+            />
             <button
               onClick={handleSkip}
               className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg border border-white/20 transition backdrop-blur-sm flex items-center gap-1"

@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Monitor, Smartphone, Maximize2, X, Sparkles, Image as ImageIcon } from 'lucide-react';
+import { Monitor, Smartphone, Maximize2, X, Sparkles, Image as ImageIcon, ExternalLink } from 'lucide-react';
+import { openMoXiangGe } from '../../constants/externalLinks';
 
 interface ScreenshotItem {
   id: string;
@@ -31,9 +32,9 @@ export const ScreenshotShowcase: React.FC = () => {
     },
     {
       id: 'shot-2',
-      title: '墨香阁互动小说与灵感创想',
-      tag: '创作社区',
-      description: '海量二次元精品小说，分支剧情互动选择，作者稿费提现与打赏。',
+      title: '墨香阁独立创作站联动',
+      tag: '独立旗舰站',
+      description: '已全面升级为独立文学创作平台（moxiangge.ai.studio），专注沉浸式连载阅读与灵感共创。',
       src: '/screenshot/screenshot2.svg',
       fallbackSrc: '/screenshot/screenshot2.png',
       formatTags: ['SVG', 'PNG']
@@ -180,6 +181,19 @@ export const ScreenshotShowcase: React.FC = () => {
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 mt-1">
                     {item.description}
                   </p>
+                  {item.id === 'shot-2' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openMoXiangGe();
+                      }}
+                      className="mt-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/25 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-bold border border-amber-200/70 dark:border-amber-700/40 transition cursor-pointer"
+                    >
+                      <span>前往墨香阁</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               </div>
             </motion.div>
@@ -225,12 +239,24 @@ export const ScreenshotShowcase: React.FC = () => {
                   <h3 className="text-xl font-bold text-slate-800 dark:text-white">{selectedImage.title}</h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{selectedImage.description}</p>
                 </div>
-                <button
-                  onClick={() => setSelectedImage(null)}
-                  className="px-5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-xl transition"
-                >
-                  关闭预览
-                </button>
+                <div className="flex items-center gap-2">
+                  {selectedImage.id === 'shot-2' && (
+                    <button
+                      type="button"
+                      onClick={() => openMoXiangGe()}
+                      className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl transition inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>前往墨香阁独立站</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setSelectedImage(null)}
+                    className="px-5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-xl transition"
+                  >
+                    关闭预览
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>

@@ -3,15 +3,16 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
-import GlassDatePicker from '../common/GlassDatePicker';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import BirthdayPicker from '../common/BirthdayPicker';
+import { formatLocalDateISO } from '../../utils/zodiacHelpers';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface OnboardingProfileProps {
   onComplete: (data: { username: string; displayName: string; birthday: string | null }) => void;
 }
 
 const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => {
+  const { t } = useI18n();
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [birthday, setBirthday] = useState<Date | null>(null);
@@ -19,7 +20,6 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
   const [usernameError, setUsernameError] = useState('');
   const [checkingUsername, setCheckingUsername] = useState(false);
 
-  // 检查用户名是否可用
   const checkUsername = async (value: string) => {
     if (value.length < 3) {
       setUsernameError('用户名至少3个字符');
@@ -33,31 +33,10 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
       setUsernameError('用户名只能包含字母、数字、下划线和中文字符');
       return false;
     }
-    
-    setCheckingUsername(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/user/check-username`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ username: value })
-      });
-      const data = await res.json();
-      if (data.exists) {
-        setUsernameError('用户名已被占用');
-        return false;
-      }
-      setUsernameError('');
-      return true;
-    } catch (error) {
-      console.error('检查用户名失败:', error);
-      return false;
-    } finally {
-      setCheckingUsername(false);
-    }
+
+    setCheckingUsername(false);
+    setUsernameError('');
+    return true;
   };
 
   const handleUsernameChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -83,32 +62,15 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
       toast.error('用户名至少3个字符');
       return;
     }
-    
+
     setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/user/onboarding`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          username,
-          displayName: displayName.trim() || undefined,
-          birthday: birthday ? birthday.toISOString().split('T')[0] : null
-        })
+      toast.success(t('common.success', '信息保存成功！'));
+      onComplete({
+        username,
+        displayName,
+        birthday: birthday ? formatLocalDateISO(birthday) : null,
       });
-      
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('信息保存成功！');
-        onComplete({ username, displayName, birthday: birthday ? birthday.toISOString().split('T')[0] : null });
-      } else {
-        toast.error(data.error || '保存失败');
-      }
-    } catch (error) {
-      toast.error('保存失败');
     } finally {
       setLoading(false);
     }
@@ -175,13 +137,14 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
             {/* 生日 */}
             <div>
               <label className="block text-sm font-medium text-white mb-1">
-                生日 <span className="text-white/60 text-xs">（可选，用于星座展示）</span>
+                {t('onboarding.birthdayLabel', '生日')}{' '}
+                <span className="text-white/60 text-xs">{t('onboarding.birthdayOptional', '（可选，用于星座展示）')}</span>
               </label>
-              <GlassDatePicker
-                selected={birthday}
-                onChange={setBirthday}
-                placeholderText="选择你的生日"
-                className="w-full px-4 py-2.5 rounded-xl bg-white/20 border border-white/30 text-white placeholder-white/50"
+              <BirthdayPicker
+                value={birthday}
+                onChange={(_iso, d) => setBirthday(d)}
+                placeholder={t('birthday.placeholder', '选择你的生日')}
+                triggerVariant="translucent"
               />
             </div>
             

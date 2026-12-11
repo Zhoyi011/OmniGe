@@ -1,10 +1,11 @@
 // client/src/components/common/NotificationSettings.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { notificationService } from '../../services/Notification';
 import toast from 'react-hot-toast';
 
 const NotificationSettings: React.FC = () => {
   const [config, setConfig] = useState(notificationService.getConfig());
+  const [permissionStatus, setPermissionStatus] = useState(() => notificationService.getPermissionStatus());
 
   const updateConfig = (key: keyof typeof config, value: boolean | number) => {
     const newConfig = { ...config, [key]: value };
@@ -16,11 +17,19 @@ const NotificationSettings: React.FC = () => {
   const testNotification = () => {
     notificationService.testSound();
     notificationService.testVibration();
+    notificationService.showSystemNotification('万物阁测试通知', { body: '提示音与桌面通知工作正常！' });
     toast.success('测试完成，请检查声音和振动');
   };
 
   const requestPermission = async () => {
+    const status = notificationService.getPermissionStatus();
+    if (status === 'unsupported') {
+      toast.error('当前端容器/浏览器不支持 Web 系统通知，仅支持站内提示音与标题闪烁');
+      setPermissionStatus('unsupported');
+      return;
+    }
     const granted = await notificationService.requestPermission();
+    setPermissionStatus(notificationService.getPermissionStatus());
     if (granted) {
       toast.success('通知权限已开启');
     } else {
@@ -91,14 +100,19 @@ const NotificationSettings: React.FC = () => {
         </button>
         <button
           onClick={requestPermission}
-          className="flex-1 py-2 bg-blue-500 text-white rounded-lg text-sm"
+          disabled={permissionStatus === 'unsupported'}
+          className="flex-1 py-2 bg-blue-500 text-white rounded-lg text-sm disabled:opacity-50"
         >
           开启通知权限
         </button>
       </div>
 
       <div className="text-xs text-gray-400 text-center pt-2">
-        {Notification.permission === 'granted' ? '✅ 通知权限已开启' : '⚠️ 通知权限未开启'}
+        {permissionStatus === 'granted'
+          ? '✅ 通知权限已开启'
+          : permissionStatus === 'unsupported'
+          ? 'ℹ️ 当前环境不支持系统弹窗通知'
+          : '⚠️ 通知权限未开启'}
       </div>
     </div>
   );

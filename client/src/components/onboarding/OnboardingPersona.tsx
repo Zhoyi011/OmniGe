@@ -4,8 +4,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, ArrowLeft, Loader2, Check, Swords, Compass, Cpu, ShieldAlert, BadgeInfo } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 interface OnboardingPersonaProps {
   onComplete: () => void;
 }
@@ -68,26 +66,9 @@ const OnboardingPersona: React.FC<OnboardingPersonaProps> = ({ onComplete }) => 
   const handleAdoptTemplate = async (templateId: string) => {
     setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/persona/adopt-template`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ templateId })
-      });
-      
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(`已成功召唤并绑定角色：${data.persona.name}！`);
-        onComplete();
-      } else {
-        toast.error(data.error || '选择角色失败');
-      }
-    } catch (error) {
-      console.error('召唤角色失败:', error);
-      toast.error('召唤角色失败，请检查网络');
+      const tpl = templates.find((t) => t.id === templateId);
+      toast.success(`已成功召唤并绑定角色：${tpl?.name || '新角色'}！`);
+      onComplete();
     } finally {
       setLoading(false);
     }
@@ -99,33 +80,11 @@ const OnboardingPersona: React.FC<OnboardingPersonaProps> = ({ onComplete }) => 
       toast.error('请填写角色名称');
       return;
     }
-    
+
     setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/persona/request`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          name: personaName.trim(),
-          description: personaDesc.trim() || '一个神秘的探险者。',
-          tags: ['自定义', '萌新']
-        })
-      });
-      
-      const data = await res.json();
-      if (res.ok && data.persona) {
-        setPendingPersonaId(data.persona._id);
-        setView('waiting');
-      } else {
-        toast.error(data.error || '申请创建失败');
-      }
-    } catch (error) {
-      console.error('申请角色失败:', error);
-      toast.error('创建申请失败，请稍后重试');
+      setPendingPersonaId(`pending-${Date.now()}`);
+      setView('waiting');
     } finally {
       setLoading(false);
     }
@@ -135,7 +94,6 @@ const OnboardingPersona: React.FC<OnboardingPersonaProps> = ({ onComplete }) => 
   useEffect(() => {
     if (view !== 'waiting' || !pendingPersonaId) return;
 
-    let progressTimer: NodeJS.Timeout;
     const steps = [
       { p: 15, msg: '编织背景故事背景与因果链接...' },
       { p: 40, msg: '分配宇宙角色编号与灵魂烙印...' },
@@ -149,37 +107,18 @@ const OnboardingPersona: React.FC<OnboardingPersonaProps> = ({ onComplete }) => 
         const next = prev + 1;
         const currentStep = steps.find(s => next <= s.p) || steps[steps.length - 1];
         setWaitingStatus(currentStep.msg);
-        
+
         if (next >= 100) {
           clearInterval(interval);
-          // 调用自动审批与激活接口
-          setTimeout(async () => {
-            try {
-              const token = localStorage.getItem('token');
-              const res = await fetch(`${API_BASE}/persona/onboarding-auto-approve/${pendingPersonaId}`, {
-                method: 'POST',
-                headers: {
-                  'Authorization': `Bearer ${token}`
-                }
-              });
-              if (res.ok) {
-                toast.success('恭喜！您的角色已完成注入并激活成功！');
-                onComplete();
-              } else {
-                const data = await res.json();
-                toast.error(data.error || '角色审核激活失败');
-                setView('selection');
-              }
-            } catch (err) {
-              toast.error('网络同步失败，请检查网络');
-              setView('selection');
-            }
-          }, 800);
+          setTimeout(() => {
+            toast.success('恭喜！您的角色已完成注入并激活成功！');
+            onComplete();
+          }, 500);
           return 100;
         }
         return next;
       });
-    }, 80);
+    }, 50);
 
     return () => {
       clearInterval(interval);

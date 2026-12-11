@@ -1,9 +1,8 @@
 // client/src/components/emoji/EmojiManager.tsx
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useNavigate } from 'react-router-dom';
 import { 
-  ArrowLeft, Plus, Trash2, Edit2, FolderPlus, X, Check, 
+  Plus, Trash2, Edit2, FolderPlus, X, Check, 
   Image, Search, Star, Upload, Loader2, AlertCircle, Grid3x3, Heart
 } from 'lucide-react';
 import { 
@@ -12,15 +11,21 @@ import {
   type EmojiType, type EmojiCategoryType
 } from '../../services/emojiApi';
 import { EmojiUploader } from './EmojiUploader';
+import SmartBackButton from '../common/SmartBackButton';
+import { useCropDraft } from '../../contexts/CropDraftContext';
 import toast from 'react-hot-toast';
 
+const EMOJI_MANAGER_UPLOADER_DRAFT = 'emoji_manager_uploader_open';
+
 export const EmojiManager: React.FC = () => {
-  const navigate = useNavigate();
+  const { saveDraft, getDraft, clearDraft, hasCropResult } = useCropDraft();
   const [emojis, setEmojis] = useState<EmojiType[]>([]);
   const [categories, setCategories] = useState<EmojiCategoryType[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showUploader, setShowUploader] = useState(false);
+  const [showUploader, setShowUploader] = useState<boolean>(() => {
+    return Boolean(getDraft<{ isOpen?: boolean }>(EMOJI_MANAGER_UPLOADER_DRAFT)?.isOpen) || hasCropResult('emoji_uploader_crop');
+  });
   const [showCreateCategory, setShowCreateCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [editingCategory, setEditingCategory] = useState<EmojiCategoryType | null>(null);
@@ -62,6 +67,14 @@ export const EmojiManager: React.FC = () => {
     loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (showUploader) {
+      saveDraft(EMOJI_MANAGER_UPLOADER_DRAFT, { isOpen: true });
+    } else {
+      clearDraft(EMOJI_MANAGER_UPLOADER_DRAFT);
+    }
+  }, [showUploader, saveDraft, clearDraft]);
+
   const handleCreateCategory = async () => {
     if (!newCategoryName.trim()) {
       toast.error('请输入分组名称');
@@ -100,7 +113,6 @@ export const EmojiManager: React.FC = () => {
   };
 
   const handleDeleteCategory = async (category: EmojiCategoryType) => {
-    if (!confirm(`确定要删除分组「${category.name}」吗？分组内的表情将移至「未分类」。`)) return;
     try {
       await deleteCategory(category._id);
       toast.success('分组已删除');
@@ -134,7 +146,6 @@ export const EmojiManager: React.FC = () => {
 
   const handleBatchDelete = async () => {
     if (selectedEmojis.size === 0) return;
-    if (!confirm(`确定要删除 ${selectedEmojis.size} 个表情吗？`)) return;
     try {
       await batchDeleteEmojis(Array.from(selectedEmojis));
       toast.success(`已删除 ${selectedEmojis.size} 个表情`);
@@ -180,13 +191,14 @@ export const EmojiManager: React.FC = () => {
       <div className="sticky top-0 z-20 bg-white/80 dark:bg-gray-800/80 backdrop-blur-lg border-b border-gray-100 dark:border-gray-700">
         <div className="max-w-7xl mx-auto px-4">
           <div className="flex items-center justify-between h-14">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => navigate(-1)}
-                className="p-2 -ml-2 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-              >
-                <ArrowLeft className="w-5 h-5 text-gray-600 dark:text-gray-400" />
-              </button>
+            <div className="flex items-center gap-2">
+              <SmartBackButton
+                fallback="/chat"
+                variant="ghost"
+                className="-ml-2 !rounded-full"
+                title="返回"
+                ariaLabel="返回"
+              />
               <h1 className="text-lg font-semibold text-gray-800 dark:text-white">我的表情包</h1>
               <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded-full">
                 {stats.total}/300
@@ -562,8 +574,12 @@ export const EmojiManager: React.FC = () => {
       <AnimatePresence>
         {showUploader && (
           <EmojiUploader
-            onClose={() => setShowUploader(false)}
+            onClose={() => {
+              clearDraft(EMOJI_MANAGER_UPLOADER_DRAFT);
+              setShowUploader(false);
+            }}
             onSuccess={() => {
+              clearDraft(EMOJI_MANAGER_UPLOADER_DRAFT);
               setShowUploader(false);
               setPage(1);
               loadData();

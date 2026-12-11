@@ -2,37 +2,42 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { auth } from '../../firebase/config';
-import { authApi, type User, type UserSettings, adminApi, type ReferralRecord } from '../../services/api';
+import { authApi, type User, type UserSettings, adminApi } from '../../services/api';
+import { userApi } from '../../services/userApi';
+import { supabase } from '../../lib/supabase';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAFK } from '../../contexts/AFKContext';
 import { useLogout } from '../../contexts/LogoutContext';
+import { useAppData } from '../../contexts/AppDataContext';
 import NotificationSettings from '../common/NotificationSettings';
-import CreateRedeemCode from '../admin/CreateRedeemCode';
 import MaintenanceScheduler from '../admin/MaintenanceScheduler';
-import { ActivityAdmin } from '../admin/ActivityAdmin';
 import GlassDatePicker from '../common/GlassDatePicker';
+import BirthdayPicker from '../common/BirthdayPicker';
 import { LanguageSelector } from '../common/LanguageSelector';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
-// 星座列表
-const zodiacSigns = [
-  { name: '白羊座', dates: '3.21-4.19', icon: '♈', color: 'from-red-400 to-orange-500' },
-  { name: '金牛座', dates: '4.20-5.20', icon: '♉', color: 'from-amber-500 to-yellow-600' },
-  { name: '双子座', dates: '5.21-6.21', icon: '♊', color: 'from-green-400 to-teal-500' },
-  { name: '巨蟹座', dates: '6.22-7.22', icon: '♋', color: 'from-slate-400 to-gray-500' },
-  { name: '狮子座', dates: '7.23-8.22', icon: '♌', color: 'from-orange-400 to-red-500' },
-  { name: '处女座', dates: '8.23-9.22', icon: '♍', color: 'from-emerald-400 to-green-500' },
-  { name: '天秤座', dates: '9.23-10.23', icon: '♎', color: 'from-pink-400 to-rose-500' },
-  { name: '天蝎座', dates: '10.24-11.22', icon: '♏', color: 'from-purple-600 to-indigo-700' },
-  { name: '射手座', dates: '11.23-12.21', icon: '♐', color: 'from-indigo-400 to-purple-500' },
-  { name: '摩羯座', dates: '12.22-1.19', icon: '♑', color: 'from-gray-600 to-slate-700' },
-  { name: '水瓶座', dates: '1.20-2.18', icon: '♒', color: 'from-cyan-400 to-blue-500' },
-  { name: '双鱼座', dates: '2.19-3.20', icon: '♓', color: 'from-blue-300 to-purple-400' },
-];
+import SmartBackButton from '../common/SmartBackButton';
+import AccountSecurityPanel from './AccountSecurityPanel';
+import { PWAInstallButton } from '../common/PWAStatusPrompt';
+import {
+  checkForAppUpdate,
+  checkPWAUpdate,
+  getCurrentAppVersion,
+  pickRecommendedDownload,
+  type UpdateCheckResult,
+} from '../../services/appUpdateService';
+import { getOS, getRuntimePlatform } from '../../utils/platform';
+import { openLink } from '../../utils/openLink';
+import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
+import { useI18n } from '../../i18n/I18nContext';
+import {
+  formatLocalDateISO,
+  parseLocalDateISO,
+  getZodiacByDate,
+  findZodiacMeta,
+  getLocalizedZodiacLabel,
+  formatLocalizedDate,
+} from '../../utils/zodiacHelpers';
 
 interface InviteCode {
   _id: string;
@@ -80,7 +85,9 @@ const itemVariants = {
 
 const Settings: React.FC = () => {
   const navigate = useNavigate();
+  const { language, t } = useI18n();
   const { logoutWithTransition } = useLogout();
+  const { userInfo, refreshUserInfo } = useAppData();
   const { isAdmin, isOwner } = usePermissions();
   const { theme: currentTheme, setTheme: setCurrentTheme, toggleTheme } = useTheme();
   const { 
@@ -97,8 +104,6 @@ const Settings: React.FC = () => {
   const afkSettingsLoadedRef = useRef(false);
   
   const [user, setUser] = useState<User | null>(null);
-  const [referralRecords, setReferralRecords] = useState<ReferralRecord[]>([]);
-  const [loadingRecords, setLoadingRecords] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'account' | 'preferences' | 'admin'>('account');
   const [activeSection, setActiveSection] = useState<string>('maintenance');
@@ -139,24 +144,56 @@ const Settings: React.FC = () => {
   const [exemptAdmin, setExemptAdmin] = useState(false);
   const [togglingExempt, setTogglingExempt] = useState(false);
 
-  // 🚀 PWA States & Effects
+  // 🔑 个人 BYOK AI 密钥与接口配置
+  const [geminiKeyStatus, setGeminiKeyStatus] = useState<{
+    hasKey: boolean;
+    maskedKey: string;
+    baseUrl: string;
+    model: string;
+  }>({
+    hasKey: false,
+    maskedKey: '',
+    baseUrl: '',
+    model: '',
+  });
+  const [geminiKeyInput, setGeminiKeyInput] = useState('');
+  const [byokBaseUrlInput, setByokBaseUrlInput] = useState('');
+  const [byokModelInput, setByokModelInput] = useState('');
+  const [savingGeminiKey, setSavingGeminiKey] = useState(false);
+
+  // 🚀 PWA & 跨平台版本更新检测 States & Effects
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isStandalone, setIsStandalone] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const currentVersion = getCurrentAppVersion();
+  const runtimePlatform = getRuntimePlatform();
+  const currentOS = getOS();
+  const runtimeLabel =
+    runtimePlatform === 'tauri'
+      ? `桌面版 (${currentOS === 'windows' ? 'Windows' : currentOS === 'linux' ? 'Linux' : 'Desktop'})`
+      : runtimePlatform === 'capacitor'
+      ? 'Android 原生端'
+      : runtimePlatform === 'pwa'
+      ? 'PWA 独立应用'
+      : 'Web 网页端';
 
   useEffect(() => {
     const checkStandalone = () => {
-      const isStandaloneMode = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
+      const isStandaloneMode =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (navigator as any).standalone ||
+        runtimePlatform === 'tauri' ||
+        runtimePlatform === 'capacitor';
       setIsStandalone(!!isStandaloneMode);
     };
 
     checkStandalone();
 
-    // Check if prompt is already stashed globally on window
     if ((window as any).deferredPrompt) {
       setDeferredPrompt((window as any).deferredPrompt);
     }
 
-    // Listen to our custom event dispatched by main.tsx
     const handleInstallable = () => {
       if ((window as any).deferredPrompt) {
         setDeferredPrompt((window as any).deferredPrompt);
@@ -167,27 +204,29 @@ const Settings: React.FC = () => {
     return () => {
       window.removeEventListener('pwa-installable', handleInstallable);
     };
-  }, []);
+  }, [runtimePlatform]);
 
-  const handleInstallApp = async () => {
-    if (!deferredPrompt) {
-      toast.error('当前浏览器环境无法触发安装引导，请使用浏览器自带的「安装/添加到主屏幕」菜单，或确认已完成安装。');
-      return;
-    }
+  const handleCheckAppUpdate = async () => {
+    setCheckingUpdate(true);
     try {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      console.log(`User response to install: ${outcome}`);
-      if (outcome === 'accepted') {
-        toast.success('🎉 感谢安装「万物阁」！我们将为您带来更完美的沉浸式聊天体验！');
-        (window as any).deferredPrompt = null;
-        setDeferredPrompt(null);
-      } else {
-        toast.error('已取消安装');
+      const [hasPwaUpdate, releaseRes] = await Promise.all([
+        checkPWAUpdate(),
+        checkForAppUpdate(),
+      ]);
+      setUpdateResult(releaseRes);
+      if (hasPwaUpdate) {
+        toast.success('发现新版网页离线资源，可点击右下角提示立即刷新！');
+      } else if (releaseRes.status === 'update-available') {
+        toast.success(`发现新版本 v${releaseRes.latestVersion}`);
+      } else if (releaseRes.status === 'up-to-date') {
+        toast.success(`当前已是最新版本 v${releaseRes.currentVersion}`);
+      } else if (releaseRes.status === 'unconfigured') {
+        toast('已完成本地 PWA 缓存核验；绑定 GitHub 仓库后可启用云端安装包检测', { icon: 'ℹ️' });
+      } else if (releaseRes.status === 'error') {
+        toast.error(releaseRes.errorMessage || '检查更新失败');
       }
-    } catch (err) {
-      console.error('PWA installation error:', err);
-      toast.error('安装过程中出现错误');
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -196,12 +235,10 @@ const Settings: React.FC = () => {
   const isSuperAdmin = user?.role === 'owner' || user?.role === 'super_admin';
 
   const adminNavItems: NavItem[] = [
-    { id: 'maintenance', label: '维护模式', icon: '🔧', color: 'from-blue-500 to-cyan-500' },
-    { id: 'schedule', label: '定时维护', icon: '📅', color: 'from-purple-500 to-pink-500' },
-    { id: 'activity', label: '活动与小游戏', icon: '🎮', color: 'from-indigo-500 to-purple-500' },
-    { id: 'redeem', label: '充值码管理', icon: '💎', color: 'from-amber-500 to-orange-500' },
-    { id: 'invite', label: '创建邀请码', icon: '📨', color: 'from-emerald-500 to-teal-500' },
-    { id: 'inviteList', label: '邀请码列表', icon: '📋', color: 'from-indigo-500 to-purple-500' },
+    { id: 'maintenance', label: t('settings.adminNavMaint'), icon: '🔧', color: 'from-blue-500 to-cyan-500' },
+    { id: 'schedule', label: t('settings.adminNavSchedule'), icon: '📅', color: 'from-purple-500 to-pink-500' },
+    { id: 'invite', label: t('settings.adminNavInvite'), icon: '📨', color: 'from-emerald-500 to-teal-500' },
+    { id: 'inviteList', label: t('settings.adminNavInviteList'), icon: '📋', color: 'from-indigo-500 to-purple-500' },
   ];
 
   const scrollToSection = (sectionId: string) => {
@@ -213,37 +250,24 @@ const Settings: React.FC = () => {
   };
 
   const loadExemptSetting = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/exempt-admin`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      setExemptAdmin(data.exemptAdmin);
-    } catch (error) {
-      console.error('加载豁免设置失败:', error);
-    }
+    const { data } = await readSystemSetting<{ exemptAdmin?: boolean }>('maintenance', {});
+    setExemptAdmin(data?.exemptAdmin !== false);
   };
 
   const toggleExemptAdmin = async () => {
     setTogglingExempt(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/exempt-admin`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ exemptAdmin: !exemptAdmin })
+      const next = !exemptAdmin;
+      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prevVal,
+        exemptAdmin: next,
       });
-      const data = await res.json();
-      if (data.success) {
-        setExemptAdmin(!exemptAdmin);
-        toast.success(exemptAdmin ? '管理员将受维护模式影响' : '管理员将不受维护模式影响');
-      }
-    } catch (error) {
-      toast.error('操作失败');
+      if (!res.ok) throw new Error(res.errorMessage);
+      setExemptAdmin(next);
+      toast.success(next ? '管理员将不受维护模式影响' : '管理员将受维护模式影响');
+    } catch (err: any) {
+      toast.error(err?.message || '更新白名单配置失败');
     } finally {
       setTogglingExempt(false);
     }
@@ -286,74 +310,94 @@ const Settings: React.FC = () => {
     setLocalAfkPasswordEnabled(afkPasswordEnabled);
   }, [afkPasswordEnabled]);
 
-  const handleCopyReferral = () => {
-    if (user?.myReferralCode) {
-      navigator.clipboard.writeText(user.myReferralCode);
-      toast.success('推荐码已复制到剪贴板！');
-    } else {
-      toast.error('未获取到推荐码');
-    }
-  };
-
-  const handleCopyReferralLink = () => {
-    if (user?.myReferralCode) {
-      const inviteLink = `${window.location.origin}/register?code=${user.myReferralCode}`;
-      navigator.clipboard.writeText(inviteLink);
-      toast.success('邀请链接已复制，快去分享给好友吧！🎁');
-    } else {
-      toast.error('未获取到推荐码，生成链接失败');
-    }
-  };
-
-  const fetchReferralRecords = async () => {
-    try {
-      setLoadingRecords(true);
-      const res = await authApi.getReferrals();
-      if (res && res.success) {
-        setReferralRecords(res.referrals);
-      }
-    } catch (error) {
-      console.error('加载推荐记录失败:', error);
-    } finally {
-      setLoadingRecords(false);
-    }
-  };
-
   const loadUserData = async () => {
     try {
       setLoading(true);
-      const [userData, settingsData] = await Promise.all([
+      const [userData, keyStatus] = await Promise.all([
         authApi.getCurrentUser(),
-        authApi.getSettings()
+        userApi.getByokConfig().catch(() => ({
+          hasKey: false,
+          maskedKey: '',
+          provider: 'gemini',
+          baseUrl: '',
+          model: '',
+        })),
       ]);
       setUser(userData);
+      setGeminiKeyStatus({
+        hasKey: keyStatus.hasKey,
+        maskedKey: keyStatus.maskedKey,
+        baseUrl: keyStatus.baseUrl,
+        model: keyStatus.model,
+      });
+      setByokBaseUrlInput(keyStatus.baseUrl || '');
+      setByokModelInput(keyStatus.model || '');
       setDisplayName(userData.displayName || '');
       if (userData.birthday) {
-        setBirthday(new Date(userData.birthday));
+        setBirthday(parseLocalDateISO(userData.birthday));
       }
       setZodiac(userData.zodiac || '');
-      
+
       let defaultTranslate: 'off' | 'simplified' | 'traditional' = 'off';
       if (userData.defaultTranslate === 'simplified') {
         defaultTranslate = 'simplified';
       } else if (userData.defaultTranslate === 'traditional') {
         defaultTranslate = 'traditional';
       }
-      
+
       setSettings({
         theme: userData.theme === 'dark' ? 'dark' : 'light',
         notifications: userData.notifications !== false,
         soundEnabled: userData.soundEnabled !== false,
         defaultTranslate
       });
-
-      // 获取邀请记录
-      fetchReferralRecords();
     } catch (error) {
       console.error('加载用户数据失败:', error);
       toast.error('加载失败');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveGeminiKey = async () => {
+    if (!geminiKeyInput.trim() && !geminiKeyStatus.hasKey) {
+      toast.error('请先输入您的个人 API Key');
+      return;
+    }
+    setSavingGeminiKey(true);
+    try {
+      const res = await userApi.saveByokConfig({
+        apiKey: geminiKeyInput.trim() ? geminiKeyInput.trim() : undefined,
+        baseUrl: byokBaseUrlInput.trim(),
+        model: byokModelInput.trim(),
+      });
+      setGeminiKeyStatus({
+        hasKey: res.hasKey,
+        maskedKey: res.maskedKey,
+        baseUrl: res.baseUrl,
+        model: res.model,
+      });
+      setGeminiKeyInput('');
+      toast.success('个人 BYOK 接口配置已加密保存至云端');
+    } catch (err: any) {
+      toast.error(err?.message || '保存密钥失败');
+    } finally {
+      setSavingGeminiKey(false);
+    }
+  };
+
+  const handleClearGeminiKey = async () => {
+    setSavingGeminiKey(true);
+    try {
+      await userApi.clearByokConfig();
+      setGeminiKeyStatus({ hasKey: false, maskedKey: '', baseUrl: '', model: '' });
+      setByokBaseUrlInput('');
+      setByokModelInput('');
+      toast.success('已清除个人 BYOK 密钥配置');
+    } catch (err: any) {
+      toast.error(err?.message || '清除密钥失败');
+    } finally {
+      setSavingGeminiKey(false);
     }
   };
 
@@ -370,48 +414,36 @@ const Settings: React.FC = () => {
   };
 
   const loadMaintenanceStatus = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/admin/maintenance/status`);
-      const data = await res.json();
-      setMaintenanceEnabled(data.maintenanceMode);
-      setMaintenanceMessage(data.message || '服务器正在维护中，请稍后再试。');
-      setMaintenanceTriggerType(data.triggerType || 'manual');
-      if (data.endTime) {
-        setMaintenanceEndTime(new Date(data.endTime));
-      } else {
-        setMaintenanceEndTime(null);
-      }
-    } catch (error) {
-      console.error('加载维护状态失败:', error);
-    }
+    const { data: val } = await readSystemSetting<{
+      enabled?: boolean;
+      message?: string;
+      triggerType?: string;
+      estimatedEnd?: string | null;
+    }>('maintenance', {});
+    setMaintenanceEnabled(Boolean(val?.enabled));
+    setMaintenanceMessage(val?.message || '系统正在常规巡检中，请稍后再试。');
+    setMaintenanceTriggerType(val?.triggerType === 'schedule' ? 'schedule' : 'manual');
+    setMaintenanceEndTime(val?.estimatedEnd ? new Date(val.estimatedEnd) : null);
   };
 
   const toggleMaintenance = async () => {
     setTogglingMaintenance(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/toggle`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          enabled: !maintenanceEnabled,
-          message: maintenanceMessage,
-          endTime: maintenanceEndTime ? maintenanceEndTime.toISOString() : null
-        })
+      const next = !maintenanceEnabled;
+      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prevVal,
+        enabled: next,
+        message: maintenanceMessage || '系统维护中，请稍后再试。',
+        estimatedEnd: maintenanceEndTime ? maintenanceEndTime.toISOString() : null,
+        triggerType: 'manual',
+        exemptAdmin,
       });
-      const data = await res.json();
-      if (res.ok) {
-        setMaintenanceEnabled(!maintenanceEnabled);
-        toast.success(data.message);
-        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
-      } else {
-        toast.error(data.error || '操作失败');
-      }
-    } catch (error) {
-      toast.error('操作失败');
+      if (!res.ok) throw new Error(res.errorMessage);
+      setMaintenanceEnabled(next);
+      toast.success(next ? '已开启系统维护模式' : '已关闭系统维护模式');
+    } catch (err: any) {
+      toast.error(err?.message || '切换维护模式失败');
     } finally {
       setTogglingMaintenance(false);
     }
@@ -420,49 +452,27 @@ const Settings: React.FC = () => {
   const saveMaintenanceSettings = async () => {
     setTogglingMaintenance(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/settings`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          message: maintenanceMessage,
-          endTime: maintenanceEndTime ? maintenanceEndTime.toISOString() : null
-        })
+      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prevVal,
+        enabled: maintenanceEnabled,
+        message: maintenanceMessage || '系统维护中，请稍后再试。',
+        estimatedEnd: maintenanceEndTime ? maintenanceEndTime.toISOString() : null,
+        triggerType: maintenanceTriggerType,
+        exemptAdmin,
       });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('设置已保存');
-      } else {
-        toast.error(data.error || '保存失败');
-      }
-    } catch (error) {
-      toast.error('保存失败');
+      if (!res.ok) throw new Error(res.errorMessage);
+      toast.success('维护配置已保存至云端');
+    } catch (err: any) {
+      toast.error(err?.message || '保存维护配置失败');
     } finally {
       setTogglingMaintenance(false);
     }
   };
 
   const calculateZodiacFromDate = (date: Date | null) => {
-    if (!date) return '';
-    const month = date.getMonth() + 1;
-    const day = date.getDate();
-    
-    if ((month === 3 && day >= 21) || (month === 4 && day <= 19)) return '白羊座';
-    if ((month === 4 && day >= 20) || (month === 5 && day <= 20)) return '金牛座';
-    if ((month === 5 && day >= 21) || (month === 6 && day <= 21)) return '双子座';
-    if ((month === 6 && day >= 22) || (month === 7 && day <= 22)) return '巨蟹座';
-    if ((month === 7 && day >= 23) || (month === 8 && day <= 22)) return '狮子座';
-    if ((month === 8 && day >= 23) || (month === 9 && day <= 22)) return '处女座';
-    if ((month === 9 && day >= 23) || (month === 10 && day <= 23)) return '天秤座';
-    if ((month === 10 && day >= 24) || (month === 11 && day <= 22)) return '天蝎座';
-    if ((month === 11 && day >= 23) || (month === 12 && day <= 21)) return '射手座';
-    if ((month === 12 && day >= 22) || (month === 1 && day <= 19)) return '摩羯座';
-    if ((month === 1 && day >= 20) || (month === 2 && day <= 18)) return '水瓶座';
-    if ((month === 2 && day >= 19) || (month === 3 && day <= 20)) return '双鱼座';
-    return '';
+    const meta = getZodiacByDate(date);
+    return meta ? meta.zhCN : '';
   };
 
   const handleBirthdayChange = (date: Date | null) => {
@@ -474,29 +484,17 @@ const Settings: React.FC = () => {
   const handleSaveAccount = async () => {
     setSaving(true);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/user/profile`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ 
-          displayName, 
-          birthday: birthday ? birthday.toISOString().split('T')[0] : null, 
-          zodiac 
-        })
+      const birthdayStr = birthday ? formatLocalDateISO(birthday) : null;
+      const res = await userApi.updateProfile({
+        displayName,
+        birthday: birthdayStr,
+        zodiac,
       });
-      
-      if (response.ok) {
-        toast.success('保存成功');
-        setEditing(false);
-        loadUserData();
-      } else {
-        toast.error('保存失败');
-      }
-    } catch (error) {
-      toast.error('保存失败');
+      setUser(res.user);
+      toast.success('个人资料已保存至云端');
+      setEditing(false);
+    } catch (error: any) {
+      toast.error(error?.message || '保存资料失败');
     } finally {
       setSaving(false);
     }
@@ -548,67 +546,38 @@ const Settings: React.FC = () => {
   const handleCreateInviteCode = async () => {
     setCreatingInvite(true);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/auth/admin/create-invite`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          type: inviteType,
-          maxUses,
-          expiresInDays,
-          customCode: customCode || undefined
-        })
-      });
-      
-      const data = await response.json();
-      if (response.ok) {
-        toast.success(`邀请码创建成功: ${data.code}`);
-        setCustomCode('');
-        loadInviteCodes();
-      } else {
-        toast.error(data.error || '创建失败');
-      }
-    } catch (error: any) {
-      toast.error(error.message || '创建失败');
+      const res = await adminApi.generateInviteCode(
+        customCode.trim() || undefined,
+        inviteType,
+        expiresInDays,
+        maxUses
+      );
+      toast.success(`邀请码创建成功: ${res.code}`);
+      setCustomCode('');
+      await loadInviteCodes();
+    } catch (err: any) {
+      toast.error(err?.message || '创建邀请码失败');
     } finally {
       setCreatingInvite(false);
     }
   };
 
   const handleDeleteInviteCode = async (codeId: string) => {
-    if (!confirm('确定要删除这个邀请码吗？')) return;
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/auth/admin/invite-codes/${codeId}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      
-      if (response.ok) {
-        toast.success('删除成功');
-        loadInviteCodes();
-      } else {
-        const data = await response.json();
-        toast.error(data.error || '删除失败');
-      }
-    } catch (error: any) {
-      toast.error(error.message || '删除失败');
+      await adminApi.deleteInviteCode(codeId);
+      setInviteCodes((prev) => prev.filter((c) => c._id !== codeId));
+      toast.success('邀请码已删除');
+    } catch (err: any) {
+      toast.error(err?.message || '删除失败');
     }
   };
 
   const getZodiacIcon = (zodiacName: string) => {
-    const zodiac = zodiacSigns.find(z => z.name === zodiacName);
-    return zodiac?.icon || '✨';
+    return findZodiacMeta(zodiacName)?.icon || '✨';
   };
 
   const getZodiacColor = (zodiacName: string) => {
-    const zodiac = zodiacSigns.find(z => z.name === zodiacName);
-    return zodiac?.color || 'from-gray-400 to-gray-500';
+    return findZodiacMeta(zodiacName)?.color || 'from-gray-400 to-gray-500';
   };
 
   const getInviteTypeDisplay = (type: string) => {
@@ -621,10 +590,10 @@ const Settings: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800 flex items-center justify-center">
+      <div className="min-h-[100dvh] bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800 flex items-center justify-center">
         <div className="text-center">
           <div className="w-10 h-10 border-2 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-gray-400 dark:text-gray-500">加载中...</p>
+          <p className="text-gray-400 dark:text-gray-500">{t('common.loading')}</p>
         </div>
       </div>
     );
@@ -636,25 +605,22 @@ const Settings: React.FC = () => {
       animate="animate"
       exit="exit"
       variants={pageVariants}
-      className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800"
+      className="min-h-[100dvh] overflow-x-hidden bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800"
     >
       {/* 头部 */}
       <div className="bg-white/90 dark:bg-gray-900/90 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 sticky top-0 z-30 transition-all">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button 
-              onClick={() => navigate(-1)} 
-              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl text-gray-600 dark:text-gray-300 transition-all active:scale-95"
-              title="返回"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
-            <h1 className="text-lg font-bold text-gray-900 dark:text-white">设置</h1>
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <SmartBackButton
+              fallback="/chat"
+              variant="ghost"
+              title={t('common.back')}
+              ariaLabel={t('common.back')}
+            />
+            <h1 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white truncate">{t('settings.title')}</h1>
           </div>
           
-          <div className="flex gap-1 bg-gray-100/80 dark:bg-gray-800/80 p-1 rounded-xl">
+          <div className="flex gap-1 bg-gray-100/80 dark:bg-gray-800/80 p-1 rounded-xl max-w-full overflow-x-auto">
             <button
               onClick={() => setActiveTab('account')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 ${
@@ -663,7 +629,7 @@ const Settings: React.FC = () => {
                   : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
-              账号设置
+              {t('settings.tabAccount')}
             </button>
             <button
               onClick={() => setActiveTab('preferences')}
@@ -673,7 +639,7 @@ const Settings: React.FC = () => {
                   : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
-              偏好设置
+              {t('settings.tabPreferences')}
             </button>
             {(isAdmin || isOwner) && (
               <button
@@ -684,7 +650,7 @@ const Settings: React.FC = () => {
                     : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
                 }`}
               >
-                👑 管理
+                👑 {t('settings.tabAdmin')}
               </button>
             )}
           </div>
@@ -706,10 +672,10 @@ const Settings: React.FC = () => {
               {/* 账号信息卡片 */}
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
                 <div className="flex justify-between items-center mb-4">
-                  <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">账号信息</h2>
+                  <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">{t('settings.accountInfo')}</h2>
                   {!editing ? (
                     <button onClick={() => setEditing(true)} className="text-sm text-blue-500 hover:text-blue-600 transition">
-                      编辑
+                      {t('common.edit')}
                     </button>
                   ) : (
                     <div className="flex gap-2">
@@ -717,14 +683,14 @@ const Settings: React.FC = () => {
                         onClick={() => {
                           setEditing(false);
                           setDisplayName(user?.displayName || '');
-                          setBirthday(user?.birthday ? new Date(user.birthday) : null);
+                          setBirthday(user?.birthday ? parseLocalDateISO(user.birthday) : null);
                         }}
                         className="text-sm text-gray-500 hover:text-gray-600 transition"
                       >
-                        取消
+                        {t('common.cancel')}
                       </button>
                       <button onClick={handleSaveAccount} disabled={saving} className="text-sm text-blue-500 hover:text-blue-600 transition disabled:opacity-50">
-                        {saving ? '保存中...' : '保存'}
+                        {saving ? t('common.saving') : t('common.save')}
                       </button>
                     </div>
                   )}
@@ -732,215 +698,93 @@ const Settings: React.FC = () => {
                 
                 <div className="space-y-4">
                   <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">用户名</span>
+                    <span className="text-gray-500 dark:text-gray-400">{t('settings.username')}</span>
                     <span className="text-gray-800 dark:text-gray-200">{user?.username}</span>
                   </div>
                   
                   <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">邮箱</span>
-                    <span className="text-gray-800 dark:text-gray-200">{user?.email || '未绑定'}</span>
+                    <span className="text-gray-500 dark:text-gray-400">{t('settings.email')}</span>
+                    <span className="text-gray-800 dark:text-gray-200">{user?.email || t('settings.unbound')}</span>
                   </div>
                   
                   <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">昵称</span>
+                    <span className="text-gray-500 dark:text-gray-400">{t('settings.nickname')}</span>
                     {editing ? (
                       <input
                         type="text"
                         value={displayName}
                         onChange={(e) => setDisplayName(e.target.value)}
                         className="px-2 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        placeholder="输入昵称"
+                        placeholder={t('settings.nicknamePlaceholder')}
                       />
                     ) : (
-                      <span className="text-gray-800 dark:text-gray-200">{displayName || '未设置'}</span>
+                      <span className="text-gray-800 dark:text-gray-200">{displayName || t('settings.notSet')}</span>
                     )}
                   </div>
                   
-                  <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">生日</span>
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 py-2 border-b border-gray-100 dark:border-gray-700">
+                    <span className="text-gray-500 dark:text-gray-400 shrink-0">
+                      {t('settings.birthday', '生日')}
+                    </span>
                     {editing ? (
-                      <GlassDatePicker
-                        selected={birthday}
-                        onChange={handleBirthdayChange}
-                        placeholderText="选择生日"
-                        className="px-2 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
-                      />
+                      <div className="w-full sm:w-72">
+                        <BirthdayPicker
+                          value={birthday}
+                          onChange={(_iso, d) => handleBirthdayChange(d)}
+                          placeholder={t('birthday.placeholder', '选择生日')}
+                          showZodiacBadge={false}
+                        />
+                      </div>
                     ) : (
                       <span className="text-gray-800 dark:text-gray-200">
-                        {birthday ? birthday.toLocaleDateString('zh-CN') : '未设置'}
+                        {birthday ? formatLocalizedDate(birthday, language) : t('settings.notSet', '未设置')}
                       </span>
                     )}
                   </div>
-                  
+
                   <div className="flex justify-between items-center py-2">
-                    <span className="text-gray-500 dark:text-gray-400">星座</span>
+                    <span className="text-gray-500 dark:text-gray-400">
+                      {t('settings.zodiac', '星座')}
+                    </span>
                     {zodiac ? (
                       <div className="flex items-center gap-2">
                         <div className={`w-8 h-8 rounded-full bg-gradient-to-r ${getZodiacColor(zodiac)} flex items-center justify-center text-white text-sm shadow-md`}>
                           {getZodiacIcon(zodiac)}
                         </div>
-                        <span className="text-gray-800 dark:text-gray-200 font-medium">{zodiac}</span>
+                        <span className="text-gray-800 dark:text-gray-200 font-medium">
+                          {getLocalizedZodiacLabel(zodiac, language)}
+                        </span>
                       </div>
                     ) : (
-                      <span className="text-gray-400">未设置</span>
+                      <span className="text-gray-400">{t('settings.notSet', '未设置')}</span>
                     )}
                   </div>
                 </div>
               </motion.div>
 
-              {/* 资产卡片 */}
-              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
-                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">资产</h2>
-                <div className="flex gap-6">
-                  <div className="flex items-center gap-3 p-3 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20">
-                    <span className="text-3xl">💎</span>
-                    <div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">钻石</p>
-                      <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">{user?.diamonds || 0}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 p-3 rounded-xl bg-gradient-to-r from-amber-50 to-yellow-50 dark:from-amber-900/20 dark:to-yellow-900/20">
-                    <span className="text-3xl">🪙</span>
-                    <div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">金币</p>
-                      <p className="text-2xl font-bold text-amber-600 dark:text-amber-400">{user?.coins || 0}</p>
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-
-              {/* 推荐好友与返利卡片 */}
-              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6 border border-emerald-500/10">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl">🎁</span>
-                    <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">推荐返利</h2>
-                  </div>
-                  <span className="text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium px-2.5 py-1 rounded-full border border-emerald-500/20">
-                    邀请新用户得钻石奖励
-                  </span>
-                </div>
-                
-                <div className="space-y-4">
-                  {/* 推荐码展示与一键复制 */}
-                  <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/20 dark:to-teal-950/20 border border-emerald-100 dark:border-emerald-900/30">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <p className="text-xs text-emerald-800 dark:text-emerald-400 font-medium mb-1">我的专属推荐码</p>
-                        <p className="text-2xl font-mono font-bold tracking-wider text-emerald-900 dark:text-emerald-300">
-                          {user?.myReferralCode || '------'}
-                        </p>
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={handleCopyReferral}
-                          className="px-3.5 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-semibold text-xs rounded-xl transition duration-200 border border-emerald-500/20"
-                        >
-                          仅复制推荐码
-                        </button>
-                        <button
-                          onClick={handleCopyReferralLink}
-                          className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-semibold text-xs rounded-xl transition duration-200 shadow-sm"
-                        >
-                          一键复制专属链接
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  
-                  {/* 推荐统计详情 */}
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl">
-                      <p className="text-xs text-gray-500 dark:text-gray-400">成功推荐人数</p>
-                      <p className="text-xl font-extrabold text-gray-800 dark:text-gray-200 mt-1">
-                        {user?.referralCount || 0} <span className="text-xs font-normal text-gray-400">人</span>
-                      </p>
-                    </div>
-                    <div className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl">
-                      <p className="text-xs text-gray-500 dark:text-gray-400">累计赚取钻石</p>
-                      <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
-                        +{user?.referralEarnings || 0} <span className="text-xs font-normal text-gray-400">💎</span>
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* 我的邀请记录看板 */}
-                  <div className="pt-4 border-t border-dashed border-gray-100 dark:border-gray-700">
-                    <h3 className="text-xs font-bold text-gray-700 dark:text-gray-300 mb-3 flex items-center gap-1.5">
-                      <span>📋 我的邀请记录</span>
-                      <span className="text-[10px] font-normal text-gray-400">({referralRecords.length} 人已加入)</span>
-                    </h3>
-                    
-                    {loadingRecords ? (
-                      <div className="py-6 text-center text-xs text-gray-400 dark:text-gray-500">
-                        <div className="w-4 h-4 border border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-                        正在同步推荐记录...
-                      </div>
-                    ) : referralRecords.length === 0 ? (
-                      <div className="py-8 text-center rounded-xl bg-gray-50/50 dark:bg-gray-900/10 border border-dashed border-gray-200 dark:border-gray-800 text-xs text-gray-400 dark:text-gray-500 space-y-1">
-                        <p>暂无成功推荐记录 🥺</p>
-                        <p className="text-[10px] text-gray-400/85">复制专属链接邀请好友注册，立享钻石好礼！</p>
-                      </div>
-                    ) : (
-                      <div className="overflow-hidden rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50/30 dark:bg-gray-900/10 divide-y divide-gray-100 dark:divide-gray-800/60 max-h-56 overflow-y-auto">
-                        {referralRecords.map((rec) => (
-                          <div key={rec._id} className="p-3 flex items-center justify-between text-xs hover:bg-gray-100/30 dark:hover:bg-gray-800/10 transition">
-                            <div className="space-y-0.5 text-left">
-                              <p className="font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                {rec.username}
-                              </p>
-                              <p className="text-[10.5px] text-gray-400 font-mono pl-3">{rec.email || '未绑定密保'}</p>
-                            </div>
-                            <div className="text-right space-y-0.5">
-                              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded font-mono">
-                                +50 💎
-                              </span>
-                              <p className="text-[9.5px] text-gray-400 dark:text-gray-500 font-mono">
-                                {new Date(rec.createdAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                              </p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  
-                  {/* 返利规则说明 */}
-                  <div className="text-xs text-gray-400 dark:text-gray-500 bg-gray-50/50 dark:bg-gray-900/20 p-3 rounded-lg border border-gray-100 dark:border-gray-800">
-                    <p className="font-medium text-gray-600 dark:text-gray-400 mb-1">💎 返利规则说明：</p>
-                    <ul className="list-disc pl-4 space-y-1">
-                      <li>推荐新用户注册时填写您的推荐码，即可达成绑定关系；</li>
-                      <li>推荐成功 1-4 人：每成功邀请一人，您将获得 <strong className="text-emerald-500">50</strong> 充值钻石；</li>
-                      <li>推荐成功 5-14 人：每成功邀请一人，您将获得 <strong className="text-emerald-500">75</strong> 充值钻石；</li>
-                      <li>推荐成功 15 人及以上：每成功邀请一人，您将获得 <strong className="text-emerald-500">100</strong> 充值钻石；</li>
-                    </ul>
-                  </div>
-                </div>
-              </motion.div>
 
               {/* 账户信息卡片 */}
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
-                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">账户信息</h2>
+                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">{t('settings.accountMeta')}</h2>
                 <div className="space-y-3">
                   <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">角色权限</span>
+                    <span className="text-gray-500 dark:text-gray-400">{t('settings.rolePermission')}</span>
                     <span className={`px-3 py-1 rounded-full text-xs font-medium ${
                       user?.role === 'owner' ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-white' :
                       user?.role === 'super_admin' ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-white' :
                       user?.role === 'admin' ? 'bg-gradient-to-r from-purple-400 to-pink-500 text-white' :
                       'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400'
                     }`}>
-                      {user?.role === 'owner' && '👑 超级管理员'}
-                      {user?.role === 'super_admin' && '👑 超级管理员'}
-                      {user?.role === 'admin' && '⚙️ 管理员'}
-                      {user?.role === 'user' && '👤 普通用户'}
+                      {user?.role === 'owner' && t('settings.roleOwner')}
+                      {user?.role === 'super_admin' && t('settings.roleOwner')}
+                      {user?.role === 'admin' && t('settings.roleAdmin')}
+                      {user?.role === 'user' && t('settings.roleUser')}
                     </span>
                   </div>
                   <div className="flex justify-between items-center py-2">
-                    <span className="text-gray-500 dark:text-gray-400">注册时间</span>
+                    <span className="text-gray-500 dark:text-gray-400">{t('settings.registerTime')}</span>
                     <span className="text-gray-800 dark:text-gray-200">
-                      {user?.createdAt ? new Date(user.createdAt).toLocaleDateString() : '未知'}
+                      {user?.createdAt ? new Date(user.createdAt).toLocaleDateString() : t('common.unknown')}
                     </span>
                   </div>
                   {(user?.role === 'admin' || user?.role === 'super_admin' || user?.role === 'owner') && (
@@ -952,25 +796,110 @@ const Settings: React.FC = () => {
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                         </svg>
-                        进入管理员面板
+                        {t('settings.enterAdmin')}
                       </button>
                     </div>
                   )}
                 </div>
               </motion.div>
 
+              {/* 🔑 AI 个人密钥配置 (BYOK) */}
+              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                      <span>✨</span> {t('settings.byokTitle')}
+                    </h2>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      {t('settings.byokDesc')}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 ${
+                      geminiKeyStatus.hasKey
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+                        : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                    }`}
+                  >
+                    {geminiKeyStatus.hasKey ? t('settings.byokBound') : t('settings.byokUnbound')}
+                  </span>
+                </div>
+
+                {geminiKeyStatus.hasKey && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/40 flex items-center justify-between gap-2">
+                    <div className="text-xs text-emerald-700 dark:text-emerald-300 truncate">
+                      {t('settings.byokCurrentKey')}<code className="font-mono font-semibold">{geminiKeyStatus.maskedKey}</code>
+                      {geminiKeyStatus.model && (
+                        <span className="ml-2 opacity-80">· {t('settings.byokModelPrefix')}: {geminiKeyStatus.model}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearGeminiKey}
+                      disabled={savingGeminiKey}
+                      className="text-xs text-rose-500 hover:text-rose-600 font-medium px-2 py-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/20 transition disabled:opacity-50 shrink-0"
+                    >
+                      {t('settings.clearByok')}
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={geminiKeyInput}
+                      onChange={(e) => setGeminiKeyInput(e.target.value)}
+                      placeholder={
+                        geminiKeyStatus.hasKey
+                          ? t('settings.byokKeyPlaceholderUpdate')
+                          : t('settings.byokKeyPlaceholderNew')
+                      }
+                      className="flex-1 min-h-[42px] px-3.5 py-2 border border-gray-200 dark:border-gray-700 rounded-xl bg-gray-50 dark:bg-gray-900 text-sm text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveGeminiKey}
+                      disabled={savingGeminiKey || (!geminiKeyInput.trim() && !geminiKeyStatus.hasKey)}
+                      className="min-h-[42px] px-5 py-2 bg-gradient-to-r from-sky-500 to-cyan-500 text-white text-sm font-semibold rounded-xl hover:brightness-105 transition disabled:opacity-50 shrink-0"
+                    >
+                      {savingGeminiKey ? t('common.saving') : t('settings.saveConfig')}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="url"
+                      value={byokBaseUrlInput}
+                      onChange={(e) => setByokBaseUrlInput(e.target.value)}
+                      placeholder={t('settings.byokBaseUrlPlaceholder')}
+                      className="min-h-[40px] px-3.5 py-2 border border-gray-200 dark:border-gray-700 rounded-xl bg-gray-50 dark:bg-gray-900 text-xs text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                    <input
+                      type="text"
+                      value={byokModelInput}
+                      onChange={(e) => setByokModelInput(e.target.value)}
+                      placeholder={t('settings.byokModelPlaceholder')}
+                      className="min-h-[40px] px-3.5 py-2 border border-gray-200 dark:border-gray-700 rounded-xl bg-gray-50 dark:bg-gray-900 text-xs text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+                </div>
+              </motion.div>
+
+              {/* 🔐 账号安全与多身份绑定管理 */}
+              <motion.div variants={itemVariants}>
+                <AccountSecurityPanel currentEmail={user?.email} />
+              </motion.div>
+
               {/* 退出登录按钮 */}
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={() => {
-                  if (confirm('确定要退出登录吗？')) {
-                    logoutWithTransition();
-                  }
-                }}
+                onClick={() => logoutWithTransition()}
                 className="w-full bg-gradient-to-r from-red-500 to-rose-600 text-white py-3 rounded-xl font-medium hover:from-red-600 hover:to-rose-700 transition shadow-md"
               >
-                退出登录
+                {t('nav.logout')}
               </motion.button>
             </motion.div>
           )}
@@ -986,15 +915,15 @@ const Settings: React.FC = () => {
               className="space-y-6"
             >
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
-                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">偏好设置</h2>
+                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">{t('settings.tabPreferences')}</h2>
                 <div className="space-y-4">
                   {/* 界面语言 */}
                   <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
                     <div>
                       <span className="text-gray-700 dark:text-gray-300 font-medium flex items-center gap-1.5">
-                        🌐 界面语言 (System Language)
+                        🌐 {t('settings.systemLanguage')}
                       </span>
-                      <p className="text-xs text-gray-400">切换全站界面语言（简/繁/英）</p>
+                      <p className="text-xs text-gray-400">{t('settings.systemLanguageDesc')}</p>
                     </div>
                     <div className="w-40">
                       <LanguageSelector variant="inline" />
@@ -1003,7 +932,7 @@ const Settings: React.FC = () => {
 
                   {/* 深色模式 */}
                   <div className="flex justify-between items-center">
-                    <span className="text-gray-700 dark:text-gray-300">🌙 深色模式</span>
+                    <span className="text-gray-700 dark:text-gray-300">🌙 {t('settings.darkMode')}</span>
                     <button onClick={handleThemeToggle} className={`w-12 h-6 rounded-full transition-all duration-200 ${currentTheme === 'dark' ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
                       <div className={`w-5 h-5 rounded-full bg-white shadow-md transition-all duration-200 ${currentTheme === 'dark' ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
@@ -1011,7 +940,7 @@ const Settings: React.FC = () => {
                   
                   {/* 消息通知 */}
                   <div className="flex justify-between items-center">
-                    <span className="text-gray-700 dark:text-gray-300">🔔 消息通知</span>
+                    <span className="text-gray-700 dark:text-gray-300">🔔 {t('settings.notifications')}</span>
                     <button onClick={() => setSettings({ ...settings, notifications: !settings.notifications })} className={`w-12 h-6 rounded-full transition-all duration-200 ${settings.notifications ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
                       <div className={`w-5 h-5 rounded-full bg-white shadow-md transition-all duration-200 ${settings.notifications ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
@@ -1019,7 +948,7 @@ const Settings: React.FC = () => {
                   
                   {/* 音效 */}
                   <div className="flex justify-between items-center">
-                    <span className="text-gray-700 dark:text-gray-300">🎵 音效</span>
+                    <span className="text-gray-700 dark:text-gray-300">🎵 {t('settings.sound')}</span>
                     <button onClick={() => setSettings({ ...settings, soundEnabled: !settings.soundEnabled })} className={`w-12 h-6 rounded-full transition-all duration-200 ${settings.soundEnabled ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
                       <div className={`w-5 h-5 rounded-full bg-white shadow-md transition-all duration-200 ${settings.soundEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
@@ -1027,23 +956,23 @@ const Settings: React.FC = () => {
                   
                   {/* 简繁转换默认 */}
                   <div className="flex justify-between items-center">
-                    <span className="text-gray-700 dark:text-gray-300">🌐 默认翻译</span>
+                    <span className="text-gray-700 dark:text-gray-300">🌐 {t('settings.defaultTranslate')}</span>
                     <select
                       value={settings.defaultTranslate}
                       onChange={(e) => setSettings({ ...settings, defaultTranslate: e.target.value as 'off' | 'simplified' | 'traditional' })}
                       className="px-3 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                     >
-                      <option value="off">不翻译</option>
-                      <option value="simplified">转为简体</option>
-                      <option value="traditional">转为繁体</option>
+                      <option value="off">{t('settings.translateOff')}</option>
+                      <option value="simplified">{t('settings.translateSimp')}</option>
+                      <option value="traditional">{t('settings.translateTrad')}</option>
                     </select>
                   </div>
 
                   {/* 翻译目标语言 */}
                   <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
                     <div>
-                      <span className="text-gray-700 dark:text-gray-300">🌍 消息翻译</span>
-                      <p className="text-xs text-gray-400">将外文消息翻译成此语言</p>
+                      <span className="text-gray-700 dark:text-gray-300">🌍 {t('settings.messageTranslate')}</span>
+                      <p className="text-xs text-gray-400">{t('settings.messageTranslateDesc')}</p>
                     </div>
                     <select
                       value={localStorage.getItem('translateTargetLang') || 'zh'}
@@ -1060,7 +989,7 @@ const Settings: React.FC = () => {
                           'de': 'Deutsch',
                           'es': 'Español'
                         };
-                        toast.success(`翻译语言已切换为 ${langNames[lang] || lang}`);
+                        toast.success(`${t('settings.messageTranslate')}: ${langNames[lang] || lang}`);
                       }}
                       className="px-3 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                     >
@@ -1078,29 +1007,29 @@ const Settings: React.FC = () => {
                   {/* AFK 超时设置 */}
                   <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
                     <div>
-                      <span className="text-gray-700 dark:text-gray-300">😴 离开状态 (AFK)</span>
-                      <p className="text-xs text-gray-400">无操作后自动进入挂机模式</p>
+                      <span className="text-gray-700 dark:text-gray-300">😴 {t('settings.afkTitle')}</span>
+                      <p className="text-xs text-gray-400">{t('settings.afkDesc')}</p>
                     </div>
                     <select
                       value={afkTimeout}
                       onChange={(e) => handleAFKTimeoutChange(Number(e.target.value))}
                       className="px-3 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                     >
-                      <option value={1}>1 分钟</option>
-                      <option value={3}>3 分钟</option>
-                      <option value={5}>5 分钟</option>
-                      <option value={10}>10 分钟</option>
-                      <option value={15}>15 分钟</option>
-                      <option value={30}>30 分钟</option>
-                      <option value={60}>60 分钟</option>
+                      <option value={1}>{t('settings.afkMinutes', { m: 1 })}</option>
+                      <option value={3}>{t('settings.afkMinutes', { m: 3 })}</option>
+                      <option value={5}>{t('settings.afkMinutes', { m: 5 })}</option>
+                      <option value={10}>{t('settings.afkMinutes', { m: 10 })}</option>
+                      <option value={15}>{t('settings.afkMinutes', { m: 15 })}</option>
+                      <option value={30}>{t('settings.afkMinutes', { m: 30 })}</option>
+                      <option value={60}>{t('settings.afkMinutes', { m: 60 })}</option>
                     </select>
                   </div>
 
                   {/* 🔐 AFK 密码保护开关 */}
                   <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
                     <div>
-                      <span className="text-gray-700 dark:text-gray-300">🔐 AFK 密码保护</span>
-                      <p className="text-xs text-gray-400">开启后需要输入密码才能退出挂机模式</p>
+                      <span className="text-gray-700 dark:text-gray-300">🔐 {t('settings.afkPassword')}</span>
+                      <p className="text-xs text-gray-400">{t('settings.afkPasswordDesc')}</p>
                     </div>
                     <button
                       onClick={handleAFKPasswordEnabledChange}
@@ -1114,54 +1043,50 @@ const Settings: React.FC = () => {
                   {localAfkPasswordEnabled && (
                     <div className="flex justify-between items-center">
                       <div>
-                        <span className="text-gray-700 dark:text-gray-300">🔑 解锁密码</span>
-                        <p className="text-xs text-gray-400">设置解锁密码，默认 1234</p>
+                        <span className="text-gray-700 dark:text-gray-300">🔑 {t('settings.afkUnlockPass')}</span>
+                        <p className="text-xs text-gray-400">{t('settings.afkPassHint')}</p>
                       </div>
                       <input
                         type="password"
                         value={localAfkPassword}
                         onChange={(e) => handleAFKPasswordChange(e.target.value)}
-                        placeholder="默认: 1234"
+                        placeholder={t('settings.afkPassDefault')}
                         className="px-3 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white w-32"
                       />
                     </div>
                   )}
 
                   {/* ✨ 新手引导设置 */}
-                  <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
-                    <div>
-                      <span className="text-gray-700 dark:text-gray-300">✨ 新手引导 (Onboarding)</span>
-                      <p className="text-xs text-gray-400">重置新手状态，可重新配置您的用户名与选择初始角色</p>
+                  <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700 gap-3">
+                    <div className="min-w-0">
+                      <span className="text-gray-700 dark:text-gray-300">✨ {t('settings.onboardingTitle')}</span>
+                      <p className="text-xs text-gray-400">{t('settings.onboardingDesc')}</p>
                     </div>
                     <button
+                      type="button"
                       onClick={async () => {
-                        if (confirm('确定要重置新手引导吗？这将会使您重新进入初始引导页面，重新配置基础信息与角色。')) {
-                          try {
-                            const token = localStorage.getItem('token');
-                            const response = await fetch(`${API_BASE}/user/profile`, {
-                              method: 'PUT',
-                              headers: {
-                                'Content-Type': 'application/json',
-                                'Authorization': `Bearer ${token}`
-                              },
-                              body: JSON.stringify({ onboarded: false })
-                            });
-                            if (response.ok) {
-                              toast.success('重置成功！即将为您跳转到新手引导...');
-                              setTimeout(() => {
-                                navigate('/onboarding');
-                              }, 1500);
-                            } else {
-                              toast.error('重置失败');
-                            }
-                          } catch (error) {
-                            toast.error('请求错误');
+                        try {
+                          await userApi.updateProfile({ onboarded: false, isTourCompleted: false });
+                          const uid = userInfo?._id;
+                          localStorage.removeItem('hasSeenLobbyTour');
+                          localStorage.removeItem('hasSeenRoomTour');
+                          localStorage.removeItem('hasSeenChatTour');
+                          localStorage.removeItem('has_seen_guide_v1');
+                          localStorage.removeItem('hasCompletedDesktopTour_v1');
+                          if (uid) {
+                            localStorage.removeItem(`hasSeenLobbyTour_${uid}`);
+                            localStorage.removeItem(`hasSeenRoomTour_${uid}`);
                           }
+                          await refreshUserInfo();
+                          toast.success(t('common.success'));
+                          navigate('/chat');
+                        } catch {
+                          toast.error(t('common.error'));
                         }
                       }}
-                      className="px-3 py-1.5 text-xs bg-gradient-to-r from-purple-500 to-pink-500 text-white font-medium rounded-xl hover:opacity-90 active:scale-95 transition-all shadow"
+                      className="px-3 py-1.5 min-h-[36px] text-xs bg-gradient-to-r from-purple-500 to-pink-500 text-white font-medium rounded-xl hover:opacity-90 active:scale-95 transition-all shadow whitespace-nowrap shrink-0"
                     >
-                      🔄 重置引导
+                      🔄 {t('settings.resetOnboarding')}
                     </button>
                   </div>
 
@@ -1170,48 +1095,45 @@ const Settings: React.FC = () => {
                     <div className="mt-2 p-2 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
                       <p className="text-sm text-orange-600 dark:text-orange-400 flex items-center gap-2">
                         <span>🔴</span>
-                        当前处于挂机模式 (已持续 {Math.floor(afkDuration / 60)} 分钟 {afkDuration % 60} 秒)
+                        {t('settings.afkActiveBanner', { m: Math.floor(afkDuration / 60), s: afkDuration % 60 })}
                       </p>
                     </div>
                   )}
                 </div>
                 
                 <button onClick={handleSaveSettings} disabled={saving} className="mt-4 w-full bg-gradient-to-r from-blue-500 to-cyan-600 text-white py-2 rounded-xl font-medium hover:from-blue-600 hover:to-cyan-700 transition disabled:opacity-50 shadow-md">
-                  {saving ? '保存中...' : '保存设置'}
+                  {saving ? t('common.saving') : t('settings.saveSettings')}
                 </button>
               </motion.div>
 
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
-                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">🔔 通知设置</h2>
+                <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">🔔 {t('settings.notificationSettings')}</h2>
                 <NotificationSettings />
               </motion.div>
 
-              {/* 📥 PWA 客户端安装与离线应用配置 */}
+              {/* 📥 跨平台客户端安装、PWA 与真实版本检测 */}
               <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center justify-between gap-2 mb-4">
                   <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-2">
-                    <span>📲</span> 客户端与应用安装 (PWA)
+                    <span>📲</span> {t('settings.pwaTitle')}
                   </h2>
-                  <span className="text-xs font-mono bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 px-2.5 py-0.5 rounded-full font-medium">
-                    v1.1.0-PWA
+                  <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                    v{currentVersion} · {runtimeLabel}
                   </span>
                 </div>
-                
+
                 <div className="space-y-4">
                   <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-900/40 border border-gray-100 dark:border-gray-700/50">
                     <div className="flex items-start gap-3">
                       <div className="text-2xl mt-0.5">
-                        {isStandalone ? '✨' : deferredPrompt ? '💡' : 'ℹ️'}
+                        {isStandalone ? '✨' : 'ℹ️'}
                       </div>
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <h3 className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                          {isStandalone ? '运行状态：已成功安装客户端' : '运行状态：网页浏览器模式'}
+                          {isStandalone ? t('settings.pwaInstalled') : t('settings.pwaBrowser')}
                         </h3>
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">
-                          {isStandalone 
-                            ? '您当前正在使用万物阁独立 PWA 客户端，享受沉浸式无边框界面、完美流畅度与系统级推送，体验堪比原生 App！'
-                            : '将万物阁添加到手机主屏幕或电脑桌面，即可获得全屏沉浸、无感刷新、桌面图标快速进入、更好的多任务管理等多重优质体验。'
-                          }
+                          {isStandalone ? t('settings.pwaInstalledDesc') : t('settings.pwaBrowserDesc')}
                         </p>
                       </div>
                     </div>
@@ -1219,30 +1141,23 @@ const Settings: React.FC = () => {
 
                   {!isStandalone && (
                     <div className="space-y-3">
-                      {deferredPrompt ? (
-                        <button
-                          onClick={handleInstallApp}
-                          className="w-full py-3 px-4 bg-gradient-to-r from-cyan-500 via-blue-500 to-indigo-600 text-white font-medium rounded-xl hover:opacity-95 active:scale-95 transition-all shadow-md flex items-center justify-center gap-2"
-                        >
-                          <span>📥</span> 立即安装「万物阁」客户端
-                        </button>
-                      ) : (
+                      <div className="flex flex-wrap gap-2">
+                        <PWAInstallButton className="w-full" />
+                      </div>
+                      {!deferredPrompt && (
                         <div className="border border-dashed border-gray-200 dark:border-gray-700 rounded-xl p-4">
                           <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2 flex items-center gap-1.5">
-                            <span>🍏</span> iOS (iPhone/iPad) 安装指南：
+                            <span>🍏</span> iOS (Safari):
                           </h4>
-                          <ol className="text-xs text-gray-500 dark:text-gray-400 space-y-1.5 list-decimal list-inside leading-relaxed pl-1">
-                            <li>点击 Safari 浏览器底部的分享按钮 <strong className="text-gray-700 dark:text-gray-300">「 📤 」</strong></li>
-                            <li>在菜单中向下滚动，选择 <strong className="text-gray-700 dark:text-gray-300">「 添加到主屏幕 ➕ 」</strong></li>
-                            <li>点击右上角的 <strong className="text-gray-700 dark:text-gray-300">「 添加 」</strong> 即可直接启动！</li>
-                          </ol>
-                          
+                          <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                            Share (📤) → Add to Home Screen (➕) → Add
+                          </p>
                           <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
                             <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1.5">
-                              <span>🤖</span> Android / PC (Chrome/Edge/Firefox)：
+                              <span>🤖</span> Android / PC (Chrome / Edge):
                             </h4>
                             <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                              如果未能触发一键安装，请点击浏览器右上角菜单 <strong className="text-gray-700 dark:text-gray-300">「 ┇ 」</strong>，选择 <strong className="text-gray-700 dark:text-gray-300">「 安装应用 」</strong> 或 <strong className="text-gray-700 dark:text-gray-300">「 添加到主屏幕 」</strong>。
+                              Browser Menu (┇) → Install App / Add to Home Screen
                             </p>
                           </div>
                         </div>
@@ -1254,10 +1169,88 @@ const Settings: React.FC = () => {
                     <div className="flex items-center gap-2 p-3 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/30 rounded-xl">
                       <span className="text-emerald-500 text-lg">✓</span>
                       <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                        PWA 客户端运行正常，已启用离线缓存和推送通知接收。
+                        {t('settings.pwaReadyNote')}
                       </p>
                     </div>
                   )}
+
+                  {/* 🔄 真实版本检查（直连 GitHub Release 与 PWA Service Worker） */}
+                  <div className="pt-3 border-t border-gray-100 dark:border-gray-700 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                          🔄 版本更新检测
+                        </h3>
+                        <p className="text-xs text-gray-400 mt-0.5">
+                          检查 GitHub Release 最新客户端或 PWA 离线缓存版本
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCheckAppUpdate}
+                        disabled={checkingUpdate}
+                        className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-xl bg-sky-500 hover:bg-sky-600 text-white shadow-sm disabled:opacity-50 whitespace-nowrap shrink-0 transition"
+                      >
+                        {checkingUpdate ? '检查中...' : '检查更新'}
+                      </button>
+                    </div>
+
+                    {updateResult && (
+                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 text-xs space-y-2">
+                        {updateResult.status === 'unconfigured' && (
+                          <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                            ℹ️ 当前构建尚未绑定 GitHub 发布仓库（`VITE_GITHUB_REPO`），已完成本地 PWA 缓存核验；绑定仓库后可自动拉取 APK / 桌面端更新。
+                          </p>
+                        )}
+                        {updateResult.status === 'up-to-date' && (
+                          <p className="text-emerald-600 dark:text-emerald-400 font-medium">
+                            ✅ 当前已是最新版本（v{updateResult.currentVersion}）。
+                          </p>
+                        )}
+                        {updateResult.status === 'error' && (
+                          <p className="text-rose-500">
+                            ⚠️ 检查更新失败：{updateResult.errorMessage || '网络异常，请稍后再试'}
+                          </p>
+                        )}
+                        {updateResult.status === 'update-available' && (
+                          <div className="space-y-2">
+                            <p className="text-sky-600 dark:text-sky-400 font-bold">
+                              🚀 发现新版本：v{updateResult.latestVersion}（当前 v{updateResult.currentVersion}）
+                            </p>
+                            {updateResult.releaseNotes && (
+                              <p className="text-slate-500 dark:text-slate-400 line-clamp-3 whitespace-pre-line">
+                                {updateResult.releaseNotes}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {(() => {
+                                const rec = pickRecommendedDownload(updateResult.assets, updateResult.os);
+                                const targetUrl = rec.url || updateResult.releaseUrl;
+                                return targetUrl ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openLink(targetUrl)}
+                                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-600 text-white font-semibold transition"
+                                  >
+                                    {rec.url ? rec.label : '前往 Release 下载'}
+                                  </button>
+                                ) : null;
+                              })()}
+                              {updateResult.releaseUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => openLink(updateResult.releaseUrl!)}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium transition"
+                                >
+                                  查看更新日志
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </motion.div>
             </motion.div>
@@ -1298,7 +1291,7 @@ const Settings: React.FC = () => {
                 <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-4 border border-gray-100 dark:border-gray-700">
                   <div className="flex items-center gap-2 mb-4 px-2 pb-2 border-b border-gray-100 dark:border-gray-700">
                     <span className="text-lg">📋</span>
-                    <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400">快速导航</h3>
+                    <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400">{t('settings.adminQuickNav')}</h3>
                   </div>
                   <div className="space-y-1.5">
                     {adminNavItems.map((item) => (
@@ -1510,35 +1503,6 @@ const Settings: React.FC = () => {
                   </div>
                 )}
 
-                {/* 活动与小游戏管理 */}
-                {isSuperAdmin && (
-                  <div id="admin-section-activity" className="scroll-mt-20">
-                    <div className="bg-slate-900 rounded-2xl shadow-lg overflow-hidden border border-slate-800">
-                      <div className="p-2 sm:p-4">
-                        <ActivityAdmin />
-                      </div>
-                    </div>
-                  </div>
-                )}
-                
-                {/* 充值码管理 */}
-                {isSuperAdmin && (
-                  <div id="admin-section-redeem" className="scroll-mt-20">
-                    <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg overflow-hidden">
-                      <div className="bg-gradient-to-r from-amber-500 to-orange-500 px-6 py-4">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl">💎</span>
-                          <h2 className="text-lg font-semibold text-white">充值码管理</h2>
-                        </div>
-                        <p className="text-white/80 text-sm mt-1">创建用于外部销售的充值码，用户可在钱包页面兑换钻石</p>
-                      </div>
-                      <div className="p-6">
-                        <CreateRedeemCode />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {/* 创建邀请码 */}
                 <div id="admin-section-invite" className="scroll-mt-20">
                   <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg overflow-hidden">
@@ -1721,11 +1685,10 @@ const Settings: React.FC = () => {
                     <h3 className="font-semibold text-blue-700 dark:text-blue-300">权限说明</h3>
                   </div>
                   <p className="text-sm text-blue-700 dark:text-blue-300 leading-relaxed">
-                    • 超级管理员 (owner/super_admin)：可以创建所有类型的邀请码，管理充值码<br />
+                    • 超级管理员 (owner/super_admin)：可以创建所有类型的邀请码<br />
                     • 管理员 (admin)：只能创建普通用户邀请码，每天1个<br />
                     • 邀请码支持多次使用（可设置最大使用次数）<br />
-                    • 支持自定义邀请码（注意不要重复）<br />
-                    • 充值码格式：RP-XXXX-XXXX，有效期14天
+                    • 支持自定义邀请码（注意不要重复）
                   </p>
                 </div>
               </div>

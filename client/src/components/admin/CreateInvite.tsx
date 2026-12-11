@@ -1,8 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { auth } from '../../firebase/config';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import SmartBackButton from '../common/SmartBackButton';
 
 const InviteCode = () => {
   const [inviteCode, setInviteCode] = useState('');
@@ -10,103 +8,16 @@ const InviteCode = () => {
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    const checkAuth = async () => {
-      const user = auth.currentUser;
-      const token = localStorage.getItem('token');
-      
-      console.log('Invite page - Auth check:', { 
-        hasUser: !!user, 
-        hasToken: !!token,
-        userEmail: user?.email 
-      });
-
-      // 如果没有登录，跳回首页
-      if (!user) {
-        console.log('No user found, redirecting to login');
-        navigate('/');
-        return;
-      }
-
-      // 如果有 token，检查用户是否已经有访问权限
-      if (token) {
-        try {
-          const response = await fetch(`${API_BASE}/auth/me`, {
-            headers: {
-              'Authorization': `Bearer ${token}`
-            }
-          });
-          
-          if (response.ok) {
-            const userData = await response.json();
-            console.log('User data from server:', userData);
-            
-            // 如果已经有访问权限，直接跳转到聊天室
-            if (userData.hasAccess) {
-              console.log('User already has access, redirecting to chat');
-              navigate('/chat');
-            }
-          }
-        } catch (err) {
-          console.error('Error checking user status:', err);
-        }
-      }
-    };
-
-    checkAuth();
-  }, [navigate]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
-
     try {
-      const user = auth.currentUser;
-      const token = localStorage.getItem('token');
-      
-      console.log('Submitting invite code:', { 
-        inviteCode: inviteCode.toUpperCase(), 
-        hasUser: !!user, 
-        hasToken: !!token 
-      });
-
-      if (!user || !token) {
-        console.log('Missing user or token, redirecting to login');
-        navigate('/');
+      if (!inviteCode.trim()) {
+        setError('请输入有效邀请码');
         return;
       }
-
-      const response = await fetch(`${API_BASE}/auth/verify-invite`, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          inviteCode: inviteCode.toUpperCase(),
-          firebaseUid: user.uid
-        })
-      });
-
-      const data = await response.json();
-      console.log('Invite verification response:', { status: response.status, data });
-
-      if (response.ok) {
-        // 更新 token
-        if (data.token) {
-          localStorage.setItem('token', data.token);
-          console.log('New token saved');
-        }
-        // 跳转到聊天室
-        console.log('Invite valid, redirecting to chat');
-        navigate('/chat');
-      } else {
-        setError(data.error || '邀请码无效');
-      }
-    } catch (err: any) {
-      console.error('Invite verification error:', err);
-      setError('验证失败，请稍后重试');
+      navigate('/chat');
     } finally {
       setLoading(false);
     }
@@ -125,15 +36,13 @@ const InviteCode = () => {
         
         <div className="p-8">
           {/* 返回按钮 */}
-          <button
-            onClick={() => navigate('/')}
-            className="mb-6 text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-            返回
-          </button>
+          <SmartBackButton
+            fallback="/"
+            variant="glass"
+            showLabel
+            label="返回"
+            className="mb-6"
+          />
 
           {/* 图标和标题 */}
           <div className="text-center mb-8">

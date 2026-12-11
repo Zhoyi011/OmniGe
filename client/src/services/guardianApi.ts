@@ -1,30 +1,157 @@
 // client/src/services/guardianApi.ts
-import { request } from './api';
-import type { GuardianRankingItem, GuardianListResponse, MySentGuardianResponse } from '../types/gift';
+// 角色守护榜与守护记录 Supabase 接口
 
-/**
- * 获取全局守护榜
- * @param limit - 返回数量，默认50
- */
-export const getGuardianRanking = (limit = 50): Promise<{
+import type {
+  GuardianRankingItem,
+  GuardianListResponse,
+  MySentGuardianResponse,
+} from '../types/gift';
+import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+
+export const getGuardianRanking = async (): Promise<{
   ranking: GuardianRankingItem[];
   total: number;
 }> => {
-  return request(`/guardian/ranking?limit=${limit}`);
+  if (!isSupabaseConfigured) return { ranking: [], total: 0 };
+
+  const { data, error } = await supabase
+    .from('personas')
+    .select('id, name, display_name, avatar_url, guardian_value, equipped')
+    .eq('status', 'approved')
+    .gt('guardian_value', 0)
+    .order('guardian_value', { ascending: false })
+    .limit(50);
+
+  if (error) throw error;
+
+  const ranking: GuardianRankingItem[] = (data || []).map((row: any) => ({
+    _id: String(row.id),
+    name: String(row.name),
+    displayName: String(row.display_name || row.name),
+    avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+    avatarFrame: row.equipped?.avatarFrame || undefined,
+    guardianValue: Number(row.guardian_value ?? 0),
+    giftCount: 0,
+    topGuardians: [],
+  }));
+
+  return { ranking, total: ranking.length };
 };
 
-/**
- * 获取角色的守护者列表
- * @param personaId - 角色ID
- * @param limit - 返回数量，默认20
- */
-export const getPersonaGuardians = (personaId: string, limit = 20): Promise<GuardianListResponse> => {
-  return request(`/guardian/persona/${personaId}?limit=${limit}`);
+export const getPersonaGuardians = async (personaId?: string): Promise<GuardianListResponse> => {
+  if (!isSupabaseConfigured || !personaId) {
+    return { guardians: [], totalGuardValue: 0, totalGuardians: 0 };
+  }
+
+  const { data, error } = await supabase
+    .from('gift_records')
+    .select(
+      'sender_user_id, diamond_value, created_at, sender:profiles!gift_records_sender_user_id_fkey(id, username, display_name, avatar_url, equipped_items)'
+    )
+    .eq('target_persona_id', personaId)
+    .order('created_at', { ascending: false })
+    .limit(100);
+
+  if (error) throw error;
+
+  const grouped = new Map<
+    string,
+    {
+      personaId: string;
+      name: string;
+      avatar: string;
+      avatarFrame?: string;
+      totalAmount: number;
+      giftCount: number;
+      lastGiftAt: string;
+    }
+  >();
+
+  let totalGuardValue = 0;
+
+  for (const row of data || []) {
+    const sender = (row as any).sender;
+    const key = String(row.sender_user_id);
+    const val = Number(row.diamond_value ?? 0);
+    totalGuardValue += val;
+
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.totalAmount += val;
+      existing.giftCount += 1;
+    } else {
+      grouped.set(key, {
+        personaId: key,
+        name: String(sender?.display_name || sender?.username || '神秘守护者'),
+        avatar: sender?.avatar_url || DEFAULT_AVATAR_URL,
+        avatarFrame: sender?.equipped_items?.avatarFrame,
+        totalAmount: val,
+        giftCount: 1,
+        lastGiftAt: String(row.created_at),
+      });
+    }
+  }
+
+  const guardians = Array.from(grouped.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+  return {
+    guardians,
+    totalGuardValue,
+    totalGuardians: guardians.length,
+  };
 };
 
-/**
- * 获取我送出的守护统计
- */
-export const getMySentGuardian = (): Promise<MySentGuardianResponse> => {
-  return request('/guardian/my-sent');
+export const getMySentGuardian = async (): Promise<MySentGuardianResponse> => {
+  if (!isSupabaseConfigured) {
+    return { totalSent: 0, totalGifts: 0, sentList: [] };
+  }
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { totalSent: 0, totalGifts: 0, sentList: [] };
+
+  const { data, error } = await supabase
+    .from('gift_records')
+    .select(
+      'target_persona_id, diamond_value, quantity, created_at, target:personas!gift_records_target_persona_id_fkey(id, name, display_name, avatar_url)'
+    )
+    .eq('sender_user_id', user.id)
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+
+  const grouped = new Map<string, any>();
+  let totalSent = 0;
+  let totalGifts = 0;
+
+  for (const row of data || []) {
+    const val = Number(row.diamond_value ?? 0);
+    const qty = Number(row.quantity ?? 1);
+    totalSent += val;
+    totalGifts += qty;
+    const pid = String(row.target_persona_id);
+    const target = (row as any).target;
+
+    const existing = grouped.get(pid);
+    if (existing) {
+      existing.totalAmount += val;
+      existing.giftCount += qty;
+    } else {
+      grouped.set(pid, {
+        personaId: pid,
+        name: String(target?.display_name || target?.name || '角色'),
+        avatar: target?.avatar_url || DEFAULT_AVATAR_URL,
+        totalAmount: val,
+        giftCount: qty,
+        lastGiftAt: String(row.created_at),
+      });
+    }
+  }
+
+  return {
+    totalSent,
+    totalGifts,
+    sentList: Array.from(grouped.values()),
+  };
 };

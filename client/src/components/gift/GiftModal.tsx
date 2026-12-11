@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Gift, Send, Loader2, Heart, MessageCircle } from 'lucide-react';
 import { sendGift } from '../../services/giftApi';
-import { friendApi } from '../../services/friendApi';
+import { friendApi, type Friend } from '../../services/friendApi';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
 
@@ -15,20 +15,6 @@ interface GiftModalProps {
   itemImage: string;
   itemPrice: number;
   onSuccess?: () => void;
-}
-
-interface Friend {
-  id: string;
-  friend: {
-    id: string;
-    name: string;
-    displayName?: string;
-    avatar?: string;
-    sameNameNumber?: number;
-    avatarFrame?: string;
-    equipped?: { avatarFrame?: string };
-  };
-  createdAt: string;
 }
 
 const getFrameNameFromUrl = (url: any): string | null => {

@@ -1,37 +1,48 @@
 // client/src/services/giftApi.ts
-import { request } from './api';
+// 礼物赠送与记录接口（代理至 shopApi 云端实现）
+
 import type { GiftRecord, SendGiftRequest, SendGiftResponse } from '../types/gift';
+import { shopApi } from './shopApi';
 
-/**
- * 赠送礼物
- */
-export const sendGift = (data: SendGiftRequest): Promise<SendGiftResponse> => {
-  return request('/gift/send', {
-    method: 'POST',
-    body: JSON.stringify(data),
+export const sendGift = async (data: SendGiftRequest): Promise<SendGiftResponse> => {
+  const res = await shopApi.gift({
+    toPersonaId: data.toPersonaId,
+    itemId: data.itemId,
+    message: data.message,
   });
+  return res as unknown as SendGiftResponse;
 };
 
-/**
- * 获取收到的礼物列表
- */
-export const getReceivedGifts = (page = 1, limit = 20): Promise<{
+export const getReceivedGifts = async (
+  page = 1
+): Promise<{
   gifts: GiftRecord[];
   total: number;
   page: number;
   totalPages: number;
 }> => {
-  return request(`/gift/received?page=${page}&limit=${limit}`);
+  const res = await shopApi.getReceivedGifts(page);
+  return res as unknown as {
+    gifts: GiftRecord[];
+    total: number;
+    page: number;
+    totalPages: number;
+  };
 };
 
-/**
- * 获取送出的礼物列表
- */
-export const getSentGifts = (page = 1, limit = 20): Promise<{
+export const getSentGifts = async (
+  page = 1
+): Promise<{
   gifts: GiftRecord[];
   total: number;
   page: number;
   totalPages: number;
 }> => {
-  return request(`/gift/sent?page=${page}&limit=${limit}`);
+  const res = await shopApi.getSentGifts(page);
+  return res as unknown as {
+    gifts: GiftRecord[];
+    total: number;
+    page: number;
+    totalPages: number;
+  };
 };

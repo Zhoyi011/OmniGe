@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   MessageSquare, AlertTriangle, CheckCircle, Clock, Trash2, 
@@ -8,9 +7,9 @@ import {
 import { feedbackApi, authApi, type Feedback, type User } from '../../services/api';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
+import SmartBackButton from '../common/SmartBackButton';
 
 export const FeedbackPage: React.FC = () => {
-  const navigate = useNavigate();
   const { isAdmin, isOwner } = usePermissions();
   const hasAdminAccess = isAdmin || isOwner;
 
@@ -158,10 +157,6 @@ export const FeedbackPage: React.FC = () => {
 
   // Admin Delete feedback
   const handleAdminDelete = async (id: string) => {
-    if (!window.confirm('您确定要永久删除这条反馈记录吗？此操作无法撤销。')) {
-      return;
-    }
-
     try {
       const res = await feedbackApi.adminDeleteFeedback(id);
       if (res.success) {
@@ -237,12 +232,13 @@ export const FeedbackPage: React.FC = () => {
         </div>
 
         {/* Back Button */}
-        <button 
-          onClick={() => navigate(-1)}
-          className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800 transition w-fit"
-        >
-          返回上一页
-        </button>
+        <SmartBackButton
+          fallback="/chat"
+          variant="outline"
+          showLabel
+          label="返回上一页"
+          className="w-fit text-xs"
+        />
       </div>
 
       {/* Tabs */}
@@ -356,7 +352,7 @@ export const FeedbackPage: React.FC = () => {
                   >
                     <option value="low">🟡 一般 (功能优化、小毛病)</option>
                     <option value="medium">🟠 中等 (某些功能异常、无法使用)</option>
-                    <option value="high">🔴 紧急 (严重崩溃、无法加载、充值故障)</option>
+                    <option value="high">🔴 紧急 (严重崩溃、无法加载、数据异常)</option>
                   </select>
                 </div>
 
@@ -402,7 +398,7 @@ export const FeedbackPage: React.FC = () => {
                 <p className="font-bold mb-1 flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5" /> 温馨提示:
                 </p>
-                如果您遇到支付购买失败、网络断开等严重阻碍使用的问题，建议直接在交流群联系管理员以获得最及时的手工补发支持。后台反馈将定期统一处理答复。
+                如果您遇到页面异常、显示错乱等阻碍体验的问题，欢迎随时通过本页提交详情，我们将定期统一梳理优化。
               </div>
 
               {/* Submit Button */}

@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Gift, Send, Loader2, Users, User, Coins, MessageCircle, HelpCircle } from 'lucide-react';
 import { sendRedPacket } from '../../services/redpacketApi';
-import { friendApi } from '../../services/friendApi';
+import { friendApi, type Friend } from '../../services/friendApi';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
 
@@ -15,19 +15,6 @@ interface RedPacketModalProps {
 }
 
 type PacketType = 'random' | 'fixed' | 'personal';
-
-interface Friend {
-  id: string;
-  friend: {
-    id: string;
-    name: string;
-    displayName?: string;
-    avatar?: string;
-    sameNameNumber?: number;
-    avatarFrame?: string;
-    equipped?: { avatarFrame?: string };
-  };
-}
 
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
@@ -220,7 +207,7 @@ export const RedPacketModal: React.FC<RedPacketModalProps> = ({
                 <span className="text-yellow-500 text-xl">💎</span>
               </div>
               <p className="text-xs text-gray-400 mt-1">
-                只能使用充值钻石发红包
+                将从您的钱包余额中扣除对应钻石
               </p>
             </div>
 

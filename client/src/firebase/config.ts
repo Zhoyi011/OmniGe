@@ -1,15 +1,13 @@
-import { initializeApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
+// client/src/firebase/config.ts
+// 纯前端展示模式认证兼容桩（无 Firebase SDK 初始化或网络请求）
 
-const firebaseConfig = {
-  apiKey: "AIzaSyAR22U33ODfsdB0FvVO_ptlLSeeY5pHbM8",
-  authDomain: "rp-chat-6a082.firebaseapp.com",
-  projectId: "rp-chat-6a082",
-  storageBucket: "rp-chat-6a082.firebasestorage.app",
-  messagingSenderId: "67446719459",
-  appId: "1:67446719459:web:e0be5979bfa414343896d6",
-  measurementId: "G-QC9YXCX1Y9"
-};
-
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
+export const auth = {
+  currentUser: null,
+  onAuthStateChanged: (callback: (user: null) => void) => {
+    if (typeof callback === 'function') {
+      setTimeout(() => callback(null), 0);
+    }
+    return () => {};
+  },
+  signOut: async () => {},
+} as any;

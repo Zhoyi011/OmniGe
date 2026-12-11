@@ -1,7 +1,6 @@
 // client/src/hooks/useUserStats.ts
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { statsApi, type UserStats } from '../services/statsApi';
-import { socketService } from '../services/socket';
 
 export function useUserStats(personaId?: string) {
   const [stats, setStats] = useState<UserStats | null>(null);
@@ -12,36 +11,22 @@ export function useUserStats(personaId?: string) {
     setLoading(true);
     setError(null);
     try {
-      const data = await statsApi.getMyStats();
+      const data = personaId
+        ? await statsApi.getPersonaStats(personaId)
+        : await statsApi.getMyStats();
       setStats(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败');
+      return data;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '获取角色统计失败';
+      setError(msg);
+      return null;
     } finally {
       setLoading(false);
     }
-  }, []);
-
-  // 监听等级升级事件
-  useEffect(() => {
-    const handleLevelUp = (data: any) => {
-      if (data.personaId === personaId || !personaId) {
-        // 刷新统计数据
-        fetchStats();
-        // 触发升级动画/通知
-        window.dispatchEvent(new CustomEvent('personaLevelUp', { 
-          detail: data 
-        }));
-      }
-    };
-
-    socketService.on('persona-level-up', handleLevelUp);
-    return () => {
-      socketService.off('persona-level-up', handleLevelUp);
-    };
-  }, [personaId, fetchStats]);
+  }, [personaId]);
 
   useEffect(() => {
-    fetchStats();
+    void fetchStats();
   }, [fetchStats]);
 
   return { stats, loading, error, refetch: fetchStats };

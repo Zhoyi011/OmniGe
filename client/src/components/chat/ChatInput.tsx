@@ -10,15 +10,23 @@ import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import toast from 'react-hot-toast';
-import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile } from 'lucide-react';
+import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User } from 'lucide-react';
 import EmojiPickerReact from 'emoji-picker-react';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
-console.log('🔧 [ChatInput] 组件加载');
+import { shopApi } from '../../services/api';
+import { supabase } from '../../lib/supabase';
+import { type RoomAiMember } from '../../services/groupAiService';
+import { RoleIdentityBadges } from '../common/RoleBadge';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface ChatInputProps {
-  onSendMessage: (content: string, isAction: boolean, personaId?: string, isEmoji?: boolean, emojiId?: string) => void;
+  onSendMessage: (
+    content: string,
+    isAction: boolean,
+    personaId?: string,
+    isEmoji?: boolean,
+    emojiId?: string,
+    speakerMode?: 'character' | 'self'
+  ) => void;
   onSendAudio?: (audioBlob: Blob, duration: number) => Promise<void>;
   onOpenMusicSearch?: () => void;
   disabled?: boolean;
@@ -32,6 +40,10 @@ interface ChatInputProps {
   onUseSuggestion?: () => void;
   onGetSuggest?: () => void;
   onTyping?: (isTyping: boolean) => void;
+  speakerMode?: 'character' | 'self';
+  onSpeakerModeChange?: (mode: 'character' | 'self') => void;
+  roomAiMembers?: RoomAiMember[];
+  aiThinkingNames?: string[];
 }
 
 interface MentionableMember {
@@ -40,6 +52,7 @@ interface MentionableMember {
   avatar?: string;
   title?: string;
   role?: string;
+  isAi?: boolean;
 }
 
 const getFrameNameFromUrl = (url: any): string | null => {
@@ -62,7 +75,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onSendAudio,
   onOpenMusicSearch,
   disabled = false, 
-  placeholder = "输入消息... ",
+  placeholder,
   roomId,
   selectedPersona,
   roomPersonas = [],
@@ -72,8 +85,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onUseSuggestion,
   onGetSuggest,
   onTyping,
+  speakerMode = 'character',
+  onSpeakerModeChange,
+  roomAiMembers = [],
+  aiThinkingNames = [],
 }) => {
   const { isMobile } = useResponsive();
+  const { t } = useI18n();
   const [inputValue, setInputValue] = useState('');
   
   // 监听输入内容，触发正在输入状态
@@ -149,8 +167,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
   
   // 计算最终 placeholder（有建议时显示建议）
   const finalPlaceholder = aiSuggestion 
-    ? `✨ AI 建议: ${aiSuggestion} ✨` 
-    : placeholder;
+    ? `✨ ${aiSuggestion} ✨` 
+    : placeholder || t('chat.inputPlaceholder');
 
   // 使用 AI 建议（填入输入框）
   const handleUseSuggestion = () => {
@@ -179,17 +197,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const loadUserItems = async () => {
     setLoadingItems(true);
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/shop/my-items`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        const data = await response.json();
-        const giftableItems = data.filter((item: any) => item.shopItem?.isGiftable !== false);
-        setUserItems(giftableItems);
-      }
-    } catch (error) {
-      console.error('加载物品失败:', error);
+      const items = await shopApi.getMyItems();
+      setUserItems(items);
+    } catch (err) {
+      console.error('加载背包物品失败:', err);
+      setUserItems([]);
     } finally {
       setLoadingItems(false);
     }
@@ -206,28 +218,59 @@ const ChatInput: React.FC<ChatInputProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // 获取可提及的成员
+  // 获取可提及的真实房间成员 + 群内 AI 共演角色
   const fetchMentionableMembers = async (search: string) => {
     if (!roomId) return;
-    
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/room/${roomId}/mentionable`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      
-      if (response.ok) {
-        const data = await response.json();
-        const filtered = data.filter((m: MentionableMember) => 
-          m.displayName.toLowerCase().includes(search.toLowerCase()) ||
-          (m.title && m.title.toLowerCase().includes(search.toLowerCase()))
-        );
-        setMentionList(filtered);
+    const kw = search.toLowerCase();
+
+    const aiMentions: MentionableMember[] = roomAiMembers
+      .filter((item) => item.aiPersona.name.toLowerCase().includes(kw))
+      .map((item) => ({
+        _id: item.aiPersona._id,
+        displayName: item.aiPersona.name,
+        avatar: item.aiPersona.avatar,
+        title: `AI 共演 · ${item.aiPersona.personality || '读取上下文接戏'}`,
+        isAi: true,
+      }));
+
+    if (/^[0-9a-f-]{36}$/i.test(roomId)) {
+      try {
+        const { data } = await supabase
+          .from('room_members')
+          .select('role, personas:persona_id(id, name, display_name, avatar_url, title)')
+          .eq('room_id', roomId)
+          .eq('status', 'active')
+          .limit(30);
+
+        const members: MentionableMember[] = (data || [])
+          .filter((row: any) => row.personas)
+          .map((row: any) => ({
+            _id: String(row.personas.id),
+            displayName: String(row.personas.display_name || row.personas.name),
+            avatar: row.personas.avatar_url || undefined,
+            title: row.personas.title || undefined,
+            role: row.role,
+          }))
+          .filter((m) => m.displayName.toLowerCase().includes(kw));
+
+        setMentionList([...aiMentions, ...members]);
         setSelectedMentionIndex(0);
+        return;
+      } catch (err) {
+        console.warn('获取房间可提及成员失败:', err);
       }
-    } catch (error) {
-      console.error('获取提及列表失败:', error);
     }
+
+    const fallback: MentionableMember[] = roomPersonas
+      .filter((p) => (p.displayName || p.name).toLowerCase().includes(kw))
+      .map((p) => ({
+        _id: p._id,
+        displayName: p.displayName || p.name,
+        avatar: p.avatar,
+        title: p.title,
+      }));
+    setMentionList([...aiMentions, ...fallback]);
+    setSelectedMentionIndex(0);
   };
 
   // 检测 @ 符号
@@ -337,7 +380,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     setSendAnimation(true);
     setTimeout(() => setSendAnimation(false), 400);
     
-    onSendMessage(content, isAction, selectedPersona?._id);
+    onSendMessage(content, isAction, selectedPersona?._id, false, undefined, speakerMode);
     setInputValue('');
     
     setTimeout(() => {
@@ -451,7 +494,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     setSendAnimation(true);
     setTimeout(() => setSendAnimation(false), 400);
     
-    onSendMessage(emojiUrl, false, selectedPersona._id, true, emojiId);
+    onSendMessage(emojiUrl, false, selectedPersona._id, true, emojiId, speakerMode);
     setShowEmojiPicker(false);
     
     setTimeout(() => {
@@ -509,10 +552,16 @@ const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   // 更多菜单项（音乐、礼物、红包）
-  const moreMenuItems = [
-    { icon: <Music2 className="w-4 h-4" />, label: '分享音乐', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
-    { icon: <Gift className="w-4 h-4" />, label: '送礼物', onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
-    { icon: <Coins className="w-4 h-4" />, label: '发红包', onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
+  const moreMenuItems: Array<{
+    icon: React.ReactNode;
+    label: string;
+    onClick: () => void;
+    color: string;
+    disabled?: boolean;
+  }> = [
+    { icon: <Music2 className="w-4 h-4" />, label: t('chat.shareMusic'), onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
+    { icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
+    { icon: <Coins className="w-4 h-4" />, label: t('chat.sendRedPacket'), onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
   ];
 
   // 角色切换按钮（头像）
@@ -559,7 +608,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
                       <AvatarFrame avatarUrl={persona.avatar || ''} frameName={pFrameName} size="sm" />
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">{persona.displayName || persona.name}</p>
-                        <p className="text-[10px] text-gray-400">#{persona.sameNameNumber || '?'}</p>
+                        <div className="mt-0.5">
+                          <RoleIdentityBadges
+                            category={persona.category}
+                            roleMode={persona.roleMode}
+                            aiOrigin={persona.aiOrigin}
+                            instanceNumber={persona.instanceNumber}
+                            sameNameNumber={persona.sameNameNumber}
+                          />
+                        </div>
                       </div>
                       {isActive && <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
                     </button>
@@ -586,6 +643,73 @@ const ChatInput: React.FC<ChatInputProps> = ({
         transition={{ duration: 0.25, ease: 'easeOut' }}
         style={{ paddingTop: 12, paddingLeft: 12, paddingRight: 12 }}
       >
+        {/* 发言模式切换栏（角色说 / 本人说）与群内 @AI 快捷召唤 */}
+        {(onSpeakerModeChange || roomAiMembers.length > 0 || aiThinkingNames.length > 0) && (
+          <div className="w-full max-w-full flex items-center justify-between gap-2 mb-2 px-1 overflow-x-auto scrollbar-none">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onSpeakerModeChange && (
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
+                  <button
+                    type="button"
+                    onClick={() => onSpeakerModeChange('character')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
+                      speakerMode === 'character'
+                        ? 'bg-sky-500 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                    title={t('chat.speakAsPersonaTitle')}
+                  >
+                    <Drama className="w-3 h-3" />
+                    <span>{t('chat.speakAsPersona')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSpeakerModeChange('self')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
+                      speakerMode === 'self'
+                        ? 'bg-amber-500 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                    title={t('chat.speakAsUserTitle')}
+                  >
+                    <User className="w-3 h-3" />
+                    <span>{t('chat.speakAsUser')}</span>
+                  </button>
+                </div>
+              )}
+
+              {roomAiMembers.map((ai) => (
+                <button
+                  key={ai._id}
+                  type="button"
+                  onClick={() => {
+                    const mentionText = `@${ai.aiPersona.name} `;
+                    setInputValue(
+                      inputValue.includes(mentionText.trim())
+                        ? inputValue
+                        : inputValue
+                        ? `${inputValue} ${mentionText}`
+                        : mentionText
+                    );
+                    inputRef.current?.focus();
+                  }}
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition flex items-center gap-1 whitespace-nowrap shrink-0"
+                  title={`@${ai.aiPersona.name}`}
+                >
+                  <Bot className="w-3 h-3" />
+                  <span>@{ai.aiPersona.name}</span>
+                </button>
+              ))}
+            </div>
+
+            {aiThinkingNames.length > 0 && (
+              <span className="text-[11px] text-sky-600 dark:text-sky-400 font-medium whitespace-nowrap shrink-0">
+                {t('chat.aiThinking', { names: aiThinkingNames.join('、') })}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* 动作扮演提示 */}
         <AnimatePresence>
           {inputValue.startsWith('/me ') && (
@@ -596,7 +720,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               className="flex items-center gap-2 mb-2 px-1 overflow-hidden"
             >
               <span className="text-[10px] bg-purple-100 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-2 py-0.5 rounded-full font-medium">
-                🎭 动作扮演模式
+                {t('chat.actionMode')}
               </span>
             </motion.div>
           )}
@@ -612,7 +736,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               type="button"
               onClick={() => setShowMoreMenu(!showMoreMenu)}
               whileTap={{ scale: 0.9 }}
-              className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-mobile-more-btn ${showMoreMenu ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30 ring-2 ring-blue-400/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+              className={`min-w-[40px] min-h-[40px] w-10 h-10 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition tour-mobile-more-btn ${showMoreMenu ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30 ring-2 ring-blue-400/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
               title="更多功能菜单"
             >
               {showMoreMenu ? <X className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
@@ -624,12 +748,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   initial={{ opacity: 0, y: 10, scale: 0.95 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                  className={`${isMobile ? 'fixed inset-x-3 bottom-20 bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border border-gray-200/80 dark:border-gray-700/80 shadow-2xl rounded-2xl p-3 z-[999]' : 'absolute bottom-full left-0 mb-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-2 z-50 overflow-hidden'}`}
+                  className={`${isMobile ? 'fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-h-[60dvh] overflow-y-auto bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border border-gray-200/80 dark:border-gray-700/80 shadow-2xl rounded-2xl p-3 z-[999]' : 'absolute bottom-full left-0 mb-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-2 z-50 overflow-hidden'}`}
                 >
                   {isMobile ? (
                     <div>
                       <div className="text-xs font-semibold text-gray-400 dark:text-gray-500 mb-2.5 px-1 flex items-center justify-between">
-                        <span>✨ 互动与快捷功能</span>
+                        <span>✨ {t('chat.moreTools')}</span>
                         <button onClick={() => setShowMoreMenu(false)} className="text-gray-400 hover:text-gray-600"><X className="w-4 h-4" /></button>
                       </div>
                       <div className="grid grid-cols-4 sm:grid-cols-4 gap-2">
@@ -646,21 +770,21 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-400 hover:bg-purple-100 transition border border-purple-200/50 dark:border-purple-700/30"
                         >
                           <span className="text-lg">🎭</span>
-                          <span className="text-[11px] font-medium">动作演绎</span>
+                          <span className="text-[11px] font-medium">{t('chat.actionRoleplay')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); handleGetSuggest(); }}
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-yellow-50 dark:bg-yellow-900/20 text-yellow-700 dark:text-yellow-400 hover:bg-yellow-100 transition border border-yellow-200/50 dark:border-yellow-700/30"
                         >
                           <Sparkles className="w-5 h-5 text-amber-500" />
-                          <span className="text-[11px] font-medium">AI 台词</span>
+                          <span className="text-[11px] font-medium">{t('chat.aiSuggest')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); setShowEmojiPicker(!showEmojiPicker); }}
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 transition border border-indigo-200/50 dark:border-indigo-700/30"
                         >
                           <Smile className="w-5 h-5 text-indigo-500" />
-                          <span className="text-[11px] font-medium">角色贴纸</span>
+                          <span className="text-[11px] font-medium">{t('chat.stickers')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); handleTranslate(); }}
@@ -668,28 +792,28 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           className={`flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 hover:bg-green-100 transition border border-green-200/50 dark:border-green-700/30 ${!hasContent ? 'opacity-50 cursor-not-allowed' : ''}`}
                         >
                           <Languages className="w-5 h-5 text-emerald-500" />
-                          <span className="text-[11px] font-medium">简繁转换</span>
+                          <span className="text-[11px] font-medium">{t('chat.convertScript')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); setShowGiftModal(true); }}
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-pink-50 dark:bg-pink-900/20 text-pink-700 dark:text-pink-400 hover:bg-pink-100 transition border border-pink-200/50 dark:border-pink-700/30"
                         >
                           <Gift className="w-5 h-5 text-pink-500" />
-                          <span className="text-[11px] font-medium">送礼物</span>
+                          <span className="text-[11px] font-medium">{t('chat.sendGift')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); setShowRedPacketModal(true); }}
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 hover:bg-red-100 transition border border-red-200/50 dark:border-red-700/30"
                         >
                           <Coins className="w-5 h-5 text-red-500" />
-                          <span className="text-[11px] font-medium">塞红包</span>
+                          <span className="text-[11px] font-medium">{t('chat.sendRedPacket')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); onOpenMusicSearch?.(); }}
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 hover:bg-blue-100 transition border border-blue-200/50 dark:border-blue-700/30"
                         >
                           <Music2 className="w-5 h-5 text-blue-500" />
-                          <span className="text-[11px] font-medium">点音乐</span>
+                          <span className="text-[11px] font-medium">{t('chat.shareMusic')}</span>
                         </button>
                       </div>
                     </div>
@@ -726,7 +850,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     ? 'text-yellow-500 bg-yellow-50 dark:bg-yellow-900/30' 
                     : 'text-gray-400 hover:text-yellow-500 hover:bg-yellow-50 dark:hover:bg-yellow-900/30'
                 }`}
-                title="AI 建议回复"
+                title={t('chat.aiSuggest')}
               >
                 <Sparkles className="w-5 h-5" />
               </motion.button>
@@ -738,7 +862,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
                   whileTap={{ scale: 0.9 }}
                   className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${showTextEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-                  title="文本表情"
+                  title={t('chat.stickers')}
                 >
                   <Smile className="w-5 h-5" />
                 </motion.button>
@@ -767,7 +891,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   onClick={() => setShowEmojiPicker(!showEmojiPicker)}
                   whileTap={{ scale: 0.9 }}
                   className={`w-9 h-9 rounded-full flex items-center justify-center transition ${showEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-                  title="角色贴纸包"
+                  title={t('chat.stickers')}
                 >
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -796,7 +920,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                       ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
                       : 'text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-900/30'
                 }`}
-                title="简繁转换"
+                title={t('chat.convertScript')}
               >
                 {isTranslating ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -824,7 +948,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 }}
                 onBlur={() => setIsFocused(false)}
                 placeholder={finalPlaceholder}
-                className={`w-full rounded-2xl ${isMobile ? 'pl-3.5 pr-9 py-2 text-sm' : 'px-4 py-2.5 text-sm'} transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
+                className={`w-full min-h-[42px] rounded-2xl ${isMobile ? 'pl-3.5 pr-10 py-2 text-base sm:text-sm' : 'px-4 py-2.5 text-sm'} transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
                 disabled={disabled}
                 maxLength={2000}
                 autoComplete="off"
@@ -873,7 +997,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
             {/* 手机端下的 Emoji 弹出框 */}
             {isMobile && showTextEmojiPicker && (
-              <div className="fixed inset-x-2 bottom-20 z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+              <div className="fixed inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-1rem)] z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
                 <div className="p-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-500">
                   <span>表情符号</span>
                   <button onClick={() => setShowTextEmojiPicker(false)}><X className="w-4 h-4" /></button>
@@ -904,16 +1028,30 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     {mentionList.map((member, index) => (
                       <button
                         key={member._id ? `${member._id}-${index}` : `m-${index}`}
+                        type="button"
                         onClick={() => insertMention(member)}
                         onMouseEnter={() => setSelectedMentionIndex(index)}
-                        className={`w-full px-3 py-2 text-left flex items-center gap-2 transition ${index === selectedMentionIndex ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                        className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition ${index === selectedMentionIndex ? 'bg-sky-50 dark:bg-sky-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                       >
-                        <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white text-xs font-bold">
-                          {(member?.displayName || '?').charAt(0).toUpperCase()}
-                        </div>
+                        {member.avatar ? (
+                          <img
+                            src={member.avatar}
+                            alt={member.displayName}
+                            className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                          />
+                        ) : (
+                          <div className={`w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0 ${member.isAi ? 'bg-gradient-to-br from-sky-500 to-indigo-600' : 'bg-gradient-to-br from-blue-400 to-cyan-500'}`}>
+                            {(member?.displayName || '?').charAt(0).toUpperCase()}
+                          </div>
+                        )}
                         <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">
-                            {member.displayName}
+                          <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5">
+                            <span>{member.displayName}</span>
+                            {member.isAi && (
+                              <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                                AI
+                              </span>
+                            )}
                           </div>
                           {member.title && (
                             <div className="text-xs text-gray-400 truncate">
@@ -942,7 +1080,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             whileTap={hasContent && !disabled ? { scale: 0.85 } : {}}
             animate={sendAnimation ? { scale: [1, 0.8, 1], rotate: [0, -15, 0] } : {}}
             transition={{ duration: 0.3 }}
-            className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition ${
+            className={`flex-shrink-0 min-w-[40px] min-h-[40px] w-10 h-10 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition ${
               hasContent 
                 ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-md' 
                 : isRecording

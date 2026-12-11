@@ -1,0 +1,70 @@
+// client/src/components/common/NavigationTracker.tsx
+import React, { useEffect } from 'react';
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { useAppData } from '../../contexts/AppDataContext';
+import { isCapacitorNative } from '../../lib/supabase';
+import {
+  commitSmartBack,
+  recordNavigation,
+  resolveSmartBackTarget,
+} from '../../utils/navigationHistory';
+
+const ROOT_EXIT_PATHS = new Set(['/chat', '/', '/login', '/home']);
+
+export const NavigationTracker: React.FC = () => {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useAppData();
+
+  // 记录每一次路由变化到智能回退栈
+  useEffect(() => {
+    recordNavigation(location.pathname, location.search, navigationType);
+  }, [location.pathname, location.search, navigationType]);
+
+  // Capacitor Android 物理返回键智能接入
+  useEffect(() => {
+    if (!isCapacitorNative()) return;
+
+    let removeListener: (() => Promise<void>) | undefined;
+    import('@capacitor/app')
+      .then(async ({ App: CapacitorApp }) => {
+        const handle = await CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+          const cleanPath =
+            location.pathname.length > 1 && location.pathname.endsWith('/')
+              ? location.pathname.slice(0, -1)
+              : location.pathname;
+
+          // 如果当前位于主根页且已无栈内层级，交由原生默认行为或退出确认
+          if (ROOT_EXIT_PATHS.has(cleanPath)) {
+            if (canGoBack) {
+              window.history.back();
+            } else {
+              void CapacitorApp.exitApp();
+            }
+            return;
+          }
+
+          const resolution = resolveSmartBackTarget(
+            location.pathname,
+            location.search,
+            isAuthenticated
+          );
+          commitSmartBack(resolution);
+          navigate(resolution.target, { replace: resolution.strategy === 'fallback' });
+        });
+        removeListener = () => handle.remove();
+      })
+      .catch(() => {
+        // non-Capacitor fallback
+      });
+
+    return () => {
+      if (removeListener) void removeListener();
+    };
+  }, [location.pathname, location.search, isAuthenticated, navigate]);
+
+  return null;
+};
+
+export default NavigationTracker;

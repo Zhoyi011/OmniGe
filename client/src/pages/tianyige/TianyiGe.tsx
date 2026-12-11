@@ -1,8 +1,7 @@
 // client/src/pages/tianyige/TianyiGe.tsx
 
 import React, { useState, useMemo, useRef, useEffect } from "react";
-import { Canvas, useLoader } from "@react-three/fiber";
-import { TextureLoader } from "three";
+import { Canvas } from "@react-three/fiber";
 import { CameraController } from "./components/CameraController";
 import { Planet } from "./components/Planet";
 import { SearchBar } from "./components/SearchBar";
@@ -11,8 +10,8 @@ import { planets } from "./data/planets";
 import * as THREE from "three";
 import { X, Info, Loader2, ArrowLeft } from "lucide-react";
 import { setGlobalAFKDisabled } from "../../contexts/AFKContext";
-import { auth } from "../../firebase/config";
-import { useNavigate } from "react-router-dom";
+import { useAppData } from "../../contexts/AppDataContext";
+import { useSmartBack } from "../../hooks/useSmartBack";
 import "./TianyiGe.css";
 
 // ============================================================
@@ -107,67 +106,25 @@ const StarField: React.FC<{ quality: "low" | "medium" | "high" }> = ({ quality }
   );
 };
 
-// ============================================================
-// 银河背景
-// ============================================================
-const MilkyWayBackground: React.FC = () => {
-  const texture = useLoader(
-    TextureLoader,
-    "https://res.cloudinary.com/dz8luzlsg/image/upload/w_128/v1781527665/stars_milky_way_zdqpre.jpg"
-  );
-
-  useEffect(() => {
-    return () => {
-      if (texture && typeof texture.dispose === 'function') {
-        texture.dispose();
-      }
-    };
-  }, [texture]);
-
-  return (
-    <mesh position={[0, 0, -180]}>
-      <planeGeometry args={[500, 500]} />
-      <meshBasicMaterial map={texture} transparent depthWrite={false} toneMapped={false} />
-    </mesh>
-  );
-};
 
 // ============================================================
 // 主组件
 // ============================================================
 export const TianyiGe: React.FC = () => {
-  const navigate = useNavigate();
+  const { isAuthenticated } = useAppData();
+  const { goBack } = useSmartBack(isAuthenticated ? '/chat' : '/');
   const [quality, setQuality] = useState<"low" | "medium" | "high">("low");
   const [showOrbit, setShowOrbit] = useState<boolean>(true);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [resetTrigger, setResetTrigger] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
 
   const globalPositionsRef = useRef<Record<string, THREE.Vector3>>({});
   const mobileCheckRef = useRef<boolean>(false);
 
-  // ============================================================
-  // 检查登录状态
-  // ============================================================
-  useEffect(() => {
-    const unsubscribe = auth.onAuthStateChanged((user) => {
-      setIsLoggedIn(!!user);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // ============================================================
-  // 返回按钮处理
-  // ============================================================
   const handleBack = () => {
-    if (isLoggedIn) {
-      navigate('/chat');
-    } else {
-      const redirectParam = encodeURIComponent(location.pathname + location.search);
-      navigate(`/login?redirect=${redirectParam}`);
-    }
+    goBack();
   };
 
   // ============================================================
@@ -276,12 +233,13 @@ export const TianyiGe: React.FC = () => {
         <div className="header-left">
           {/* 🔥 返回按钮 */}
           <button 
-            className="back-to-chat-btn"
+            type="button"
+            className="back-to-chat-btn min-h-[44px]"
             onClick={handleBack}
-            title={isLoggedIn ? "返回聊天" : "返回登录"}
+            title={isAuthenticated ? "返回" : "返回首页"}
           >
             <ArrowLeft size={18} />
-            <span>{isLoggedIn ? "返回聊天" : "返回登录"}</span>
+            <span>{isAuthenticated ? "返回" : "返回首页"}</span>
           </button>
           
           <div className="logo">

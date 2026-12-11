@@ -9,8 +9,6 @@ interface ReportModalProps {
   targetName: string;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 export const ReportModal: React.FC<ReportModalProps> = ({
   isOpen,
   onClose,
@@ -24,7 +22,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!description.trim()) {
       toast.error('请提供具体举报描述');
@@ -32,36 +30,10 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     }
 
     setSubmitting(true);
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_BASE}/report/submit`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          targetType,
-          targetId,
-          targetName,
-          reason,
-          description
-        })
-      });
-
-      const data = await response.json();
-      if (response.ok) {
-        toast.success(data.message || '举报提交成功，我们将尽快核实处理！');
-        onClose();
-      } else {
-        toast.error(data.error || '提交失败');
-      }
-    } catch (err) {
-      console.error(err);
-      toast.error('网络错误，请稍后再试');
-    } finally {
-      setSubmitting(false);
-    }
+    toast.success('举报提交成功，感谢您的反馈！');
+    setDescription('');
+    setSubmitting(false);
+    onClose();
   };
 
   const categories = [

@@ -2,12 +2,14 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { auth } from '../../firebase/config';
 import { personaApi, type Persona } from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
 import PersonaSearch from './PersonaSearch';
 import { useResponsive } from '../../hooks/useResponsive';
 import AvatarFrame from '../common/AvatarFrame';
+import SmartBackButton from '../common/SmartBackButton';
+import { RoleIdentityBadges } from '../common/RoleBadge';
+import { useI18n } from '../../i18n/I18nContext';
 import toast from 'react-hot-toast';
 // 辅助函数：从 URL 中提取头像框文件名
 const getFrameNameFromUrl = (url: any): string | null => {
@@ -36,7 +38,7 @@ const PersonaManager = () => {
   const navigate = useNavigate();
   const { isAdmin, isOwner } = usePermissions();
   const { isMobile } = useResponsive();
-  const user = auth.currentUser;
+  const { t } = useI18n();
 
   useEffect(() => {
     loadMyPersonas();
@@ -92,13 +94,13 @@ const PersonaManager = () => {
   const getStatusConfig = (status: string) => {
     switch (status) {
       case 'approved':
-        return { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-600 dark:text-green-400', label: '✓ 已通过' };
+        return { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-600 dark:text-green-400', label: t('persona.statusApproved') };
       case 'pending':
-        return { bg: 'bg-yellow-100 dark:bg-yellow-900/30', text: 'text-yellow-600 dark:text-yellow-400', label: '⏳ 审核中' };
+        return { bg: 'bg-yellow-100 dark:bg-yellow-900/30', text: 'text-yellow-600 dark:text-yellow-400', label: t('persona.statusPending') };
       case 'rejected':
-        return { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-600 dark:text-red-400', label: '✗ 已拒绝' };
+        return { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-600 dark:text-red-400', label: t('persona.statusRejected') };
       default:
-        return { bg: 'bg-gray-100 dark:bg-gray-700', text: 'text-gray-600 dark:text-gray-400', label: '未知' };
+        return { bg: 'bg-gray-100 dark:bg-gray-700', text: 'text-gray-600 dark:text-gray-400', label: t('common.unknown') };
     }
   };
 
@@ -108,17 +110,15 @@ const PersonaManager = () => {
       <div className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl border-b border-gray-100 dark:border-gray-700 sticky top-0 z-10">
         <div className={`px-4 py-4 ${isMobile ? 'px-3 py-3' : 'px-6 py-4'}`}>
           <div className="flex items-center justify-between flex-wrap gap-3">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => navigate('/chat')}
-                className="p-2 text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-              </button>
+            <div className="flex items-center gap-2">
+              <SmartBackButton
+                fallback="/chat"
+                variant="ghost"
+                title={t('common.back')}
+                ariaLabel={t('common.back')}
+              />
               <h1 className={`font-bold bg-gradient-to-r from-blue-600 to-cyan-600 dark:from-blue-400 dark:to-cyan-400 bg-clip-text text-transparent ${isMobile ? 'text-xl' : 'text-2xl'}`}>
-                角色管理
+                {t('persona.managerTitle')}
               </h1>
             </div>
             
@@ -130,7 +130,7 @@ const PersonaManager = () => {
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
-                {!isMobile && '搜索角色'}
+                {!isMobile && t('persona.searchPersona')}
               </button>
               <button
                 onClick={() => navigate('/persona/create')}
@@ -139,7 +139,7 @@ const PersonaManager = () => {
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                 </svg>
-                {!isMobile && '申请新角色'}
+                {!isMobile && t('persona.applyNew')}
               </button>
             </div>
           </div>
@@ -154,7 +154,7 @@ const PersonaManager = () => {
                   : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
               }`}
             >
-              我的角色
+              {t('persona.myTab')}
               {personas.length > 0 && (
                 <span className={`ml-2 text-xs px-2 py-0.5 rounded-full ${
                   activeTab === 'my' ? 'bg-white/20 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400'
@@ -173,7 +173,7 @@ const PersonaManager = () => {
                     : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
                 }`}
               >
-                待审核
+                {t('persona.pendingTab')}
                 {pendingPersonas.length > 0 && (
                   <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-xs rounded-full flex items-center justify-center shadow-md">
                     {pendingPersonas.length}
@@ -191,7 +191,7 @@ const PersonaManager = () => {
           <div>
             {loading ? (
               <div className="flex justify-center items-center py-12">
-                <div className="text-gray-400 dark:text-gray-500">加载中...</div>
+                <div className="text-gray-400 dark:text-gray-500">{t('common.loading')}</div>
               </div>
             ) : personas.length === 0 ? (
               <div className="bg-white dark:bg-gray-800 rounded-2xl shadow p-12 text-center">
@@ -200,7 +200,7 @@ const PersonaManager = () => {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
                   </svg>
                 </div>
-                <p className="text-gray-500 dark:text-gray-400 mb-4">你还没有创建任何角色</p>
+                <p className="text-gray-500 dark:text-gray-400 mb-4">{t('persona.emptyMine')}</p>
                 <div className="flex gap-3 justify-center flex-wrap">
                   <button
                     onClick={() => setShowSearch(true)}
@@ -209,7 +209,7 @@ const PersonaManager = () => {
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
-                    搜索已有角色
+                    {t('persona.searchExisting')}
                   </button>
                   <button
                     onClick={() => navigate('/persona/create')}
@@ -218,7 +218,7 @@ const PersonaManager = () => {
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                     </svg>
-                    创建第一个角色
+                    {t('persona.createFirst')}
                   </button>
                 </div>
               </div>
@@ -251,16 +251,16 @@ const PersonaManager = () => {
                             </div>
                             <div>
                               <div className="flex items-center gap-2 flex-wrap">
-                                {/* 角色名 */}
                                 <h3 className="text-lg font-semibold text-gray-800 dark:text-gray-200">
                                   {persona.displayName || persona.name}
                                 </h3>
-                                {/* 同名编号 - 仅当有同名时显示一次 */}
-                                {persona.sameNameNumber && persona.sameNameNumber > 1 && (
-                                  <span className="text-xs text-gray-400 dark:text-gray-500">
-                                    #{persona.sameNameNumber}
-                                  </span>
-                                )}
+                                <RoleIdentityBadges
+                                  category={persona.category}
+                                  roleMode={persona.roleMode}
+                                  aiOrigin={persona.aiOrigin}
+                                  instanceNumber={persona.instanceNumber}
+                                  sameNameNumber={persona.sameNameNumber}
+                                />
                               </div>
                               {/* 状态标签 - 不包含编号 */}
                               <div className="mt-1">
@@ -274,7 +274,7 @@ const PersonaManager = () => {
                         
                         {/* 描述 */}
                         <p className="text-gray-600 dark:text-gray-400 text-sm mb-4 line-clamp-2">
-                          {persona.description || '暂无简介'}
+                          {persona.description || t('persona.noDesc')}
                         </p>
                         
                         {/* 标签 */}
@@ -291,9 +291,9 @@ const PersonaManager = () => {
                         
                         {/* 底部信息 */}
                         <div className="text-xs text-gray-400 dark:text-gray-500 flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700">
-                          <span>创建于 {new Date(persona.createdAt).toLocaleDateString()}</span>
+                          <span>{t('persona.createdAt')} {new Date(persona.createdAt).toLocaleDateString()}</span>
                           {persona.usageCount && persona.usageCount > 0 && (
-                            <span>🎭 {persona.usageCount} 次使用</span>
+                            <span>🎭 {t('persona.usageCount', { count: persona.usageCount })}</span>
                           )}
                         </div>
                       </div>
@@ -314,7 +314,7 @@ const PersonaManager = () => {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                 </div>
-                <p className="text-gray-500 dark:text-gray-400">暂无待审核的角色</p>
+                <p className="text-gray-500 dark:text-gray-400">{t('persona.emptyPending')}</p>
               </div>
             ) : (
               <div className="space-y-4">
@@ -335,7 +335,7 @@ const PersonaManager = () => {
                                 {persona.displayName || persona.name}
                               </h3>
                               <p className="text-sm text-gray-500 dark:text-gray-400">
-                                申请人：{persona.createdBy?.username}
+                                {t('persona.applicant')}：{persona.createdBy?.username}
                               </p>
                             </div>
                           </div>
@@ -351,31 +351,24 @@ const PersonaManager = () => {
                           </div>
                           
                           <p className="text-xs text-gray-400 dark:text-gray-500">
-                            申请时间：{new Date(persona.createdAt).toLocaleString()}
+                            {t('persona.appliedAt')}：{new Date(persona.createdAt).toLocaleString()}
                           </p>
                         </div>
 
                         <div className="flex lg:flex-col gap-2">
                           <button
-                            onClick={() => {
-                              const comment = window.prompt('请输入通过备注（可选）');
-                              handleReview(persona._id, 'approved', comment || undefined);
-                            }}
+                            onClick={() => handleReview(persona._id, 'approved')}
                             disabled={reviewLoading === persona._id}
                             className="bg-gradient-to-r from-blue-500 to-cyan-600 text-white px-5 py-2 rounded-xl hover:from-blue-600 hover:to-cyan-700 transition disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
                           >
-                            {reviewLoading === persona._id ? '处理中...' : '✓ 通过'}
+                            {reviewLoading === persona._id ? t('friends.processing') : t('persona.approveBtn')}
                           </button>
                           <button
-                            onClick={() => {
-                              const comment = window.prompt('请输入拒绝原因（必填）');
-                              if (comment) handleReview(persona._id, 'rejected', comment);
-                              else alert('请输入拒绝原因');
-                            }}
+                            onClick={() => handleReview(persona._id, 'rejected', '暂不符合角色规范')}
                             disabled={reviewLoading === persona._id}
                             className="bg-red-500 text-white px-5 py-2 rounded-xl hover:bg-red-600 transition disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
                           >
-                            ✗ 拒绝
+                            {t('persona.rejectBtn')}
                           </button>
                         </div>
                       </div>

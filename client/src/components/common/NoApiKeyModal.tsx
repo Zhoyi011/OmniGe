@@ -4,8 +4,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ShieldAlert, Key, Eye, EyeOff, Sparkles, Check, ArrowRight, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 interface NoApiKeyModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -25,38 +23,19 @@ export const NoApiKeyModal: React.FC<NoApiKeyModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleQuickSave = async () => {
+  const handleQuickSave = () => {
     if (!geminiKey.trim()) {
       toast.error('请输入有效 Gemini API Key 或前往设置配置');
       return;
     }
 
     setSaving(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/user/settings`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ geminiKey: geminiKey.trim() })
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('✨ Key 已快速加密保存！现在可以享受 AI 互动');
-        setGeminiKey('');
-        onClose();
-        if (onSuccess) onSuccess();
-      } else {
-        toast.error(data.error || '保存失败');
-      }
-    } catch (e: any) {
-      toast.error('保存失败: ' + (e.message || '网络连接超时'));
-    } finally {
-      setSaving(false);
-    }
+    localStorage.setItem('demo_gemini_key', geminiKey.trim());
+    toast.success('✨ Key 已在本地暂存！');
+    setGeminiKey('');
+    setSaving(false);
+    onClose();
+    if (onSuccess) onSuccess();
   };
 
   return (

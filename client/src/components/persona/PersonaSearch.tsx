@@ -6,6 +6,7 @@ import { personaApi, type Persona } from '../../services/api';
 import { useDebounce } from '../../hooks/useDebounce';
 import { smartConvert, isTraditional } from '../../services/translateApi';
 import { Eye } from 'lucide-react';
+import { RoleIdentityBadges } from '../common/RoleBadge';
 
 interface Props {
   onSelect?: (persona: Persona) => void;
@@ -33,17 +34,6 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
         abortControllerRef.current.abort();
       }
     };
-  }, []);
-
-  // 简繁转换函数
-  const normalizeSearchTerm = useCallback(async (term: string): Promise<string> => {
-    if (!term.trim()) return term;
-    const isTraditionalChar = isTraditional(term);
-    if (isTraditionalChar) {
-      return await smartConvert(term);
-    } else {
-      return await smartConvert(term);
-    }
   }, []);
 
   const getSearchVariants = useCallback(async (term: string): Promise<string[]> => {
@@ -226,17 +216,30 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
               >
                 <div className="flex items-start gap-4">
                   {/* 头像 */}
-                  <div className={`w-14 h-14 rounded-full bg-gradient-to-br ${getAvatarColor(persona.name)} flex items-center justify-center text-white font-bold text-lg flex-shrink-0 shadow-md`}>
-                    {(persona?.displayName || persona?.name || '?').charAt(0).toUpperCase()}
-                  </div>
+                  {persona.avatar ? (
+                    <img
+                      src={persona.avatar}
+                      alt={persona.displayName || persona.name}
+                      referrerPolicy="no-referrer"
+                      className="w-14 h-14 rounded-full object-cover flex-shrink-0 shadow-md border border-slate-200/70 dark:border-slate-600/70"
+                    />
+                  ) : (
+                    <div className={`w-14 h-14 rounded-full bg-gradient-to-br ${getAvatarColor(persona.name)} flex items-center justify-center text-white font-bold text-lg flex-shrink-0 shadow-md`}>
+                      {(persona?.displayName || persona?.name || '?').charAt(0).toUpperCase()}
+                    </div>
+                  )}
                   
                   {/* 信息 */}
                   <div className="flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-semibold text-gray-800 dark:text-gray-200">{persona.displayName || persona.name}</h3>
-                      {persona.sameNameNumber && persona.sameNameNumber > 1 && (
-                        <span className="text-xs text-gray-400 dark:text-gray-500">#{persona.sameNameNumber}</span>
-                      )}
+                      <RoleIdentityBadges
+                        category={persona.category}
+                        roleMode={persona.roleMode}
+                        aiOrigin={persona.aiOrigin}
+                        instanceNumber={persona.instanceNumber}
+                        sameNameNumber={persona.sameNameNumber}
+                      />
                       {persona.usageCount !== undefined && persona.usageCount > 0 && (
                         <span className="text-xs text-gray-400">🎭 {persona.usageCount}次使用</span>
                       )}
@@ -253,7 +256,10 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
                   
                   {/* 🔥 查看详情按钮（替代原来的"使用"按钮） */}
                   <button
-                    onClick={() => handleViewDetail(persona)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleViewDetail(persona);
+                    }}
                     className="bg-gradient-to-r from-blue-500 to-cyan-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:from-blue-600 hover:to-cyan-700 transition shadow-md flex items-center gap-1 whitespace-nowrap"
                   >
                     <Eye className="w-4 h-4" />

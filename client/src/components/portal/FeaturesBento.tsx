@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Cpu, Mail, BookOpen, ShieldCheck, Sparkles, Heart, Zap, Lock } from 'lucide-react';
+import { Cpu, Mail, BookOpen, ShieldCheck, Sparkles, Heart, Zap, Lock, ExternalLink } from 'lucide-react';
+import { openMoXiangGe } from '../../constants/externalLinks';
 
 export const FeaturesBento: React.FC = () => {
   return (
@@ -77,7 +78,7 @@ export const FeaturesBento: React.FC = () => {
                 信封邮箱与角色来信
               </h3>
               <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed">
-                即使离线，角色也会在特定节日或好感度突破时为你寄送专属信件，附带钻石福利与心动日记。
+                即使离线，角色也会在特定节日或好感度突破时为你寄送专属信件，附带纪念徽章与心动日记。
               </p>
             </div>
             <div className="pt-6 mt-4">
@@ -88,7 +89,7 @@ export const FeaturesBento: React.FC = () => {
             </div>
           </motion.div>
 
-          {/* Card 3: 墨香阁与 CP 小窝 (Col 1) */}
+          {/* Card 3: 墨香阁与星海语音房 (Col 1) */}
           <motion.div
             initial={{ opacity: 0, y: 30 }}
             whileInView={{ opacity: 1, y: 0 }}
@@ -101,24 +102,29 @@ export const FeaturesBento: React.FC = () => {
                 <BookOpen className="w-6 h-6" />
               </div>
               <span className="text-xs font-bold text-teal-600 dark:text-teal-400 tracking-wider uppercase">
-                互动文学社区
+                独立创作旗舰 · 语音大厅
               </span>
               <h3 className="text-xl font-bold text-slate-900 dark:text-white">
-                墨香阁与 CP 浪漫小窝
+                墨香阁独立站与星海语音房
               </h3>
               <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed">
-                创作与发售你的小说，开启语音聊天大厅与角色婚礼堂，同好交流一触即达。
+                墨香阁已独立升级为专属文学创作旗舰站，搭配万物阁星海语音大厅与沉浸式语C舞台，双站联动一触即达。
               </p>
             </div>
-            <div className="pt-6 mt-4">
-              <div className="px-3 py-1.5 bg-emerald-100/80 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-bold inline-flex items-center gap-1.5">
+            <div className="pt-6 mt-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openMoXiangGe()}
+                className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow-sm shadow-emerald-500/20 transition cursor-pointer"
+              >
                 <Zap className="w-3.5 h-3.5" />
-                <span>稿费提现 + 誓约大厅已全面开放</span>
-              </div>
+                <span>访问墨香阁独立站</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
             </div>
           </motion.div>
 
-          {/* Card 4: 双核隔离与数据安全 (Large Col 2) */}
+          {/* Card 4: 轻量化现代架构与隐私保护 (Large Col 2) */}
           <motion.div
             initial={{ opacity: 0, y: 30 }}
             whileInView={{ opacity: 1, y: 0 }}
@@ -134,19 +140,19 @@ export const FeaturesBento: React.FC = () => {
                 架构与隐私保护
               </span>
               <h3 className="text-2xl font-bold text-slate-900 dark:text-white">
-                双核隔离架构 & 端到端数据保护
+                纯净前端美学 & 端到端隐私守护
               </h3>
               <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed max-w-lg">
-                前端 Client 与后端 Server 严密解耦隔离，采用 Token 自动跨域挂载与状态兜底，确保对话数据私密安全，流畅度不受单点波动干扰。
+                采用极致轻量的纯现代 Web 前端设计语言与状态保护机制，配合一键防窥 AFK 隐私模式，确保每一段创作与对话安全无忧。
               </p>
             </div>
 
             <div className="pt-6 mt-6 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span className="flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-300">
                 <Lock className="w-3.5 h-3.5 text-sky-500" />
-                <span>加密对话会话 · 守护第二人生隐私</span>
+                <span>AFK 隐私防窥 · 守护第二人生隐私</span>
               </span>
-              <span className="font-mono">Vercel & Render Dual Engine</span>
+              <span className="font-mono">Modern Pure Web Architecture</span>
             </div>
           </motion.div>
         </div>

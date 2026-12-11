@@ -53,38 +53,10 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = f
   const [currentTime, setCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(duration);
 
-  // 缓存音频
+  // 直接使用音频 URL（避免跨源 fetch 报错）
   useEffect(() => {
-    if (!audioUrl) return;
-    
-    if (audioCache.has(audioUrl)) {
-      setCachedUrl(audioCache.get(audioUrl)!);
-      return;
-    }
-    
-    const cacheAudio = async () => {
-      setIsLoading(true);
-      try {
-        const response = await fetch(audioUrl);
-        const blob = await response.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        audioCache.set(audioUrl, blobUrl);
-        setCachedUrl(blobUrl);
-      } catch (err) {
-        console.error('缓存失败:', err);
-        setCachedUrl(audioUrl);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    
-    cacheAudio();
-    
-    return () => {
-      if (cachedUrl && cachedUrl !== audioUrl && cachedUrl.startsWith('blob:')) {
-        setTimeout(() => URL.revokeObjectURL(cachedUrl), 1000);
-      }
-    };
+    setCachedUrl(audioUrl || null);
+    setIsLoading(false);
   }, [audioUrl]);
 
   // 获取实际时长

@@ -2,19 +2,17 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { motion, AnimatePresence, type PanInfo } from 'framer-motion';
-import { Joyride, type Step as JoyrideStep } from 'react-joyride';
-import { auth } from '../../firebase/config';
+import { Joyride, type Step as JoyrideStep, type EventData } from 'react-joyride';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useLongPress } from '../../hooks/useLongPress';
 import { ContextMenu, type MenuItem } from '../common/ContextMenu';
 import DesktopLayout from '../layout/DesktopLayout';
 import TabletLayout from '../layout/TabletLayout';
 import MobileLayout from '../layout/MobileLayout';
-import CreateRoom from './CreateRoom';
+import CreateRoom, { CREATE_ROOM_CROP_SCOPE, CREATE_ROOM_DRAFT_KEY } from './CreateRoom';
 import PrivateChat from './PrivateChat';
 import FriendList from '../friends/FriendList';
 import ChatInput from './ChatInput';
-import AIChatRoom from './AIChatRoom';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
@@ -26,7 +24,7 @@ import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import TranslatableMessage from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Sparkles, Plus, Search, X } from 'lucide-react';
+import { Users, MessageCircle, Plus, Search, X, Bot } from 'lucide-react';
 import MusicSearchModal from './MusicSearchModal';
 import { EmojiMessage } from '../emoji/EmojiMessage';
 import { GiftMessage } from '../gift/GiftMessage';
@@ -34,12 +32,20 @@ import { RedPacketMessage } from '../redpacket/RedPacketMessage';
 import { RedPacketDetail } from '../redpacket/RedPacketDetail';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
+import { OnboardingModal, ONBOARDING_CROP_SCOPE, ONBOARDING_DRAFT_KEY } from '../onboarding/OnboardingModal';
+import { userApi } from '../../services/userApi';
 import { useAppData } from '../../contexts/AppDataContext';
-import { WeddingHallModal } from '../wedding/WeddingHallModal';
+import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { ByokRequiredError } from '../../utils/aiProxyClient';
+import { supabase } from '../../lib/supabase';
+import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
+import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
+import { useI18n } from '../../i18n/I18nContext';
 
 // [ChatHome] 组件模块加载
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 // ========== 动画变体 ==========
 const pageVariants = {
@@ -154,7 +160,7 @@ const ReplyPreviewBar: React.FC<{
       initial={{ opacity: 0, y: -20 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -20 }}
-      className="flex items-center gap-2 px-3 py-2 bg-gray-100 dark:bg-gray-800 rounded-t-lg border-l-4 border-blue-500 mb-2"
+      className="flex items-center gap-2 px-3 py-2 bg-sky-50/90 dark:bg-sky-950/30 rounded-xl border border-sky-200/80 dark:border-sky-800/60 mb-2"
     >
       <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
@@ -215,12 +221,13 @@ const MessageBubble: React.FC<{
 
   const getSenderDisplayName = useCallback(() => {
     const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    let name = pObj?.displayName || pObj?.name || '未知用户';
-    const number = pObj?.sameNameNumber;
-    const hasNumberInName = /#\d+/.test(name);
-    if (hasNumberInName) return name;
-    return number ? `${name} #${number}` : name;
-  }, [message.personaId]);
+    return (
+      pObj?.displayName ||
+      pObj?.name ||
+      (message.metadata?.aiPersonaName as string) ||
+      '未知用户'
+    );
+  }, [message.personaId, message.metadata?.aiPersonaName]);
   
   const formatBubbleTime = useCallback((date: Date): string => {
     return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
@@ -234,9 +241,16 @@ const MessageBubble: React.FC<{
     return getFrameNameFromUrl(frameUrl);
   }, [message.personaId]);
 
+  const isAiReply = Boolean(
+    message.metadata?.isAiReply ||
+    message.aiPersonaId ||
+    (typeof message.personaId === 'object' && message.personaId?.isAi)
+  );
+  const isSelfMode = message.speakMode === 'self' || message.metadata?.speakerMode === 'self';
+
   const handleClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isDoubleClickRef.current) return;
+    if (isDoubleClickRef.current || isAiReply) return;
     
     clickTimeoutRef.current = setTimeout(() => {
       if (!isDoubleClickRef.current && message.personaId?._id) {
@@ -244,7 +258,7 @@ const MessageBubble: React.FC<{
       }
       clickTimeoutRef.current = null;
     }, 250);
-  }, [message.personaId, navigate]);
+  }, [message.personaId, navigate, isAiReply]);
 
   const handleDoubleClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -257,7 +271,7 @@ const MessageBubble: React.FC<{
     
     isDoubleClickRef.current = true;
     
-    if (message.isRecalled) {
+    if (message.isRecalled || isAiReply) {
       setTimeout(() => { isDoubleClickRef.current = false; }, 300);
       return;
     }
@@ -275,7 +289,7 @@ const MessageBubble: React.FC<{
     setShowPatPanel(true);
     
     setTimeout(() => { isDoubleClickRef.current = false; }, 500);
-  }, [message, getSenderDisplayName]);
+  }, [message, getSenderDisplayName, isAiReply]);
 
   const handleDrag = useCallback((_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     const maxOffset = 80;
@@ -318,7 +332,7 @@ const MessageBubble: React.FC<{
     return {};
   }, [swipeOffset]);
 
-  const replyButtonClasses = `absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
+  const replyButtonClasses = `hidden sm:inline-flex items-center justify-center absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
     isSelf ? '-left-12' : '-right-12'
   }`;
 
@@ -335,7 +349,7 @@ const MessageBubble: React.FC<{
       >
         {!isSelf && (
           <AvatarFrame
-            avatarUrl={typeof message.personaId === 'object' ? (message.personaId?.avatar || '/default-avatar.png') : '/default-avatar.png'}
+            avatarUrl={typeof message.personaId === 'object' ? (message.personaId?.avatar || DEFAULT_AVATAR_URL) : DEFAULT_AVATAR_URL}
             frameName={getFrameName()}
             size="sm"
             className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
@@ -344,23 +358,45 @@ const MessageBubble: React.FC<{
           />
         )}
         
-        <div className={`relative ${isSelf ? 'items-end' : ''} max-w-[75%]`}>
+        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[84%] sm:max-w-[75%]`}>
           {!isSelf && (
             <div 
               onClick={() => {
+                if (isAiReply) return;
                 const pId = typeof message.personaId === 'object' ? message.personaId?._id : message.personaId;
                 if (pId) navigate(`/persona/${pId}`);
               }}
-              className="flex items-baseline gap-2 mb-1 ml-1 cursor-pointer hover:text-blue-600 transition"
+              className={`flex items-center flex-wrap gap-1.5 mb-1 ml-1 ${isAiReply ? '' : 'cursor-pointer hover:text-blue-600 transition'}`}
             >
               <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
                 {getSenderDisplayName()}
               </span>
+              {typeof message.personaId === 'object' && message.personaId && (
+                <RoleIdentityBadges
+                  category={isAiReply ? 'ai' : message.personaId.category}
+                  roleMode={message.personaId.roleMode}
+                  aiOrigin={message.personaId.aiOrigin}
+                  instanceNumber={message.personaId.instanceNumber}
+                  sameNameNumber={message.personaId.sameNameNumber}
+                />
+              )}
+              {isAiReply && <SpeakModeTag isAi />}
+              {!isAiReply && isSelfMode && <SpeakModeTag mode="self" />}
             </div>
           )}
           
           {isSelf && (
-            <div className="flex justify-end mb-1 mr-1">
+            <div className="flex items-center flex-wrap justify-end gap-1.5 mb-1 mr-1">
+              {isSelfMode && <SpeakModeTag mode="self" />}
+              {typeof message.personaId === 'object' && message.personaId && (
+                <RoleIdentityBadges
+                  category={message.personaId.category}
+                  roleMode={message.personaId.roleMode}
+                  aiOrigin={message.personaId.aiOrigin}
+                  instanceNumber={message.personaId.instanceNumber}
+                  sameNameNumber={message.personaId.sameNameNumber}
+                />
+              )}
               <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
                 {getSenderDisplayName()}
               </span>
@@ -504,6 +540,7 @@ const MessageList: React.FC<{
   isRoomAdmin?: boolean;
   isRoomOwner?: boolean;
 }> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false }) => {
+  const { t } = useI18n();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -612,11 +649,11 @@ const MessageList: React.FC<{
   const handleShare = useCallback(async (message: Message) => {
     try {
       await navigator.clipboard.writeText(message.content);
-      toast.success('消息已复制到剪贴板');
+      toast.success(t('chat.copied'));
     } catch (error) {
-      toast.error('复制失败');
+      toast.error(t('common.error'));
     }
-  }, []);
+  }, [t]);
 
   const handleMessageLongPress = useCallback((message: Message, position: { x: number; y: number }) => {
     setContextMenu({ visible: true, x: position.x, y: position.y, message });
@@ -628,45 +665,45 @@ const MessageList: React.FC<{
     const canDelete = isSelf && !message.isDeleted;
     
     const items: MenuItem[] = [
-      { key: 'reply', label: '回复', onClick: () => onReply(message) },
-      { key: 'share', label: '分享', onClick: () => handleShare(message) },
+      { key: 'reply', label: t('chat.reply'), onClick: () => onReply(message) },
+      { key: 'share', label: t('chat.share'), onClick: () => handleShare(message) },
     ];
     
     if (roomId && (isRoomAdmin || isRoomOwner)) {
       const isPinned = pinnedMessages.some(pm => pm.messageId?.toString() === message._id?.toString());
       if (isPinned) {
-        items.push({ key: 'unpin', label: '取消置顶', onClick: () => onUnpinMessage?.(message._id) });
+        items.push({ key: 'unpin', label: t('chat.unpin'), onClick: () => onUnpinMessage?.(message._id) });
       } else {
-        items.push({ key: 'pin', label: '置顶消息', onClick: () => onPinMessage?.(message._id) });
+        items.push({ key: 'pin', label: t('chat.pin'), onClick: () => onPinMessage?.(message._id) });
       }
     }
     
     if (canRecall) {
-      items.push({ key: 'recall', label: '撤回消息', onClick: () => onRecall(message) });
+      items.push({ key: 'recall', label: t('chat.recall'), onClick: () => onRecall(message) });
     }
     
     if (canDelete) {
-      items.push({ key: 'delete', label: '删除（仅自己）', danger: true, onClick: () => onDeleteSelf(message) });
+      items.push({ key: 'delete', label: t('chat.deleteSelf'), danger: true, onClick: () => onDeleteSelf(message) });
     }
     
     return items;
-  }, [selectedPersona, onReply, handleShare, onRecall, onDeleteSelf, roomId, isRoomAdmin, isRoomOwner, pinnedMessages, onPinMessage, onUnpinMessage]);
+  }, [selectedPersona, onReply, handleShare, onRecall, onDeleteSelf, roomId, isRoomAdmin, isRoomOwner, pinnedMessages, onPinMessage, onUnpinMessage, t]);
 
   const handleTranslate = useCallback(async (content: string, msgId: string) => {
     if (translatingMsgId === msgId) return;
     setTranslatingMsgId(msgId);
     try {
       const translated = await smartConvert(content);
-      toast.success(`译文：${translated}`, { duration: 5000 });
+      toast.success(translated, { duration: 5000 });
     } catch { 
-      toast.error('翻译失败'); 
+      toast.error(t('translate.failed')); 
     } finally { 
       setTranslatingMsgId(null); 
     }
-  }, [translatingMsgId]);
+  }, [translatingMsgId, t]);
 
   if (!Array.isArray(messages) || messages.length === 0) {
-    return <div className="text-center text-gray-400 dark:text-gray-500 py-8">还没有消息，开始聊天吧 👋</div>;
+    return <div className="text-center text-gray-400 dark:text-gray-500 py-8">{t('chat.noMessages')}</div>;
   }
 
   const safeMessages = Array.isArray(messages) ? messages : [];
@@ -697,7 +734,7 @@ const MessageList: React.FC<{
               <div className="flex items-center my-6 py-1 select-none">
                 <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
                 <span className="mx-4 text-[11px] font-bold tracking-wider text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm border border-red-200/50 dark:border-red-900/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping"></span>
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
                   上次阅读到这里
                 </span>
                 <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
@@ -790,7 +827,7 @@ const MessageList: React.FC<{
                   const pId = pObj?._id || (typeof msg.personaId === 'string' ? msg.personaId : undefined);
                   const isSelf = selectedPersona && pId === selectedPersona._id;
                   const senderName = pObj?.displayName || pObj?.name || '未知用户';
-                  const avatarUrl = pObj?.avatar || '/default-avatar.png';
+                  const avatarUrl = pObj?.avatar || DEFAULT_AVATAR_URL;
                   const frameName = getFrameNameFromUrl(pObj?.avatarFrame || pObj?.equipped?.avatarFrame);
 
                   return (
@@ -817,6 +854,9 @@ const MessageList: React.FC<{
                           <span className="text-xs font-medium text-gray-600 dark:text-gray-400">
                             {senderName}
                           </span>
+                          {(msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self') && (
+                            <SpeakModeTag mode="self" />
+                          )}
                           <span className="text-[10px] text-gray-400">
                             {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
@@ -912,7 +952,7 @@ const MessageList: React.FC<{
                 }
                 
                 const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
-                const isSelf = selectedPersona && pId === selectedPersona._id;
+                const isSelf = Boolean(selectedPersona && pId === selectedPersona._id && !msg.metadata?.isAiReply);
                 
                 return (
                   <MessageBubble
@@ -959,11 +999,23 @@ const ChatHome = () => {
   const { roomId, targetPersonaId } = useParams();
   
   // 🔥 从全局获取数据（自动轮询）
-  const { rooms, unreadTotal, switchPersona, friends, userInfo, refreshRooms } = useAppData();
+  const {
+    rooms,
+    unreadTotal,
+    switchPersona,
+    friends,
+    userInfo,
+    refreshRooms,
+    isInitialized,
+    isAuthenticated,
+    refreshUserInfo,
+  } = useAppData();
   
   const currentRoomIdRef = useRef<string | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [user, setUser] = useState<any>(null);
+  const [authChecked, setAuthChecked] = useState(Boolean(userInfo));
+  const [user, setUser] = useState<any>(() =>
+    userInfo ? { ...userInfo, uid: userInfo._id } : null
+  );
   const [messages, setMessages] = useState<Message[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
@@ -977,59 +1029,63 @@ const ChatHome = () => {
   const [isRoomOwner, setIsRoomOwner] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [showRoomMenu, setShowRoomMenu] = useState(false);
-  const [showUserList, setShowUserList] = useState(tabParam === 'private');
-  const [showAIChat, setShowAIChat] = useState(tabParam === 'ai');
+  const [showUserList, setShowUserList] = useState(tabParam === 'private' || tabParam === 'ai');
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const { getDraft, hasCropResult, clearDraft } = useCropDraft();
+  const { openQuickByok } = useByokPrompt();
   const [selectedPrivateChat, setSelectedPrivateChat] = useState<{ id: string; name: string; avatar?: string; number?: number } | null>(null);
-  const [showCreateRoom, setShowCreateRoom] = useState(false);
-  const [showWeddingHall, setShowWeddingHall] = useState(false);
+  const [showCreateRoom, setShowCreateRoom] = useState<boolean>(() => {
+    return Boolean(getDraft<{ isOpen?: boolean }>(CREATE_ROOM_DRAFT_KEY)?.isOpen) || hasCropResult(CREATE_ROOM_CROP_SCOPE);
+  });
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
+  const [roomAiMembers, setRoomAiMembers] = useState<RoomAiMember[]>([]);
+  const [aiThinkingNames, setAiThinkingNames] = useState<string[]>([]);
+  const [speakerMode, setSpeakerMode] = useState<'character' | 'self'>(() => {
+    try {
+      return localStorage.getItem('omnige_speaker_mode') === 'self' ? 'self' : 'character';
+    } catch {
+      return 'character';
+    }
+  });
 
-  // 🧭 react-joyride 双阶段 Onboarding 导览系统状态（一用户只需引导一次）
+  const handleSpeakerModeChange = useCallback((mode: 'character' | 'self') => {
+    setSpeakerMode(mode);
+    try {
+      localStorage.setItem('omnige_speaker_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // 🧭 统一 Onboarding + 自适应三端 react-joyride 导览系统
+  const [showOnboardingModal, setShowOnboardingModal] = useState<boolean>(() => {
+    return Boolean(getDraft<{ isOpen?: boolean }>(ONBOARDING_DRAFT_KEY)?.isOpen) || hasCropResult(ONBOARDING_CROP_SCOPE);
+  });
+  const onboardingTriggeredRef = useRef<string | null>(null);
   const [runLobbyTour, setRunLobbyTour] = useState(false);
   const [runRoomTour, setRunRoomTour] = useState(false);
+  const [activeLobbySteps, setActiveLobbySteps] = useState<JoyrideStep[]>([]);
+  const [activeRoomSteps, setActiveRoomSteps] = useState<JoyrideStep[]>([]);
 
   const uKey = user?._id || user?.uid || userInfo?._id;
+  const viewportMode = isMobile ? 'mobile' : isTablet ? 'tablet' : 'desktop';
 
-  // 1. 大厅/导航引导 (当不在聊群 roomId 且用户账号已确认为有效非 guest 时触发)
-  useEffect(() => {
-    if (!roomId && uKey && uKey !== 'guest') {
-      const hasSeenLobby = 
-        localStorage.getItem(`hasSeenLobbyTour_${uKey}`) || 
-        localStorage.getItem('hasSeenLobbyTour') || 
-        localStorage.getItem('hasSeenChatTour');
-      if (!hasSeenLobby) {
-        // 关键修复：一旦判定未看过，立即先写入 localStorage 锁定，防止重复拉起/刷新重新弹出
-        localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
-        localStorage.setItem('hasSeenLobbyTour', 'true');
-        const timer = setTimeout(() => {
-          setRunLobbyTour(true);
-        }, 1200);
-        return () => clearTimeout(timer);
+  const filterVisibleJoyrideSteps = useCallback((steps: JoyrideStep[]): JoyrideStep[] => {
+    if (typeof document === 'undefined') return steps;
+    return steps.filter((step) => {
+      if (!step.target || step.target === 'body' || typeof step.target !== 'string') {
+        return true;
       }
-    }
-  }, [roomId, uKey]);
+      const el = document.querySelector(step.target) as HTMLElement | null;
+      if (!el) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+  }, []);
 
-  // 2. 群内功能引导 (当用户真正进入聊群即 roomId 存在时触发)
-  useEffect(() => {
-    if (roomId && uKey && uKey !== 'guest') {
-      const hasSeenRoom = 
-        localStorage.getItem(`hasSeenRoomTour_${uKey}`) || 
-        localStorage.getItem('hasSeenRoomTour') || 
-        localStorage.getItem('hasSeenChatTour');
-      if (!hasSeenRoom) {
-        // 关键修复：写入 localStorage 锁定
-        localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
-        localStorage.setItem('hasSeenRoomTour', 'true');
-        localStorage.setItem('hasSeenChatTour', 'true');
-        const timer = setTimeout(() => {
-          setRunRoomTour(true);
-        }, 1500);
-        return () => clearTimeout(timer);
-      }
-    }
-  }, [roomId, uKey]);
-
-  // 大厅引导步骤 (区分手机版与电脑端)
+  // 大厅引导步骤（严格适配手机 / 平板 / 电脑三端）
   const lobbyTourSteps: JoyrideStep[] = useMemo(() => {
     if (isMobile) {
       return [
@@ -1038,27 +1094,40 @@ const ChatHome = () => {
           placement: 'center',
           content: (
             <div className="text-left leading-relaxed">
-              <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
-                ✨ 欢迎来到万物阁 RP Chat 移动版！
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">
+                欢迎来到万物阁手机版
               </h3>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                在开始剧本演绎之前，先为您介绍系统菜单与控制面板的使用方式。
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                接下来带您快速了解移动端的菜单入口、扫一扫加群以及底部切换栏。
               </p>
             </div>
           ),
-          locale: { skip: <strong aria-label="skip" className="cursor-pointer hover:text-red-500">跳过</strong> },
-          disableBeacon: true,
+          skipBeacon: true,
         },
         {
           target: '.tour-mobile-menu-btn',
           placement: 'bottom',
           content: (
             <div className="text-left leading-relaxed">
-              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                ☰ 顶部系统菜单
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                顶部系统抽屉
               </h4>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                点击顶部菜单按钮，可随时查看角色主页设置、好友互动、墨香阁小说、天仪阁、商城以及系统设置。
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                点击此处可管理角色卡、好友、背包、墨香阁、天仪阁及系统设置。
+              </p>
+            </div>
+          ),
+        },
+        {
+          target: '.tour-qr-scanner',
+          placement: 'bottom',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                万物阁扫一扫
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                支持摄像头实时扫码与相册识别，一键加入好友或公开语C群聊。
               </p>
             </div>
           ),
@@ -1068,11 +1137,11 @@ const ChatHome = () => {
           placement: 'top',
           content: (
             <div className="text-left leading-relaxed">
-              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                📱 底部功能导航栏
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                底部核心导航栏
               </h4>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                底部导航栏方便您在【聊天大厅】、【动态广场】、【主页/探索】、【墨香阁】之间一键快速切换。
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                随时在【聊天大厅】、【动态广场】与【主页中心】之间一键切换。
               </p>
             </div>
           ),
@@ -1082,61 +1151,73 @@ const ChatHome = () => {
           placement: 'top',
           content: (
             <div className="text-left leading-relaxed">
-              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                💬 角色扮演聊群列表
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                群聊、私聊与 AI 伙伴
               </h4>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                点击列表中任意公开聊天室即可加入，开启专属的角色扮演与互动衍生之旅！
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                在上方页签切换「群聊」或「私聊」（包含未明与自创 AI 伙伴），点击任意对话即可开演。
               </p>
             </div>
           ),
         },
       ];
-    } else {
+    }
+
+    if (isTablet) {
       return [
         {
           target: 'body',
           placement: 'center',
           content: (
             <div className="text-left leading-relaxed">
-              <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
-                ✨ 欢迎来到万物阁 RP Chat 电脑大屏版！
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">
+                欢迎来到万物阁平板版
               </h3>
-              <p className="text-xs text-gray-600 dark:text-gray-300 mb-2">
-                专门为桌面端对戏玩家打造的高效且沉浸的角色扮演大厅。
-              </p>
-              <p className="text-[11px] text-blue-600 dark:text-blue-400 font-medium bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1.5 rounded-lg border border-blue-100 dark:border-blue-800/40">
-                💡 桌面快捷键技巧：随时按下 <code className="font-bold bg-white dark:bg-gray-800 px-1 py-0.5 rounded shadow-sm">Alt + S</code> (Mac 上为 <code className="font-bold bg-white dark:bg-gray-800 px-1 py-0.5 rounded shadow-sm">Option + S</code>) 可召唤无缝角色快捷切换悬浮面板！
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                双栏布局兼顾沉浸阅读与高频对戏，先带您熟悉平板端核心控件。
               </p>
             </div>
           ),
-          locale: { skip: <strong aria-label="skip" className="cursor-pointer hover:text-red-500">跳过</strong> },
-          disableBeacon: true,
+          skipBeacon: true,
         },
         {
-          target: '.tour-desktop-sidebar',
-          placement: 'right',
+          target: '.tour-tablet-menu-btn',
+          placement: 'bottom',
           content: (
             <div className="text-left leading-relaxed">
-              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                🖥️ 桌面端多功能导航栏
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                侧滑多功能菜单
               </h4>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                一键通达聊天大厅、动态广场、角色中心、万物商城、墨香阁小说创作、天仪阁、钻石钱包及系统设置，支持自由收缩展开。
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                点击打开全功能抽屉，直达角色中心、墨香阁、天仪阁、商城与设置。
               </p>
             </div>
           ),
         },
         {
-          target: '.tour-desktop-user-card',
-          placement: 'right',
+          target: '.tour-tablet-persona-btn',
+          placement: 'bottom',
           content: (
             <div className="text-left leading-relaxed">
-              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                🎭 个人账号与主控角色卡
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                主控角色卡入口
               </h4>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                显示您当前激活角色的人设名、守护者勋章与经验等级。点击卡片可快速切换至您的其他角色身份！
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                随时查看并切换当前激活的角色身份，或在角色中心编辑人设与头像。
+              </p>
+            </div>
+          ),
+        },
+        {
+          target: '.tour-qr-scanner',
+          placement: 'bottom',
+          content: (
+            <div className="text-left leading-relaxed">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                万物阁扫一扫
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                支持摄像头扫码、相册识图以及输入房间号/好友码快速直达。
               </p>
             </div>
           ),
@@ -1146,18 +1227,95 @@ const ChatHome = () => {
           placement: 'right',
           content: (
             <div className="text-left leading-relaxed">
-              <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-                💬 聊群与对戏列表
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+                双栏对戏列表
               </h4>
-              <p className="text-xs text-gray-600 dark:text-gray-300">
-                支持按“群聊”、“私聊”或“AI 对戏”分类过滤，点击任意聊群即可在右侧宽屏展示实时对戏窗口！
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                左侧挑选群聊或私聊（含未明与自定义 AI 伙伴），右侧宽屏实时同步剧情。
               </p>
             </div>
           ),
         },
       ];
     }
-  }, [isMobile]);
+
+    return [
+      {
+        target: 'body',
+        placement: 'center',
+        content: (
+          <div className="text-left leading-relaxed">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">
+              欢迎来到万物阁桌面版
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mb-2">
+              专门为桌面端对戏玩家打造的多栏协同工作台。
+            </p>
+            <p className="text-[11px] text-sky-700 dark:text-sky-300 font-medium bg-sky-50 dark:bg-sky-900/30 px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800/40">
+              快捷键提示：随时按下 <code className="font-bold">Alt + S</code> (Mac: Option + S) 可快捷切换角色！
+            </p>
+          </div>
+        ),
+        skipBeacon: true,
+      },
+      {
+        target: '.tour-desktop-sidebar',
+        placement: 'right',
+        content: (
+          <div className="text-left leading-relaxed">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+              左侧全功能导航栏
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              快速访问聊天大厅、动态广场、角色中心、商城、墨香阁、天仪阁及系统设置。
+            </p>
+          </div>
+        ),
+      },
+      {
+        target: '.tour-desktop-user-card',
+        placement: 'right',
+        content: (
+          <div className="text-left leading-relaxed">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+              当前账号与主控角色
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              展示您的角色身份与等级，点击可前往角色中心或随时更换演绎身份。
+            </p>
+          </div>
+        ),
+      },
+      {
+        target: '.tour-qr-scanner',
+        placement: 'bottom',
+        content: (
+          <div className="text-left leading-relaxed">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+              万物阁二维码中心
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              支持调用摄像头、相册选图及手动输入邀约码，轻松加好友或入群。
+            </p>
+          </div>
+        ),
+      },
+      {
+        target: '.tour-room-list',
+        placement: 'right',
+        content: (
+          <div className="text-left leading-relaxed">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+              群聊与私聊列表
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              切换「群聊」或「私聊」（含未明与自创 AI 伙伴），点击任意会话即可在右侧开启沉浸互动。
+            </p>
+          </div>
+        ),
+      },
+    ];
+  }, [isMobile, isTablet]);
 
   // 群内功能引导步骤
   const roomTourSteps: JoyrideStep[] = useMemo(() => [
@@ -1166,27 +1324,26 @@ const ChatHome = () => {
       placement: 'center',
       content: (
         <div className="text-left leading-relaxed">
-          <h3 className="text-base font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
-            🎉 成功进入角色扮演聊群！
+          <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">
+            进入角色扮演聊群
           </h3>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            接下来为您介绍群内专属的 5 大演绎与互动辅助功能：
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            接下来为您介绍群内的核心对戏工具：顶栏管理、角色切换、AI 共演与动作描写。
           </p>
         </div>
       ),
-      locale: { skip: <strong aria-label="skip" className="cursor-pointer hover:text-red-500">跳过</strong> },
-      disableBeacon: true,
+      skipBeacon: true,
     },
     {
       target: '.tour-room-header',
       placement: 'bottom',
       content: (
         <div className="text-left leading-relaxed">
-          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            📌 聊群顶栏与对戏看板
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+            聊群顶栏与设置入口
           </h4>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            顶栏展示聊天室名称、在线人数与置顶消息规则。您还可在此搜索群内历史消息，或打开群成员面板。
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            顶栏可搜索聊天记录、查看群成员、设置群内 AI 共演伙伴以及群聊配置。
           </p>
         </div>
       ),
@@ -1196,11 +1353,11 @@ const ChatHome = () => {
       placement: 'top',
       content: (
         <div className="text-left leading-relaxed">
-          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            🎭 自由切换发言角色
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+            自由切换发言角色
           </h4>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            点击输入框旁边的角色头像，即可在您创建的所有【角色（Persona）】身份间无缝切换，以不同人设参与对戏！
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            点击角色头像可在您名下的多张角色卡间无缝切换；输入条上方还能随时切换「角色说 / 本人说」。
           </p>
         </div>
       ),
@@ -1210,11 +1367,11 @@ const ChatHome = () => {
       placement: 'top',
       content: (
         <div className="text-left leading-relaxed">
-          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            💡 AI 剧情与台词辅助
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+            AI 台词灵感助手
           </h4>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            卡文或想不到好台词？点击此按钮，AI 将结合聊群上下文及您角色的人设，生成最贴切的台词供您一键采纳！
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            结合上文与人设一键生成台词建议；输入 @AI角色名 还能直接召唤群内 AI 伙伴读上下文接戏！
           </p>
         </div>
       ),
@@ -1224,11 +1381,11 @@ const ChatHome = () => {
       placement: 'top',
       content: (
         <div className="text-left leading-relaxed">
-          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            😊 表情与角色贴纸
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+            表情与自定义贴纸
           </h4>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            插入标准 Unicode 表情，或快速发送您解锁的精美角色专属贴纸包与动画 GIF。
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            支持标准表情及在贴纸工坊裁剪制作的专属角色表情包。
           </p>
         </div>
       ),
@@ -1238,43 +1395,173 @@ const ChatHome = () => {
       placement: 'top',
       content: (
         <div className="text-left leading-relaxed">
-          <h4 className="text-sm font-bold text-gray-800 dark:text-white mb-1.5 flex items-center gap-1.5">
-            ✍️ 剧本输入与动作模式 (/me)
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
+            剧本输入与动作模式 (/me)
           </h4>
-          <p className="text-xs text-gray-600 dark:text-gray-300">
-            在此输入消息。输入 <code>/me 眼神冷冽地看向对方...</code> 即可进入专属<strong>动作描写模式</strong>，大幅提升语感与剧情沉浸度！
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            输入 <code>/me 动作描写...</code> 即可进入斜体剧本描写模式，也可直接 @ 群内成员或 AI 伙伴。
           </p>
         </div>
       ),
     },
   ], []);
 
-  const handleLobbyTourCallback = useCallback((data: any) => {
-    const { status, type } = data;
-    // 无论是 finished, skipped, close, reset 还是 tour:end，均安全关闭引导并彻底持久化
-    if (['finished', 'skipped', 'close', 'closed', 'reset'].includes(status) || type === 'tour:end') {
+  const startAdaptiveLobbyTour = useCallback(() => {
+    const visible = filterVisibleJoyrideSteps(lobbyTourSteps);
+    if (visible.length === 0) return;
+    setActiveLobbySteps(visible);
+    setRunRoomTour(false);
+    setRunLobbyTour(true);
+  }, [filterVisibleJoyrideSteps, lobbyTourSteps]);
+
+  const startAdaptiveRoomTour = useCallback(() => {
+    const visible = filterVisibleJoyrideSteps(roomTourSteps);
+    if (visible.length === 0) return;
+    setActiveRoomSteps(visible);
+    setRunLobbyTour(false);
+    setRunRoomTour(true);
+  }, [filterVisibleJoyrideSteps, roomTourSteps]);
+
+  // 0. 检查账号是否需要触发统一 Onboarding 弹窗（支持手机 / 平板 / 电脑）
+  useEffect(() => {
+    if (!isInitialized || !isAuthenticated || !userInfo || userInfo._id === 'guest') return;
+    if (userInfo.onboarded === false && onboardingTriggeredRef.current !== userInfo._id) {
+      onboardingTriggeredRef.current = userInfo._id;
+      setRunLobbyTour(false);
+      setRunRoomTour(false);
+      setShowOnboardingModal(true);
+    }
+  }, [isInitialized, isAuthenticated, userInfo]);
+
+  // 1. 大厅/导航引导（仅在 Onboarding 完成后触发）
+  useEffect(() => {
+    if (showOnboardingModal) return;
+    if (userInfo && userInfo.onboarded === false) return;
+    if (!roomId && uKey && uKey !== 'guest') {
+      const hasSeenLobby =
+        userInfo?.isTourCompleted ||
+        localStorage.getItem(`hasSeenLobbyTour_${uKey}`) ||
+        localStorage.getItem('hasSeenLobbyTour');
+      if (!hasSeenLobby) {
+        localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
+        localStorage.setItem('hasSeenLobbyTour', 'true');
+        const timer = setTimeout(() => {
+          startAdaptiveLobbyTour();
+        }, 900);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [roomId, uKey, userInfo, showOnboardingModal, startAdaptiveLobbyTour]);
+
+  // 2. 群内功能引导（当进入具体聊群时触发）
+  useEffect(() => {
+    if (showOnboardingModal) return;
+    if (userInfo && userInfo.onboarded === false) return;
+    if (roomId && selectedRoom && uKey && uKey !== 'guest') {
+      const hasSeenRoom =
+        userInfo?.isTourCompleted ||
+        localStorage.getItem(`hasSeenRoomTour_${uKey}`) ||
+        localStorage.getItem('hasSeenRoomTour');
+      if (!hasSeenRoom) {
+        localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
+        localStorage.setItem('hasSeenRoomTour', 'true');
+        localStorage.setItem('hasSeenChatTour', 'true');
+        const timer = setTimeout(() => {
+          startAdaptiveRoomTour();
+        }, 1000);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [roomId, selectedRoom, uKey, userInfo, showOnboardingModal, startAdaptiveRoomTour]);
+
+  // 3. 监听三端「重温新手导览」自定义事件
+  useEffect(() => {
+    const handleReplayTour = () => {
+      if (uKey && uKey !== 'guest') {
+        localStorage.removeItem(`hasSeenLobbyTour_${uKey}`);
+        localStorage.removeItem(`hasSeenRoomTour_${uKey}`);
+      }
+      localStorage.removeItem('hasSeenLobbyTour');
+      localStorage.removeItem('hasSeenRoomTour');
+      localStorage.removeItem('hasSeenChatTour');
+      setShowOnboardingModal(false);
+      setTimeout(() => {
+        if (selectedRoom && (!isMobile || showChatWindow)) {
+          startAdaptiveRoomTour();
+        } else {
+          startAdaptiveLobbyTour();
+        }
+      }, 150);
+    };
+
+    window.addEventListener('omnige:replay-tour', handleReplayTour);
+    return () => window.removeEventListener('omnige:replay-tour', handleReplayTour);
+  }, [uKey, selectedRoom, isMobile, showChatWindow, startAdaptiveLobbyTour, startAdaptiveRoomTour]);
+
+  // 4. 视口尺寸跨断点切换时刷新 Joyride 目标步骤，防止定位错位
+  const prevViewportModeRef = useRef(viewportMode);
+  useEffect(() => {
+    if (prevViewportModeRef.current === viewportMode) return;
+    prevViewportModeRef.current = viewportMode;
+    if (runLobbyTour) {
+      setRunLobbyTour(false);
+      const timer = setTimeout(() => startAdaptiveLobbyTour(), 220);
+      return () => clearTimeout(timer);
+    }
+    if (runRoomTour) {
+      setRunRoomTour(false);
+      const timer = setTimeout(() => startAdaptiveRoomTour(), 220);
+      return () => clearTimeout(timer);
+    }
+  }, [viewportMode, runLobbyTour, runRoomTour, startAdaptiveLobbyTour, startAdaptiveRoomTour]);
+
+  const handleOnboardingComplete = useCallback(async () => {
+    setShowOnboardingModal(false);
+    await refreshUserInfo().catch(() => {});
+    if (uKey && uKey !== 'guest') {
+      localStorage.removeItem(`hasSeenLobbyTour_${uKey}`);
+      localStorage.removeItem(`hasSeenRoomTour_${uKey}`);
+    }
+    localStorage.removeItem('hasSeenLobbyTour');
+    localStorage.removeItem('hasSeenRoomTour');
+    setTimeout(() => {
+      if (selectedRoom && (!isMobile || showChatWindow)) {
+        startAdaptiveRoomTour();
+      } else {
+        startAdaptiveLobbyTour();
+      }
+    }, 450);
+  }, [refreshUserInfo, uKey, selectedRoom, isMobile, showChatWindow, startAdaptiveLobbyTour, startAdaptiveRoomTour]);
+
+  const handleLobbyTourCallback = useCallback((data: EventData) => {
+    const { status, type, action } = data;
+    if (status === 'finished' || status === 'skipped' || type === 'tour:end' || action === 'skip' || action === 'close') {
       setRunLobbyTour(false);
       if (uKey && uKey !== 'guest') {
         localStorage.setItem(`hasSeenLobbyTour_${uKey}`, 'true');
       }
       localStorage.setItem('hasSeenLobbyTour', 'true');
+      if (status === 'skipped' || action === 'skip') {
+        userApi.updateProfile({ isTourCompleted: true }).catch(() => {});
+      }
       if (status === 'finished') {
-        toast.success('🧭 完成大厅导航介绍！点击任意聊群即可进入对戏~', { icon: '✨' });
+        toast.success('已完成大厅导览，点击任意群聊或 AI 伙伴开始吧');
       }
     }
   }, [uKey]);
 
-  const handleRoomTourCallback = useCallback((data: any) => {
-    const { status, type } = data;
-    if (['finished', 'skipped', 'close', 'closed', 'reset'].includes(status) || type === 'tour:end') {
+  const handleRoomTourCallback = useCallback((data: EventData) => {
+    const { status, type, action } = data;
+    if (status === 'finished' || status === 'skipped' || type === 'tour:end' || action === 'skip' || action === 'close') {
       setRunRoomTour(false);
       if (uKey && uKey !== 'guest') {
         localStorage.setItem(`hasSeenRoomTour_${uKey}`, 'true');
       }
       localStorage.setItem('hasSeenRoomTour', 'true');
       localStorage.setItem('hasSeenChatTour', 'true');
+      userApi.updateProfile({ isTourCompleted: true }).catch(() => {});
       if (status === 'finished') {
-        toast.success('🎉 恭喜完成新手导览！尽情体验角色扮演吧！', { icon: '✨' });
+        toast.success('全套新手导览已完成，祝你玩得开心！');
       }
     }
   }, [uKey]);
@@ -1431,35 +1718,47 @@ const ChatHome = () => {
       if (!selectedRoom) toast.error('请先选择一个聊天室');
       return;
     }
-    
-    setIsGeneratingSuggest(true);
-    
-    try {
-      const recentMessages: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }> = 
-        messages.slice(-15).map(msg => ({
-          role: msg.personaId?._id === selectedPersona?._id ? ('user' as const) : ('other' as const),
-          content: msg.content,
-          personaName: msg.personaId?.displayName || msg.personaId?.name || '用户',
-        }));
-      
-      const result = await aiApi.getSuggest(selectedRoom._id, recentMessages);
-      
-      if (result.success && result.suggestion) {
-        setAiSuggestion(result.suggestion);
-        toast.success('AI 已生成建议，点击"使用建议"填入输入框', { icon: '✨', duration: 3000 });
-        setTimeout(() => {
-          setAiSuggestion(null);
-        }, 8000);
-      } else {
-        toast.error('生成建议失败，请稍后再试');
+
+    const runSuggest = async () => {
+      setIsGeneratingSuggest(true);
+      try {
+        const recentMessages: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }> = 
+          messages.slice(-15).map(msg => ({
+            role: msg.personaId?._id === selectedPersona?._id ? ('user' as const) : ('other' as const),
+            content: msg.content,
+            personaName: msg.personaId?.displayName || msg.personaId?.name || '用户',
+          }));
+        
+        const result = await aiApi.getSuggest(selectedRoom._id, recentMessages);
+        
+        if (result.success && result.suggestion) {
+          setAiSuggestion(result.suggestion);
+          toast.success('AI 已生成建议，点击"使用建议"填入输入框', { duration: 3000 });
+          setTimeout(() => {
+            setAiSuggestion(null);
+          }, 8000);
+        } else {
+          toast.error('生成建议失败，请稍后再试');
+        }
+      } catch (err: any) {
+        if (err instanceof ByokRequiredError) {
+          openQuickByok({
+            reason: '生成接戏灵感需先配置个人 AI API Key（仅消耗个人额度）',
+            onSuccess: () => {
+              void runSuggest();
+            },
+          });
+          return;
+        }
+        console.error('生成建议失败:', err);
+        toast.error(err?.message || '生成建议失败，请稍后再试');
+      } finally {
+        setIsGeneratingSuggest(false);
       }
-    } catch (error) {
-      console.error('生成建议失败:', error);
-      toast.error('生成建议失败，请稍后再试');
-    } finally {
-      setIsGeneratingSuggest(false);
-    }
-  }, [selectedRoom, messages, selectedPersona, isGeneratingSuggest]);
+    };
+
+    await runSuggest();
+  }, [selectedRoom, messages, selectedPersona, isGeneratingSuggest, openQuickByok]);
 
   const handleClearSuggestion = useCallback(() => {
     setAiSuggestion(null);
@@ -1472,18 +1771,10 @@ const ChatHome = () => {
   const loadAvailablePersonas = useCallback(async () => {
     if (!selectedRoom) return;
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/my-personas`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const list = Array.isArray(data) ? data : (Array.isArray(data?.personas) ? data.personas : []);
-        const available = list.filter((p: Persona) => p && p.status === 'approved');
-        setAvailablePersonas(available);
-      } else {
-        setAvailablePersonas([]);
-      }
+      const list = await personaApi.getMyPersonas();
+      const arr = Array.isArray(list) ? list : [];
+      const available = arr.filter((p: Persona) => p && p.status === 'approved');
+      setAvailablePersonas(available);
     } catch (error) {
       console.error('加载可用角色失败:', error);
       setAvailablePersonas([]);
@@ -1519,18 +1810,11 @@ const ChatHome = () => {
       const success = await switchPersona(persona);
       if (success) {
         setSelectedPersona(persona);
+        setCurrentPersona(persona);
         saveLastUsedPersona(persona._id);
         
-        const token = localStorage.getItem('token');
-        const roomsRes = await fetch(`${API_BASE}/room/my-rooms`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const data = await roomsRes.json();
-        // 🔥 不再 setRooms，使用全局数据会自动更新
-        if (data.currentPersona) setCurrentPersona(data.currentPersona);
-        
         if (selectedRoom && user) {
-          socketService.switchPersona(user.uid, persona._id);
+          socketService.switchPersona(user.uid || user._id, persona._id);
         }
         
         toast.success(`已切换至 ${persona.displayName || persona.name}`, { icon: '🎭', duration: 2000 });
@@ -1555,29 +1839,6 @@ const ChatHome = () => {
   const handleMessagesChange = useCallback((newMessages: Message[]) => {
     setMessages(newMessages);
   }, []);
-
-  const fetchPendingCount = useCallback(async () => {
-    if (!selectedRoom || (!isRoomAdmin && !isRoomOwner)) return;
-    try {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/pending`, { headers: { 'Authorization': `Bearer ${token}` } });
-      if (!res.ok) {
-        if (res.status === 401) return; // Silent return on unauthorized
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      setPendingCount(Array.isArray(data) ? data.length : 0);
-    } catch (error) { console.error('获取待审核数量失败:', error); }
-  }, [selectedRoom, isRoomAdmin, isRoomOwner]);
-
-  useEffect(() => {
-    if (selectedRoom && (isRoomAdmin || isRoomOwner)) {
-      fetchPendingCount();
-      const interval = setInterval(fetchPendingCount, 30000);
-      return () => clearInterval(interval);
-    }
-  }, [selectedRoom, isRoomAdmin, isRoomOwner, fetchPendingCount]);
 
   const handleRecall = useCallback(async (message: Message) => {
     const diffMinutes = (Date.now() - new Date(message.createdAt).getTime()) / 1000 / 60;
@@ -1605,8 +1866,6 @@ const ChatHome = () => {
   }, []);
 
   const handleDeleteSelf = useCallback(async (message: Message) => {
-    if (!confirm('删除后仅你自己看不到这条消息，其他人仍可见。确定吗？')) return;
-    
     try {
       await roomApi.deleteMessage(message._id);
       toast.success('消息已删除（仅自己不可见）');
@@ -1627,34 +1886,25 @@ const ChatHome = () => {
 
   const handleSwitchRoomPersona = useCallback(async (persona: Persona) => {
     setSelectedPersona(persona);
+    setCurrentPersona(persona);
     saveLastUsedPersona(persona._id);
     try {
-      const token = localStorage.getItem('token');
-      await fetch(`${API_BASE}/room/active-persona`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({ personaId: persona._id })
-      });
-      const roomsRes = await fetch(`${API_BASE}/room/my-rooms`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await roomsRes.json();
-      // 🔥 不再 setRooms，使用全局数据会自动更新
-      if (data.currentPersona) setCurrentPersona(data.currentPersona);
+      await switchPersona(persona);
       toast.success(`已切换至 ${persona.displayName || persona.name}`);
     } catch (error) {
       console.error('切换角色失败:', error);
       toast.error('切换失败');
     }
-  }, [saveLastUsedPersona]);
+  }, [saveLastUsedPersona, switchPersona]);
 
   // ========== 🎨 发送消息 ==========
-  const handleSendMessage = useCallback((
+  const handleSendMessage = useCallback(async (
     content: string, 
     isAction = false, 
     personaId?: string,
     isEmoji = false,
-    emojiId?: string
+    _emojiId?: string,
+    msgSpeakerMode?: 'character' | 'self'
   ) => {
     if (!selectedRoom || !user) {
       toast.error('请先选择聊天室');
@@ -1667,6 +1917,7 @@ const ChatHome = () => {
       return;
     }
     
+    const effectiveMode: 'character' | 'self' = msgSpeakerMode || speakerMode;
     let messageContent: string;
     if (isEmoji) {
       messageContent = '[表情]';
@@ -1676,20 +1927,86 @@ const ChatHome = () => {
       messageContent = content;
     }
     
-    socketService.emit('send-message', {
-      roomId: selectedRoom._id,
-      userId: user.uid,
-      personaId: pid,
-      content: messageContent,
-      isAction,
-      replyToId: replyToMessage?._id,
-      isEmoji,
-      emojiId,
-      emojiUrl: isEmoji ? content : undefined,
-    });
-    
+    const currentReplyId = replyToMessage?._id;
     setReplyToMessage(null);
-  }, [selectedRoom, selectedPersona, user, replyToMessage]);
+
+    try {
+      const { message } = await roomApi.sendMessageWithReply(selectedRoom._id, messageContent, pid, {
+        isAction,
+        replyToId: currentReplyId,
+        isEmoji,
+        emojiUrl: isEmoji ? content : undefined,
+        speakMode: effectiveMode,
+        metadata: { speakerMode: effectiveMode },
+      });
+
+      setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
+
+      // 检测是否 @ 了群内 AI 共演伙伴（单条最多触发 2 位）
+      if (!isEmoji && roomAiMembers.length > 0) {
+        const lowerText = content.toLowerCase();
+        const mentionedAis = roomAiMembers
+          .filter((member) => {
+            const name = (member.aiPersona?.name || '').trim().toLowerCase();
+            return name && lowerText.includes(`@${name}`);
+          })
+          .slice(0, 2);
+
+        if (mentionedAis.length > 0) {
+          const callerDisplayName =
+            effectiveMode === 'self'
+              ? user?.displayName || user?.username || selectedPersona?.displayName || selectedPersona?.name || '旅人'
+              : selectedPersona?.displayName || selectedPersona?.name || user?.displayName || '旅人';
+
+          const runMentionAi = async (member: RoomAiMember) => {
+            setAiThinkingNames((prev) => Array.from(new Set([...prev, member.aiPersona.name])));
+            try {
+              const aiReplies = await groupAiService.triggerGroupAiReply({
+                roomId: selectedRoom._id,
+                roomName: selectedRoom.name,
+                aiPersona: member.aiPersona,
+                callerName: callerDisplayName,
+                callerSpeakerMode: effectiveMode,
+                userMessageText: messageContent,
+                activePersonaName: selectedPersona?.displayName || selectedPersona?.name,
+                onSegmentSent: (segMsg) => {
+                  setMessages((prev) => (prev.some((m) => m._id === segMsg._id) ? prev : [...prev, segMsg]));
+                },
+              });
+              if (Array.isArray(aiReplies) && aiReplies.length > 0) {
+                setMessages((prev) => {
+                  const existing = new Set(prev.map((m) => m._id));
+                  const next = aiReplies.filter((m) => !existing.has(m._id));
+                  return next.length > 0 ? [...prev, ...next] : prev;
+                });
+              }
+            } catch (aiErr: any) {
+              if (aiErr instanceof ByokRequiredError) {
+                openQuickByok({
+                  reason: `召唤 @${member.aiPersona.name} 需要先配置个人 AI API Key（仅消耗个人额度）`,
+                  onSuccess: () => {
+                    void runMentionAi(member);
+                  },
+                });
+                return;
+              }
+              console.error('群聊 @AI 共演回复失败:', aiErr);
+              toast.error(aiErr?.message || `${member.aiPersona.name} 暂时无法回应`);
+            } finally {
+              setAiThinkingNames((prev) => prev.filter((n) => n !== member.aiPersona.name));
+            }
+          };
+
+          for (const member of mentionedAis) {
+            await runMentionAi(member);
+          }
+        }
+      }
+    } catch (error: any) {
+      console.error('发送消息失败:', error);
+      toast.error(error?.message || '发送失败，请稍后重试');
+    }
+  }, [selectedRoom, selectedPersona, user, replyToMessage, speakerMode, roomAiMembers, openQuickByok]);
 
   // ========== 🎙️ 发送语音消息 ==========
   const handleSendAudio = useCallback(async (audioBlob: Blob, duration: number) => {
@@ -1709,18 +2026,21 @@ const ChatHome = () => {
         throw new Error('上传失败');
       }
       
-      socketService.emit('send-message', {
-        roomId: selectedRoom._id,
-        userId: user.uid,
-        personaId: selectedPersona._id,
-        content: '[语音消息]',
-        isAction: false,
-        replyToId: replyToMessage?._id,
-        isAudio: true,
-        audioUrl: uploadResult.url,
-        audioDuration: duration,
-      });
-      
+      const currentReplyId = replyToMessage?._id;
+      const { message } = await roomApi.sendMessageWithReply(
+        selectedRoom._id,
+        '[语音消息]',
+        selectedPersona._id,
+        {
+          isAction: false,
+          replyToId: currentReplyId,
+          isAudio: true,
+          audioUrl: uploadResult.url,
+          audioDuration: duration,
+        }
+      );
+
+      setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
       setReplyToMessage(null);
       toast.success('语音消息已发送');
     } catch (error) {
@@ -1730,7 +2050,7 @@ const ChatHome = () => {
   }, [selectedRoom, selectedPersona, user, replyToMessage]);
 
   // ========== 🎵 分享音乐 ==========
-  const handleShareMusic = useCallback((music: any) => {
+  const handleShareMusic = useCallback(async (music: any) => {
     if (!selectedRoom || !user) {
       toast.error('请先选择聊天室');
       return;
@@ -1754,17 +2074,24 @@ const ChatHome = () => {
       cleanTitle: music.cleanTitle,
     };
     
-    socketService.emit('send-message', {
-      roomId: selectedRoom._id,
-      userId: user.uid,
-      personaId: selectedPersona._id,
-      content: JSON.stringify(musicData),
-      isAction: false,
-      replyToId: replyToMessage?._id,
-    });
-    
-    toast.success(`🎵 分享歌曲: ${music.title}`);
-    setShowMusicSearch(false);
+    try {
+      const { message } = await roomApi.sendMessageWithReply(
+        selectedRoom._id,
+        JSON.stringify(musicData),
+        selectedPersona._id,
+        {
+          isAction: false,
+          replyToId: replyToMessage?._id,
+        }
+      );
+      setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
+      setReplyToMessage(null);
+      toast.success(`🎵 分享歌曲: ${music.title}`);
+      setShowMusicSearch(false);
+    } catch (error: any) {
+      console.error('分享音乐失败:', error);
+      toast.error(error?.message || '分享歌曲失败');
+    }
   }, [selectedRoom, selectedPersona, user, replyToMessage]);
 
   // ========== 🧧 打开红包 ==========
@@ -1918,16 +2245,29 @@ const ChatHome = () => {
     };
   }, [hasMoreMessages, isLoadingMore, loadMoreMessages, initialUnreadCount]);
 
-  // ========== 认证和初始化 ==========
+  // ========== 认证和初始化（连接真实 Supabase 登录用户） ==========
   useEffect(() => {
-    const unsubscribe = auth.onAuthStateChanged(async (firebaseUser) => {
-      if (!firebaseUser) { navigate('/'); return; }
-      setUser(firebaseUser);
+    let cancelled = false;
+    if (userInfo) {
+      setUser({ ...userInfo, uid: userInfo._id });
       setAuthChecked(true);
-      try { const token = localStorage.getItem('token'); if (token) await authApi.getCurrentUser(); } catch {}
-    });
-    return () => unsubscribe();
-  }, [navigate]);
+      return;
+    }
+    authApi
+      .getCurrentUser()
+      .then((current) => {
+        if (!cancelled && current) {
+          setUser({ ...current, uid: current._id });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAuthChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userInfo]);
 
   useEffect(() => {
     if (!authChecked || !user) return;
@@ -2001,7 +2341,6 @@ const ChatHome = () => {
           setSelectedRoom(room);
           setSelectedPrivateChat(null);
           setShowUserList(false);
-          setShowAIChat(false);
           setReplyToMessage(null);
           setAiSuggestion(null);
           if (isMobile) setShowChatWindow(true);
@@ -2020,45 +2359,57 @@ const ChatHome = () => {
   useEffect(() => {
     if (targetPersonaId) {
       if (!selectedPrivateChat || selectedPrivateChat.id !== targetPersonaId) {
-        // 先看是不是在好友列表里
+        // 先看是不是在好友 / AI 伙伴列表里
         const friend = friends?.find(f => f.friend && (f.friend._id === targetPersonaId || f.friend.id === targetPersonaId));
         if (friend && friend.friend) {
           setSelectedPrivateChat({
             id: targetPersonaId,
-            name: friend.friend.name,
+            name: friend.friend.displayName || friend.friend.name,
             avatar: friend.friend.avatar,
-            number: friend.friend.sameNameNumber
+            number: friend.friend.instanceNumber ?? friend.friend.sameNameNumber
           });
           setSelectedRoom(null);
-          setShowUserList(false);
-          setShowAIChat(false);
+          setShowUserList(true);
           setReplyToMessage(null);
           setAiSuggestion(null);
           if (isMobile) setShowChatWindow(true);
         } else {
-          // 否则，从 API 加载该角色的公共信息
+          // 否则，从 personaApi 加载该角色或 AI 伙伴的信息
           const fetchTargetPersona = async () => {
             try {
-              const res = await fetch(`${API_BASE}/persona/${targetPersonaId}`, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-              });
-              if (res.ok) {
-                const data = await res.json();
+              const data = await personaApi.getPersonaDetail(targetPersonaId);
+              if (data) {
                 setSelectedPrivateChat({
                   id: targetPersonaId,
-                  name: data.name,
+                  name: data.displayName || data.name,
                   avatar: data.avatar,
-                  number: data.sameNameNumber
+                  number: data.instanceNumber ?? data.sameNameNumber
                 });
                 setSelectedRoom(null);
-                setShowUserList(false);
-                setShowAIChat(false);
+                setShowUserList(true);
                 setReplyToMessage(null);
                 setAiSuggestion(null);
                 if (isMobile) setShowChatWindow(true);
               }
-            } catch (err) {
-              console.error('Failed to load target persona:', err);
+            } catch {
+              const aiRes = await supabase
+                .from('ai_personas')
+                .select('id, name, avatar_url, instance_number')
+                .eq('id', targetPersonaId)
+                .maybeSingle();
+              if (aiRes.data) {
+                setSelectedPrivateChat({
+                  id: aiRes.data.id,
+                  name: aiRes.data.name,
+                  avatar: aiRes.data.avatar_url || DEFAULT_AVATAR_URL,
+                  number: aiRes.data.instance_number ?? undefined
+                });
+                setSelectedRoom(null);
+                setShowUserList(true);
+                setReplyToMessage(null);
+                setAiSuggestion(null);
+                if (isMobile) setShowChatWindow(true);
+              }
             }
           };
           fetchTargetPersona();
@@ -2071,25 +2422,24 @@ const ChatHome = () => {
   useEffect(() => {
     if (!roomId && !targetPersonaId) {
       if (tabParam === 'ai') {
-        setShowAIChat(true);
-        setShowUserList(false);
-        setSelectedRoom(null);
-        setSelectedPrivateChat(null);
-        if (isMobile) setShowChatWindow(true);
+        const targetAiId = searchParams.get('aiId');
+        if (targetAiId) {
+          navigate(`/private-chat/${targetAiId}`, { replace: true });
+        } else {
+          navigate('/chat?tab=private', { replace: true });
+        }
       } else if (tabParam === 'private') {
         setShowUserList(true);
-        setShowAIChat(false);
         setSelectedRoom(null);
         setSelectedPrivateChat(null);
-        if (isMobile) setShowChatWindow(true);
+        if (isMobile) setShowChatWindow(false);
       } else {
-        setShowAIChat(false);
         setShowUserList(false);
         setSelectedRoom(null);
         setSelectedPrivateChat(null);
       }
     }
-  }, [roomId, targetPersonaId, tabParam, isMobile]);
+  }, [roomId, targetPersonaId, tabParam, isMobile, navigate, searchParams]);
 
   // ⚡ 全局 Smart Polling 触发房间最新消息静默拉取与平滑增量追加
   useEffect(() => {
@@ -2105,7 +2455,7 @@ const ChatHome = () => {
             return [...prev, ...newMsgs];
           });
         }
-      } catch (err) {
+      } catch {
         // 静默失败
       }
     };
@@ -2116,44 +2466,95 @@ const ChatHome = () => {
     };
   }, [selectedRoom?._id]);
 
-  useEffect(() => {
-    // 立即同步重置，防止切换房间时短暂使用旧权限引发 403 API 异常
-    setIsRoomAdmin(false);
-    setIsRoomOwner(false);
-    setPendingCount(0);
+  const loadRoomPermissions = useCallback(async () => {
+    const uid = user?.uid || user?._id;
+    if (!selectedRoom?._id || !uid || !/^[0-9a-f-]{36}$/i.test(selectedRoom._id)) {
+      setIsRoomAdmin(false);
+      setIsRoomOwner(false);
+      setPendingCount(0);
+      return;
+    }
 
-    if (!selectedRoom || !selectedPersona) return;
-    
-    const loadPermissions = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/members`, { headers: { 'Authorization': `Bearer ${token}` } });
-        if (!res.ok) { setIsRoomAdmin(false); setIsRoomOwner(false); return; }
-        const members = await res.json();
-        const current = members.find((m: any) => m.personaId?._id === selectedPersona._id);
-        setIsRoomAdmin(current?.role === 'admin' || current?.role === 'owner');
-        setIsRoomOwner(current?.role === 'owner');
-      } catch { setIsRoomAdmin(false); setIsRoomOwner(false); }
-    };
-    loadPermissions();
-  }, [selectedRoom?._id, selectedPersona?._id]);
+    try {
+      const [{ data: roomRow }, { data: memberRow }] = await Promise.all([
+        supabase
+          .from('rooms')
+          .select('creator_user_id')
+          .eq('id', selectedRoom._id)
+          .maybeSingle(),
+        supabase
+          .from('room_members')
+          .select('role')
+          .eq('room_id', selectedRoom._id)
+          .eq('user_id', uid)
+          .eq('status', 'active')
+          .maybeSingle(),
+      ]);
+
+      const ownerFlag =
+        roomRow?.creator_user_id === uid ||
+        selectedRoom.creatorUserId === uid ||
+        memberRow?.role === 'owner';
+      const adminFlag = ownerFlag || memberRow?.role === 'admin';
+      setIsRoomOwner(Boolean(ownerFlag));
+      setIsRoomAdmin(Boolean(adminFlag));
+
+      if (adminFlag) {
+        const [{ count: memberPending }, { count: aiPending }] = await Promise.all([
+          supabase
+            .from('room_members')
+            .select('id', { count: 'exact', head: true })
+            .eq('room_id', selectedRoom._id)
+            .eq('status', 'pending'),
+          supabase
+            .from('room_ai_members')
+            .select('id', { count: 'exact', head: true })
+            .eq('room_id', selectedRoom._id)
+            .eq('status', 'pending'),
+        ]);
+        setPendingCount((memberPending || 0) + (aiPending || 0));
+      } else {
+        setPendingCount(0);
+      }
+    } catch {
+      setIsRoomOwner(false);
+      setIsRoomAdmin(false);
+      setPendingCount(0);
+    }
+  }, [selectedRoom?._id, selectedRoom?.creatorUserId, user?.uid, user?._id]);
+
+  useEffect(() => {
+    void loadRoomPermissions();
+  }, [loadRoomPermissions]);
 
   const selectedPersonaRef = useRef(selectedPersona);
   useEffect(() => {
     selectedPersonaRef.current = selectedPersona;
   }, [selectedPersona]);
 
+  const loadRoomAiMembers = useCallback(async () => {
+    if (!selectedRoom?._id) {
+      setRoomAiMembers([]);
+      return;
+    }
+    try {
+      const members = await groupAiService.getRoomAiMembers(selectedRoom._id);
+      setRoomAiMembers(members);
+    } catch (error) {
+      console.error('加载群内 AI 角色失败:', error);
+    }
+  }, [selectedRoom?._id]);
+
   const loadRoomPersonas = useCallback(async () => {
     if (!selectedRoom?._id) return;
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${selectedRoom._id}/my-personas`, { headers: { 'Authorization': `Bearer ${token}` } });
-      const data = await res.json();
+      const data = await personaApi.getMyPersonas();
       if (Array.isArray(data) && data.length > 0) {
-        setRoomPersonas(data);
-        const currentPersona = selectedPersonaRef.current;
-        if (!data.find((p: Persona) => p._id === currentPersona?._id)) {
-          setSelectedPersona(data[0]);
+        const approved = data.filter((p: Persona) => p && p.status === 'approved');
+        setRoomPersonas(approved);
+        const currentPersonaObj = selectedPersonaRef.current;
+        if (approved.length > 0 && !approved.find((p: Persona) => p._id === currentPersonaObj?._id)) {
+          setSelectedPersona(approved[0]);
         }
       }
     } catch (error) { console.error('加载群 Persona 失败:', error); }
@@ -2162,18 +2563,33 @@ const ChatHome = () => {
   useEffect(() => {
     if (selectedRoom?._id) {
       loadRoomPersonas();
+      loadRoomAiMembers();
+    } else {
+      setRoomAiMembers([]);
     }
-  }, [selectedRoom?._id, loadRoomPersonas]);
+  }, [selectedRoom?._id, loadRoomPersonas, loadRoomAiMembers]);
+
+  useEffect(() => {
+    const handleFocusRefresh = () => {
+      void loadRoomAiMembers();
+      void loadRoomPermissions();
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    window.addEventListener('omnige:room-ai-updated', handleFocusRefresh);
+    return () => {
+      window.removeEventListener('focus', handleFocusRefresh);
+      window.removeEventListener('omnige:room-ai-updated', handleFocusRefresh);
+    };
+  }, [loadRoomAiMembers, loadRoomPermissions]);
 
   // ========== Socket 事件 ==========
   useEffect(() => {
     if (!authChecked || !user) return;
-    const token = localStorage.getItem('token');
-    const userId = localStorage.getItem('userId');
-    if (!token) return;
+    const token = localStorage.getItem('token') || '';
+    const userId = user.uid || user._id || localStorage.getItem('userId');
+    if (!userId) return;
 
-    console.log('🔌 连接 Socket, userId:', userId);
-    socketService.connect(token, userId || undefined);
+    socketService.connect(token, String(userId));
 
     const handleNewMessage = (message: any) => {
       console.log('📨 [Socket] 收到新消息:', {
@@ -2217,7 +2633,7 @@ const ChatHome = () => {
             </div>
           </div>
         ), { duration: 3000, position: 'top-right' });
-        notificationService.onNewMessage(message, user?.uid, selectedPersona?._id, selectedPersona?.name);
+        notificationService.onNewMessage();
       }
       
       const msgRoomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
@@ -2408,15 +2824,15 @@ const ChatHome = () => {
     setShowChatWindow(false); 
     setSelectedPrivateChat(null);
     setSelectedRoom(null);
-    setShowAIChat(false);
     setReplyToMessage(null);
     setAiSuggestion(null);
-    navigate('/chat');
-  }, [navigate]);
+    navigate(showUserList ? '/chat?tab=private' : '/chat');
+  }, [navigate, showUserList]);
 
   const handleLeaveRoom = async () => {
     if (!selectedRoom) return;
     const leavingRoomId = selectedRoom._id;
+    const uid = user?.uid || user?._id;
     toast.custom((t) => (
       <div className={`bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 max-w-sm mx-4 border border-gray-100 dark:border-gray-700 ${t.visible ? 'animate-in fade-in slide-in-from-bottom-2' : 'animate-out fade-out slide-out-to-bottom-2'}`}>
         <p className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-2">退出群聊</p>
@@ -2426,30 +2842,29 @@ const ChatHome = () => {
           <button onClick={async () => {
             toast.dismiss(t.id);
             try {
-              const token = localStorage.getItem('token');
-              const res = await fetch(`${API_BASE}/room/${leavingRoomId}/leave`, {
-                method: 'POST', headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
-              });
-              const data = await res.json();
-              if (res.ok) {
-                toast.success(data.message || '已退出');
-                // 1. 显式调用 socket 离开对应房间
-                socketService.leaveRoom(leavingRoomId);
-                // 2. 清理 currentRoomIdRef 与 selectedRoom 本地状态
-                currentRoomIdRef.current = null;
-                setSelectedRoom(null);
-                setMessages([]);
-                setReplyToMessage(null);
-                setAiSuggestion(null);
-                setShowChatWindow(false);
-                // 3. 刷新全局 Room 列表
-                if (refreshRooms) {
-                  refreshRooms();
-                }
-                // 4. 重定向回 /chat，清空 URL 中的 roomId 参数
-                navigate('/chat', { replace: true });
-              } else toast.error(data.error || '退出失败');
-            } catch { toast.error('退出失败'); }
+              if (uid) {
+                const { error: leaveErr } = await supabase
+                  .from('room_members')
+                  .delete()
+                  .eq('room_id', leavingRoomId)
+                  .eq('user_id', uid);
+                if (leaveErr) throw leaveErr;
+              }
+              toast.success('已退出群聊');
+              socketService.leaveRoom(leavingRoomId);
+              currentRoomIdRef.current = null;
+              setSelectedRoom(null);
+              setMessages([]);
+              setReplyToMessage(null);
+              setAiSuggestion(null);
+              setShowChatWindow(false);
+              if (refreshRooms) {
+                await refreshRooms();
+              }
+              navigate('/chat', { replace: true });
+            } catch (err: any) {
+              toast.error(err?.message || '退出群聊失败');
+            }
           }} className="flex-1 py-2 bg-red-500 text-white rounded-xl hover:bg-red-600 transition shadow-md">确定退出</button>
         </div>
       </div>
@@ -2458,67 +2873,92 @@ const ChatHome = () => {
 
   const handleReport = () => toast('举报功能开发中，请通过邮件联系我们：zhoyi.lee@gmail.com', { icon: '📧', duration: 5000 });
 
-  if (!authChecked) return <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 flex items-center justify-center"><div className="text-white/60 text-lg animate-pulse">加载中...</div></div>;
-  if (error) return <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900"><div className="text-center"><div className="text-6xl mb-4">😢</div><p className="text-red-500 mb-6">{error}</p><button onClick={() => window.location.reload()} className="bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-6 py-3 rounded-xl shadow-md hover:shadow-lg transition">重试</button></div></div>;
+  if (!authChecked) return <div className="min-h-[100dvh] bg-slate-950 flex items-center justify-center"><div className="text-white/70 text-base font-medium">正在加载万物阁...</div></div>;
+  if (error) return <div className="h-[100dvh] flex items-center justify-center bg-gray-50 dark:bg-gray-900"><div className="text-center"><div className="text-6xl mb-4">😢</div><p className="text-red-500 mb-6">{error}</p><button onClick={() => setError('')} className="bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-6 py-3 rounded-xl shadow-md hover:shadow-lg transition">重试</button></div></div>;
 
   // ========== 渲染函数 ==========
   const renderChatList = () => {
-    // 🔥 使用全局 rooms 数据
-    const roomList = rooms || [];
+    const q = sidebarSearch.trim().toLowerCase();
+    const roomList = (rooms || []).filter((r) => !q || r.name.toLowerCase().includes(q));
+    const friendList = (friends || []).filter((f) => {
+      const name = (f.friend?.displayName || f.friend?.name || '').toLowerCase();
+      return !q || name.includes(q);
+    });
+    const aiPartners = friendList.filter(
+      (f) => f.friend?.category === 'ai' || f.friend?._id === OFFICIAL_WEIMING_PERSONA_ID
+    );
+    const humanFriends = friendList.filter(
+      (f) => !(f.friend?.category === 'ai' || f.friend?._id === OFFICIAL_WEIMING_PERSONA_ID)
+    );
     
     return (
       <div className="h-full flex flex-col bg-white dark:bg-gray-900">
         <div className="p-4 border-b border-gray-100 dark:border-gray-800 flex-shrink-0">
           <div className="bg-gray-100 dark:bg-gray-800 rounded-full px-4 py-2.5 flex items-center text-gray-400">
-            <svg className="w-5 h-5 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-            <input type="text" placeholder="搜索聊天" className="bg-transparent flex-1 outline-none text-gray-600 dark:text-gray-300 placeholder-gray-400 text-sm" />
+            <Search className="w-4 h-4 mr-2 flex-shrink-0" />
+            <input
+              type="text"
+              value={sidebarSearch}
+              onChange={(e) => setSidebarSearch(e.target.value)}
+              placeholder={showUserList ? '搜索 AI 伙伴或好友' : '搜索群聊'}
+              className="bg-transparent flex-1 min-w-0 outline-none text-gray-600 dark:text-gray-300 placeholder-gray-400 text-base sm:text-sm"
+            />
+            {sidebarSearch && (
+              <button
+                type="button"
+                onClick={() => setSidebarSearch('')}
+                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 ml-1"
+                aria-label="清空搜索"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
-        <div className="px-4 py-2 flex-shrink-0">
-          <button onClick={() => setShowCreateRoom(true)} className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 text-white py-2.5 rounded-xl hover:from-blue-600 hover:to-cyan-600 transition flex items-center justify-center gap-2 shadow-md text-sm font-medium">
-            <Plus className="w-5 h-5" />
-            创建新聊天室
-          </button>
-        </div>
+        {!showUserList ? (
+          <div className="px-4 py-2 flex-shrink-0">
+            <button onClick={() => setShowCreateRoom(true)} className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 text-white py-2.5 rounded-xl hover:from-blue-600 hover:to-cyan-600 transition flex items-center justify-center gap-2 shadow-md text-sm font-medium">
+              <Plus className="w-5 h-5" />
+              创建新聊天室
+            </button>
+          </div>
+        ) : isMobile ? (
+          <div className="px-4 py-2 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPrivateChat(null);
+                setShowChatWindow(true);
+              }}
+              className="w-full bg-gradient-to-r from-sky-500 to-cyan-500 text-white py-2.5 rounded-xl hover:from-sky-600 hover:to-cyan-600 transition flex items-center justify-center gap-2 shadow-md text-sm font-medium"
+            >
+              <Users className="w-4 h-4" />
+              <span>好友与捏 AI 管理</span>
+            </button>
+          </div>
+        ) : null}
         
         <div className="flex border-b border-gray-200 dark:border-gray-800 flex-shrink-0">
           <button 
             onClick={() => { 
-              setShowAIChat(true); 
               setShowUserList(false); 
               setSelectedRoom(null); 
               setSelectedPrivateChat(null); 
-              if (isMobile) setShowChatWindow(true);
-              navigate('/chat?tab=ai');
-            }} 
-            className={`flex-1 py-2.5 text-sm font-medium transition relative ${showAIChat ? 'text-purple-600 dark:text-purple-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
-          >
-            <Sparkles className="w-4 h-4 inline mr-1" />
-            AI 对戏
-            {showAIChat && <div className="absolute bottom-0 left-1/4 right-1/4 h-0.5 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full" />}
-          </button>
-          <button 
-            onClick={() => { 
-              setShowAIChat(false); 
-              setShowUserList(false); 
-              setSelectedRoom(null); 
-              setSelectedPrivateChat(null); 
-              if (isMobile) setShowChatWindow(true);
+              if (isMobile) setShowChatWindow(false);
               navigate('/chat');
             }} 
-            className={`flex-1 py-2.5 text-sm font-medium transition relative ${!showUserList && !showAIChat ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
+            className={`flex-1 py-2.5 text-sm font-medium transition relative ${!showUserList ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
           >
             <MessageCircle className="w-4 h-4 inline mr-1" />
             群聊
-            {!showUserList && !showAIChat && <div className="absolute bottom-0 left-1/4 right-1/4 h-0.5 bg-gradient-to-r from-blue-500 to-cyan-500 rounded-full" />}
+            {!showUserList && <div className="absolute bottom-0 left-1/4 right-1/4 h-0.5 bg-gradient-to-r from-blue-500 to-cyan-500 rounded-full" />}
           </button>
           <button 
             onClick={() => { 
               setShowUserList(true); 
-              setShowAIChat(false); 
               setSelectedRoom(null); 
               setSelectedPrivateChat(null); 
-              if (isMobile) setShowChatWindow(true);
+              if (isMobile) setShowChatWindow(false);
               navigate('/chat?tab=private');
             }} 
             className={`flex-1 py-2.5 text-sm font-medium transition relative ${showUserList ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'}`}
@@ -2529,34 +2969,42 @@ const ChatHome = () => {
           </button>
         </div>
         
-        <div className="tour-room-list flex-1 overflow-y-auto">
-          {showCreateRoom && <CreateRoom onClose={() => setShowCreateRoom(false)} onSuccess={() => window.location.reload()} />}
-          {!showUserList && !showAIChat && !loading && roomList.length === 0 && (
+        <div className="tour-room-list flex-1 min-h-0 overflow-y-auto">
+          {!showUserList && !loading && roomList.length === 0 && (
             <div className="text-center py-12 flex flex-col items-center gap-3 px-4">
               <svg className="w-20 h-20 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
-              <p className="text-gray-400 dark:text-gray-500">还没有加入任何聊天室</p>
-              <button onClick={() => setShowCreateRoom(true)} className="mt-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-2 rounded-xl text-sm font-medium hover:shadow-lg transition shadow-md">创建新聊天室 →</button>
+              <p className="text-gray-400 dark:text-gray-500">{q ? '未找到匹配群聊' : '还没有加入任何聊天室'}</p>
+              {!q && (
+                <button onClick={() => setShowCreateRoom(true)} className="mt-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-2 rounded-xl text-sm font-medium hover:shadow-lg transition shadow-md">创建新聊天室 →</button>
+              )}
             </div>
           )}
-          {!showUserList && !showAIChat && roomList.length > 0 && (
+          {!showUserList && roomList.length > 0 && (
             roomList.map(room => (
               <div 
                 key={room._id} 
                 onClick={() => handleSelectRoom(room)} 
-                className={`px-4 py-3.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-800 active:bg-gray-100 transition ${selectedRoom?._id === room._id && !isMobile ? 'bg-blue-50 dark:bg-gray-800 border-l-4 border-blue-500' : ''}`}
+                className={`px-4 py-3.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-800 active:bg-gray-100 transition ${selectedRoom?._id === room._id && !isMobile ? 'bg-sky-50/90 dark:bg-sky-950/30 ring-1 ring-inset ring-sky-200 dark:ring-sky-800/60' : ''}`}
               >
                 <div className="flex items-center gap-3">
                   <div className="relative flex-shrink-0">
-                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold text-lg shadow-md">
-                      {room?.name?.charAt(0) || '?'}
-                    </div>
+                    {room.avatar ? (
+                      <img
+                        src={room.avatar}
+                        alt={room.name}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-full object-cover shadow-md border border-slate-200/70 dark:border-slate-700/70"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold text-lg shadow-md">
+                        {room?.name?.charAt(0) || '?'}
+                      </div>
+                    )}
                     {room.onlineCount ? (
-                      <div className="absolute -bottom-1 -right-1 bg-green-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white font-medium">
+                      <div className="absolute -bottom-1 -right-1 bg-emerald-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-900 font-medium">
                         {room.onlineCount}
                       </div>
-                    ) : (
-                      <div className="absolute -bottom-1 -right-1 w-3.5 h-3.5 bg-gray-400 rounded-full border-2 border-white"></div>
-                    )}
+                    ) : null}
                   </div>
                   
                   <div className="flex-1 min-w-0">
@@ -2595,37 +3043,128 @@ const ChatHome = () => {
               </div>
             ))
           )}
+
+          {showUserList && (
+            <div className="divide-y divide-gray-100 dark:divide-gray-800">
+              {aiPartners.length > 0 && (
+                <div>
+                  <div className="px-4 py-2 bg-sky-50/60 dark:bg-sky-950/30 text-[11px] font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+                    <Bot className="w-3.5 h-3.5" />
+                    <span>AI 专属伙伴</span>
+                  </div>
+                  {aiPartners.map((item) => {
+                    const target = item.friend;
+                    if (!target) return null;
+                    const tid = target._id || target.id || '';
+                    const isSelected = selectedPrivateChat?.id === tid && !isMobile;
+                    return (
+                      <div
+                        key={`ai-${item._id}`}
+                        onClick={() => {
+                          if (isMobile) setShowChatWindow(true);
+                          navigate(`/private-chat/${tid}`);
+                        }}
+                        className={`px-4 py-3 flex items-center gap-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition ${
+                          isSelected ? 'bg-sky-50/90 dark:bg-sky-950/30 ring-1 ring-inset ring-sky-200 dark:ring-sky-800/60' : ''
+                        }`}
+                      >
+                        <AvatarFrame
+                          avatarUrl={target.avatar || DEFAULT_AVATAR_URL}
+                          size="sm"
+                          className="flex-shrink-0"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
+                              {target.displayName || target.name}
+                            </span>
+                            <RoleIdentityBadges
+                              category={target.category || 'ai'}
+                              roleMode={target.roleMode}
+                              aiOrigin={target.aiOrigin}
+                              instanceNumber={target.instanceNumber}
+                              sameNameNumber={target.sameNameNumber}
+                            />
+                          </div>
+                          {target.description && (
+                            <p className="text-xs text-gray-400 truncate mt-0.5">{target.description}</p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {humanFriends.length > 0 && (
+                <div>
+                  <div className="px-4 py-2 bg-slate-50/70 dark:bg-slate-800/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    角色好友 ({humanFriends.length})
+                  </div>
+                  {humanFriends.map((item) => {
+                    const target = item.friend;
+                    if (!target) return null;
+                    const tid = target._id || target.id || '';
+                    const isSelected = selectedPrivateChat?.id === tid && !isMobile;
+                    return (
+                      <div
+                        key={`fr-${item._id}`}
+                        onClick={() => {
+                          if (isMobile) setShowChatWindow(true);
+                          navigate(`/private-chat/${tid}`);
+                        }}
+                        className={`px-4 py-3 flex items-center gap-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition ${
+                          isSelected ? 'bg-sky-50/90 dark:bg-sky-950/30 ring-1 ring-inset ring-sky-200 dark:ring-sky-800/60' : ''
+                        }`}
+                      >
+                        <AvatarFrame
+                          avatarUrl={target.avatar || DEFAULT_AVATAR_URL}
+                          size="sm"
+                          className="flex-shrink-0"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
+                              {target.displayName || target.name}
+                            </span>
+                            <RoleIdentityBadges
+                              category={target.category}
+                              roleMode={target.roleMode}
+                              aiOrigin={target.aiOrigin}
+                              instanceNumber={target.instanceNumber}
+                              sameNameNumber={target.sameNameNumber}
+                            />
+                          </div>
+                          {target.description && (
+                            <p className="text-xs text-gray-400 truncate mt-0.5">{target.description}</p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {aiPartners.length === 0 && humanFriends.length === 0 && (
+                <div className="text-center py-10 px-4 text-sm text-gray-400 dark:text-gray-500">
+                  {q ? '未找到匹配好友或 AI 伙伴' : '点击右侧好友面板添加好友或创建专属 AI'}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
   };
 
   const renderChatWindow = () => {
-    if (showUserList) {
-      return (
-        <FriendList 
-          onSelectFriend={(personaId, personaName, personaAvatar, personaNumber) => {
-            setShowUserList(false);
-            if (isMobile) {
-              setShowChatWindow(true);
-            }
-            navigate(`/private-chat/${personaId}`);
-          }}
-          onClose={() => setShowUserList(false)}
-        />
-      );
-    }
-    
     if (isMobile && !showChatWindow) return null;
-    
-    if (showAIChat) {
-      return <AIChatRoom onClose={isMobile ? handleBackToList : undefined} />;
-    }
-    
+
     if (selectedPrivateChat) {
       return (
         <PrivateChat
           isOpen={true}
+          embedded={true}
           onClose={() => {
             setSelectedPrivateChat(null);
             handleBackToList();
@@ -2634,6 +3173,21 @@ const ChatHome = () => {
           targetPersonaName={selectedPrivateChat.name}
           targetPersonaAvatar={selectedPrivateChat.avatar}
           targetPersonaNumber={selectedPrivateChat.number}
+        />
+      );
+    }
+
+    if (showUserList) {
+      return (
+        <FriendList 
+          onSelectFriend={(personaId) => {
+            setShowUserList(true);
+            if (isMobile) {
+              setShowChatWindow(true);
+            }
+            navigate(`/private-chat/${personaId}`);
+          }}
+          onClose={() => setShowUserList(false)}
         />
       );
     }
@@ -2685,31 +3239,55 @@ const ChatHome = () => {
     });
 
     return (
-      <div className="h-full flex flex-col bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
-        <div style={headerStyle} className={`backdrop-blur-xl px-4 py-3 flex items-center gap-3 flex-shrink-0 shadow-sm transition-all duration-300 ${headerClass}`}>
-          {isMobile && <button onClick={handleBackToList} className={`p-1.5 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}><svg className={`w-5 h-5 ${hasCustomBg ? 'text-white' : 'text-gray-600 dark:text-gray-300'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg></button>}
-          <div className="flex items-center gap-3 flex-1 min-w-0">
+      <div className="h-full min-h-0 min-w-0 flex flex-col bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
+        <div style={headerStyle} className={`tour-room-header backdrop-blur-xl px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center gap-2 sm:gap-3 flex-shrink-0 shadow-sm transition-all duration-300 ${headerClass}`}>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleBackToList();
+              }}
+              aria-label="返回会话列表"
+              title="返回会话列表"
+              className={`relative z-10 shrink-0 min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition cursor-pointer ${hasCustomBg ? 'hover:bg-white/10' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}
+            >
+              <svg className={`w-5 h-5 ${hasCustomBg ? 'text-white' : 'text-gray-600 dark:text-gray-300'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
+          )}
+          <div className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
             <div className="relative flex-shrink-0">
-              <div 
-                style={accentBgStyle} 
-                className={`w-10 h-10 rounded-full flex items-center justify-center text-white font-bold shadow-md ${!selectedRoom?.accentColor ? 'bg-gradient-to-br from-blue-400 to-cyan-500' : ''}`}
-              >
-                {selectedRoom?.name?.charAt(0) || '?'}
-              </div>
-              {selectedRoom?.onlineCount ? <div className="absolute -bottom-1 -right-1 bg-green-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white">{selectedRoom.onlineCount}</div> : <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-gray-400 rounded-full border-2 border-white"></div>}
+              {selectedRoom?.avatar ? (
+                <img
+                  src={selectedRoom.avatar}
+                  alt={selectedRoom.name}
+                  referrerPolicy="no-referrer"
+                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover shadow-md border border-white/40"
+                />
+              ) : (
+                <div 
+                  style={accentBgStyle} 
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-white font-bold shadow-md ${!selectedRoom?.accentColor ? 'bg-gradient-to-br from-blue-400 to-cyan-500' : ''}`}
+                >
+                  {selectedRoom?.name?.charAt(0) || '?'}
+                </div>
+              )}
+              {selectedRoom?.onlineCount ? <div className="absolute -bottom-1 -right-1 bg-emerald-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800">{selectedRoom.onlineCount}</div> : null}
             </div>
-            <div className="min-w-0 flex-1">
-              <h2 className={`font-medium truncate ${hasCustomBg ? 'text-white font-bold' : 'text-gray-800 dark:text-gray-200'}`} style={!hasCustomBg ? accentStyle : {}}>
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <h2 className={`font-medium text-sm sm:text-base truncate ${hasCustomBg ? 'text-white font-bold' : 'text-gray-800 dark:text-gray-200'}`} style={!hasCustomBg ? accentStyle : {}}>
                 {selectedRoom?.name || '请选择聊天室'}
               </h2>
               <button 
                 onClick={() => setShowPersonaQuickSwitch(true)}
-                className={`text-xs truncate transition flex items-center gap-1 ${hasCustomBg ? 'text-white/80 hover:text-white' : 'text-gray-500 dark:text-gray-400 hover:text-blue-500'}`}
+                className={`text-xs truncate max-w-full transition flex items-center gap-1 ${hasCustomBg ? 'text-white/80 hover:text-white' : 'text-gray-500 dark:text-gray-400 hover:text-blue-500'}`}
               >
                 {selectedPersona ? (
                   <>
-                    发言: {selectedPersona.displayName || selectedPersona.name}
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <span className="truncate">发言: {selectedPersona.displayName || selectedPersona.name}</span>
+                    <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   </>
@@ -2717,36 +3295,27 @@ const ChatHome = () => {
               </button>
             </div>
           </div>
-          <div className="flex items-center gap-1">
-            {selectedRoom && (
-              <button
-                onClick={() => setShowWeddingHall(true)}
-                className={`p-2 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-pink-300' : 'hover:bg-pink-50 dark:hover:bg-pink-950/30 text-pink-500'}`}
-                title="婚礼大厅"
-              >
-                <span className="text-lg">💒</span>
-              </button>
-            )}
+          <div className="flex items-center gap-1 shrink-0">
             {selectedRoom && (
               <button 
                 onClick={() => {
                   setShowSearchBar(!showSearchBar);
                   if (showSearchBar) setSearchQuery('');
                 }} 
-                className={`p-2 rounded-full transition ${showSearchBar ? (hasCustomBg ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400') : (hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400')}`} 
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition ${showSearchBar ? (hasCustomBg ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400') : (hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400')}`} 
                 title="搜索当前房间消息"
               >
                 <Search className="w-5 h-5" />
               </button>
             )}
             {selectedRoom && (isRoomAdmin || isRoomOwner) && (
-              <button onClick={() => navigate(`/room/${selectedRoom._id}/pending`)} className={`p-2 rounded-full transition relative ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="待审核申请">
+              <button onClick={() => navigate(`/room/${selectedRoom._id}/pending`)} className={`min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition relative ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="待审核申请">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
-                {pendingCount > 0 && <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse"></span>}
+                {pendingCount > 0 && <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{pendingCount > 99 ? '99+' : pendingCount}</span>}
               </button>
             )}
             {selectedRoom && (
-              <button onClick={() => setShowRoomMenu(!showRoomMenu)} className={`p-2 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="群菜单">
+              <button onClick={() => setShowRoomMenu(!showRoomMenu)} className={`min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="群菜单">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
               </button>
             )}
@@ -2803,7 +3372,7 @@ const ChatHome = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="在当前房间消息记录中搜索..." 
-              className="flex-1 bg-transparent border-none outline-none text-xs text-gray-700 dark:text-gray-200"
+              className="flex-1 min-w-0 bg-transparent border-none outline-none text-base sm:text-xs text-gray-700 dark:text-gray-200"
               autoFocus
             />
             {searchQuery && (
@@ -2817,7 +3386,7 @@ const ChatHome = () => {
         <div className="flex-1 relative flex flex-col min-h-0 overflow-hidden">
           <div 
             ref={messagesContainerRef}
-            className="flex-1 overflow-y-auto min-h-0 p-4 space-y-4 bg-inherit"
+            className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-3 sm:p-4 space-y-4 bg-inherit"
           >
             <MessageList 
               messages={filteredMessages} 
@@ -2857,7 +3426,7 @@ const ChatHome = () => {
             {initialUnreadCount > 0 && lastSeenAt && (
               <button
                 onClick={handleJumpToLastRead}
-                className="flex items-center gap-1.5 bg-red-500 hover:bg-red-600 text-white text-[11px] font-bold px-3 py-2 rounded-full shadow-lg transition-all transform hover:scale-105 active:scale-95 animate-bounce select-none border border-red-400/30"
+                className="flex items-center gap-1.5 bg-red-500 hover:bg-red-600 text-white text-[11px] font-bold px-3 py-2 rounded-full shadow-lg transition-all transform hover:scale-105 active:scale-95 select-none border border-red-400/30"
                 title="跳转到上次阅读位置"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2873,7 +3442,7 @@ const ChatHome = () => {
                 className="p-2.5 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded-full shadow-lg border border-gray-100 dark:border-gray-700 transition-all transform hover:scale-110 active:scale-90 flex items-center justify-center select-none"
                 title="回到最底部"
               >
-                <svg className="w-4 h-4 animate-bounce" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 13l-7 7-7-7" />
                 </svg>
               </button>
@@ -2922,11 +3491,14 @@ const ChatHome = () => {
           placeholder="输入消息... "
           aiSuggestion={aiSuggestion}
           onUseSuggestion={handleClearSuggestion}
-          onGetSuggest={handleGenerateSuggest}  
+          onGetSuggest={handleGenerateSuggest}
+          speakerMode={speakerMode}
+          onSpeakerModeChange={handleSpeakerModeChange}
+          roomAiMembers={roomAiMembers}
+          aiThinkingNames={aiThinkingNames}
           onTyping={(isTyping) => {
             if (selectedRoom && selectedPersona) {
-              socketService.emit('typing', {
-                roomId: selectedRoom._id,
+              socketService.sendTyping(selectedRoom._id, {
                 personaId: selectedPersona._id,
                 personaName: selectedPersona.displayName || selectedPersona.name,
                 isTyping
@@ -3006,14 +3578,14 @@ const ChatHome = () => {
   };
 
   return (
-    <div className="h-full w-full bg-inherit">
+    <div className="h-[100dvh] w-full flex flex-col min-h-0 overflow-hidden bg-inherit">
       {isDesktop && (
         <DesktopLayout>
-          <div className="h-full flex">
-            <div className="w-80 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 bg-white dark:bg-gray-900">
+          <div className="flex-1 min-h-0 flex min-w-0">
+            <div className="w-80 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
               {renderChatList()}
             </div>
-            <div className="flex-1 bg-inherit">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
               {renderChatWindow()}
             </div>
           </div>
@@ -3021,19 +3593,19 @@ const ChatHome = () => {
       )}
       {isTablet && (
         <TabletLayout>
-          <div className="h-full flex">
-            <div className="w-72 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 bg-white dark:bg-gray-900">
+          <div className="flex-1 min-h-0 flex min-w-0">
+            <div className="w-72 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
               {renderChatList()}
             </div>
-            <div className="flex-1 bg-inherit">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
               {renderChatWindow()}
             </div>
           </div>
         </TabletLayout>
       )}
       {isMobile && (
-        <MobileLayout>
-          <div className="h-full bg-inherit">
+        <MobileLayout hideBottomNav={showChatWindow || Boolean(roomId) || Boolean(targetPersonaId)}>
+          <div className="flex-1 min-h-0 min-w-0 flex flex-col bg-inherit overflow-hidden">
             {!showChatWindow ? renderChatList() : renderChatWindow()}
           </div>
         </MobileLayout>
@@ -3056,23 +3628,51 @@ const ChatHome = () => {
         )}
       </AnimatePresence>
 
-      {/* 阶段 1：大厅/导航引导 */}
+      {/* 创建房间弹窗（挂载于根节点，避免响应式断点切换丢失状态） */}
+      {showCreateRoom && (
+        <CreateRoom
+          onClose={() => {
+            clearDraft(CREATE_ROOM_DRAFT_KEY);
+            setShowCreateRoom(false);
+          }}
+          onSuccess={() => {
+            clearDraft(CREATE_ROOM_DRAFT_KEY);
+            setShowCreateRoom(false);
+            refreshRooms();
+          }}
+        />
+      )}
+
+      {/* 统一三端新手初始化向导 */}
+      <OnboardingModal
+        isOpen={showOnboardingModal}
+        onClose={() => {
+          clearDraft(ONBOARDING_DRAFT_KEY);
+          setShowOnboardingModal(false);
+        }}
+        onComplete={handleOnboardingComplete}
+        allowSkip={true}
+      />
+
+      {/* 阶段 1：自适应大厅/导航引导 */}
       <Joyride
-        steps={lobbyTourSteps}
-        run={runLobbyTour}
+        steps={activeLobbySteps.length > 0 ? activeLobbySteps : lobbyTourSteps}
+        run={runLobbyTour && !showOnboardingModal}
         continuous={true}
-        showSkipButton={true}
-        showProgress={true}
-        callback={handleLobbyTourCallback}
+        scrollToFirstStep={true}
+        onEvent={handleLobbyTourCallback}
+        options={{
+          buttons: ['back', 'close', 'primary', 'skip'],
+          closeButtonAction: 'skip',
+          showProgress: true,
+          primaryColor: '#0284c7',
+          backgroundColor: '#ffffff',
+          arrowColor: '#ffffff',
+          textColor: '#0f172a',
+          overlayColor: 'rgba(15, 23, 42, 0.5)',
+          zIndex: 10000,
+        }}
         styles={{
-          options: {
-            primaryColor: '#3b82f6',
-            backgroundColor: '#ffffff',
-            arrowColor: '#ffffff',
-            textColor: '#1f2937',
-            overlayColor: 'rgba(0, 0, 0, 0.45)',
-            zIndex: 10000,
-          },
           buttonClose: { display: 'none' },
           tooltipContainer: { textAlign: 'left' },
         }}
@@ -3085,23 +3685,25 @@ const ChatHome = () => {
         }}
       />
 
-      {/* 阶段 2：群内功能引导 */}
+      {/* 阶段 2：自适应群内功能引导 */}
       <Joyride
-        steps={roomTourSteps}
-        run={runRoomTour}
+        steps={activeRoomSteps.length > 0 ? activeRoomSteps : roomTourSteps}
+        run={runRoomTour && !showOnboardingModal}
         continuous={true}
-        showSkipButton={true}
-        showProgress={true}
-        callback={handleRoomTourCallback}
+        scrollToFirstStep={true}
+        onEvent={handleRoomTourCallback}
+        options={{
+          buttons: ['back', 'close', 'primary', 'skip'],
+          closeButtonAction: 'skip',
+          showProgress: true,
+          primaryColor: '#0284c7',
+          backgroundColor: '#ffffff',
+          arrowColor: '#ffffff',
+          textColor: '#0f172a',
+          overlayColor: 'rgba(15, 23, 42, 0.5)',
+          zIndex: 10000,
+        }}
         styles={{
-          options: {
-            primaryColor: '#3b82f6',
-            backgroundColor: '#ffffff',
-            arrowColor: '#ffffff',
-            textColor: '#1f2937',
-            overlayColor: 'rgba(0, 0, 0, 0.45)',
-            zIndex: 10000,
-          },
           buttonClose: { display: 'none' },
           tooltipContainer: { textAlign: 'left' },
         }}
@@ -3114,12 +3716,6 @@ const ChatHome = () => {
         }}
       />
 
-      {/* 全量三端自适应婚礼大厅 Modal */}
-      <WeddingHallModal
-        isOpen={showWeddingHall}
-        onClose={() => setShowWeddingHall(false)}
-        currentUser={userInfo || user}
-      />
     </div>
   );
 };

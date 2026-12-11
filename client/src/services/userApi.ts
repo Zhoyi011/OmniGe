@@ -1,114 +1,285 @@
 // client/src/services/userApi.ts
-import { fetchWithAuth, request, type User, type UserSettings } from './api';
+// Supabase 用户资料、偏好设置、余额同步与 BYOK Gemini API Key 管理
+
+import type { User, UserSettings } from './api';
+import { isSupabaseConfigured, mapSupabaseUserToAppUser, supabase } from '../lib/supabase';
+import { maskSecretKey } from '../utils/chatHelpers';
 
 export interface UpdateProfilePayload {
+  username?: string;
   displayName?: string;
   birthday?: string | null;
   zodiac?: string;
+  avatar?: string;
+  onboarded?: boolean;
+  isTourCompleted?: boolean;
+  groupTourCompleted?: boolean;
 }
 
-let inFlightSyncPromise: Promise<any> | null = null;
-let lastSyncTime = 0;
-let lastSyncResult: any = null;
+export interface ByokConfigStatus {
+  hasKey: boolean;
+  maskedKey: string;
+  provider: string;
+  baseUrl: string;
+  model: string;
+}
+
+export interface SaveByokConfigPayload {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  provider?: string;
+}
+
+async function requireAuthUser() {
+  if (!isSupabaseConfigured) {
+    throw new Error('Supabase 未配置');
+  }
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+  if (error || !user) {
+    throw new Error('登录状态已过期，请重新登录');
+  }
+  return user;
+}
 
 export const userApi = {
-  /**
-   * 静默同步用户信息/钻石数/未读数等 (带有 In-Flight 锁、3秒防抖和缓存)
-   */
-  async syncUser(options: { silent?: boolean } = {}): Promise<any> {
-    const now = Date.now();
-    // 1. 3秒内防抖：如果已有最近请求结果，直接返回缓存
-    if (lastSyncResult && (now - lastSyncTime < 3000)) {
-      return lastSyncResult;
+  async syncUser(): Promise<{
+    success: boolean;
+    diamonds: number;
+    paidDiamonds: number;
+    freeDiamonds: number;
+    coins: number;
+    unreadTotal: number;
+    friendRequestsCount: number;
+  }> {
+    const authUser = await requireAuthUser();
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('paid_diamonds, free_diamonds, coins')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    const { data: myPersonas } = await supabase
+      .from('personas')
+      .select('id')
+      .eq('user_id', authUser.id);
+    const myPersonaIds = (myPersonas || []).map((p: any) => p.id);
+
+    let friendRequestsCount = 0;
+    if (myPersonaIds.length > 0) {
+      const { count } = await supabase
+        .from('friendships')
+        .select('id', { count: 'exact', head: true })
+        .in('friend_persona_id', myPersonaIds)
+        .eq('status', 'pending');
+      friendRequestsCount = count || 0;
     }
 
-    // 2. In-Flight 防重：如果有并发请求在进行中，复用该 Promise，绝对不取消并重发
-    if (inFlightSyncPromise) {
-      return inFlightSyncPromise;
-    }
+    const { count: unreadNotifs } = await supabase
+      .from('notifications')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', authUser.id)
+      .eq('is_read', false);
 
-    // 3. 发起同步请求
-    inFlightSyncPromise = (async () => {
-      try {
-        const data = await request<any>('/user/sync', { silent: true, ...options } as any);
-        if (data && data.success) {
-          lastSyncResult = data;
-          lastSyncTime = Date.now();
-        }
-        return data;
-      } catch (error: any) {
-        // 静默处理取消及常见静默异常
-        if (error?.name === 'AbortError' || error?.isAborted || error?.message?.includes('aborted')) {
-          return lastSyncResult || null;
-        }
-        return null;
-      } finally {
-        inFlightSyncPromise = null;
-      }
-    })();
+    const paidDiamonds = Number(profile?.paid_diamonds ?? 0);
+    const freeDiamonds = Number(profile?.free_diamonds ?? 0);
 
-    return inFlightSyncPromise;
+    return {
+      success: true,
+      diamonds: paidDiamonds + freeDiamonds,
+      paidDiamonds,
+      freeDiamonds,
+      coins: Number(profile?.coins ?? 0),
+      unreadTotal: unreadNotifs || 0,
+      friendRequestsCount,
+    };
   },
 
-  /**
-   * 获取当前用户信息
-   */
-  async getCurrentUser(signal?: AbortSignal): Promise<User> {
-    const res = await fetchWithAuth('/api/auth/me', {
-      method: 'GET',
-      signal
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '获取用户信息失败');
-    }
-    return data.user || data;
+  async getCurrentUser(): Promise<User> {
+    const authUser = await requireAuthUser();
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    if (error) throw error;
+    return mapSupabaseUserToAppUser(authUser, profile as Record<string, unknown> | null);
   },
 
-  /**
-   * 更新个人基本信息 (昵称、生日、星座)
-   */
-  async updateProfile(payload: UpdateProfilePayload, signal?: AbortSignal) {
-    const res = await fetchWithAuth('/api/user/profile', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-      signal
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '更新档案失败');
-    }
-    return data;
+  async updateProfile(payload: UpdateProfilePayload) {
+    const authUser = await requireAuthUser();
+    const updates: Record<string, unknown> = {};
+
+    if (payload.username !== undefined) updates.username = payload.username.trim();
+    if (payload.displayName !== undefined) updates.display_name = payload.displayName.trim();
+    if (payload.birthday !== undefined) updates.birthday = payload.birthday || null;
+    if (payload.zodiac !== undefined) updates.zodiac = payload.zodiac;
+    if (payload.avatar !== undefined) updates.avatar_url = payload.avatar;
+    if (payload.onboarded !== undefined) updates.onboarded = payload.onboarded;
+    if (payload.isTourCompleted !== undefined) updates.is_tour_completed = payload.isTourCompleted;
+    if (payload.groupTourCompleted !== undefined) updates.group_tour_completed = payload.groupTourCompleted;
+
+    const { data: updatedRow, error } = await supabase
+      .from('profiles')
+      .update(updates)
+      .eq('id', authUser.id)
+      .select('*')
+      .single();
+
+    if (error) throw error;
+    window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'user' } }));
+
+    return {
+      success: true,
+      message: '个人资料已保存至云端',
+      user: mapSupabaseUserToAppUser(authUser, updatedRow as Record<string, unknown>),
+    };
   },
 
-  /**
-   * 获取用户偏好设置
-   */
-  async getSettings(signal?: AbortSignal): Promise<UserSettings> {
-    const res = await fetchWithAuth('/api/user/settings', {
-      method: 'GET',
-      signal
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '获取设置失败');
-    }
-    return data.settings || data;
+  async getSettings(): Promise<UserSettings> {
+    const authUser = await requireAuthUser();
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('theme, notifications, sound_enabled, default_translate')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    if (error) throw error;
+    return {
+      theme: ((profile?.theme as UserSettings['theme']) || 'light'),
+      notifications: profile?.notifications !== false,
+      soundEnabled: profile?.sound_enabled !== false,
+      defaultTranslate: ((profile?.default_translate as UserSettings['defaultTranslate']) || 'off'),
+    };
   },
 
-  /**
-   * 保存用户偏好设置
-   */
-  async updateSettings(settings: Partial<UserSettings>, signal?: AbortSignal) {
-    const res = await fetchWithAuth('/api/user/settings', {
-      method: 'PUT',
-      body: JSON.stringify(settings),
-      signal
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '保存设置失败');
+  async updateSettings(settings: Partial<UserSettings>) {
+    const authUser = await requireAuthUser();
+    const updates: Record<string, unknown> = {};
+    if (settings.theme !== undefined) updates.theme = settings.theme;
+    if (settings.notifications !== undefined) updates.notifications = settings.notifications;
+    if (settings.soundEnabled !== undefined) updates.sound_enabled = settings.soundEnabled;
+    if (settings.defaultTranslate !== undefined) updates.default_translate = settings.defaultTranslate;
+
+    const { error } = await supabase.from('profiles').update(updates).eq('id', authUser.id);
+    if (error) throw error;
+
+    return {
+      success: true,
+      message: '偏好设置已同步至云端',
+      settings,
+    };
+  },
+
+  async getByokConfig(): Promise<ByokConfigStatus> {
+    const authUser = await requireAuthUser();
+    const { data, error } = await supabase
+      .from('user_secrets')
+      .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    if (error) throw error;
+    const rawKey = typeof data?.gemini_api_key === 'string' ? data.gemini_api_key.trim() : '';
+    return {
+      hasKey: Boolean(rawKey),
+      maskedKey: maskSecretKey(rawKey),
+      provider: typeof data?.ai_provider === 'string' && data.ai_provider ? data.ai_provider : 'gemini',
+      baseUrl: typeof data?.ai_base_url === 'string' ? data.ai_base_url : '',
+      model: typeof data?.ai_model === 'string' ? data.ai_model : '',
+    };
+  },
+
+  async saveByokConfig(payload: SaveByokConfigPayload): Promise<ByokConfigStatus> {
+    const authUser = await requireAuthUser();
+    const existing = await supabase
+      .from('user_secrets')
+      .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    const cleanKey = payload.apiKey !== undefined ? payload.apiKey.trim() : '';
+    const existingKey =
+      typeof existing.data?.gemini_api_key === 'string' ? existing.data.gemini_api_key.trim() : '';
+
+    if (payload.apiKey !== undefined && (!cleanKey || cleanKey.length < 10)) {
+      throw new Error('请输入有效的 AI API Key');
     }
-    return data;
-  }
+    if (!cleanKey && !existingKey) {
+      throw new Error('请先输入您的个人 AI API Key');
+    }
+
+    const finalBaseUrl =
+      payload.baseUrl !== undefined ? payload.baseUrl.trim() : existing.data?.ai_base_url || '';
+    const finalModel =
+      payload.model !== undefined ? payload.model.trim() : existing.data?.ai_model || '';
+    const inferredProvider =
+      payload.provider ||
+      (finalBaseUrl ? 'openai_compatible' : existing.data?.ai_provider || 'gemini');
+
+    const { error } = await supabase.from('user_secrets').upsert(
+      {
+        user_id: authUser.id,
+        gemini_api_key: cleanKey || existingKey,
+        ai_provider: inferredProvider,
+        ai_base_url: finalBaseUrl || null,
+        ai_model: finalModel || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) throw error;
+
+    const finalKey = cleanKey || existingKey;
+    return {
+      hasKey: Boolean(finalKey),
+      maskedKey: maskSecretKey(finalKey),
+      provider: inferredProvider,
+      baseUrl: finalBaseUrl,
+      model: finalModel,
+    };
+  },
+
+  async clearByokConfig(): Promise<{ success: boolean }> {
+    const authUser = await requireAuthUser();
+    const { error } = await supabase.from('user_secrets').upsert(
+      {
+        user_id: authUser.id,
+        gemini_api_key: null,
+        ai_provider: 'gemini',
+        ai_base_url: null,
+        ai_model: null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) throw error;
+    return { success: true };
+  },
+
+  async getGeminiKeyStatus(): Promise<{ hasKey: boolean; maskedKey: string }> {
+    const status = await this.getByokConfig();
+    return {
+      hasKey: status.hasKey,
+      maskedKey: status.maskedKey,
+    };
+  },
+
+  async saveGeminiApiKey(apiKey: string): Promise<{ success: boolean; maskedKey: string }> {
+    const status = await this.saveByokConfig({ apiKey });
+    return {
+      success: true,
+      maskedKey: status.maskedKey,
+    };
+  },
+
+  async clearGeminiApiKey(): Promise<{ success: boolean }> {
+    return this.clearByokConfig();
+  },
 };

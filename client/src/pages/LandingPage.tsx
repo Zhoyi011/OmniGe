@@ -14,20 +14,13 @@ import { DownloadArea } from '../components/portal/DownloadArea';
 import { PortalFooter } from '../components/portal/PortalFooter';
 import { PortalAdminModal } from '../components/portal/PortalAdminModal';
 import { MailboxModal } from '../components/common/MailboxModal';
+import { LanguageSelector } from '../components/common/LanguageSelector';
 
-// Helper to detect Native App / PWA Standalone environment
+import { getRuntimePlatform } from '../utils/platform';
+
+// Helper to detect PWA Standalone, Capacitor Native, or Tauri Desktop container
 const isAppOrPwa = (): boolean => {
-  if (typeof window === 'undefined') return false;
-
-  const isCapacitorEnv = 
-    (((window as any).Capacitor !== undefined || window.hasOwnProperty('Capacitor')) && 
-     (window as any).Capacitor?.getPlatform && (window as any).Capacitor.getPlatform() !== 'web') ||
-    window.location.protocol === 'file:';
-
-  const isPwaStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
-  const isNavigatorStandalone = (window.navigator as any).standalone === true;
-
-  return isCapacitorEnv || isPwaStandalone || isNavigatorStandalone;
+  return getRuntimePlatform() !== 'web';
 };
 
 export const LandingPage: React.FC = () => {
@@ -109,6 +102,9 @@ export const LandingPage: React.FC = () => {
         isOpen={isMailboxOpen}
         onClose={() => setIsMailboxOpen(false)}
       />
+
+      {/* Tri-lingual Floating Switcher */}
+      <LanguageSelector variant="floating" />
     </div>
   );
 };

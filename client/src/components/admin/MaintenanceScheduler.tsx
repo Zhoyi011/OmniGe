@@ -3,8 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import GlassDatePicker from '../common/GlassDatePicker';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 
 interface MaintenanceSchedule {
   _id: string;
@@ -49,109 +48,114 @@ const MaintenanceScheduler: React.FC = () => {
     { value: 6, label: '周六', short: '六' }
   ];
 
-  // 加载维护计划
+  const persistSchedules = async (next: MaintenanceSchedule[]) => {
+    const res = await upsertSystemSetting('maintenance_schedules', { items: next });
+    if (!res.ok) {
+      throw new Error(res.errorMessage || '保存维护计划失败');
+    }
+  };
+
   const loadSchedules = async () => {
+    setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/schedules`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.success) {
-        setSchedules(data.data);
-      }
-    } catch (error) {
-      console.error('加载维护计划失败:', error);
+      const { data } = await readSystemSetting<{ items?: MaintenanceSchedule[] }>(
+        'maintenance_schedules',
+        { items: [] }
+      );
+      setSchedules(Array.isArray(data?.items) ? data.items : []);
+    } catch (err) {
+      console.error('加载维护计划失败:', err);
+      setSchedules([]);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadSchedules();
+    void loadSchedules();
   }, []);
 
-  // 创建/更新维护计划
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     if (!formData.startTime || !formData.endTime) {
       toast.error('请设置开始和结束时间');
       return;
     }
-    
+
     if (formData.startTime >= formData.endTime) {
       toast.error('结束时间必须晚于开始时间');
       return;
     }
-    
+
+    const startIso = formData.startTime.toISOString();
+    const endIso = formData.endTime.toISOString();
+
     try {
-      const token = localStorage.getItem('token');
-      const url = editingId 
-        ? `${API_BASE}/admin/maintenance/schedules/${editingId}`
-        : `${API_BASE}/admin/maintenance/schedules`;
-      
-      const bodyData = {
-        name: formData.name,
-        startTime: formData.startTime.toISOString(),
-        endTime: formData.endTime.toISOString(),
-        message: formData.message,
-        repeatWeekly: formData.repeatWeekly,
-        repeatDays: formData.repeatDays,
-        note: formData.note
-      };
-      
-      const res = await fetch(url, {
-        method: editingId ? 'PUT' : 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(bodyData)
-      });
-      
-      const data = await res.json();
-      if (data.success) {
-        toast.success(editingId ? '计划已更新' : '计划已创建');
-        setShowForm(false);
-        setEditingId(null);
-        setFormData({
-          name: '',
-          startTime: null,
-          endTime: null,
-          message: '服务器正在维护中，请稍后再试。',
-          repeatWeekly: false,
-          repeatDays: [],
-          note: ''
-        });
-        loadSchedules();
+      let next: MaintenanceSchedule[];
+      if (editingId) {
+        next = schedules.map((s) =>
+          s._id === editingId
+            ? {
+                ...s,
+                name: formData.name,
+                startTime: startIso,
+                endTime: endIso,
+                message: formData.message,
+                repeatWeekly: formData.repeatWeekly,
+                repeatDays: formData.repeatDays,
+                note: formData.note,
+              }
+            : s
+        );
+        await persistSchedules(next);
+        setSchedules(next);
+        toast.success('计划已更新并同步至云端');
       } else {
-        toast.error(data.error || '操作失败');
+        const newSchedule: MaintenanceSchedule = {
+          _id: `sched-${Date.now()}`,
+          name: formData.name,
+          startTime: startIso,
+          endTime: endIso,
+          message: formData.message,
+          isActive: true,
+          isExecuted: false,
+          repeatWeekly: formData.repeatWeekly,
+          repeatDays: formData.repeatDays,
+          note: formData.note,
+          createdBy: { username: '管理员' },
+          createdAt: new Date().toISOString(),
+        };
+        next = [newSchedule, ...schedules];
+        await persistSchedules(next);
+        setSchedules(next);
+        toast.success('计划已创建并同步至云端');
       }
-    } catch (error) {
-      toast.error('操作失败');
+
+      setShowForm(false);
+      setEditingId(null);
+      setFormData({
+        name: '',
+        startTime: null,
+        endTime: null,
+        message: '服务器正在维护中，请稍后再试。',
+        repeatWeekly: false,
+        repeatDays: [],
+        note: ''
+      });
+    } catch (err: any) {
+      toast.error(err?.message || '保存维护计划失败');
     }
   };
 
-  // 删除维护计划
   const handleDelete = async (id: string) => {
-    if (!confirm('确定要删除这个维护计划吗？')) return;
-    
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/admin/maintenance/schedules/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.success) {
-        toast.success('计划已删除');
-        loadSchedules();
-      } else {
-        toast.error(data.error || '删除失败');
-      }
-    } catch (error) {
-      toast.error('删除失败');
+      const next = schedules.filter((s) => s._id !== id);
+      await persistSchedules(next);
+      setSchedules(next);
+      toast.success('计划已删除');
+    } catch (err: any) {
+      toast.error(err?.message || '删除维护计划失败');
     }
   };
 

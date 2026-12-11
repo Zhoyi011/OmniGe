@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-  Mail, Bell, Users, Heart, BookOpen, ShieldAlert, Check, X, 
-  Trash2, CheckCheck, ExternalLink, Sparkles, MessageCircle, AlertCircle, ChevronLeft 
+  Mail, Bell, Users, Heart, ShieldAlert, Check, X, 
+  Trash2, CheckCheck, Sparkles, ChevronLeft 
 } from 'lucide-react';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useFriend } from '../../contexts/FriendContext';
@@ -14,13 +14,12 @@ interface Props {
   onClose: () => void;
 }
 
-export type CategoryTab = 'all' | 'friend' | 'social' | 'moxiangge' | 'system';
+export type CategoryTab = 'all' | 'friend' | 'social' | 'system';
 
 export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const { 
     notifications, 
     friendRequests, 
-    authorApplications,
     refreshFriends, 
     markNotificationRead,
     markAllNotificationsRead,
@@ -61,33 +60,11 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
       });
     });
 
-    // 2. 作者审核 (墨香阁/创作)
-    (authorApplications || []).forEach(app => {
-      const isApproved = app.status === 'approved';
-      const isRejected = app.status === 'rejected';
-      if (isApproved || isRejected) {
-        list.push({
-          id: `author_app_${app._id}`,
-          category: 'moxiangge',
-          type: 'author_audit',
-          title: isApproved ? '🎉 墨香阁作者签约申请通过' : '⚠️ 墨香阁作者申请暂未通过',
-          content: isApproved 
-            ? '恭喜！您的作者资质审核已顺利通过，现在可以前往墨香阁创作并发布您的专属小说。'
-            : '抱歉，您的作者资格申请未通过审核。请检查填写资料后重新提交。',
-          time: app.appliedAt || new Date().toISOString(),
-          read: localReadIds.has(`author_app_${app._id}`),
-          icon: isApproved ? 'check' : 'x'
-        });
-      }
-    });
-
-    // 3. 通用系统通知 (从 Notifications 中拉取)
+    // 2. 通用系统通知 (从 Notifications 中拉取)
     (notifications || []).forEach(n => {
       let cat: CategoryTab = 'system';
       if (n.type?.includes('friend') || n.type?.includes('like') || n.type?.includes('comment')) {
         cat = n.type?.includes('friend') ? 'friend' : 'social';
-      } else if (n.type?.includes('novel') || n.type?.includes('chapter')) {
-        cat = 'moxiangge';
       }
 
       list.push({
@@ -95,7 +72,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         rawId: n._id,
         category: cat,
         type: n.type || 'system_notice',
-        title: n.title || (cat === 'social' ? '动态社交提醒' : cat === 'moxiangge' ? '墨香阁创作通知' : '系统官方通知'),
+        title: n.title || (cat === 'social' ? '动态社交提醒' : '系统官方通知'),
         content: n.message || n.content || '您有一条新消息，请查收',
         time: n.createdAt || new Date().toISOString(),
         read: n.read || localReadIds.has(`notif_${n._id}`),
@@ -107,7 +84,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
     return list
       .filter(item => !deletedMailIds.has(item.id))
       .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
-  }, [friendRequests, authorApplications, notifications, localReadIds, deletedMailIds]);
+  }, [friendRequests, notifications, localReadIds, deletedMailIds]);
 
   // 根据分类与未读进行筛选
   const filteredMails = mailItems.filter(mail => {
@@ -237,7 +214,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                   </span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 hidden sm:block">
-                  包含好友申请、系统通知、墨香阁审核及社区互动等全量消息
+                  包含好友申请、动态互动及系统官方通知等全量消息
                 </p>
               </div>
             </div>
@@ -260,7 +237,6 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 { id: 'all', label: '全部邮件', icon: Mail, count: mailItems.length },
                 { id: 'friend', label: '好友申请', icon: Users, count: mailItems.filter(m => m.category === 'friend').length },
                 { id: 'social', label: '动态社交', icon: Heart, count: mailItems.filter(m => m.category === 'social').length },
-                { id: 'moxiangge', label: '墨香阁', icon: BookOpen, count: mailItems.filter(m => m.category === 'moxiangge').length },
                 { id: 'system', label: '系统通知', icon: ShieldAlert, count: mailItems.filter(m => m.category === 'system').length }
               ].map(tab => {
                 const Icon = tab.icon;
@@ -365,12 +341,10 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                           <div className={`w-9 h-9 rounded-2xl flex items-center justify-center border ${
                             mail.category === 'friend' ? 'bg-amber-100 dark:bg-amber-500/10 border-amber-200 text-amber-600' :
                             mail.category === 'social' ? 'bg-pink-100 dark:bg-pink-500/10 border-pink-200 text-pink-600' :
-                            mail.category === 'moxiangge' ? 'bg-indigo-100 dark:bg-indigo-500/10 border-indigo-200 text-indigo-600' :
                             'bg-purple-100 dark:bg-purple-500/10 border-purple-200 text-purple-600'
                           }`}>
                             {mail.category === 'friend' ? <Users className="w-4 h-4" /> :
                              mail.category === 'social' ? <Heart className="w-4 h-4" /> :
-                             mail.category === 'moxiangge' ? <BookOpen className="w-4 h-4" /> :
                              <Bell className="w-4 h-4" />}
                           </div>
                         )}

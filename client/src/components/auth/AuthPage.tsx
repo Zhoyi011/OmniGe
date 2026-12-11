@@ -1,212 +1,153 @@
 // client/src/components/auth/AuthPage.tsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { signInWithPopup, signInWithRedirect, GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
-import { auth } from '../../firebase/config';
+import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
-import { detectEnvironment, isAndroidOrEmulatorEnv } from '../../utils/uaHelper';
 import { useWaveTransition } from '../common/WaveTransition';
-import { getPendingAction, consumeAndExecutePendingAction, type PendingAction } from '../../utils/pendingActionHelper';
-import { Sparkles, Zap } from 'lucide-react';
+import {
+  getPendingAction,
+  consumeAndExecutePendingAction,
+  type PendingAction,
+} from '../../utils/pendingActionHelper';
+import {
+  Sparkles,
+  ArrowRight,
+  Mail,
+  Lock,
+  User as UserIcon,
+  Loader2,
+  ExternalLink,
+  RefreshCw,
+  CheckCircle2,
+  KeyRound,
+} from 'lucide-react';
 import { LanguageSelector } from '../common/LanguageSelector';
 import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
+import {
+  isSupabaseConfigured,
+  requestPasswordResetEmail,
+  sanitizeInternalRedirectPath,
+  signInWithEmailPassword,
+  signInWithOAuthProvider,
+  signUpWithEmailPassword,
+  type SupportedOAuthProvider,
+} from '../../lib/supabase';
+import { useAppData } from '../../contexts/AppDataContext';
+import { useI18n } from '../../i18n/I18nContext';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
 
 interface AuthPageProps {
   initialMode?: 'login' | 'register';
 }
 
+const GitHubIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.31 3.44 9.81 8.21 11.4.6.11.82-.26.82-.58 0-.29-.01-1.04-.02-2.05-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49 1 .11-.78.42-1.31.76-1.61-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.49 5.92.43.37.82 1.1.82 2.22 0 1.61-.01 2.9-.01 3.29 0 .32.22.7.82.58A12.01 12.01 0 0 0 24 12.5C24 5.87 18.63 0.5 12 0.5z" />
+  </svg>
+);
+
+const DiscordIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M20.32 4.37a19.8 19.8 0 0 0-4.89-1.52.07.07 0 0 0-.08.04c-.21.38-.44.87-.61 1.25a18.27 18.27 0 0 0-5.49 0c-.17-.39-.41-.87-.62-1.25a.08.08 0 0 0-.08-.04 19.74 19.74 0 0 0-4.89 1.52.07.07 0 0 0-.03.03C.53 9.04-.32 13.58.1 18.06a.08.08 0 0 0 .03.06 19.9 19.9 0 0 0 5.99 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.22-2a.08.08 0 0 0-.04-.11 13.1 13.1 0 0 1-1.87-.89.08.08 0 0 1-.01-.13c.13-.09.25-.19.37-.29a.08.08 0 0 1 .08-.01c3.93 1.79 8.18 1.79 12.06 0a.08.08 0 0 1 .08.01c.12.1.24.2.37.29a.08.08 0 0 1-.01.13c-.6.35-1.22.65-1.87.89a.08.08 0 0 0-.04.11c.36.7.77 1.37 1.22 2a.08.08 0 0 0 .08.03 19.84 19.84 0 0 0 6-3.03.08.08 0 0 0 .03-.06c.5-5.18-.84-9.68-3.55-13.66a.06.06 0 0 0-.03-.03zM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.96 2.42-2.16 2.42zm7.97 0c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42z" />
+  </svg>
+);
+
+const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+    />
+  </svg>
+);
+
 export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { triggerWave } = useWaveTransition();
+  const { isInitialized, isAuthenticated, refreshUserInfo } = useAppData();
+  const { t } = useI18n();
 
-  // Mode: login or register
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
-  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
-
-  // 解析安全重定向目标路径（来自 query 中的 redirect 参数）
-  const getRedirectTarget = (defaultTarget: string = '/chat'): string => {
-    const params = new URLSearchParams(location.search);
-    const redirect = params.get('redirect');
-    if (redirect) {
-      try {
-        const decoded = decodeURIComponent(redirect);
-        // 安全校验：只允许以单个 '/' 开头的相对路径，防止跨站/协议相对路径攻击
-        if (decoded.startsWith('/') && !decoded.startsWith('//')) {
-          return decoded;
-        }
-      } catch (e) {
-        console.error('Invalid redirect param:', redirect);
-      }
-    }
-    return defaultTarget;
-  };
-
-  // 检查未登录扫码/深度链接意图暂存
-  useEffect(() => {
-    const action = getPendingAction();
-    if (action) {
-      setPendingAction(action);
-    }
-  }, []);
-  
-  // Sync mode with route while preserving search query
-  useEffect(() => {
-    if (location.pathname === '/register') {
-      setMode('register');
-    } else if (location.pathname === '/login' || location.pathname === '/') {
-      setMode('login');
-    }
-  }, [location.pathname]);
-
-  const switchMode = (newMode: 'login' | 'register') => {
-    setMode(newMode);
-    setError('');
-    if (newMode === 'register') {
-      setRegisterStep(1);
-      setCodeDigits(['', '', '', '', '', '']);
-    }
-    const currentSearch = location.search;
-    if (newMode === 'register' && location.pathname !== '/register') {
-      navigate('/register' + currentSearch, { replace: true });
-    } else if (newMode === 'login' && location.pathname !== '/login' && location.pathname !== '/') {
-      navigate('/login' + currentSearch, { replace: true });
-    }
-  };
-
-  // Login form state
+  const [pendingAction] = useState<PendingAction | null>(() => getPendingAction());
   const [showLegalModal, setShowLegalModal] = useState(false);
   const [legalTab, setLegalTab] = useState('tab1');
-  const [showEmailLogin, setShowEmailLogin] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [hoveredButton, setHoveredButton] = useState<string | null>(null);
-  const [authDomainError, setAuthDomainError] = useState(false);
+
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [username, setUsername] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState<SupportedOAuthProvider | null>(null);
+  const [pendingPopupAuth, setPendingPopupAuth] = useState<{
+    provider: SupportedOAuthProvider;
+    url?: string;
+    popupBlocked?: boolean;
+  } | null>(null);
+  const [syncingSession, setSyncingSession] = useState(false);
+  const [resetEmailSent, setResetEmailSent] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
-  // Register form state (Step 1 & Step 2)
-  const [registerStep, setRegisterStep] = useState<1 | 2>(1);
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
-  const [codeDigits, setCodeDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const codeInputRefs = useRef<(HTMLInputElement | null)[]>([]);
-
-  const [captchaSending, setCaptchaSending] = useState(false);
-  const [captchaCountdown, setCaptchaCountdown] = useState(0);
-  const [showRulesModal, setShowRulesModal] = useState(false);
-  const [showPasscodeModal, setShowPasscodeModal] = useState(false);
-  const [passcode, setPasscode] = useState('');
-  const [verifyingPasscode, setVerifyingPasscode] = useState(false);
-
-  const handleVerifyPasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!passcode.trim()) {
-      toast.error('请输入管理员通行密码');
-      return;
-    }
-    setVerifyingPasscode(true);
-    try {
-      const res = await fetch(`${API_BASE}/auth/maintenance-passcode`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() })
-      });
-      const data = await res.json();
-      if (res.ok && data.token) {
-        localStorage.setItem('maintenance_bypass_token', data.token);
-        toast.success(data.message || '已获得 24 小时维护期通行权限！');
-        setShowPasscodeModal(false);
-        window.dispatchEvent(new CustomEvent('maintenanceToggled'));
-      } else {
-        toast.error(data.error || '通行密码错误，请重新输入');
-      }
-    } catch (err) {
-      toast.error('网络请求失败，请重试');
-    } finally {
-      setVerifyingPasscode(false);
-    }
+  const getRedirectTarget = (defaultTarget = '/chat'): string => {
+    const params = new URLSearchParams(location.search);
+    return sanitizeInternalRedirectPath(params.get('redirect'), defaultTarget);
   };
 
-  const commonDomains = ['@qq.com', '@163.com', '@gmail.com', '@outlook.com', '@yahoo.com'];
-
-  // 验证码倒计时处理
   useEffect(() => {
-    if (captchaCountdown <= 0) return;
-    const timer = setInterval(() => {
-      setCaptchaCountdown((prev) => prev - 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [captchaCountdown]);
-
-  // 补全邮箱后缀
-  const applyEmailDomain = (domain: string, isRegister = true) => {
-    const currentVal = isRegister ? regEmail : email;
-    const prefix = currentVal.includes('@') ? currentVal.split('@')[0] : currentVal;
-    if (isRegister) {
-      setRegEmail(`${prefix}${domain}`);
-    } else {
-      setEmail(`${prefix}${domain}`);
+    if (isInitialized && isAuthenticated) {
+      setPendingPopupAuth(null);
+      const params = new URLSearchParams(location.search);
+      const target = sanitizeInternalRedirectPath(params.get('redirect'), '/chat');
+      navigate(target, { replace: true });
     }
-  };
+  }, [isAuthenticated, isInitialized, location.search, navigate]);
 
-  const [checkingAuth, setCheckingAuth] = useState(true);
-
-  // UA 静默解析与平台侦测
-  const [currentEnv] = useState(() => detectEnvironment());
-  const [isAndroidOrEmulator] = useState(() => isAndroidOrEmulatorEnv());
-
-  // 自动解析 URL 邀请码
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('code') || params.get('invite') || params.get('ref') || params.get('referral');
-    if (code) {
-      const cleanCode = code.trim();
-      setInviteCode(cleanCode);
-      toast.success(`已自动识别推荐码：${cleanCode}`, { id: 'auto-invite', duration: 4000 });
-    }
-  }, []);
-
-  // 自动检测登录状态
-  useEffect(() => {
-    const checkAuth = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        setCheckingAuth(false);
-        return;
-      }
+    const params = new URLSearchParams(location.search);
+    const rawRedirect = params.get('redirect');
+    if (rawRedirect) {
+      const safePath = sanitizeInternalRedirectPath(rawRedirect, '/chat');
       try {
-        const response = await fetch(`${API_BASE}/auth/me`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (response.ok) {
-          const userData = await response.json();
-          const target = userData.hasAccess ? getRedirectTarget('/chat') : '/invite';
-          navigate(target, { replace: true });
-          return;
-        }
-        localStorage.removeItem('token');
-      } catch (err) {}
-      setCheckingAuth(false);
-    };
-    checkAuth();
-  }, [navigate, location.search]);
+        sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, safePath);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [location.search]);
 
-  // 触发成功登录/注册浪花突袭转场
-  const handleAuthSuccess = (token: string, userId: string, targetPath: string, msg: string) => {
-    localStorage.setItem('token', token);
-    localStorage.setItem('userId', userId);
+  useEffect(() => {
+    if (!pendingPopupAuth) return;
+    const timer = window.setInterval(() => {
+      void refreshUserInfo();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [pendingPopupAuth, refreshUserInfo]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
+  const navigateAfterAuth = (welcomeMessage: string) => {
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
-
-    // 检查是否有未登录扫码/深度链接暂存意图
     const pending = getPendingAction();
-    const finalTarget = (pending && pending.redirectUrl) ? pending.redirectUrl : targetPath;
+    const finalTarget =
+      pending && pending.redirectUrl ? pending.redirectUrl : getRedirectTarget('/chat');
 
     triggerWave(
       () => {
@@ -216,395 +157,111 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           navigate(finalTarget);
         }
       },
-      mode === 'login' ? '登录成功' : '注册成功',
-      pending ? `🎯 意图解锁：${pending.bannerHint}` : msg
+      '进入万物阁',
+      pending ? `意图解锁：${pending.bannerHint}` : welcomeMessage
     );
   };
 
-  // 邮箱密码登录
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim();
-    const cleanPassword = password;
-
-    if (!cleanEmail) {
-      setError('请输入邮箱或用户名');
-      toast.error('请输入邮箱或用户名');
+  const handleOAuthLogin = async (provider: SupportedOAuthProvider) => {
+    if (!isSupabaseConfigured) {
+      toast.error('Supabase 环境变量未配置，请先完善配置');
       return;
     }
-
-    if (cleanEmail.includes('@')) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(cleanEmail)) {
-        setError('请输入有效的电子邮箱地址');
-        toast.error('请输入有效的电子邮箱地址');
-        return;
+    setOauthLoading(provider);
+    setPendingPopupAuth(null);
+    try {
+      const target = getRedirectTarget('/chat');
+      try {
+        sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, target);
+      } catch {
+        // ignore
       }
-    } else if (cleanEmail.length < 2) {
-      setError('用户名长度至少为2个字符');
-      toast.error('用户名长度至少为2个字符');
-      return;
+      const result = await signInWithOAuthProvider(provider);
+      if (result.mode === 'popup') {
+        setPendingPopupAuth({
+          provider,
+          url: result.url,
+        });
+        setOauthLoading(null);
+        toast.success('已在新标签页打开授权窗口，完成后将自动同步登录状态');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '第三方登录发起失败';
+      toast.error(msg);
+      setOauthLoading(null);
     }
+  };
 
-    if (!cleanPassword || cleanPassword.length < 6) {
-      setError('密码至少需要6位字符');
-      toast.error('密码至少需要6位字符');
+  const handleManualSyncSession = async () => {
+    setSyncingSession(true);
+    try {
+      await refreshUserInfo();
+    } finally {
+      setSyncingSession(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (resendCooldown > 0) return;
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      toast.error('请输入有效的注册邮箱地址');
       return;
     }
 
     setLoading(true);
-    setError('');
-    setAuthDomainError(false);
-
     try {
-      const response = await fetch(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, password: cleanPassword })
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        toast.success('登录成功');
-        const redirectTarget = getRedirectTarget('/chat');
-        const target = data.needsInvite ? '/invite' : (data.user?.onboarded ? redirectTarget : '/onboarding');
-        handleAuthSuccess(data.token, data.user._id, target, '登录成功！即将回到原页面...');
-      } else {
-        setError(data.error || '登录失败');
-        toast.error(data.error || '登录失败');
-      }
-    } catch (err) {
-      setError('网络错误，请稍后重试');
-      toast.error('网络错误');
+      await requestPasswordResetEmail(trimmedEmail);
+      setResetEmailSent(true);
+      setResendCooldown(60);
+      toast.success('密码重置邮件已发送，请查收邮箱中的链接');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '发送重置邮件失败，请稍后重试';
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
   };
 
-  // 第一步：先校验密码，并发送邮箱验证码 -> 切换至 Step 2
-  const handleStep1Next = async (e: React.FormEvent) => {
+  const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = regEmail.trim();
-
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setError('请输入有效的电子邮箱地址');
-      toast.error('请输入有效的电子邮箱地址');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      toast.error('请输入有效的邮箱地址');
+      return;
+    }
+    if (password.length < 6) {
+      toast.error('密码长度至少为 6 位');
       return;
     }
 
-    if (!regPassword || regPassword.length < 6) {
-      setError('密码至少需要 6 位字符');
-      toast.error('密码至少需要 6 位字符');
-      return;
-    }
-
-    if (regPassword !== regConfirmPassword) {
-      setError('两次输入的密码不一致');
-      toast.error('两次输入的密码不一致');
-      return;
-    }
-
-    setCaptchaSending(true);
-    setError('');
-
+    setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/auth/send-captcha`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || '验证码已发送至您的邮箱！');
-        setCaptchaCountdown(60);
-        setRegisterStep(2);
-        if (data.debugCode) {
-          const digits = String(data.debugCode).split('').slice(0, 6);
-          setCodeDigits(digits);
-          toast.success(`[调试模式] 已自动填入验证码: ${data.debugCode}`, { duration: 4000 });
+      if (authMode === 'login') {
+        await signInWithEmailPassword(trimmedEmail, password);
+        toast.success('登录成功，欢迎回到万物阁');
+        navigateAfterAuth('欢迎回到万物阁 ✨');
+      } else {
+        const result = await signUpWithEmailPassword(trimmedEmail, password, username);
+        if (result.session) {
+          toast.success('注册并登录成功！');
+          navigateAfterAuth('星海通行证已就绪 ✨');
         } else {
-          setCodeDigits(['', '', '', '', '', '']);
+          toast.success('验证邮件已发送，请查收邮箱完成激活');
+          setAuthMode('login');
         }
-        setTimeout(() => {
-          codeInputRefs.current[0]?.focus();
-        }, 150);
-      } else {
-        setError(data.error || '发送验证码失败');
-        toast.error(data.error || '发送验证码失败');
       }
-    } catch (err) {
-      setError('网络连接错误，无法发送验证码');
-      toast.error('网络错误');
-    } finally {
-      setCaptchaSending(false);
-    }
-  };
-
-  // 重发验证码
-  const handleResendCaptcha = async () => {
-    if (captchaCountdown > 0 || captchaSending) return;
-    setCaptchaSending(true);
-    setError('');
-    try {
-      const res = await fetch(`${API_BASE}/auth/send-captcha`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: regEmail.trim() })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('验证码重发成功！');
-        setCaptchaCountdown(60);
-        if (data.debugCode) {
-          const digits = String(data.debugCode).split('').slice(0, 6);
-          setCodeDigits(digits);
-          toast.success(`[调试模式] 已自动填入验证码: ${data.debugCode}`, { duration: 4000 });
-        }
-      } else {
-        setError(data.error || '发送验证码失败');
-        toast.error(data.error || '发送验证码失败');
-      }
-    } catch (err) {
-      setError('网络连接错误');
-      toast.error('网络错误');
-    } finally {
-      setCaptchaSending(false);
-    }
-  };
-
-  // 6 位框输入处理
-  const handleBoxChange = (index: number, val: string) => {
-    const char = val.replace(/[^a-zA-Z0-9]/g, '').slice(-1);
-    const newDigits = [...codeDigits];
-    newDigits[index] = char;
-    setCodeDigits(newDigits);
-
-    if (char && index < 5) {
-      codeInputRefs.current[index + 1]?.focus();
-    }
-
-    const fullCode = newDigits.join('');
-    if (fullCode.length === 6) {
-      handleEmailRegisterWithCode(fullCode);
-    }
-  };
-
-  const handleBoxKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !codeDigits[index] && index > 0) {
-      codeInputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handleBoxPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6);
-    if (!pasted) return;
-
-    const newDigits = ['', '', '', '', '', ''];
-    for (let i = 0; i < pasted.length; i++) {
-      newDigits[i] = pasted[i];
-    }
-    setCodeDigits(newDigits);
-
-    const targetIndex = Math.min(pasted.length, 5);
-    codeInputRefs.current[targetIndex]?.focus();
-
-    if (pasted.length === 6) {
-      handleEmailRegisterWithCode(pasted);
-    }
-  };
-
-  // 第二步：提交 6 位验证码完成注册
-  const handleEmailRegisterWithCode = async (inputCode?: string) => {
-    const codeToVerify = inputCode || codeDigits.join('');
-    if (!codeToVerify || codeToVerify.length !== 6) {
-      setError('请输入 6 位验证码');
-      toast.error('请输入 6 位验证码');
-      return;
-    }
-
-    setLoading(true);
-    setError('');
-
-    try {
-      const response = await fetch(`${API_BASE}/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: regEmail.trim(),
-          captcha: codeToVerify.trim(),
-          password: regPassword,
-          inviteCode: inviteCode.trim() || undefined
-        })
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        toast.success('注册成功！');
-        const redirectTarget = getRedirectTarget('/chat');
-        const target = data.user?.onboarded ? redirectTarget : '/onboarding';
-        handleAuthSuccess(data.token, data.user._id, target, '注册成功！即将回到原页面...');
-      } else {
-        setError(data.error || '注册失败');
-        toast.error(data.error || '注册失败');
-      }
-    } catch (err) {
-      setError('网络错误，请稍后重试');
-      toast.error('网络错误');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '认证失败，请检查账号或密码';
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
   };
 
-  // Google 登录
-  const handleGoogleLogin = async () => {
-    setLoading(true);
-    setError('');
-    setAuthDomainError(false);
-
-    const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-    if (!googleClientId) {
-      console.info('ℹ️ [GoogleAuth] 当前未检测到显式 VITE_GOOGLE_CLIENT_ID，使用 Firebase 默认 Client 接入');
-    }
-
-    const env = detectEnvironment();
-    const isCapacitorNative = typeof window !== 'undefined' && (
-      (('Capacitor' in window || (window as unknown as { Capacitor?: unknown }).Capacitor !== undefined) && 
-       (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform && 
-       (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor.getPlatform() !== 'web') || 
-      window.location.protocol === 'file:'
-    );
-
-    const isAndroidApkOrEmulator = env.isAndroid || env.isAndroidWebView || isCapacitorNative;
-
-    try {
-      let resultUser: any;
-
-      if (isAndroidApkOrEmulator) {
-        let idToken: string | null = null;
-        try {
-          const googleUser = await GoogleAuth.signIn();
-          idToken = googleUser?.authentication?.idToken || null;
-        } catch (nativeErr) {}
-
-        if (idToken) {
-          const credential = GoogleAuthProvider.credential(idToken);
-          const firebaseResult = await signInWithCredential(auth, credential);
-          resultUser = firebaseResult.user;
-        } else {
-          const provider = new GoogleAuthProvider();
-          provider.addScope('email');
-          provider.addScope('profile');
-          provider.addScope('openid');
-          const popupResult = await signInWithPopup(auth, provider);
-          resultUser = popupResult.user;
-        }
-      } else {
-        const provider = new GoogleAuthProvider();
-        provider.addScope('email');
-        provider.addScope('profile');
-        provider.addScope('openid');
-        try {
-          const popupResult = await signInWithPopup(auth, provider);
-          resultUser = popupResult.user;
-        } catch (popupErr: any) {
-          if (popupErr.code === 'auth/popup-blocked' || popupErr.code === 'auth/popup-closed-by-user') {
-            await signInWithRedirect(auth, provider);
-            return;
-          }
-          throw popupErr;
-        }
-      }
-
-      if (!resultUser) {
-        throw new Error('未获取到有效的 Google 用户凭证');
-      }
-
-      const firebaseUid = resultUser.uid;
-      const email = resultUser.email || resultUser.providerData?.[0]?.email || `${firebaseUid}@google.user`;
-      const displayName = resultUser.displayName || resultUser.providerData?.[0]?.displayName || '';
-      const photoURL = resultUser.photoURL || resultUser.providerData?.[0]?.photoURL || '';
-      const idToken = await resultUser.getIdToken().catch(() => null);
-
-      console.log('🔑 [Google Login] 发送凭证 Payload 至后端:', {
-        hasFirebaseUid: Boolean(firebaseUid),
-        hasEmail: Boolean(email),
-        hasDisplayName: Boolean(displayName),
-        hasIdToken: Boolean(idToken)
-      });
-
-      const response = await fetch(`${API_BASE}/auth/firebase`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          firebaseUid,
-          email,
-          displayName,
-          photoURL,
-          idToken,
-          inviteCode: inviteCode.trim() || undefined
-        })
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        toast.success('Google 登录成功');
-        const redirectTarget = getRedirectTarget('/chat');
-        const target = data.needsInvite ? '/invite' : (data.user?.onboarded ? redirectTarget : '/onboarding');
-        handleAuthSuccess(data.token, data.user._id, target, '登录成功！即将回到原页面...');
-      } else {
-        setError(data.error || 'Google 登录失败');
-        toast.error(data.error || 'Google 登录失败');
-      }
-    } catch (err: any) {
-      console.error('Google 登录异常:', err);
-      if (err.code === 'auth/unauthorized-domain') {
-        setAuthDomainError(true);
-        setError(`当前域名未在 Firebase 授权列表，请点击下方【一键沙箱特权登录 Bypass】通过！`);
-      } else {
-        setError(err.message || 'Google 登录失败，请重试');
-        toast.error('Google 登录失败');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // 沙箱特权登录
-  const handleSandboxBypassLogin = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const response = await fetch(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'admin@tianyige.com', password: 'adminpassword' })
-      });
-      const data = await response.json();
-      if (response.ok) {
-        toast.success('🚀 沙箱特权通行证使用成功！');
-        const redirectTarget = getRedirectTarget('/chat');
-        handleAuthSuccess(data.token, data.user._id, redirectTarget, '特权通道开启！即将回到原页面...');
-      } else {
-        setError('沙箱特权通行证失败，请重试');
-      }
-    } catch (err) {
-      setError('网络连接错误');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  if (checkingAuth) {
-    return (
-      <div className="min-h-screen bg-sky-50 flex items-center justify-center">
-        <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
+  const isBusy = loading || oauthLoading !== null;
 
   return (
     <div className="min-h-screen bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 flex items-center justify-center p-4 relative overflow-hidden selection:bg-sky-200">
@@ -621,476 +278,328 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         className="relative bg-white/80 backdrop-blur-2xl rounded-3xl shadow-2xl shadow-purple-500/10 w-full max-w-md border border-white/90 overflow-hidden text-slate-800"
       >
         {/* 顶部海盐彩虹渐变条 */}
-        <div className={`h-2 transition-colors duration-500 ${mode === 'login' ? 'bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400' : 'bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400'}`} />
+        <div className="h-2 bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400" />
 
-        <div className="p-7">
+        <div className="p-6 sm:p-7">
           {/* Logo 与 标题 */}
-          <div className="text-center mb-6">
-            <div className="inline-block p-3.5 bg-gradient-to-br from-sky-50 to-blue-50/80 rounded-2xl backdrop-blur-md mb-3 border border-sky-100 hover:scale-105 transition duration-300 shadow-md">
-              <img src="/favicon.svg" alt="万物阁" className="w-14 h-14 drop-shadow-sm" />
+          <div className="text-center mb-5">
+            <div className="inline-block p-3 bg-gradient-to-br from-sky-50 to-blue-50/80 rounded-2xl backdrop-blur-md mb-2.5 border border-sky-100 hover:scale-105 transition duration-300 shadow-md">
+              <img src="/favicon.svg" alt={t('common.appName')} className="w-12 h-12 drop-shadow-sm" />
             </div>
-            <h1 className="text-3xl font-extrabold text-slate-800 tracking-tight">万物阁</h1>
-            <p className="text-slate-500 text-xs mt-1 font-medium">角色扮演聊天室 · 开启你的第二人生</p>
+            <h1
+              className="text-3xl font-extrabold text-slate-800 tracking-tight"
+              style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}
+            >
+              {t('common.appName')}
+            </h1>
+            <p className="text-slate-500 text-xs mt-1 font-medium">
+              {t('auth.tagline')}
+            </p>
           </div>
 
-          {/* 🎯 未登录扫码/深度链接 意图暂存提示 Banner */}
+          {/* 深度链接意图暂存提示 Banner */}
           {pendingAction && (
-            <div className="mb-5 p-3 rounded-2xl bg-sky-50/90 border border-sky-200 text-sky-800 text-xs flex items-center gap-2.5 shadow-sm animate-fadeIn">
-              <Sparkles className="w-5 h-5 text-sky-500 shrink-0 animate-spin-slow" />
-              <p className="flex-1 leading-relaxed font-medium">
-                {pendingAction.bannerHint}
-              </p>
+            <div className="mb-4 p-3 rounded-2xl bg-sky-50/90 border border-sky-200 text-sky-800 text-xs flex items-center gap-2.5 shadow-sm">
+              <Sparkles className="w-5 h-5 text-sky-500 shrink-0" />
+              <p className="flex-1 leading-relaxed font-medium">{pendingAction.bannerHint}</p>
             </div>
           )}
 
-          {/* 丝滑 Tab 切换按钮 */}
-          <div className="flex bg-slate-100/80 p-1 rounded-2xl border border-slate-200/60 mb-6 relative">
+          {/* OAuth 第三方快捷登录 */}
+          <div className="grid grid-cols-3 gap-2.5 mb-5">
             <button
-              onClick={() => switchMode('login')}
-              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition duration-200 relative z-10 ${mode === 'login' ? 'text-white' : 'text-slate-600 hover:text-slate-900'}`}
+              type="button"
+              onClick={() => handleOAuthLogin('google')}
+              disabled={isBusy}
+              className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white/95 hover:bg-white border border-slate-200/90 hover:border-sky-300 rounded-xl text-xs font-semibold text-slate-700 shadow-sm transition active:scale-[0.98] disabled:opacity-50"
             >
-              {mode === 'login' && (
-                <motion.div
-                  layoutId="authActiveTab"
-                  className="absolute inset-0 bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 rounded-xl shadow-md -z-10"
-                  transition={{ type: 'spring', damping: 24, stiffness: 350 }}
-                />
+              {oauthLoading === 'google' ? (
+                <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
+              ) : (
+                <GoogleIcon className="w-4 h-4 shrink-0" />
               )}
-              登录账号
+              <span>Google</span>
             </button>
+
             <button
-              onClick={() => switchMode('register')}
-              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition duration-200 relative z-10 ${mode === 'register' ? 'text-white' : 'text-slate-600 hover:text-slate-900'}`}
+              type="button"
+              onClick={() => handleOAuthLogin('github')}
+              disabled={isBusy}
+              className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-900 rounded-xl text-xs font-semibold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-50"
             >
-              {mode === 'register' && (
-                <motion.div
-                  layoutId="authActiveTab"
-                  className="absolute inset-0 bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500 rounded-xl shadow-md -z-10"
-                  transition={{ type: 'spring', damping: 24, stiffness: 350 }}
-                />
+              {oauthLoading === 'github' ? (
+                <Loader2 className="w-4 h-4 animate-spin text-white" />
+              ) : (
+                <GitHubIcon className="w-4 h-4 shrink-0" />
               )}
-              注册账号
+              <span>GitHub</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOAuthLogin('discord')}
+              disabled={isBusy}
+              className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-[#5865F2] hover:bg-[#4752C4] border border-[#5865F2] rounded-xl text-xs font-semibold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-50"
+            >
+              {oauthLoading === 'discord' ? (
+                <Loader2 className="w-4 h-4 animate-spin text-white" />
+              ) : (
+                <DiscordIcon className="w-4 h-4 shrink-0" />
+              )}
+              <span>Discord</span>
             </button>
           </div>
 
-          {/* 错误信息展示 */}
-          <AnimatePresence>
-            {error && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                className="mb-5 p-3.5 bg-red-500/20 backdrop-blur-md border border-red-500/30 text-white rounded-xl text-xs overflow-hidden"
-              >
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-start gap-2">
-                    <svg className="w-4 h-4 flex-shrink-0 mt-0.5 text-red-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    <span className="whitespace-pre-line leading-relaxed">{error}</span>
-                  </div>
-                  {authDomainError && (
-                    <button
-                      onClick={handleSandboxBypassLogin}
-                      className="w-full mt-1 bg-emerald-500 hover:bg-emerald-600 text-white py-1.5 px-3 rounded-lg font-medium transition duration-200 text-xs flex items-center justify-center gap-1.5 shadow-md"
-                    >
-                      🚀 一键沙箱特权登录 Bypass
-                    </button>
-                  )}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* 登录与注册表单切换 */}
-          <AnimatePresence mode="wait">
-            {mode === 'login' ? (
-              <motion.div
-                key="login-form"
-                initial={{ opacity: 0, x: -15 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 15 }}
-                transition={{ duration: 0.22, ease: 'easeInOut' }}
-                className="space-y-4"
-              >
-                {!showEmailLogin ? (
-                  <div className="space-y-3">
-                    <button
-                      onClick={() => setShowEmailLogin(true)}
-                      className="w-full bg-white/90 border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 py-3 rounded-xl text-sm font-medium transition duration-300 flex items-center justify-center gap-2.5 hover:scale-[1.01] active:scale-[0.99] shadow-sm"
-                    >
-                      <svg className="w-4 h-4 text-sky-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                      </svg>
-                      <span>使用邮箱登录</span>
-                    </button>
-
-                    <button
-                      onClick={handleGoogleLogin}
-                      disabled={loading}
-                      onMouseEnter={() => setHoveredButton('google')}
-                      onMouseLeave={() => setHoveredButton(null)}
-                      className="w-full bg-white/90 border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 py-3 rounded-xl text-sm font-medium transition duration-300 flex items-center justify-center gap-2.5 disabled:opacity-50 hover:scale-[1.01] active:scale-[0.99] shadow-sm"
-                    >
-                      <svg className="w-4 h-4 transition-transform duration-300"
-                        style={{ transform: hoveredButton === 'google' ? 'rotate(-10deg) scale(1.1)' : 'rotate(0deg)' }}
-                        viewBox="0 0 24 24">
-                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-                      </svg>
-                      <span>继续使用 Google</span>
-                    </button>
-                  </div>
-                ) : (
-                  <form onSubmit={handleEmailLogin} className="space-y-3.5">
-                    <div className="flex justify-between items-center px-1">
-                      <span className="text-xs text-slate-600 font-medium">邮箱密码登录</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowEmailLogin(false)}
-                        className="text-[11px] text-sky-600 hover:text-sky-700 transition"
-                      >
-                        返回其它方式 ↩
-                      </button>
-                    </div>
-
-                    <div>
-                      <input
-                        type="text"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="电子邮箱 或 用户名"
-                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
-                        required
-                      />
-                      {email.length > 0 && !email.includes('@') && (
-                        <div className="flex flex-wrap gap-1.5 mt-2 px-0.5">
-                          {commonDomains.map((domain) => (
-                            <button
-                              key={domain}
-                              type="button"
-                              onClick={() => applyEmailDomain(domain, false)}
-                              className="px-2.5 py-1 text-[11px] bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-700 rounded-lg transition"
-                            >
-                              {domain}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="密码"
-                      className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
-                      required
-                    />
-                    <button
-                      type="submit"
-                      disabled={loading}
-                      className="w-full bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-md shadow-sky-500/20"
-                    >
-                      {loading ? '正在登录...' : '立即登录'}
-                    </button>
-                  </form>
+          {/* iframe 破框弹窗授权提示 */}
+          {pendingPopupAuth && (
+            <div className="mb-4 p-3.5 rounded-2xl bg-sky-50/95 border border-sky-200 text-sky-900 text-xs space-y-2 shadow-sm">
+              <p className="font-semibold flex items-center gap-1.5">
+                <ExternalLink className="w-4 h-4 text-sky-500 shrink-0" />
+                <span>{t('auth.oauthOpened')}</span>
+              </p>
+              <p className="text-sky-700 leading-relaxed">
+                {t('auth.oauthPopupHint')}
+              </p>
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                {pendingPopupAuth.url && (
+                  <button
+                    type="button"
+                    onClick={() => window.open(pendingPopupAuth.url, '_blank', 'noopener,noreferrer')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500 text-white font-semibold hover:bg-sky-600 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{t('auth.openAuthPage')}</span>
+                  </button>
                 )}
+                <button
+                  type="button"
+                  onClick={handleManualSyncSession}
+                  disabled={syncingSession}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-sky-200 text-sky-700 font-semibold hover:bg-sky-100/60 transition disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingSession ? 'animate-spin' : ''}`} />
+                  <span>{t('auth.syncAuthNow')}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
-                <div className="text-center pt-2">
-                  <p className="text-slate-500 text-xs">
-                    还没有账号？{' '}
-                    <button
-                      onClick={() => switchMode('register')}
-                      className="text-sky-600 hover:text-sky-700 font-semibold hover:underline underline-offset-2 transition"
-                    >
-                      立即注册 ➔
-                    </button>
-                  </p>
-                </div>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="register-form"
-                initial={{ opacity: 0, x: 15 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -15 }}
-                transition={{ duration: 0.22, ease: 'easeInOut' }}
-              >
-                {registerStep === 1 ? (
-                  /* ===== 注册第一步：先填邮箱密码 ===== */
-                  <form onSubmit={handleStep1Next} className="space-y-3.5">
-                    <div>
-                      <label className="block text-xs text-slate-600 font-medium mb-1.5">电子邮箱</label>
-                      <input
-                        type="email"
-                        value={regEmail}
-                        onChange={(e) => setRegEmail(e.target.value)}
-                        placeholder="请输入您的电子邮箱"
-                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-teal-400 focus:border-transparent focus:bg-white outline-none transition"
-                        required
-                      />
-                      {regEmail.length > 0 && !regEmail.includes('@') && (
-                        <div className="flex flex-wrap gap-1.5 mt-2 px-0.5">
-                          {commonDomains.map((domain) => (
-                            <button
-                              key={domain}
-                              type="button"
-                              onClick={() => applyEmailDomain(domain, true)}
-                              className="px-2.5 py-1 text-[11px] bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-700 rounded-lg transition"
-                            >
-                              {domain}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+          <div className="relative flex items-center justify-center mb-4">
+            <div className="w-full border-t border-slate-200/80" />
+            <span className="px-3 bg-white/80 text-[11px] text-slate-400 font-medium whitespace-nowrap rounded-full">
+              {authMode === 'forgot' ? t('auth.forgotSubtitle') : t('auth.orEmailPass')}
+            </span>
+            <div className="w-full border-t border-slate-200/80" />
+          </div>
 
-                    <div>
-                      <label className="block text-xs text-slate-600 font-medium mb-1.5">设置密码 (至少 6 位)</label>
-                      <input
-                        type="password"
-                        value={regPassword}
-                        onChange={(e) => setRegPassword(e.target.value)}
-                        placeholder="密码"
-                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-teal-400 focus:border-transparent focus:bg-white outline-none transition"
-                        required
-                      />
-                    </div>
+          {authMode === 'forgot' ? (
+            <form onSubmit={handleForgotPassword} className="space-y-3">
+              <div className="p-3 rounded-xl bg-slate-50/90 border border-slate-200/80 text-xs text-slate-600 flex items-start gap-2">
+                <KeyRound className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
+                <span>{t('auth.forgotHint')}</span>
+              </div>
 
-                    <div>
-                      <label className="block text-xs text-slate-600 font-medium mb-1.5">确认密码</label>
-                      <input
-                        type="password"
-                        value={regConfirmPassword}
-                        onChange={(e) => setRegConfirmPassword(e.target.value)}
-                        placeholder="确认密码"
-                        className="w-full px-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-teal-400 focus:border-transparent focus:bg-white outline-none transition"
-                        required
-                      />
-                    </div>
-
-                    <div className="p-3 bg-teal-50 rounded-xl border border-teal-200/60 text-left space-y-1">
-                      <div className="text-[11px] font-bold text-teal-700 flex items-center gap-1">
-                        <span>⚡ 极速注册提效</span>
-                      </div>
-                      <p className="text-[10.5px] text-teal-800/80 leading-relaxed">
-                        先填好基本信息，下一步直接自动发送验证码并输入解锁！
-                      </p>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={captchaSending}
-                      className="w-full bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-md mt-1 flex items-center justify-center gap-2"
-                    >
-                      {captchaSending ? '正在发送验证码...' : '下一步：获取验证码 ➔'}
-                    </button>
-                  </form>
-                ) : (
-                  /* ===== 注册第二步：输入 6 位验证码 ===== */
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-800">验证您的邮箱</h3>
-                        <p className="text-xs text-teal-600 mt-0.5 truncate max-w-[220px]">
-                          验证码已发至: <span className="font-mono underline">{regEmail}</span>
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setRegisterStep(1)}
-                        className="text-[11px] text-teal-600 hover:text-teal-800 transition font-medium"
-                      >
-                        ← 修改邮箱/密码
-                      </button>
-                    </div>
-
-                    {/* 6 位独立输入框 */}
-                    <div className="flex justify-between gap-2 my-4">
-                      {codeDigits.map((digit, index) => (
-                        <input
-                          key={index}
-                          ref={(el) => (codeInputRefs.current[index] = el)}
-                          type="text"
-                          maxLength={1}
-                          value={digit}
-                          onChange={(e) => handleBoxChange(index, e.target.value)}
-                          onKeyDown={(e) => handleBoxKeyDown(index, e)}
-                          onPaste={handleBoxPaste}
-                          className="w-11 h-12 text-center text-xl font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:border-teal-400 focus:ring-2 focus:ring-teal-300 text-slate-800 outline-none transition"
-                        />
-                      ))}
-                    </div>
-
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>未收到验证码？</span>
-                      <button
-                        type="button"
-                        disabled={captchaSending || captchaCountdown > 0}
-                        onClick={handleResendCaptcha}
-                        className="text-teal-600 hover:text-teal-700 font-semibold transition disabled:opacity-50"
-                      >
-                        {captchaSending
-                          ? '发送中...'
-                          : captchaCountdown > 0
-                          ? `${captchaCountdown}s 后重发`
-                          : '重新发送验证码'}
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={loading || codeDigits.join('').length !== 6}
-                      onClick={() => handleEmailRegisterWithCode()}
-                      className="w-full bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition disabled:opacity-50 shadow-md mt-2"
-                    >
-                      {loading ? '正在验证注册...' : '完成注册并登录'}
-                    </button>
+              {resetEmailSent && (
+                <div className="p-3 rounded-xl bg-emerald-50/95 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">{t('auth.resetSentTitle')}</p>
+                    <p className="text-emerald-700 mt-0.5">
+                      {t('auth.resetSentDesc', { email: email.trim() })}
+                    </p>
                   </div>
-                )}
-
-                <div className="text-center pt-3">
-                  <p className="text-slate-500 text-xs">
-                    已有账号？{' '}
-                    <button
-                      onClick={() => switchMode('login')}
-                      className="text-sky-600 hover:text-sky-700 font-semibold hover:underline underline-offset-2 transition"
-                    >
-                      返回登录 ➔
-                    </button>
-                  </p>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+              )}
 
-          {/* 服务条款 & 24h通行口令 */}
-          <div className="mt-5 text-center space-y-2.5">
-            <p className="text-slate-400 text-[11px]">
-              继续即表示你同意我们的
-              <span onClick={() => { setLegalTab('tab1'); setShowLegalModal(true); }} className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer">服务条款</span>
-              和
-              <span onClick={() => { setLegalTab('tab5'); setShowLegalModal(true); }} className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer">隐私政策</span>
-            </p>
-            <div>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={t('auth.resetEmailPlaceholder')}
+                  autoComplete="email"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isBusy || resendCooldown > 0}
+                className="w-full bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-lg shadow-sky-500/20 disabled:opacity-50"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{t('auth.sendingReset')}</span>
+                  </>
+                ) : resendCooldown > 0 ? (
+                  <span>{t('auth.resendCooldown', { seconds: resendCooldown })}</span>
+                ) : (
+                  <>
+                    <span>{resetEmailSent ? t('auth.resendReset') : t('auth.sendReset')}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+
               <button
                 type="button"
-                onClick={() => setShowPasscodeModal(true)}
-                className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 hover:text-slate-800 transition border border-slate-200/80 px-3 py-1 rounded-full bg-slate-50 hover:bg-slate-100 shadow-sm"
+                onClick={() => {
+                  setAuthMode('login');
+                  setResetEmailSent(false);
+                }}
+                className="w-full text-xs text-sky-600 hover:text-sky-700 font-medium py-1.5 transition"
               >
-                <span>🔑</span>
-                <span>管理员 24h 维护通行口令</span>
+                {t('auth.backToLogin')}
               </button>
-            </div>
+            </form>
+          ) : (
+            <>
+              {/* 登录 / 注册模式切换 */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/80 rounded-xl mb-4 border border-slate-200/60">
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('login')}
+                  className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                    authMode === 'login'
+                      ? 'bg-white text-sky-600 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-700'
+                  }`}
+                >
+                  {t('auth.login')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('register')}
+                  className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                    authMode === 'register'
+                      ? 'bg-white text-sky-600 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-700'
+                  }`}
+                >
+                  {t('auth.register')}
+                </button>
+              </div>
+
+              {/* 邮箱密码表单 */}
+              <form onSubmit={handleEmailAuth} className="space-y-3">
+                {authMode === 'register' && (
+                  <div className="relative">
+                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder={t('auth.nicknameOptional')}
+                      maxLength={32}
+                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                    />
+                  </div>
+                )}
+
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={t('auth.emailPlaceholder')}
+                    autoComplete="email"
+                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                    required
+                  />
+                </div>
+
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={t('auth.passwordPlaceholder')}
+                    autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                    minLength={6}
+                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                    required
+                  />
+                </div>
+
+                {authMode === 'login' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetEmailSent(false);
+                        setAuthMode('forgot');
+                      }}
+                      className="text-xs text-sky-600 hover:text-sky-700 font-medium transition"
+                    >
+                      {t('auth.forgotPassword')}
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isBusy}
+                  className="w-full bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-lg shadow-sky-500/20 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{authMode === 'login' ? t('auth.loggingIn') : t('auth.registering')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{authMode === 'login' ? t('auth.loginBtn') : t('auth.registerBtn')}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
+                </button>
+              </form>
+            </>
+          )}
+
+          {/* 返回主页 */}
+          <div className="mt-4 pt-3.5 border-t border-slate-200/70">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="w-full text-slate-500 hover:text-slate-700 py-1.5 text-xs font-medium transition"
+            >
+              {t('auth.backToPortal')}
+            </button>
+          </div>
+
+          {/* 服务条款与隐私政策 */}
+          <div className="mt-4 text-center">
+            <p className="text-slate-400 text-[11px]">
+              {t('auth.termsPrefix')}
+              <span
+                onClick={() => {
+                  setLegalTab('tab1');
+                  setShowLegalModal(true);
+                }}
+                className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer"
+              >
+                {t('auth.termsLink')}
+              </span>
+              {t('auth.termsAnd')}
+              <span
+                onClick={() => {
+                  setLegalTab('tab5');
+                  setShowLegalModal(true);
+                }}
+                className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer"
+              >
+                {t('auth.privacyLink')}
+              </span>
+            </p>
           </div>
         </div>
       </motion.div>
-
-      {/* 管理员 24h 通行口令 Modal */}
-      <AnimatePresence>
-        {showPasscodeModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[9999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4"
-            onClick={() => setShowPasscodeModal(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0, y: 20 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.9, opacity: 0, y: 20 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white/95 backdrop-blur-2xl border border-sky-100 rounded-3xl p-6 max-w-sm w-full text-slate-800 shadow-2xl relative"
-            >
-              <button
-                onClick={() => setShowPasscodeModal(false)}
-                className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 text-lg transition"
-              >
-                ✕
-              </button>
-
-              <div className="text-center mb-5">
-                <div className="w-12 h-12 bg-sky-50 text-sky-600 rounded-2xl flex items-center justify-center mx-auto mb-3 text-2xl border border-sky-100">
-                  🔑
-                </div>
-                <h3 className="text-lg font-bold text-slate-800">管理员 24h 通行口令</h3>
-                <p className="text-xs text-slate-500 mt-1">输入通行口令即可获得 24 小时维护期访问权限</p>
-              </div>
-
-              <form onSubmit={handleVerifyPasscode} className="space-y-4">
-                <div>
-                  <label className="block text-xs text-slate-600 font-medium mb-1.5">通行密码 (Passcode)</label>
-                  <input
-                    type="password"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="请输入管理员通行密码"
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400 transition"
-                    autoFocus
-                  />
-                  <p className="text-[11px] text-teal-600 mt-1.5 flex items-center gap-1 font-medium">
-                    <span>💡</span> 校验通过后系统将发放 24 小时有效的豁免 Token
-                  </p>
-                </div>
-
-                <div className="pt-1">
-                  <button
-                    type="submit"
-                    disabled={verifyingPasscode}
-                    className="w-full py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 font-semibold rounded-xl text-white text-sm shadow-md shadow-sky-500/20 transition duration-300 disabled:opacity-50"
-                  >
-                    {verifyingPasscode ? '正在校验...' : '解锁 24h 维护期通行'}
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* 规则 Modal */}
-      <AnimatePresence>
-        {showRulesModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[9999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4"
-            onClick={() => setShowRulesModal(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0, y: 20 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.9, opacity: 0, y: 20 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white/95 backdrop-blur-2xl border border-sky-100 rounded-3xl p-6 max-w-sm w-full text-slate-800 shadow-2xl relative overflow-hidden"
-            >
-              <h3 className="text-xl font-bold mb-3 flex items-center gap-2 text-slate-800">
-                <span>🎁</span> 邀请与迎新特权规则
-              </h3>
-              <div className="space-y-3 text-xs text-slate-600 leading-relaxed max-h-80 overflow-y-auto pr-1">
-                <div className="p-3 bg-sky-50/80 rounded-xl border border-sky-100">
-                  <p className="font-bold text-sky-700 mb-1">🎁 迎新大礼包 (10 钻石)</p>
-                  <p>新用户填写推荐码完成注册，即可即时获得系统赠送的 <span className="text-amber-600 font-bold">10 钻石</span> 礼包。</p>
-                </div>
-                <div className="p-3 bg-sky-50/80 rounded-xl border border-sky-100">
-                  <p className="font-bold text-sky-700 mb-1">🚀 邀请好友大礼包 (最高 50 钻石/人)</p>
-                  <p>每成功邀请一名新用户，最高可获得 <span className="text-amber-600 font-bold">50 钻石</span> 奖励！公开透明记录在设置页。</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowRulesModal(false)}
-                className="w-full mt-4 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 text-white font-medium rounded-xl text-xs hover:opacity-90 transition shadow-sm"
-              >
-                我知道了
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       <style>{`
         @keyframes blob {
@@ -1104,10 +613,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         .animation-delay-4000 { animation-delay: 4s; }
       `}</style>
 
-      {/* 底部右下角语言选择器 */}
       <LanguageSelector variant="floating" />
 
-      {/* 服务条款与隐私政策 Modal */}
       <TermsAndPrivacyModal
         isOpen={showLegalModal}
         onClose={() => setShowLegalModal(false)}

@@ -22,3 +22,13 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+.env
+*.env
+
+# Cross-platform native build artifacts & signing keys
+src-tauri/target/
+src-tauri/gen/
+android/
+*.jks
+*.keystore
+release-key*

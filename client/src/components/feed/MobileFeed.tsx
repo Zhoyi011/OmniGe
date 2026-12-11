@@ -8,7 +8,6 @@ import {
   MoreVertical, 
   UserPlus, 
   Bell, 
-  ArrowLeft, 
   Hash, 
   X, 
   Plus, 
@@ -23,11 +22,14 @@ import { friendApi, type FeedPost } from '../../services/friendApi';
 import { personaApi, postApi } from '../../services/api';
 import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../common/AvatarFrame';
+import SmartBackButton from '../common/SmartBackButton';
+import { useI18n } from '../../i18n/I18nContext';
 import toast from 'react-hot-toast';
 
 export const MobileFeed: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { t } = useI18n();
   const { currentPersona, switchPersona, personas: personasList } = useAppData();
   
   // 核心状态
@@ -274,10 +276,10 @@ export const MobileFeed: React.FC = () => {
     const hours = Math.floor(diff / 3600000);
     const days = Math.floor(diff / 86400000);
 
-    if (minutes < 1) return '刚刚';
-    if (minutes < 60) return `${minutes}分钟前`;
-    if (hours < 24) return `${hours}小时前`;
-    if (days < 7) return `${days}天前`;
+    if (minutes < 1) return t('friends.justNow');
+    if (minutes < 60) return t('friends.minutesAgo', { n: minutes });
+    if (hours < 24) return t('friends.hoursAgo', { n: hours });
+    if (days < 7) return t('friends.daysAgo', { n: days });
     return date.toLocaleDateString();
   };
 
@@ -397,24 +399,24 @@ export const MobileFeed: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 pb-24 text-gray-900 dark:text-gray-100">
+    <div className="min-h-[100dvh] overflow-x-hidden bg-gray-50 dark:bg-gray-950 pb-24 text-gray-900 dark:text-gray-100">
       {/* 头部 */}
       <div className="sticky top-0 z-30 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 px-4 py-3 shadow-sm">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => navigate('/chat')}
-              className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-gray-200 transition-all"
-              title="返回聊天"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
+            <SmartBackButton
+              fallback="/chat"
+              variant="ghost"
+              className="!rounded-full"
+              title={t('common.back')}
+              ariaLabel={t('common.back')}
+            />
             <div>
               <h1 className="text-lg font-black text-transparent bg-clip-text bg-gradient-to-r from-purple-600 to-indigo-500 dark:from-purple-400 dark:to-indigo-300">
-                万物阁动态
+                {t('feed.title')}
               </h1>
               <p className="text-[10px] text-gray-400 dark:text-gray-500 font-medium">
-                {selectedTag ? `正在查看 #${selectedTag} 标签的动态` : '只显示当前角色好友的最新动态'}
+                {selectedTag ? t('feed.subtitleTag', { tag: selectedTag }) : t('feed.subtitleDefault')}
               </p>
             </div>
           </div>
@@ -427,7 +429,7 @@ export const MobileFeed: React.FC = () => {
               }}
               disabled={refreshing}
               className="p-2 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all"
-              title="刷新"
+              title={t('common.refresh')}
             >
               <Bell className={`w-5 h-5 text-gray-500 ${refreshing ? 'animate-spin text-purple-500' : ''}`} />
             </button>
@@ -439,7 +441,7 @@ export const MobileFeed: React.FC = () => {
       <div className="bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 px-4 py-3">
         <div className="flex items-center gap-1.5 mb-2 text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
           <TrendingUp className="w-3.5 h-3.5 text-purple-500" />
-          <span>热门话题榜:</span>
+          <span>{t('feed.hotTags')}</span>
         </div>
         <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
           {/* 全部 按钮 */}
@@ -452,7 +454,7 @@ export const MobileFeed: React.FC = () => {
             }`}
           >
             <Globe className="w-3 h-3" />
-            <span>全部动态</span>
+            <span>{t('feed.allTab')}</span>
           </button>
 
           {popularTags.length > 0 && popularTags.map((tag) => {
@@ -675,7 +677,7 @@ export const MobileFeed: React.FC = () => {
                       placeholder="这一刻在想什么？带上 #话题 会同步到热门板块中哦~"
                       maxLength={500}
                       rows={4}
-                      className="w-full p-3 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl resize-none focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-600"
+                      className="w-full p-3 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl resize-none focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent text-base sm:text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-600"
                     />
                     <div className="absolute bottom-2.5 right-2.5 text-[10px] font-black text-gray-400 dark:text-gray-600">
                       {publishContent.length}/500
@@ -754,7 +756,7 @@ export const MobileFeed: React.FC = () => {
                   onClick={() => setIsPublishOpen(false)}
                   className="flex-1 py-2 rounded-xl border border-gray-200 dark:border-gray-800 text-xs font-black text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"

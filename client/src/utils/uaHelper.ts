@@ -29,23 +29,10 @@ export const detectEnvironment = (): EnvDetectionResult => {
     ua.includes('; wv)')
   );
   
-  // iOS WebView：包含 "AppleWebKit" 但不包含 "Safari" 或者是 Capacitor 壳环境
-  const isIOSWebView = isIOS && (
-    (/AppleWebKit/i.test(ua) && !/Safari/i.test(ua)) ||
-    ('Capacitor' in window || (window as unknown as { Capacitor?: unknown }).Capacitor !== undefined)
-  );
+  // iOS WebView：包含 "AppleWebKit" 但不包含 "Safari"
+  const isIOSWebView = isIOS && (/AppleWebKit/i.test(ua) && !/Safari/i.test(ua));
 
   const isWebView = isAndroidWebView || isIOSWebView;
-
-  console.log('🤖 [UA Detector] 静默环境侦测已运行:', {
-    isWebView,
-    isAndroidWebView,
-    isAndroid,
-    isIOS,
-    browserName: result.browser.name || 'Unknown',
-    osName: result.os.name || 'Unknown',
-    uaString: ua
-  });
   
   return {
     isWebView,
@@ -60,14 +47,7 @@ export const detectEnvironment = (): EnvDetectionResult => {
 
 export const isAndroidOrEmulatorEnv = (): boolean => {
   const env = detectEnvironment();
-  const isCapacitor = typeof window !== 'undefined' && (
-    (('Capacitor' in window || (window as unknown as { Capacitor?: unknown }).Capacitor !== undefined) &&
-     (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform &&
-     (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor.getPlatform() !== 'web') ||
-    window.location.protocol === 'file:'
-  );
-
-  return env.isAndroid || env.isAndroidWebView || isCapacitor;
+  return env.isAndroid || env.isAndroidWebView;
 };
 
 /**

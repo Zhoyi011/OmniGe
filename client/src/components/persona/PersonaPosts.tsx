@@ -3,10 +3,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { personaApi } from '../../services/api';
 import toast from 'react-hot-toast';
-import { auth } from '../../firebase/config';
 import { openLink } from '../../utils/openLink';
 import AvatarFrame from '../common/AvatarFrame';
 import { useAppData } from '../../contexts/AppDataContext';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
 
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
@@ -54,13 +55,15 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
   const [loading, setLoading] = useState(true);
   const [newPostContent, setNewPostContent] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [showImageUpload, setShowImageUpload] = useState(false);
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
-  const currentUser = auth.currentUser;
-  const { currentPersona } = useAppData();
-  const publisherAvatar = currentPersona?.avatar || `https://ui-avatars.com/api/?name=${currentPersona?.name || 'Omni'}&background=8b5cf6&color=fff&size=128`;
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const { currentPersona, userInfo } = useAppData();
+  const currentUserId = userInfo?._id || '';
+  const publisherAvatar = currentPersona?.avatar || DEFAULT_AVATAR_URL;
   const publisherFrame = getFrameNameFromUrl(currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame);
 
   const renderContentWithTags = (content: string) => {
@@ -97,7 +100,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
       // 确保每个 post 都有 isLiked 字段
       const postsWithLikeStatus = data.posts.map((post: Post) => ({
         ...post,
-        isLiked: post.likes?.includes(currentUser?.uid || '') || false
+        isLiked: post.likes?.includes(currentUserId) || false
       }));
       setPosts(postsWithLikeStatus);
       setTotalPages(data.totalPages);
@@ -108,20 +111,45 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
     }
   };
 
+  const handleSelectPostImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const filesToUpload = Array.from(fileList).slice(0, Math.max(0, 4 - selectedImages.length));
+    if (imageInputRef.current) imageInputRef.current.value = '';
+
+    if (filesToUpload.length === 0) {
+      toast.error('每条动态最多添加 4 张配图');
+      return;
+    }
+
+    setUploadingImage(true);
+    try {
+      const results = await Promise.all(filesToUpload.map((file) => uploadPostImageToCloudinary(file)));
+      setSelectedImages((prev) => [...prev, ...results.map((r) => r.url)].slice(0, 4));
+      toast.success(`已上传 ${results.length} 张配图`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '图片上传失败';
+      toast.error(msg);
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
   const handleAddPost = async () => {
-    if (!newPostContent.trim()) {
-      toast.error('请输入内容');
+    if (!newPostContent.trim() && selectedImages.length === 0) {
+      toast.error('请输入内容或上传图片');
       return;
     }
 
     setSubmitting(true);
     try {
-      await personaApi.addPost(personaId, newPostContent);
+      await personaApi.addPost(personaId, newPostContent, selectedImages);
       toast.success('发布成功');
       setNewPostContent('');
       setSelectedImages([]);
       loadPosts();
-    } catch (error) {
+    } catch {
       toast.error('发布失败');
     } finally {
       setSubmitting(false);
@@ -203,19 +231,31 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
               )}
               
               <div className="flex justify-between items-center mt-3">
-                <div className="flex gap-2">
+                <div className="flex gap-2 items-center">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/gif,image/webp"
+                    multiple
+                    onChange={handleSelectPostImages}
+                    className="hidden"
+                  />
                   <button
-                    onClick={() => setShowImageUpload(!showImageUpload)}
-                    className="text-gray-400 hover:text-blue-500 transition p-1"
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    disabled={uploadingImage || selectedImages.length >= 4}
+                    title="上传配图（支持直传 Cloudinary）"
+                    className="text-gray-400 hover:text-blue-500 transition p-1 disabled:opacity-40 flex items-center gap-1 text-xs"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                     </svg>
+                    {uploadingImage && <span>上传中...</span>}
                   </button>
                 </div>
                 <button
                   onClick={handleAddPost}
-                  disabled={submitting || !newPostContent.trim()}
+                  disabled={submitting || uploadingImage || (!newPostContent.trim() && selectedImages.length === 0)}
                   className="bg-gradient-to-r from-blue-500 to-cyan-600 text-white px-5 py-1.5 rounded-lg text-sm font-medium hover:from-blue-600 hover:to-cyan-700 transition disabled:opacity-50 shadow-md"
                 >
                   {submitting ? '发布中...' : '发布动态'}
@@ -244,7 +284,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
           >
             <div className="flex items-start gap-3">
               <AvatarFrame
-                avatarUrl={post.userId?.avatar || (post as any).personaId?.avatar || `https://ui-avatars.com/api/?name=${post.userId?.username || 'U'}&background=3b82f6&color=fff&size=128`}
+                avatarUrl={post.userId?.avatar || (post as any).personaId?.avatar || DEFAULT_AVATAR_URL}
                 frameName={getFrameNameFromUrl((post as any).personaId?.avatarFrame || (post as any).personaId?.equipped?.avatarFrame || (post as any).equippedAvatarFrame)}
                 size="sm"
               />

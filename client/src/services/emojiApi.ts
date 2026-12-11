@@ -1,13 +1,9 @@
 // client/src/services/emojiApi.ts
-// 表情包系统 API - 集中统一版
+// 表情包与分组云端持久化接口（Supabase + Cloudinary 无签名直传）
 
-import { request, API_BASE } from './api';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { uploadEmojiToCloudinary } from './cloudinaryUpload';
 
-const getToken = (): string | null => {
-  return localStorage.getItem('token');
-};
-
-// ========== 类型定义 ==========
 export interface EmojiType {
   _id: string;
   userId: string;
@@ -57,150 +53,331 @@ export interface UploadEmojiResponse {
   height?: number;
 }
 
-// 兼容导出别名
 export type Emoji = EmojiType;
 export type EmojiCategory = EmojiCategoryType;
 
-// ========== 分组 API ==========
-export const getCategories = (): Promise<GetCategoriesResponse> => {
-  return request('/emoji/categories');
+function mapDbEmoji(row: Record<string, any>): EmojiType {
+  return {
+    _id: String(row.id),
+    userId: String(row.user_id),
+    url: String(row.url),
+    publicId: String(row.public_id || ''),
+    keywords: Array.isArray(row.keywords) ? row.keywords : [],
+    categoryId: row.category_id ? String(row.category_id) : null,
+    fileSize: Number(row.file_size ?? 0),
+    width: Number(row.width ?? 128),
+    height: Number(row.height ?? 128),
+    mimeType: String(row.mime_type || 'image/png'),
+    isGif: Boolean(row.is_gif),
+    useCount: Number(row.use_count ?? 0),
+    isFavorite: Boolean(row.is_favorite),
+    isBanned: Boolean(row.is_banned),
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapDbCategory(row: Record<string, any>): EmojiCategoryType {
+  return {
+    _id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name),
+    order: Number(row.sort_order ?? 0),
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+async function requireUserId(): Promise<string> {
+  if (!isSupabaseConfigured) throw new Error('Supabase 未配置');
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error('请先登录');
+  return user.id;
+}
+
+export const getCategories = async (): Promise<GetCategoriesResponse> => {
+  const userId = await requireUserId();
+  const [{ data: cats, error }, { count: uncatCount }] = await Promise.all([
+    supabase
+      .from('emoji_categories')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('emojis')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .is('category_id', null)
+      .eq('is_banned', false),
+  ]);
+
+  if (error) throw error;
+  return {
+    categories: (cats || []).map((c) => mapDbCategory(c as Record<string, any>)),
+    uncategorizedCount: uncatCount || 0,
+  };
 };
 
-export const createCategory = (name: string): Promise<EmojiCategoryType> => {
-  return request('/emoji/categories', {
-    method: 'POST',
-    body: JSON.stringify({ name }),
-  });
+export const createCategory = async (name: string): Promise<EmojiCategoryType> => {
+  const userId = await requireUserId();
+  const { count } = await supabase
+    .from('emoji_categories')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId);
+
+  const { data, error } = await supabase
+    .from('emoji_categories')
+    .insert({
+      user_id: userId,
+      name: name.trim(),
+      sort_order: (count || 0) + 1,
+    })
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return mapDbCategory(data as Record<string, any>);
 };
 
-export const updateCategory = (categoryId: string, name: string): Promise<EmojiCategoryType> => {
-  return request(`/emoji/categories/${categoryId}`, {
-    method: 'PUT',
-    body: JSON.stringify({ name }),
-  });
+export const updateCategory = async (
+  categoryId: string,
+  name: string
+): Promise<EmojiCategoryType> => {
+  const userId = await requireUserId();
+  const { data, error } = await supabase
+    .from('emoji_categories')
+    .update({ name: name.trim() })
+    .eq('id', categoryId)
+    .eq('user_id', userId)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return mapDbCategory(data as Record<string, any>);
 };
 
-export const deleteCategory = (categoryId: string): Promise<{ message: string }> => {
-  return request(`/emoji/categories/${categoryId}`, {
-    method: 'DELETE',
-  });
+export const deleteCategory = async (categoryId?: string): Promise<{ message: string }> => {
+  if (!categoryId) return { message: '已取消' };
+  const userId = await requireUserId();
+  const { error } = await supabase
+    .from('emoji_categories')
+    .delete()
+    .eq('id', categoryId)
+    .eq('user_id', userId);
+  if (error) throw error;
+  return { message: '分组已删除' };
 };
 
-// ========== 表情上传 API ==========
-export const uploadEmoji = async (file: File): Promise<UploadEmojiResponse> => {
-  const token = getToken();
-  const formData = new FormData();
-  formData.append('image', file);
+export const uploadEmoji = async (
+  file: File,
+  categoryId?: string | null
+): Promise<UploadEmojiResponse> => {
+  const userId = await requireUserId();
+  const uploaded = await uploadEmojiToCloudinary(file);
+  const baseName = file.name.replace(/\.[^.]+$/, '');
+  const keywords = baseName ? [baseName] : [];
 
-  // 1. 上传图片文件至服务器处理路由
-  const fullUrl = `${API_BASE}/upload/emoji`;
+  const { data, error } = await supabase
+    .from('emojis')
+    .insert({
+      user_id: userId,
+      category_id: categoryId || null,
+      url: uploaded.url,
+      public_id: uploaded.publicId || '',
+      keywords,
+      mime_type: file.type || 'image/png',
+      file_size: uploaded.bytes || file.size,
+      width: uploaded.width || 128,
+      height: uploaded.height || 128,
+      is_gif: uploaded.isGif || file.type.includes('gif'),
+    })
+    .select('*')
+    .single();
 
-  const response = await fetch(fullUrl, {
-    method: 'POST',
-    headers: {
-      ...(token && { Authorization: `Bearer ${token}` }),
-    },
-    body: formData,
-  });
-
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.error || '上传失败');
-  }
-
-  // 2. 保存表情元数据到数据库
-  const saveResult = await request<UploadEmojiResponse>('/emoji/upload', {
-    method: 'POST',
-    body: JSON.stringify({
-      imageUrl: data.url,
-      publicId: data.publicId,
-      fileSize: data.fileSize,
-      width: data.width,
-      height: data.height,
-      mimeType: data.mimeType || file.type,
-      keywords: [],
-    }),
-  });
-
-  return saveResult;
+  if (error) throw error;
+  const mapped = mapDbEmoji(data as Record<string, any>);
+  return {
+    id: mapped._id,
+    url: mapped.url,
+    publicId: mapped.publicId,
+    isGif: mapped.isGif,
+    keywords: mapped.keywords,
+    fileSize: mapped.fileSize,
+    width: mapped.width,
+    height: mapped.height,
+  };
 };
 
-// 批量上传表情
-export const batchUploadEmojis = async (files: File[]): Promise<{ emojis: UploadEmojiResponse[] }> => {
-  if (files.length === 0) {
-    return { emojis: [] };
-  }
-
-  if (files.length > 10) {
-    throw new Error('单次最多上传10张表情');
-  }
-
-  const uploadPromises = files.map((file) => uploadEmoji(file));
-  const uploadResults = await Promise.all(uploadPromises);
-
-  return { emojis: uploadResults };
+export const batchUploadEmojis = async (
+  files: File[],
+  categoryId?: string | null
+): Promise<{ emojis: UploadEmojiResponse[] }> => {
+  const emojis = await Promise.all(
+    files.slice(0, 10).map((f) => uploadEmoji(f, categoryId))
+  );
+  return { emojis };
 };
 
-// ========== 表情管理 API ==========
-export const getMyEmojis = (params: {
+export const getMyEmojis = async (params: {
   page?: number;
   limit?: number;
   categoryId?: string | null;
   sortBy?: 'recent' | 'favorite' | 'most-used';
 }): Promise<GetMyEmojisResponse> => {
-  const { page = 1, limit = 50, categoryId, sortBy = 'recent' } = params;
-  let url = `/emoji/my?page=${page}&limit=${limit}&sortBy=${sortBy}`;
-  if (categoryId !== undefined) {
-    url += `&categoryId=${categoryId === null ? 'null' : categoryId}`;
+  const userId = await requireUserId();
+  const page = params.page || 1;
+  const limit = params.limit || 40;
+  const from = (page - 1) * limit;
+  const to = from + limit - 1;
+
+  let query = supabase
+    .from('emojis')
+    .select('*', { count: 'exact' })
+    .eq('user_id', userId)
+    .eq('is_banned', false);
+
+  if (params.categoryId === 'uncategorized') {
+    query = query.is('category_id', null);
+  } else if (params.categoryId) {
+    query = query.eq('category_id', params.categoryId);
   }
-  return request(url);
+
+  if (params.sortBy === 'favorite') {
+    query = query.eq('is_favorite', true).order('created_at', { ascending: false });
+  } else if (params.sortBy === 'most-used') {
+    query = query.order('use_count', { ascending: false });
+  } else {
+    query = query.order('created_at', { ascending: false });
+  }
+
+  const { data, count, error } = await query.range(from, to);
+  if (error) throw error;
+
+  const total = count || 0;
+  return {
+    emojis: (data || []).map((row) => mapDbEmoji(row as Record<string, any>)),
+    total,
+    page,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  };
 };
 
-export const getFrequentEmojis = (): Promise<{ emojis: EmojiType[] }> => {
-  return request('/emoji/frequent');
+export const getFrequentEmojis = async (): Promise<{ emojis: EmojiType[] }> => {
+  const userId = await requireUserId();
+  const { data, error } = await supabase
+    .from('emojis')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('is_banned', false)
+    .order('use_count', { ascending: false })
+    .limit(24);
+  if (error) throw error;
+  return { emojis: (data || []).map((r) => mapDbEmoji(r as Record<string, any>)) };
 };
 
-export const getFavoriteEmojis = (): Promise<{ emojis: EmojiType[] }> => {
-  return request('/emoji/favorites');
+export const getFavoriteEmojis = async (): Promise<{ emojis: EmojiType[] }> => {
+  const userId = await requireUserId();
+  const { data, error } = await supabase
+    .from('emojis')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('is_favorite', true)
+    .eq('is_banned', false)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return { emojis: (data || []).map((r) => mapDbEmoji(r as Record<string, any>)) };
 };
 
-export const updateEmoji = (
+export const updateEmoji = async (
   emojiId: string,
   updates: { categoryId?: string | null; keywords?: string[]; isFavorite?: boolean }
 ): Promise<EmojiType> => {
-  return request(`/emoji/${emojiId}`, {
-    method: 'PUT',
-    body: JSON.stringify(updates),
-  });
+  const userId = await requireUserId();
+  const payload: Record<string, unknown> = {};
+  if (updates.categoryId !== undefined) payload.category_id = updates.categoryId;
+  if (updates.keywords !== undefined) payload.keywords = updates.keywords;
+  if (updates.isFavorite !== undefined) payload.is_favorite = updates.isFavorite;
+
+  const { data, error } = await supabase
+    .from('emojis')
+    .update(payload)
+    .eq('id', emojiId)
+    .eq('user_id', userId)
+    .select('*')
+    .single();
+  if (error) throw error;
+  return mapDbEmoji(data as Record<string, any>);
 };
 
-export const deleteEmoji = (emojiId: string): Promise<{ message: string }> => {
-  return request(`/emoji/${emojiId}`, {
-    method: 'DELETE',
-  });
+export const deleteEmoji = async (emojiId?: string): Promise<{ message: string }> => {
+  if (!emojiId) return { message: '已删除' };
+  const userId = await requireUserId();
+  const { error } = await supabase
+    .from('emojis')
+    .delete()
+    .eq('id', emojiId)
+    .eq('user_id', userId);
+  if (error) throw error;
+  return { message: '表情已删除' };
 };
 
-export const batchDeleteEmojis = (emojiIds: string[]): Promise<{ message: string }> => {
-  return request('/emoji/batch-delete', {
-    method: 'POST',
-    body: JSON.stringify({ emojiIds }),
-  });
+export const batchDeleteEmojis = async (emojiIds?: string[]): Promise<{ message: string }> => {
+  if (!emojiIds || emojiIds.length === 0) return { message: '未选择表情' };
+  const userId = await requireUserId();
+  const { error } = await supabase
+    .from('emojis')
+    .delete()
+    .in('id', emojiIds)
+    .eq('user_id', userId);
+  if (error) throw error;
+  return { message: `已删除 ${emojiIds.length} 个表情` };
 };
 
-export const searchEmojis = (q: string, limit?: number): Promise<{ emojis: EmojiType[] }> => {
-  let url = `/emoji/search?q=${encodeURIComponent(q)}`;
-  if (limit) url += `&limit=${limit}`;
-  return request(url);
+export const searchEmojis = async (q: string): Promise<{ emojis: EmojiType[] }> => {
+  const userId = await requireUserId();
+  const queryText = q.trim().toLowerCase();
+  const { data, error } = await supabase
+    .from('emojis')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('is_banned', false)
+    .order('use_count', { ascending: false });
+  if (error) throw error;
+
+  const list = (data || []).map((r) => mapDbEmoji(r as Record<string, any>));
+  return {
+    emojis: queryText
+      ? list.filter((e) => e.keywords.some((k) => k.toLowerCase().includes(queryText)))
+      : list,
+  };
 };
 
-export const reportEmoji = (emojiId: string): Promise<{ message: string }> => {
-  return request(`/emoji/${emojiId}/report`, {
-    method: 'POST',
+export const reportEmoji = async (emojiId?: string, reason?: string): Promise<{ message: string }> => {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  await supabase.from('feedbacks').insert({
+    user_id: user?.id || null,
+    type: 'complaint',
+    title: `表情举报 ${emojiId || ''}`,
+    content: reason || '用户提交表情举报',
+    severity: 'low',
   });
+  return { message: '举报已记录，感谢反馈' };
 };
 
-export const incrementEmojiUse = (emojiId: string): Promise<{ success: boolean }> => {
-  return request(`/emoji/${emojiId}/use`, {
-    method: 'POST',
-  });
+export const incrementEmojiUse = async (emojiId?: string): Promise<{ success: boolean }> => {
+  if (!emojiId) return { success: true };
+  const { data: current } = await supabase
+    .from('emojis')
+    .select('use_count')
+    .eq('id', emojiId)
+    .maybeSingle();
+  if (current) {
+    await supabase
+      .from('emojis')
+      .update({ use_count: Number(current.use_count ?? 0) + 1 })
+      .eq('id', emojiId);
+  }
+  return { success: true };
 };

@@ -55,7 +55,6 @@ export class ErrorBoundary extends Component<Props, State> {
       errorInfo: null,
       isLoopBlocked: false
     });
-    window.location.reload();
   };
 
   private handleClearCache = () => {

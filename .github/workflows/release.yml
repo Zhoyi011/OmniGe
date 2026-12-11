@@ -1,0 +1,350 @@
+name: Manual Cross-Platform Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号 (例如 1.0.0，不要加 v 前缀)'
+        required: true
+        default: '1.0.0'
+        type: string
+      release_notes:
+        description: '更新说明 (将写入 GitHub Release 与 version.json)'
+        required: false
+        default: '跨平台常规更新与体验优化'
+        type: string
+      build_android:
+        description: '是否打包 Android Release APK (.apk)'
+        required: true
+        default: true
+        type: boolean
+      build_desktop:
+        description: '是否打包桌面端 Windows (.exe) 与 Linux (.AppImage / .deb)'
+        required: true
+        default: true
+        type: boolean
+      prerelease:
+        description: '标记为预发布 (Pre-release)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Normalize version and tag
+        id: meta
+        run: |
+          RAW_VER="${{ inputs.version }}"
+          CLEAN_VER="${RAW_VER#v}"
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+
+  build-web:
+    name: Build Web & PWA Dist
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'client/package-lock.json'
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm install --legacy-peer-deps
+
+      - name: Sync version
+        working-directory: client
+        run: node scripts/sync-version.mjs "${{ needs.prepare.outputs.version }}"
+
+      - name: Build Web + PWA bundle
+        working-directory: client
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
+          VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
+          VITE_CAPACITOR_APP_SCHEME: com.omnige.app
+          VITE_GITHUB_REPO: ${{ github.repository }}
+        run: npm run build
+
+      - name: Package Web dist archive
+        run: |
+          mkdir -p release-assets
+          (cd client/dist && zip -qr "../../release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-web-dist.zip" .)
+
+      - name: Upload Web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-artifact
+          path: release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-web-dist.zip
+          if-no-files-found: error
+
+  build-android:
+    name: Build Signed Android APK
+    needs: prepare
+    if: ${{ inputs.build_android }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'client/package-lock.json'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm install --legacy-peer-deps
+
+      - name: Sync version
+        working-directory: client
+        run: node scripts/sync-version.mjs "${{ needs.prepare.outputs.version }}"
+
+      - name: Build web bundle for Capacitor
+        working-directory: client
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
+          VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
+          VITE_CAPACITOR_APP_SCHEME: com.omnige.app
+          VITE_GITHUB_REPO: ${{ github.repository }}
+        run: npm run build
+
+      - name: Prepare Capacitor Android project
+        working-directory: client
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          node scripts/configure-android.mjs
+
+      - name: Decode Android signing keystore (.jks)
+        run: |
+          KEY_B64="${{ secrets.KEYBASE64 }}"
+          if [ -z "$KEY_B64" ]; then
+            echo "::error::Missing GitHub Secret KEYBASE64. Please add your Base64-encoded .jks keystore to Repository Secrets."
+            exit 1
+          fi
+          echo "$KEY_B64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release-key.jks"
+          if [ ! -s "${RUNNER_TEMP}/release-key.jks" ]; then
+            echo "::error::Decoded keystore file is empty. Verify KEYBASE64 content."
+            exit 1
+          fi
+
+      - name: Build signed Release APK
+        working-directory: client/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release-key.jks
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.PASSWORD }}
+        run: |
+          if [ -z "$KEY_ALIAS" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing KEY_ALIAS or KEYSTORE_PASSWORD/PASSWORD secret."
+            exit 1
+          fi
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-key.jks"
+
+      - name: Stage signed APK
+        run: |
+          mkdir -p release-assets
+          APK_PATH="client/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH=$(find client/android/app/build/outputs/apk/release -name "*.apk" | head -n 1 || true)
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Signed APK not found."
+            exit 1
+          fi
+          cp "$APK_PATH" "release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-android.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-artifact
+          path: release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-android.apk
+          if-no-files-found: error
+
+  build-desktop:
+    name: Build Tauri V2 (${{ matrix.platform }})
+    needs: prepare
+    if: ${{ inputs.build_desktop }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri V2 system dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libgtk-3-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'client/package-lock.json'
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cargo cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'client/src-tauri -> target'
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm install --legacy-peer-deps
+
+      - name: Sync version
+        working-directory: client
+        run: node scripts/sync-version.mjs "${{ needs.prepare.outputs.version }}"
+
+      - name: Build Tauri V2 installer
+        working-directory: client
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
+          VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
+          VITE_CAPACITOR_APP_SCHEME: com.omnige.app
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npx tauri build
+
+      - name: Collect desktop installers (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $exe = Get-ChildItem -Path "client/src-tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS .exe installer not found" }
+          Copy-Item $exe.FullName "release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-windows-setup.exe"
+
+      - name: Collect desktop installers (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          mkdir -p release-assets
+          APPIMAGE=$(find client/src-tauri/target/release/bundle/appimage -name "*.AppImage" | head -n 1 || true)
+          DEB=$(find client/src-tauri/target/release/bundle/deb -name "*.deb" | head -n 1 || true)
+          if [ -n "$APPIMAGE" ]; then
+            cp "$APPIMAGE" "release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-linux-x86_64.AppImage"
+          fi
+          if [ -n "$DEB" ]; then
+            cp "$DEB" "release-assets/OmniGe-v${{ needs.prepare.outputs.version }}-linux-amd64.deb"
+          fi
+          ls -lh release-assets/
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}-artifact
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & version.json
+    needs: [prepare, build-web, build-android, build-desktop]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.build-web.result == 'success' &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+      (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate real version.json manifest
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          PUBLIC_WEB_ORIGIN: 'https://omnige.ai.studio'
+        run: |
+          node client/scripts/generate-version-json.mjs release-assets
+          cat release-assets/version.json
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: OmniGe ${{ needs.prepare.outputs.tag }}
+          body: |
+            ${{ inputs.release_notes }}
+
+            ### 🌐 Web / PWA 在线版
+            - AI Studio Publish: https://omnige.ai.studio
+          prerelease: ${{ inputs.prerelease }}
+          files: release-assets/*

@@ -60,6 +60,7 @@ interface Seat {
     name: string;
     displayName: string;
     avatar: string;
+    avatarFrame?: string;
     sameNameNumber: number;
     title: string;
   } | null;
@@ -80,6 +81,7 @@ interface RoomState {
       name: string;
       displayName: string;
       avatar: string;
+      avatarFrame?: string;
       sameNameNumber: number;
       title: string;
     } | null;
@@ -93,6 +95,7 @@ interface RoomState {
       name: string;
       displayName: string;
       avatar: string;
+      avatarFrame?: string;
       sameNameNumber: number;
       title: string;
     } | null;
@@ -665,9 +668,8 @@ export const VoiceRoomDetail: React.FC = () => {
   // 9. 房主关闭房间
   const handleCloseRoom = () => {
     if (!roomId || !userInfo) return;
-    if (window.confirm('确定要关闭此语音房吗？这会断开所有用户的连线。')) {
-      socketService.emit('voice:host:close-room', { roomId, userId: userInfo._id });
-    }
+    socketService.emit('voice:host:close-room', { roomId, userId: userInfo._id });
+    toast.success('已关闭当前语音房');
   };
 
   // 10. 亲密座位点击交互（申请上座/下座/抱下麦）
@@ -683,25 +685,21 @@ export const VoiceRoomDetail: React.FC = () => {
       const isAdmin = roomState.admins?.includes(selectedPersona._id) || false;
 
       if (isOccupant) {
-        if (window.confirm('您确定要主动离开房主亲密座位吗？')) {
-          socketService.emit('voice:seat:leave-intimacy', { roomId, userId: userInfo._id, personaId: selectedPersona._id });
-          socketService.emit('voice:chat:send', {
-            roomId,
-            sender: '系统',
-            content: `角色「${selectedPersona.displayName}」离开了亲密座位`,
-            isSystem: true
-          });
-        }
+        socketService.emit('voice:seat:leave-intimacy', { roomId, userId: userInfo._id, personaId: selectedPersona._id });
+        socketService.emit('voice:chat:send', {
+          roomId,
+          sender: '系统',
+          content: `角色「${selectedPersona.displayName}」离开了亲密座位`,
+          isSystem: true
+        });
       } else if (isCreator || isAdmin) {
-        if (window.confirm(`确定要将「${roomState.intimacySeat.persona.displayName}」抱下亲密座位吗？`)) {
-          socketService.emit('voice:seat:leave-intimacy', { roomId, userId: userInfo._id, personaId: selectedPersona._id });
-          socketService.emit('voice:chat:send', {
-            roomId,
-            sender: '系统',
-            content: `管理员将「${roomState.intimacySeat.persona.displayName}」抱下了亲密座位`,
-            isSystem: true
-          });
-        }
+        socketService.emit('voice:seat:leave-intimacy', { roomId, userId: userInfo._id, personaId: selectedPersona._id });
+        socketService.emit('voice:chat:send', {
+          roomId,
+          sender: '系统',
+          content: `管理员将「${roomState.intimacySeat.persona.displayName}」抱下了亲密座位`,
+          isSystem: true
+        });
       } else {
         toast.success(`该特座正由「${roomState.intimacySeat.persona.displayName}」陪同房主中 💖`);
       }
@@ -709,25 +707,23 @@ export const VoiceRoomDetail: React.FC = () => {
     }
 
     // 空闲时申请上座
-    if (window.confirm('该特等麦位是房主的专属亲密座位（情侣座），将向房主/房管提交上麦申请，是否申请上座？')) {
-      socketService.emit('voice:seat:apply-intimacy', {
-        roomId,
-        personaId: selectedPersona._id,
-        userId: userInfo._id
-      });
-      socketService.emit('voice:chat:send', {
-        roomId,
-        sender: '系统',
-        content: `角色「${selectedPersona.displayName || selectedPersona.name}」向房主提交了亲密座上麦申请...`,
-        isSystem: true
-      });
-      toast.success('申请已提交，等待审核');
-    }
+    socketService.emit('voice:seat:apply-intimacy', {
+      roomId,
+      personaId: selectedPersona._id,
+      userId: userInfo._id
+    });
+    socketService.emit('voice:chat:send', {
+      roomId,
+      sender: '系统',
+      content: `角色「${selectedPersona.displayName || selectedPersona.name}」向房主提交了亲密座上麦申请...`,
+      isSystem: true
+    });
+    toast.success('申请已提交，等待审核');
   };
 
   if (loading || !room || !roomState) {
     return (
-      <div className="min-h-screen text-white bg-black flex flex-col items-center justify-center gap-3">
+      <div className="min-h-[100dvh] text-white bg-black flex flex-col items-center justify-center gap-3">
         <RefreshCw className="w-8 h-8 text-violet-500 animate-spin" />
         <p className="text-zinc-400 text-sm">正在打通星波语音轨道...</p>
       </div>
@@ -765,7 +761,7 @@ export const VoiceRoomDetail: React.FC = () => {
     (roomState.intimacySeatApplicants || []).some(a => a.personaId === selectedPersona._id);
 
   return (
-    <div className="min-h-screen text-white bg-zinc-950 flex flex-col relative overflow-hidden h-screen select-none">
+    <div className="min-h-[100dvh] text-white bg-zinc-950 flex flex-col relative overflow-hidden h-[100dvh] select-none">
       {/* 临时的“已切换至 [角色名]”全局通知 */}
       {showSwitchNotification && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-gradient-to-r from-violet-600 to-fuchsia-600 px-6 py-2.5 rounded-full shadow-2xl border border-white/20 text-xs font-bold flex items-center gap-2 animate-bounce">
@@ -1447,20 +1443,18 @@ export const VoiceRoomDetail: React.FC = () => {
                     <div 
                       onClick={() => {
                         if (!roomState.intimacySeat?.persona) return;
-                        if (window.confirm(`确定要将「${roomState.intimacySeat.persona.displayName}」抱下亲密座位吗？`)) {
-                          socketService.emit('voice:seat:leave-intimacy', { 
-                            roomId, 
-                            userId: userInfo?._id, 
-                            personaId: selectedPersona?._id 
-                          });
-                          socketService.emit('voice:chat:send', {
-                            roomId,
-                            sender: '系统',
-                            content: `管理员将「${roomState.intimacySeat.persona.displayName}」抱下了亲密座位`,
-                            isSystem: true
-                          });
-                          toast.success(`已将「${roomState.intimacySeat.persona.displayName}」抱下麦`);
-                        }
+                        socketService.emit('voice:seat:leave-intimacy', { 
+                          roomId, 
+                          userId: userInfo?._id, 
+                          personaId: selectedPersona?._id 
+                        });
+                        socketService.emit('voice:chat:send', {
+                          roomId,
+                          sender: '系统',
+                          content: `管理员将「${roomState.intimacySeat.persona.displayName}」抱下了亲密座位`,
+                          isSystem: true
+                        });
+                        toast.success(`已将「${roomState.intimacySeat.persona.displayName}」抱下麦`);
                       }}
                       className="group relative cursor-pointer flex flex-col items-center"
                     >

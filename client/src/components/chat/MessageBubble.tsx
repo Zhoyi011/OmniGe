@@ -310,7 +310,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     };
   };
 
-  const replyButtonClasses = `absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
+  const replyButtonClasses = `hidden sm:inline-flex items-center justify-center absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
     isSelf ? '-left-12' : '-right-12'
   }`;
 
@@ -341,7 +341,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         )}
         
         {/* 消息内容容器 */}
-        <div className={`relative ${isSelf ? 'items-end' : ''} max-w-[75%]`}>
+        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[84%] sm:max-w-[75%]`}>
           {/* 发送者名称 + 等级 + 头衔 */}
           {!isSelf && (
             <div 

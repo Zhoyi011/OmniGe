@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
+import toast from 'react-hot-toast';
 import type { UserPersonaForAI } from '../../types/ai';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 interface Props {
   myPersona: UserPersonaForAI | null;
@@ -13,38 +12,25 @@ interface Props {
 const UserPersonaSettings: React.FC<Props> = ({ myPersona, onClose, onUpdate }) => {
   const [name, setName] = useState(myPersona?.name || '');
   const [description, setDescription] = useState(myPersona?.description || '');
-  const [avatar, setAvatar] = useState(myPersona?.avatar || '');
+  const [avatar] = useState(myPersona?.avatar || '');
   const [loading, setLoading] = useState(false);
 
-  const handleSave = async () => {
+  const handleSave = () => {
     if (!name.trim()) {
-      alert('请输入你的角色名称');
+      toast.error('请输入你的角色名称');
       return;
     }
     setLoading(true);
-    const token = localStorage.getItem('token');
-    try {
-      const res = await fetch(`${API_BASE}/ai-persona/my-persona`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ name, description, avatar })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        onUpdate(data);
-        onClose();
-      } else {
-        alert(data.error || '保存失败');
-      }
-    } catch (error) {
-      console.error('保存失败:', error);
-      alert('保存失败');
-    } finally {
-      setLoading(false);
-    }
+    const updated: UserPersonaForAI = {
+      ...(myPersona || ({} as UserPersonaForAI)),
+      name: name.trim(),
+      description: description.trim(),
+      avatar,
+    };
+    onUpdate(updated);
+    toast.success('角色设定已更新');
+    setLoading(false);
+    onClose();
   };
 
   return (

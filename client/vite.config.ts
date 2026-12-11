@@ -1,33 +1,118 @@
 // client/vite.config.ts
+import fs from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
 
-const backendTarget = process.env.VITE_BACKEND_TARGET || 'http://127.0.0.1:5000';
+const clientPkg = JSON.parse(
+  fs.readFileSync(new URL('./package.json', import.meta.url), 'utf-8')
+) as { version?: string };
 
 export default defineConfig({
-  base: './',
-  plugins: [react()],
+  base: '/',
+  define: {
+    __APP_VERSION__: JSON.stringify(clientPkg.version || '1.0.0'),
+  },
+  plugins: [
+    react(),
+    VitePWA({
+      registerType: 'prompt',
+      includeAssets: [
+        'favicon.svg',
+        'apple-touch-icon.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-512x512.png',
+      ],
+      manifest: {
+        id: '/',
+        name: '万物阁 - 角色扮演聊天室',
+        short_name: '万物阁',
+        description: '沉浸式二次元 AI 角色扮演聊天与陪伴社区，遇见无限可能的自己。',
+        theme_color: '#121212',
+        background_color: '#121212',
+        display: 'standalone',
+        start_url: '/',
+        scope: '/',
+        orientation: 'any',
+        categories: ['social', 'entertainment'],
+        icons: [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+        shortcuts: [
+          {
+            name: '聊天大厅',
+            short_name: '大厅',
+            description: '前往万物阁聊天大厅',
+            url: '/chat',
+            icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+        navigateFallback: '/index.html',
+        runtimeCaching: [
+          {
+            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'google-fonts-cache',
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'gstatic-fonts-cache',
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
+      },
+      devOptions: {
+        enabled: true,
+        type: 'module',
+      },
+    }),
+  ],
   server: {
     host: '0.0.0.0',
     port: 3000,
+    strictPort: true,
     allowedHosts: true,
-    hmr: {
-      overlay: false,
-      clientPort: 443,
-    },
-    proxy: {
-      '/api': {
-        target: backendTarget,
-        changeOrigin: true,
-        secure: false
-      },
-      '/socket.io': {
-        target: backendTarget,
-        ws: true,
-        changeOrigin: true
-      }
-    }
+    hmr: false,
   },
-  // 确保 public 目录下的文件可以被正确访问
   publicDir: 'public',
 });

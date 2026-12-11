@@ -8,6 +8,7 @@
     "lint": "npm --prefix client run lint"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "react-easy-crop": "^6.2.3"
   }
 }

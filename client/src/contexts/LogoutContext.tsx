@@ -1,22 +1,23 @@
 // client/src/contexts/LogoutContext.tsx
 import React, { createContext, useContext, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { auth } from '../firebase/config';
 import { useWaveTransition } from '../components/common/WaveTransition';
+import { signOutSupabase } from '../lib/supabase';
 
 interface LogoutContextType {
   isLoggingOut: boolean;
   logoutWithTransition: () => Promise<void>;
 }
 
-const LogoutContext = createContext<LogoutContextType | undefined>(undefined);
+const FALLBACK_LOGOUT_CONTEXT: LogoutContextType = {
+  isLoggingOut: false,
+  logoutWithTransition: async () => {},
+};
+
+const LogoutContext = createContext<LogoutContextType>(FALLBACK_LOGOUT_CONTEXT);
 
 export const useLogout = () => {
-  const context = useContext(LogoutContext);
-  if (!context) {
-    throw new Error('useLogout must be used within LogoutProvider');
-  }
-  return context;
+  return useContext(LogoutContext) || FALLBACK_LOGOUT_CONTEXT;
 };
 
 export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -31,20 +32,26 @@ export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     triggerWave(
       async () => {
         try {
-          await auth.signOut();
-        } catch (e) {
-          console.warn('Firebase signOut 异常:', e);
+          await signOutSupabase();
+        } catch {
+          // 登出清理兜底
         }
 
-        localStorage.removeItem('token');
-        localStorage.removeItem('userId');
-        localStorage.removeItem('lastUsedPersonaId');
+        try {
+          localStorage.removeItem('token');
+          localStorage.removeItem('userId');
+          localStorage.removeItem('lastUsedPersonaId');
+          sessionStorage.removeItem('omnige_post_auth_redirect');
+        } catch {
+          // ignore storage errors
+        }
 
+        window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
         navigate('/login', { state: { fromLogout: true }, replace: true });
         setIsLoggingOut(false);
       },
       '正在安全退出...',
-      '感谢使用万物阁，期待与你再次相遇 ✨'
+      '感谢体验万物阁星海空间，期待与你再次相遇 ✨'
     );
   }, [isLoggingOut, navigate, triggerWave]);
 
@@ -54,4 +61,3 @@ export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     </LogoutContext.Provider>
   );
 };
-

@@ -2,8 +2,9 @@
 import React, { useState } from 'react';
 import { useFriend } from '../../contexts/FriendContext';
 import AvatarFrame from '../common/AvatarFrame';
-import { Check, X, Clock, UserPlus, MessageCircle } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { RoleIdentityBadges } from '../common/RoleBadge';
+import { useI18n } from '../../i18n/I18nContext';
+import { Check, X, Clock, UserPlus, MessageCircle, RefreshCw } from 'lucide-react';
 
 interface FriendRequestsProps {
   onClose: () => void;
@@ -12,7 +13,8 @@ interface FriendRequestsProps {
 }
 
 const FriendRequests: React.FC<FriendRequestsProps> = ({ onClose, onAccept, onMessage }) => {
-  const { requests, acceptRequest, rejectRequest } = useFriend();
+  const { requests, loading, fetchRequests, acceptRequest, rejectRequest } = useFriend();
+  const { t } = useI18n();
   const [processingId, setProcessingId] = useState<string | null>(null);
 
   const handleAccept = async (request: any) => {
@@ -20,7 +22,11 @@ const FriendRequests: React.FC<FriendRequestsProps> = ({ onClose, onAccept, onMe
     const success = await acceptRequest(request.id);
     setProcessingId(null);
     if (success && onAccept) {
-      onAccept(request.fromPersona.id, request.fromPersona.displayName || request.fromPersona.name, request.fromPersona.avatar);
+      onAccept(
+        request.fromPersona.id,
+        request.fromPersona.displayName || request.fromPersona.name,
+        request.fromPersona.avatar
+      );
     }
   };
 
@@ -37,76 +43,133 @@ const FriendRequests: React.FC<FriendRequestsProps> = ({ onClose, onAccept, onMe
     const minutes = Math.floor(diff / 60000);
     const hours = Math.floor(diff / 3600000);
     const days = Math.floor(diff / 86400000);
-    
-    if (minutes < 1) return '刚刚';
-    if (minutes < 60) return `${minutes}分钟前`;
-    if (hours < 24) return `${hours}小时前`;
-    if (days < 7) return `${days}天前`;
+
+    if (minutes < 1) return t('friends.justNow');
+    if (minutes < 60) return t('friends.minutesAgo', { n: minutes });
+    if (hours < 24) return t('friends.hoursAgo', { n: hours });
+    if (days < 7) return t('friends.daysAgo', { n: days });
     return date.toLocaleDateString();
   };
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-gray-900">
-      <div className="flex items-center justify-between p-4 border-b">
-        <h2 className="text-lg font-semibold flex items-center gap-2">
-          <UserPlus className="w-5 h-5" />
-          好友申请 ({requests.length})
+    <div className="flex-1 h-full min-h-0 flex flex-col bg-white dark:bg-slate-900 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 min-w-0 truncate">
+          <UserPlus className="w-5 h-5 text-sky-500 shrink-0" />
+          <span className="truncate">{t('friends.requestsTitle', { count: requests.length })}</span>
         </h2>
-        <button onClick={onClose} className="p-1 rounded-full hover:bg-gray-100">
-          <svg className="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => void fetchRequests()}
+            disabled={loading}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            title={t('friends.refreshRequests')}
+            aria-label={t('friends.refreshRequests')}
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-sky-500' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            aria-label={t('common.close')}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
-        {requests.length === 0 ? (
-          <div className="text-center py-12 text-gray-500">暂无好友申请</div>
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+        {loading && requests.length === 0 ? (
+          <div className="text-center py-12 text-sm text-slate-400">{t('friends.loadingRequests')}</div>
+        ) : requests.length === 0 ? (
+          <div className="text-center py-12 px-4 text-sm text-slate-500 dark:text-slate-400">
+            {t('friends.noRequests')}
+          </div>
         ) : (
           requests.map((request) => {
             const displayName = request.fromPersona.displayName || request.fromPersona.name;
+            const frameName =
+              request.fromPersona.avatarFrame ||
+              (typeof request.fromPersona.equipped?.avatarFrame === 'object'
+                ? request.fromPersona.equipped?.avatarFrame?.image ||
+                  request.fromPersona.equipped?.avatarFrame?.name ||
+                  null
+                : request.fromPersona.equipped?.avatarFrame || null);
+
             return (
-              <div key={request.id} className="p-4 border-b hover:bg-gray-50">
-                <div className="flex items-start gap-3">
-                  <AvatarFrame 
-                    avatarUrl={request.fromPersona.avatar || ''} 
-                    frameName={request.fromPersona.avatarFrame || request.fromPersona.equipped?.avatarFrame} 
-                    size="md" 
-                  />
-                  <div className="flex-1">
-                    <div className="font-medium">{displayName}</div>
-                    {request.fromPersona.sameNameNumber && (
-                      <div className="text-xs text-gray-400">#{request.fromPersona.sameNameNumber}</div>
-                    )}
-                    <p className="text-sm text-gray-500 mt-1">{request.message}</p>
-                    <div className="flex items-center gap-2 mt-2 text-xs text-gray-400">
-                      <Clock className="w-3 h-3" />
-                      {formatTime(request.createdAt)}
+              <div
+                key={request.id}
+                className="p-3.5 sm:p-4 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 flex-1 min-w-0">
+                    <AvatarFrame
+                      avatarUrl={request.fromPersona.avatar || ''}
+                      frameName={frameName}
+                      size="md"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-sm text-slate-900 dark:text-white truncate">
+                          {displayName}
+                        </span>
+                        <RoleIdentityBadges
+                          category={request.fromPersona.category}
+                          roleMode={request.fromPersona.roleMode}
+                          aiOrigin={request.fromPersona.aiOrigin}
+                          instanceNumber={request.fromPersona.instanceNumber}
+                          sameNameNumber={request.fromPersona.sameNameNumber}
+                        />
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 break-words">
+                        {request.message}
+                      </p>
+                      <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-slate-400">
+                        <Clock className="w-3 h-3" />
+                        {formatTime(request.createdAt)}
+                      </div>
                     </div>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex items-center justify-end gap-1.5 shrink-0">
                     <button
-                      onClick={() => handleAccept(request)}
+                      type="button"
+                      onClick={() => void handleAccept(request)}
                       disabled={processingId === request.id}
-                      className="p-2 rounded-full bg-green-500 text-white hover:bg-green-600 disabled:opacity-50"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 transition"
+                      title={t('friends.accept')}
+                      aria-label={t('friends.accept')}
                     >
                       {processingId === request.id ? (
-                        <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                       ) : (
                         <Check className="w-5 h-5" />
                       )}
                     </button>
                     <button
-                      onClick={() => handleReject(request.id)}
+                      type="button"
+                      onClick={() => void handleReject(request.id)}
                       disabled={processingId === request.id}
-                      className="p-2 rounded-full bg-gray-300 text-gray-700 hover:bg-gray-400 disabled:opacity-50"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-600 disabled:opacity-50 transition"
+                      title={t('friends.reject')}
+                      aria-label={t('friends.reject')}
                     >
                       <X className="w-5 h-5" />
                     </button>
                     {onMessage && (
                       <button
-                        onClick={() => onMessage(request.fromPersona.id, displayName, request.fromPersona.avatar)}
-                        className="p-2 rounded-full bg-blue-500 text-white hover:bg-blue-600"
+                        type="button"
+                        onClick={() =>
+                          onMessage(
+                            request.fromPersona.id,
+                            displayName,
+                            request.fromPersona.avatar
+                          )
+                        }
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-sky-500 text-white hover:bg-sky-600 transition"
+                        title={t('friends.startChat')}
+                        aria-label={t('friends.startChat')}
                       >
                         <MessageCircle className="w-5 h-5" />
                       </button>

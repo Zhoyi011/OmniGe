@@ -1,30 +1,35 @@
 // client/src/contexts/AppDataContext.tsx
+// 全量接入 Supabase Auth + PostgreSQL + Realtime 的核心全局数据中心（无 Mock 回退）
 
-import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { usePolling } from '../hooks/usePolling';
-import { useSmartPolling } from '../hooks/useSmartPolling';
-import { userApi } from '../services/userApi';
-import { 
-  authApi, 
-  roomApi, 
-  novelApi, 
-  redeemApi,
-  request,
-  type Room,
-  type Persona,
-  type User,
-  type Message
-} from '../services/api';
-import type { Novel, FollowAuthor, AuthorApplication } from '../types/novel';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
-// ========== 类型定义（从 api.ts 复用） ==========
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useCallback,
+  useMemo,
+  useEffect,
+  type ReactNode,
+} from 'react';
+import type { Session } from '@supabase/supabase-js';
+import type { Room, Persona, User, Message } from '../services/api';
+import {
+  isSupabaseConfigured,
+  mapSupabaseUserToAppUser,
+  onSupabaseAuthStateChange,
+  SUPABASE_AUTH_STORAGE_KEY,
+  supabase,
+} from '../lib/supabase';
+import { mapDbPersona, mapDbRoom } from '../services/mappers';
+import { friendApi } from '../services/friendApi';
+import { statsApi } from '../services/statsApi';
+import { socketService } from '../services/socket';
 
 export type { Room, Persona, User, Message };
 
 export interface FriendRequest {
-  _id: string;
+  _id?: string;
+  id?: string;
+  fromPersona?: any;
   fromPersonaId?: any;
   toPersonaId?: any;
   status?: string;
@@ -34,7 +39,9 @@ export interface FriendRequest {
 }
 
 export interface Friend {
-  _id: string;
+  _id?: string;
+  id?: string;
+  friend?: any;
   friendPersonaId?: any;
   personaId?: any;
   status?: string;
@@ -60,10 +67,10 @@ export interface Transaction {
   [key: string]: any;
 }
 
-// ========== AppData 接口 ==========
-
 export interface AppData {
   userInfo: User | null;
+  authSession: Session | null;
+  isAuthenticated: boolean;
   diamonds: number;
   paidDiamonds: number;
   freeDiamonds: number;
@@ -76,10 +83,6 @@ export interface AppData {
   friends: Friend[];
   friendRequests: FriendRequest[];
   friendRequestCount: number;
-  novels: Novel[];
-  myNovels: Novel[];
-  novelCategories: string[];
-  authorApplications: AuthorApplication[];
   transactions: Transaction[];
   redeemHistory: any[];
   walletStats: any;
@@ -96,7 +99,6 @@ export interface AppDataContextType extends AppData {
   refreshRooms: () => Promise<void>;
   refreshFriends: () => Promise<void>;
   refreshPersonas: () => Promise<void>;
-  refreshNovels: () => Promise<void>;
   refreshWallet: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
   refreshUserInfo: () => Promise<void>;
@@ -107,7 +109,6 @@ export interface AppDataContextType extends AppData {
   setFriendRequests: React.Dispatch<React.SetStateAction<FriendRequest[]>>;
   setCurrentPersona: React.Dispatch<React.SetStateAction<Persona | null>>;
   setPersonas: React.Dispatch<React.SetStateAction<Persona[]>>;
-  setNovels: React.Dispatch<React.SetStateAction<Novel[]>>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
   deleteNotification: (id: string) => Promise<void>;
@@ -118,1037 +119,583 @@ export interface AppDataContextType extends AppData {
   resumePolling: () => void;
 }
 
-// ========== Context ==========
+const noopAsync = async () => {};
+const noop = () => {};
 
-const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
-
-export const useAppData = () => {
-  const context = useContext(AppDataContext);
-  if (!context) {
-    throw new Error('useAppData must be used within AppDataProvider');
-  }
-  return context;
+const FALLBACK_APP_DATA: AppDataContextType = {
+  userInfo: null,
+  authSession: null,
+  isAuthenticated: false,
+  diamonds: 0,
+  paidDiamonds: 0,
+  freeDiamonds: 0,
+  userStats: null,
+  personas: [],
+  currentPersona: null,
+  activePersonaId: null,
+  rooms: [],
+  unreadTotal: 0,
+  friends: [],
+  friendRequests: [],
+  friendRequestCount: 0,
+  transactions: [],
+  redeemHistory: [],
+  walletStats: null,
+  notifications: [],
+  unreadNotificationCount: 0,
+  isLoading: false,
+  isInitialized: false,
+  lastUpdated: new Date(),
+  isOnline: true,
+  refreshAll: noopAsync,
+  refreshRooms: noopAsync,
+  refreshFriends: noopAsync,
+  refreshPersonas: noopAsync,
+  refreshWallet: noopAsync,
+  refreshNotifications: noopAsync,
+  refreshUserInfo: noopAsync,
+  refreshQuickSync: noopAsync,
+  switchPersona: async () => false,
+  setRooms: noop as any,
+  setUnreadTotal: noop as any,
+  setFriendRequests: noop as any,
+  setCurrentPersona: noop as any,
+  setPersonas: noop as any,
+  markNotificationRead: noop,
+  markAllNotificationsRead: noop,
+  deleteNotification: noopAsync,
+  deleteReadNotifications: noopAsync,
+  deleteAllNotifications: noopAsync,
+  addNotification: noop,
+  pausePolling: noop,
+  resumePolling: noop,
 };
 
-// ========== Provider ==========
+const AppDataContext = createContext<AppDataContextType>(FALLBACK_APP_DATA);
 
-interface AppDataProviderProps {
-  children: ReactNode;
-}
+export const useAppData = (): AppDataContextType => {
+  return useContext(AppDataContext) || FALLBACK_APP_DATA;
+};
 
-export const AppDataProvider: React.FC<AppDataProviderProps> = ({ children }) => {
-  // ============================================================
-  // 1. 所有状态
-  // ============================================================
-
-  const [userInfo, setUserInfo] = useState<User | null>(() => {
-    try {
-      const cached = localStorage.getItem('cached_user_info');
-      return cached ? JSON.parse(cached) : null;
-    } catch { return null; }
-  });
-  const [diamonds, setDiamonds] = useState(0);
-  const [paidDiamonds, setPaidDiamonds] = useState(0);
-  const [freeDiamonds, setFreeDiamonds] = useState(0);
+export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [authSession, setAuthSession] = useState<Session | null>(null);
+  const [userInfo, setUserInfo] = useState<User | null>(null);
   const [userStats, setUserStats] = useState<any>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(() => {
-    try {
-      const cached = localStorage.getItem('cached_current_persona');
-      return cached ? JSON.parse(cached) : null;
-    } catch { return null; }
-  });
-  const [activePersonaId, setActivePersonaId] = useState<string | null>(() => localStorage.getItem('lastUsedPersonaId'));
+  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
+  const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [friends, setFriends] = useState<Friend[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
-  const [novels, setNovels] = useState<Novel[]>([]);
-  const [myNovels, setMyNovels] = useState<Novel[]>([]);
-  const [novelCategories] = useState<string[]>(['全部', '武侠', '玄幻', '言情', '历史', '悬疑', '科幻', '文学', '其他']);
-  const [authorApplications, setAuthorApplications] = useState<AuthorApplication[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [redeemHistory, setRedeemHistory] = useState<any[]>([]);
-  const [walletStats, setWalletStats] = useState<any>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isInitialized, setIsInitialized] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState(new Date());
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [isPollingPaused, setIsPollingPaused] = useState(true); // 🔥 默认暂停轮询
+  const [isLoading, setIsLoading] = useState(false);
+  const [isInitialized, setIsInitialized] = useState(!isSupabaseConfigured);
+  const [lastUpdated, setLastUpdated] = useState<Date>(() => new Date());
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const lastSessionKeyRef = React.useRef<string>('');
 
-  // ============================================================
-  // 2. 工具函数
-  // ============================================================
+  const refreshPersonas = useCallback(
+    async (uidOverride?: string, activeIdOverride?: string | null) => {
+      if (!isSupabaseConfigured) return;
+      const uid = uidOverride || authSession?.user?.id;
+      if (!uid) {
+        setPersonas([]);
+        setCurrentPersona(null);
+        setActivePersonaId(null);
+        return;
+      }
 
-  const getToken = useCallback(() => localStorage.getItem('token'), []);
+      const { data } = await supabase
+        .from('personas')
+        .select('*, profiles!personas_user_id_fkey(id, username, display_name, avatar_url)')
+        .eq('user_id', uid)
+        .order('created_at', { ascending: false });
 
-  useEffect(() => {
-    if (userInfo) {
-      localStorage.setItem('cached_user_info', JSON.stringify(userInfo));
-    } else {
-      localStorage.removeItem('cached_user_info');
-    }
-  }, [userInfo]);
+      const mapped = (data || []).map((r) => mapDbPersona(r as Record<string, any>));
+      setPersonas(mapped);
 
-  useEffect(() => {
-    if (currentPersona) {
-      localStorage.setItem('cached_current_persona', JSON.stringify(currentPersona));
-    } else {
-      localStorage.removeItem('cached_current_persona');
-    }
-  }, [currentPersona]);
+      let storedId: string | null = null;
+      try {
+        storedId = localStorage.getItem('lastUsedPersonaId');
+      } catch {
+        // ignore
+      }
 
-  // 检测页面是否可见
-  const [isPageVisible, setIsPageVisible] = useState(true);
+      const preferredId = activeIdOverride || storedId;
+      const nextCurrent =
+        mapped.find((p) => p._id === preferredId) || mapped[0] || null;
+      setCurrentPersona(nextCurrent);
+      setActivePersonaId(nextCurrent?._id || null);
+    },
+    [authSession?.user?.id]
+  );
 
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      setIsPageVisible(!document.hidden);
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  const refreshRooms = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    const { data } = await supabase
+      .from('rooms')
+      .select('*, room_members(id, status)')
+      .eq('is_active', true)
+      .order('updated_at', { ascending: false });
+
+    const mapped = (data || []).map((r) => mapDbRoom(r as Record<string, any>));
+    setRooms(mapped);
   }, []);
 
-  // ============================================================
-  // 3. 数据加载函数（未登录时直接返回空数据）
-  // ============================================================
-
-  // ----- 3.1 用户信息 -----
-  const loadUserInfo = useCallback(async () => {
-    const token = getToken();
-    if (!token) return null;
-
-    try {
-      const data = await authApi.getCurrentUser();
-      if (data) {
-        setUserInfo(data);
-        const pD = data.paidDiamonds ?? data.rechargeDiamonds ?? 0;
-        const fD = data.freeDiamonds ?? 0;
-        setPaidDiamonds(pD);
-        setFreeDiamonds(fD);
-        setDiamonds((pD + fD) || data.diamonds || data.coins || 0);
-      }
-      return data;
-    } catch (error) {
-      return null;
-    }
-  }, [getToken]);
-
-  // ----- 3.2 用户统计 -----
-  const loadUserStats = useCallback(async () => {
-    const token = getToken();
-    if (!token) return null;
-
-    try {
-      const res = await fetch(`${API_BASE}/stats/me`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setUserStats(data);
-        return data;
-      }
-      return null;
-    } catch (error) {
-      return null;
-    }
-  }, [getToken]);
-
-  // ----- 3.3 角色列表 -----
-  const loadPersonas = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
-
-    try {
-      const res = await fetch(`${API_BASE}/persona/my`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const list = Array.isArray(data) ? data : (Array.isArray(data?.personas) ? data.personas : []);
-        const approved = list.filter((p: Persona) => p && p.status === 'approved');
-        setPersonas(approved);
-
-        const activeRes = await fetch(`${API_BASE}/room/active-persona`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (activeRes.ok) {
-          const activeData = await activeRes.json();
-          if (activeData && activeData.activePersona) {
-            const id = activeData.activePersona.personaId?._id || activeData.activePersona._id;
-            setActivePersonaId(id || null);
-            const current = approved.find((p: Persona) => p && p._id === id);
-            if (current) {
-              setCurrentPersona(current);
-            } else {
-              // 允许回落到 activePersona 的具体信息，防止因为不在 approved 列表中导致 currentPersona 变成 null
-              const rawPersona = activeData.activePersona.personaId || activeData.activePersona;
-              if (rawPersona) {
-                setCurrentPersona(rawPersona);
-              }
-            }
-          } else if (approved.length > 0) {
-            setCurrentPersona(approved[0]);
-            setActivePersonaId(approved[0]._id);
-          }
-        }
-        return approved;
-      }
-      setPersonas([]);
-      return [];
-    } catch (error) {
-      setPersonas([]);
-      return [];
-    }
-  }, [getToken]);
-
-  // ----- 3.4 房间列表 -----
-  const loadRooms = useCallback(async () => {
-    const token = getToken();
-    if (!token) return { rooms: [] };
-
-    try {
-      const res = await fetch(`${API_BASE}/room/my-rooms`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const roomList = Array.isArray(data) ? data : (Array.isArray(data?.rooms) ? data.rooms : []);
-        setRooms(roomList);
-        return data || { rooms: roomList };
-      }
-      setRooms([]);
-      return { rooms: [] };
-    } catch (error) {
-      setRooms([]);
-      return { rooms: [] };
-    }
-  }, [getToken]);
-
-  // ----- 3.5 未读总数 -----
-  const loadUnreadTotal = useCallback(async () => {
-    const token = getToken();
-    if (!token) return { total: 0 };
-
-    try {
-      const res = await fetch(`${API_BASE}/room/unread-total`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setUnreadTotal(data?.total || 0);
-        return data || { total: 0 };
-      }
-      return { total: 0 };
-    } catch (error) {
-      return { total: 0 };
-    }
-  }, [getToken]);
-
-  // ----- 3.6 好友列表 -----
-  const loadFriends = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
-
-    try {
-      const res = await fetch(`${API_BASE}/friend/list`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const friendsList = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
-        setFriends(friendsList);
-        return friendsList;
-      }
+  const refreshFriends = useCallback(async () => {
+    if (!isSupabaseConfigured || !authSession?.user?.id) {
       setFriends([]);
-      return [];
-    } catch (error) {
-      setFriends([]);
-      return [];
-    }
-  }, [getToken]);
-
-  // ----- 3.7 好友申请 -----
-  const loadFriendRequests = useCallback(async () => {
-    const token = getToken();
-    if (!token) return { requests: [] };
-
-    try {
-      const res = await fetch(`${API_BASE}/friend/requests`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const reqs = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : (Array.isArray(data?.requests) ? data.requests : []));
-        setFriendRequests(reqs);
-        return data || { requests: reqs };
-      }
       setFriendRequests([]);
-      return { requests: [] };
-    } catch (error) {
-      setFriendRequests([]);
-      return { requests: [] };
+      return;
     }
-  }, [getToken]);
+    const [fRes, rRes] = await Promise.all([friendApi.getFriends(), friendApi.getRequests()]);
+    setFriends((fRes.data || []) as Friend[]);
+    setFriendRequests((rRes.data || []) as FriendRequest[]);
+  }, [authSession?.user?.id]);
 
-  // ----- 3.8 小说列表（公开，不需要登录） -----
-  const loadNovels = useCallback(async () => {
-    try {
-      const data = await novelApi.getNovels({ page: 1, limit: 30 });
-      const novelList = Array.isArray(data) ? data : (Array.isArray(data?.novels) ? data.novels : []);
-      setNovels(novelList);
-      return data || { novels: novelList };
-    } catch (error) {
-      setNovels([]);
-      return { novels: [] };
+  const refreshWallet = useCallback(async () => {
+    if (!isSupabaseConfigured || !authSession?.user?.id) {
+      setTransactions([]);
+      return;
     }
-  }, []);
+    const { data } = await supabase
+      .from('transactions')
+      .select('*')
+      .eq('user_id', authSession.user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
 
-  // ----- 3.9 我的小说（需要登录） -----
-  const loadMyNovels = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
+    setTransactions(
+      (data || []).map((row: any) => ({
+        _id: String(row.id),
+        type: String(row.type),
+        amount: Number(row.amount ?? 0),
+        currency: String(row.currency || 'free_diamonds'),
+        balanceAfter: Number(row.balance_after ?? 0),
+        description: String(row.description || ''),
+        createdAt: String(row.created_at),
+      }))
+    );
+  }, [authSession?.user?.id]);
 
-    try {
-      const activeRes = await fetch(`${API_BASE}/room/active-persona`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (activeRes.ok) {
-        const activeData = await activeRes.json();
-        const persona = activeData.activePersona?.personaId || activeData.activePersona;
-        const personaId = persona?._id;
-        const isAuthor = persona?.isAuthor;
-        
-        if (personaId && isAuthor) {
-          const data = await novelApi.getMyNovels(personaId);
-          setMyNovels(data.novels || []);
-          return data.novels || [];
-        } else {
-          setMyNovels([]);
-        }
-      }
-      return [];
-    } catch (error) {
-      return [];
+  const refreshNotifications = useCallback(async () => {
+    if (!isSupabaseConfigured || !authSession?.user?.id) {
+      setNotifications([]);
+      return;
     }
-  }, [getToken]);
+    const { data } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('user_id', authSession.user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
 
-  // ----- 3.10 作者申请（需要管理员登录） -----
-  const loadAuthorApplications = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
+    const list: Notification[] = (data || []).map((row: any) => ({
+      _id: String(row.id),
+      type: String(row.type || 'system'),
+      message: String(row.message || ''),
+      read: Boolean(row.is_read),
+      createdAt: String(row.created_at),
+      metadata: row.metadata || {},
+    }));
+    setNotifications(list);
+    setUnreadTotal(list.filter((n) => !n.read).length);
+  }, [authSession?.user?.id]);
 
-    // 普通新注册或非管理员用户严禁调用
-    if (userInfo && !['admin', 'super_admin', 'owner'].includes(userInfo.role)) {
-      return [];
-    }
-
-    try {
-      const data = await novelApi.getPendingApplications();
-      setAuthorApplications(data?.applications || []);
-      return data?.applications || [];
-    } catch (error) {
-      return [];
-    }
-  }, [getToken, userInfo]);
-
-  // ----- 3.11 交易记录（需要登录） -----
-  const loadTransactions = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
-
-    try {
-      const res = await fetch(`${API_BASE}/diamond/transactions?limit=50`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setTransactions(data.transactions || []);
-        return data.transactions || [];
-      }
-      return [];
-    } catch (error) {
-      return [];
-    }
-  }, [getToken]);
-
-  // ----- 3.12 充值历史（需要登录） -----
-  const loadRedeemHistory = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
-
-    try {
-      const data = await redeemApi.getHistory();
-      setRedeemHistory(data.data?.records || []);
-      return data.data?.records || [];
-    } catch (error) {
-      return [];
-    }
-  }, []);
-
-  // ----- 3.13 钱包统计（需要登录） -----
-  const loadWalletStats = useCallback(async () => {
-    const token = getToken();
-    if (!token) return null;
-
-    try {
-      const res = await fetch(`${API_BASE}/redeem/stats`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setWalletStats(data.data);
-        return data.data;
-      }
-      return null;
-    } catch (error) {
-      return null;
-    }
-  }, [getToken]);
-
-  // ----- 3.14 通知（需要登录） -----
-  const loadNotifications = useCallback(async () => {
-    const token = getToken();
-    if (!token) return [];
-
-    try {
-      const res = await fetch(`${API_BASE}/notifications`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setNotifications(data.notifications || []);
-        setUnreadNotificationCount(data.unreadCount || 0);
-        return data.notifications || [];
-      }
-      return [];
-    } catch (error) {
-      return [];
-    }
-  }, [getToken]);
-
-  // ----- 3.15 在线状态 -----
-  const checkOnlineStatus = useCallback(async () => {
-    const online = navigator.onLine;
-    setIsOnline(online);
-    return { online };
-  }, []);
-
-  // ----- 3.16 一键极速聚合作业 (Serverless-friendly, single request) -----
-  const friendRequestsCountRef = useRef(friendRequests.length);
-  useEffect(() => {
-    friendRequestsCountRef.current = friendRequests.length;
-  }, [friendRequests.length]);
-
-  const loadQuickSync = useCallback(async () => {
-    const token = getToken();
-    if (!token) return null;
-
-    try {
-      const data = await userApi.syncUser({ silent: true });
-      if (data && data.success) {
-        const pD = data.paidDiamonds ?? data.rechargeDiamonds ?? 0;
-        const fD = data.freeDiamonds ?? 0;
-        setPaidDiamonds(pD);
-        setFreeDiamonds(fD);
-        setDiamonds((pD + fD) || data.diamonds || 0);
-        setUnreadTotal(data.unreadTotal);
-        
-        // 如果好友申请数量变化，我们才静默触发一次 loadFriendRequests()
-        if (typeof data.friendRequestsCount === 'number' && data.friendRequestsCount !== friendRequestsCountRef.current) {
-          loadFriendRequests();
-        }
-        
-        setLastUpdated(new Date());
-      }
-      return data;
-    } catch (error) {
-      // 静默轮询错误无需在控制台高亮抛框
-      return null;
-    }
-  }, [getToken, loadFriendRequests]);
-
-  // ============================================================
-  // 4. 加载所有数据（未登录时只加载公开数据）
-  // ============================================================
-
-  const userInfoRef = useRef(userInfo);
-  useEffect(() => {
-    userInfoRef.current = userInfo;
-  }, [userInfo]);
-
-  const loadAllData = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const token = getToken();
-      
-      // 无论是否登录，都加载公开的小说列表
-      const publicTasks = [loadNovels()];
-      
-      if (token) {
-        let currentUser = userInfoRef.current;
-        if (!currentUser) {
-          try {
-            currentUser = await loadUserInfo();
-          } catch (e) {
-            console.warn('⚠️ [AppDataContext] 用户信息读取微瑕，忽略级联报错:', e);
-          }
-        }
-
-        const role = currentUser?.role || userInfoRef.current?.role;
-        const isAdmin = ['admin', 'super_admin', 'owner'].includes(role || '');
-
-        const userTasks: Promise<any>[] = [
-          loadUserStats(),
-          loadPersonas(),
-          loadRooms(),
-          loadUnreadTotal(),
-          loadFriends(),
-          loadFriendRequests(),
-          loadMyNovels(),
-          loadTransactions(),
-          loadRedeemHistory(),
-          loadNotifications(),
-          loadWalletStats(),
-        ];
-
-        if (isAdmin) {
-          userTasks.push(loadAuthorApplications());
-        }
-
-        await Promise.allSettled([...publicTasks, ...userTasks]);
-      } else {
-        await Promise.allSettled(publicTasks);
+  const syncUserFromSession = useCallback(
+    async (session: Session | null) => {
+      const nextKey = session?.user
+        ? `${session.user.id}:${session.access_token}`
+        : 'signed-out';
+      lastSessionKeyRef.current = nextKey;
+      setAuthSession(session);
+      if (!session?.user) {
         setUserInfo(null);
         setPersonas([]);
         setCurrentPersona(null);
-        setRooms([]);
-        setUnreadTotal(0);
+        setActivePersonaId(null);
         setFriends([]);
         setFriendRequests([]);
-        setMyNovels([]);
         setTransactions([]);
-        setRedeemHistory([]);
         setNotifications([]);
-        setAuthorApplications([]);
-        setDiamonds(0);
-        setPaidDiamonds(0);
-        setFreeDiamonds(0);
+        setUserStats(null);
+        socketService.disconnect();
+        setIsInitialized(true);
+        return;
       }
-      setLastUpdated(new Date());
-    } catch (error) {
-      console.warn('部分非关键初始化数据加载失败，继续渲染页面', error);
-    } finally {
-      // 无论成功还是失败，必须解封 Loading 状态与初始化标记！
-      setIsInitialized(true);
-      setIsLoading(false);
-    }
-  }, [
-    getToken,
-    loadUserInfo,
-    loadUserStats,
-    loadPersonas,
-    loadRooms,
-    loadUnreadTotal,
-    loadFriends,
-    loadFriendRequests,
-    loadNovels,
-    loadMyNovels,
-    loadTransactions,
-    loadRedeemHistory,
-    loadNotifications,
-    loadAuthorApplications,
-    loadWalletStats,
-  ]);
 
-  // ============================================================
-  // 5. 注册全局智能轮询增强引擎 (Smart Polling Engine)
-  // ============================================================
+      setIsLoading(true);
+      try {
+        let profileRow: Record<string, unknown> | null = null;
+        if (isSupabaseConfigured) {
+          const { data, error } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', session.user.id)
+            .maybeSingle();
 
-  // ⚡ 全局 3 秒 (前台) / 15 秒 (后台) 智能自适应轮询引擎：同步邮件箱、系统通知、钻石余额与群消息
-  useSmartPolling({
-    enabled: !!getToken(),
-    activeInterval: 3000,
-    hiddenInterval: 15000,
-    notifications,
-    setNotifications,
-    setUnreadNotificationCount,
-    diamonds,
-    setDiamonds,
-    setPaidDiamonds,
-    setFreeDiamonds,
-    setUnreadTotal
-  });
+          if (data) {
+            profileRow = data as Record<string, unknown>;
+          } else {
+            // 💡 自愈机制：若 Trigger 因并发延迟未创建 profile，前端静默补全插入
+            const meta = (session.user.user_metadata || {}) as Record<string, unknown>;
+            const rawName =
+              (typeof meta.username === 'string' && meta.username) ||
+              (typeof meta.full_name === 'string' && meta.full_name) ||
+              (session.user.email ? session.user.email.split('@')[0] : 'traveler');
+            const newProfile = {
+              id: session.user.id,
+              email: session.user.email || '',
+              username: rawName + '_' + session.user.id.slice(0, 4),
+              display_name: rawName,
+              avatar_url: (typeof meta.avatar_url === 'string' && meta.avatar_url) || '',
+              my_referral_code: 'OMNIGE-' + Math.random().toString(36).substring(2, 8).toUpperCase(),
+            };
+            const { data: inserted } = await supabase
+              .from('profiles')
+              .upsert(newProfile, { onConflict: 'id' })
+              .select('*')
+              .maybeSingle();
+            if (inserted) {
+              profileRow = inserted as Record<string, unknown>;
+            }
+          }
+        }
 
-  // 🔥 其它所有普通轮询全部禁用，等系统稳定后再逐步恢复
-  // 轮询导致 ERR_INSUFFICIENT_RESOURCES 错误，浏览器连接池被占满
+        const mappedUser = mapSupabaseUserToAppUser(session.user, profileRow);
+        setUserInfo(mappedUser);
+        socketService.connect(session.access_token, session.user.id);
 
-  usePolling(loadNovels, () => {}, { 
-    id: 'global_novels', 
-    interval: 15000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadUnreadTotal, () => {}, { 
-    id: 'global_unread', 
-    interval: 5000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadUserInfo, () => {}, { 
-    id: 'global_user_info', 
-    interval: 30000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadRooms, () => {}, { 
-    id: 'global_rooms', 
-    interval: 60000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadFriends, () => {}, { 
-    id: 'global_friends', 
-    interval: 120000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadFriendRequests, () => {}, { 
-    id: 'global_friend_requests', 
-    interval: 120000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadPersonas, () => {}, { 
-    id: 'global_personas', 
-    interval: 120000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadTransactions, () => {}, { 
-    id: 'global_transactions', 
-    interval: 120000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadMyNovels, () => {}, { 
-    id: 'global_my_novels', 
-    interval: 120000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadNotifications, () => {}, { 
-    id: 'global_notifications', 
-    interval: 120000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadUserStats, () => {}, { 
-    id: 'global_user_stats', 
-    interval: 300000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadRedeemHistory, () => {}, { 
-    id: 'global_redeem_history', 
-    interval: 300000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadWalletStats, () => {}, { 
-    id: 'global_wallet_stats', 
-    interval: 300000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(loadAuthorApplications, () => {}, { 
-    id: 'global_author_applications', 
-    interval: 300000,
-    enabled: false  // 🔥 禁用
-  });
-
-  usePolling(checkOnlineStatus, () => {}, { 
-    id: 'global_online_status', 
-    interval: 60000,
-    enabled: false  // 🔥 禁用
-  });
-
-  // ============================================================
-  // 6. 暂停/恢复轮询
-  // ============================================================
-
-  const pausePolling = useCallback(() => {
-    setIsPollingPaused(true);
-  }, []);
-
-  const resumePolling = useCallback(() => {
-    setIsPollingPaused(false);
-  }, []);
-
-  // ============================================================
-  // 7. 手动刷新方法
-  // ============================================================
-
-  const refreshAll = useCallback(async () => {
-    await loadAllData();
-  }, [loadAllData]);
-
-  const refreshRooms = useCallback(async () => {
-    await loadRooms();
-    await loadUnreadTotal();
-  }, [loadRooms, loadUnreadTotal]);
-
-  const refreshFriends = useCallback(async () => {
-    await loadFriends();
-    await loadFriendRequests();
-  }, [loadFriends, loadFriendRequests]);
-
-  const refreshPersonas = useCallback(async () => {
-    await loadPersonas();
-  }, [loadPersonas]);
-
-  const refreshNovels = useCallback(async () => {
-    await loadNovels();
-    await loadMyNovels();
-  }, [loadNovels, loadMyNovels]);
-
-  const refreshWallet = useCallback(async () => {
-    await loadUserInfo();
-    await loadTransactions();
-    await loadRedeemHistory();
-    await loadWalletStats();
-  }, [loadUserInfo, loadTransactions, loadRedeemHistory, loadWalletStats]);
-
-  const refreshNotifications = useCallback(async () => {
-    await loadNotifications();
-  }, [loadNotifications]);
+        await Promise.all([
+          refreshPersonas(session.user.id, mappedUser.activePersonaId || null),
+          refreshRooms(),
+          statsApi.getMyStats().then(setUserStats).catch(() => setUserStats(null)),
+          supabase
+            .from('notifications')
+            .select('*')
+            .eq('user_id', session.user.id)
+            .order('created_at', { ascending: false })
+            .limit(50)
+            .then(({ data }) => {
+              const list = (data || []).map((row: any) => ({
+                _id: String(row.id),
+                type: String(row.type || 'system'),
+                message: String(row.message || ''),
+                read: Boolean(row.is_read),
+                createdAt: String(row.created_at),
+              }));
+              setNotifications(list);
+              setUnreadTotal(list.filter((n) => !n.read).length);
+            }),
+          supabase
+            .from('transactions')
+            .select('*')
+            .eq('user_id', session.user.id)
+            .order('created_at', { ascending: false })
+            .limit(50)
+            .then(({ data }) => {
+              setTransactions(
+                (data || []).map((row: any) => ({
+                  _id: String(row.id),
+                  type: String(row.type),
+                  amount: Number(row.amount ?? 0),
+                  description: String(row.description || ''),
+                  createdAt: String(row.created_at),
+                }))
+              );
+            }),
+          Promise.all([friendApi.getFriends(), friendApi.getRequests()]).then(([f, r]) => {
+            setFriends((f.data || []) as Friend[]);
+            setFriendRequests((r.data || []) as FriendRequest[]);
+          }),
+        ]);
+        setLastUpdated(new Date());
+      } finally {
+        setIsLoading(false);
+        setIsInitialized(true);
+      }
+    },
+    [refreshPersonas, refreshRooms]
+  );
 
   const refreshUserInfo = useCallback(async () => {
-    await loadUserInfo();
-    await loadUserStats();
-  }, [loadUserInfo, loadUserStats]);
+    if (!isSupabaseConfigured) return;
+    const { data } = await supabase.auth.getSession();
+    await syncUserFromSession(data.session);
+  }, [syncUserFromSession]);
+
+  const refreshAll = useCallback(async () => {
+    await refreshUserInfo();
+  }, [refreshUserInfo]);
 
   const refreshQuickSync = useCallback(async () => {
-    return await loadQuickSync();
-  }, [loadQuickSync]);
-
-  // ----- 统一全局角色切换方法 -----
-  const switchPersona = useCallback(async (persona: Persona) => {
-    try {
-      const token = getToken();
-      if (!token) return false;
-      await roomApi.setActivePersona(persona._id);
-      setCurrentPersona(persona);
-      setActivePersonaId(persona._id);
-      localStorage.setItem('lastUsedPersonaId', persona._id);
-      
-      // 触发级联更新，确保切换角色后所有关联数据瞬间刷新
-      await Promise.all([
-        loadRooms(),
-        loadUnreadTotal(),
-        loadFriends(),
-        loadFriendRequests(),
-        loadMyNovels(),
-        loadWalletStats()
-      ]);
-
-      // 派发事件让非 React 实例或部分监听此事件的特定页面/组件瞬间同步
-      window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
-      return true;
-    } catch (error) {
-      console.error('🎭 [AppDataContext] 切换角色失败:', error);
-      return false;
-    }
-  }, [getToken, loadRooms, loadUnreadTotal, loadFriends, loadFriendRequests, loadMyNovels, loadWalletStats]);
-
-  // 监听角色切换事件，用于应对其他没有通过 switchPersona 触发的外部切换，达到终极同步
-  useEffect(() => {
-    const handlePersonaChanged = async (e: Event) => {
-      const customEvent = e as CustomEvent;
-      const targetPersona = customEvent.detail;
-      if (targetPersona && targetPersona._id !== activePersonaId) {
-        console.log('🎭 [AppDataContext] 检测到外部角色切换事件:', targetPersona.name);
-        setCurrentPersona(targetPersona);
-        setActivePersonaId(targetPersona._id);
-        await Promise.all([
-          loadRooms(),
-          loadUnreadTotal(),
-          loadFriends(),
-          loadFriendRequests(),
-          loadMyNovels(),
-          loadWalletStats()
-        ]);
-      }
-    };
-
-    window.addEventListener('personaChanged', handlePersonaChanged);
-    return () => {
-      window.removeEventListener('personaChanged', handlePersonaChanged);
-    };
-  }, [activePersonaId, loadRooms, loadUnreadTotal, loadFriends, loadFriendRequests, loadMyNovels, loadWalletStats]);
-
-  // ============================================================
-  // 8. 通知操作方法
-  // ============================================================
-
-  const markNotificationRead = useCallback((id: string) => {
-    setNotifications(prev =>
-      prev.map(n => n._id === id ? { ...n, read: true } : n)
-    );
-    setUnreadNotificationCount(prev => Math.max(0, prev - 1));
-    const token = getToken();
-    if (token) {
-      fetch(`${API_BASE}/notifications/${id}/read`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}` }
-      }).catch(() => {});
-    }
-  }, [getToken]);
-
-  const markAllNotificationsRead = useCallback(() => {
-    setNotifications(prev =>
-      prev.map(n => ({ ...n, read: true }))
-    );
-    setUnreadNotificationCount(0);
-    const token = getToken();
-    if (token) {
-      fetch(`${API_BASE}/notifications/read-all`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}` }
-      }).catch(() => {});
-    }
-  }, [getToken]);
-
-  const deleteNotification = useCallback(async (id: string) => {
-    setNotifications(prev => prev.filter(n => n._id !== id));
-    setUnreadNotificationCount(prev => Math.max(0, prev - 1));
-    const token = getToken();
-    if (token) {
-      try {
-        await fetch(`${API_BASE}/notifications/${id}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` }
-        });
-      } catch (err) {
-        console.error('删除通知失败:', err);
-      }
-    }
-  }, [getToken]);
-
-  const deleteReadNotifications = useCallback(async () => {
-    setNotifications(prev => prev.filter(n => !n.read));
-    const token = getToken();
-    if (token) {
-      try {
-        await fetch(`${API_BASE}/notifications/read`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` }
-        });
-      } catch (err) {
-        console.error('清空已读通知失败:', err);
-      }
-    }
-  }, [getToken]);
-
-  const deleteAllNotifications = useCallback(async () => {
-    setNotifications([]);
-    setUnreadNotificationCount(0);
-    const token = getToken();
-    if (token) {
-      try {
-        await fetch(`${API_BASE}/notifications/all`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` }
-        });
-      } catch (err) {
-        console.error('清空全量通知失败:', err);
-      }
-    }
-  }, [getToken]);
-
-  const addNotification = useCallback((notification: Notification) => {
-    setNotifications(prev => [notification, ...prev]);
-    if (!notification.read) {
-      setUnreadNotificationCount(prev => prev + 1);
-    }
-  }, []);
-
-  // ============================================================
-  // 9. 初始化和网络监听
-  // ============================================================
+    await Promise.all([refreshRooms(), refreshNotifications(), refreshFriends()]);
+    return { success: true };
+  }, [refreshFriends, refreshNotifications, refreshRooms]);
 
   useEffect(() => {
-    loadAllData();
-  }, [loadAllData]);
-
-  // 监控本地 token 变化，实现登录/登出/切换账号时的自动级联刷新
-  useEffect(() => {
-    let lastToken = localStorage.getItem('token');
-    const checkInterval = setInterval(() => {
-      const currentToken = localStorage.getItem('token');
-      if (currentToken !== lastToken) {
-        lastToken = currentToken;
-        console.log('🔑 [AppDataContext] 检测到 token 发生变化，自动刷新全量用户数据');
-        loadAllData();
-      }
-    }, 500);
-
-    return () => clearInterval(checkInterval);
-  }, [loadAllData]);
-
-  useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      loadAllData();
-    };
+    const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
-
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [loadAllData]);
-
-  // ============================================================
-  // 10. 监听自定义刷新事件
-  // ============================================================
+  }, []);
 
   useEffect(() => {
-    const handleRefresh = (e: CustomEvent) => {
-      const { type } = e.detail || {};
-      switch (type) {
-        case 'rooms': refreshRooms(); break;
-        case 'friends': refreshFriends(); break;
-        case 'personas': refreshPersonas(); break;
-        case 'novels': refreshNovels(); break;
-        case 'wallet': refreshWallet(); break;
-        case 'notifications': refreshNotifications(); break;
-        case 'user': refreshUserInfo(); break;
-        case 'sync': refreshQuickSync(); break;
-        case 'all':
-        default: refreshAll(); break;
+    if (!isSupabaseConfigured) {
+      setIsInitialized(true);
+      return;
+    }
+
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (mounted) {
+        void syncUserFromSession(data.session);
+      }
+    });
+
+    const { data: subscriptionData } = onSupabaseAuthStateChange((_event, session) => {
+      if (mounted) {
+        void syncUserFromSession(session);
+      }
+    });
+
+    const syncIfSessionChanged = async () => {
+      if (!mounted) return;
+      try {
+        const { data } = await supabase.auth.getSession();
+        const nextKey = data.session?.user
+          ? `${data.session.user.id}:${data.session.access_token}`
+          : 'signed-out';
+        if (nextKey !== lastSessionKeyRef.current) {
+          await syncUserFromSession(data.session);
+        }
+      } catch {
+        // ignore transient storage sync errors
       }
     };
 
-    window.addEventListener('refreshData', handleRefresh as EventListener);
-    return () => {
-      window.removeEventListener('refreshData', handleRefresh as EventListener);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncIfSessionChanged();
+      }
     };
-  }, [refreshAll, refreshRooms, refreshFriends, refreshPersonas, refreshNovels, refreshWallet, refreshNotifications, refreshUserInfo, refreshQuickSync]);
 
-  // ============================================================
-  // 11. 暴露 Context
-  // ============================================================
+    const handleStorageChange = (event: StorageEvent) => {
+      if (!event.key || event.key === SUPABASE_AUTH_STORAGE_KEY) {
+        void syncIfSessionChanged();
+      }
+    };
 
-  const value: AppDataContextType = useMemo(() => ({
-    userInfo,
-    diamonds,
-    paidDiamonds,
-    freeDiamonds,
-    userStats,
-    personas,
-    currentPersona,
-    activePersonaId,
-    rooms,
-    unreadTotal,
-    friends,
-    friendRequests,
-    friendRequestCount: friendRequests.length,
-    novels,
-    myNovels,
-    novelCategories,
-    authorApplications,
-    transactions,
-    redeemHistory,
-    walletStats,
-    notifications,
-    unreadNotificationCount,
-    isLoading,
-    isInitialized,
-    lastUpdated,
-    isOnline,
+    const handleRefreshEvent = () => {
+      void refreshUserInfo();
+    };
 
-    refreshAll,
-    refreshRooms,
-    refreshFriends,
-    refreshPersonas,
-    refreshNovels,
-    refreshWallet,
-    refreshNotifications,
-    refreshUserInfo,
-    refreshQuickSync,
-    switchPersona,
+    window.addEventListener('focus', syncIfSessionChanged);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleStorageChange);
+    window.addEventListener('refreshData', handleRefreshEvent);
 
-    setRooms,
-    setUnreadTotal,
-    setFriendRequests,
-    setCurrentPersona,
-    setPersonas,
-    setNovels,
+    const handleRealtimeNotif = (row: any) => {
+      if (!row) return;
+      setNotifications((prev) => [
+        {
+          _id: String(row.id || `notif-${Date.now()}`),
+          type: String(row.type || 'system'),
+          message: String(row.message || ''),
+          read: Boolean(row.is_read),
+          createdAt: String(row.created_at || new Date().toISOString()),
+        },
+        ...prev,
+      ]);
+      setUnreadTotal((prev) => prev + 1);
+    };
+    socketService.on('notification', handleRealtimeNotif);
 
-    markNotificationRead,
-    markAllNotificationsRead,
-    deleteNotification,
-    deleteReadNotifications,
-    deleteAllNotifications,
-    addNotification,
+    return () => {
+      mounted = false;
+      subscriptionData.subscription.unsubscribe();
+      window.removeEventListener('focus', syncIfSessionChanged);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleStorageChange);
+      window.removeEventListener('refreshData', handleRefreshEvent);
+      socketService.off('notification', handleRealtimeNotif);
+    };
+  }, [refreshUserInfo, syncUserFromSession]);
 
-    pausePolling,
-    resumePolling,
-  }), [
-    userInfo,
-    diamonds,
-    paidDiamonds,
-    freeDiamonds,
-    userStats,
-    personas,
-    currentPersona,
-    activePersonaId,
-    rooms,
-    unreadTotal,
-    friends,
-    friendRequests,
-    novels,
-    myNovels,
-    novelCategories,
-    authorApplications,
-    transactions,
-    redeemHistory,
-    walletStats,
-    notifications,
-    unreadNotificationCount,
-    isLoading,
-    isInitialized,
-    lastUpdated,
-    isOnline,
-    refreshAll,
-    refreshRooms,
-    refreshFriends,
-    refreshPersonas,
-    refreshNovels,
-    refreshWallet,
-    refreshNotifications,
-    refreshUserInfo,
-    refreshQuickSync,
-    switchPersona,
-    markNotificationRead,
-    markAllNotificationsRead,
-    deleteNotification,
-    deleteReadNotifications,
-    deleteAllNotifications,
-    addNotification,
-    pausePolling,
-    resumePolling,
-  ]);
-
-  return (
-    <AppDataContext.Provider value={value}>
-      {children}
-    </AppDataContext.Provider>
+  const switchPersona = useCallback(
+    async (persona: Persona) => {
+      setCurrentPersona(persona);
+      setActivePersonaId(persona._id);
+      try {
+        localStorage.setItem('lastUsedPersonaId', persona._id);
+      } catch {
+        // ignore
+      }
+      if (isSupabaseConfigured && authSession?.user?.id) {
+        await supabase
+          .from('profiles')
+          .update({ active_persona_id: persona._id })
+          .eq('id', authSession.user.id);
+      }
+      window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
+      return true;
+    },
+    [authSession?.user?.id]
   );
+
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      setNotifications((prev) => prev.map((n) => (n._id === id ? { ...n, read: true } : n)));
+      if (isSupabaseConfigured && authSession?.user?.id) {
+        void supabase.from('notifications').update({ is_read: true }).eq('id', id);
+      }
+    },
+    [authSession?.user?.id]
+  );
+
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUnreadTotal(0);
+    if (isSupabaseConfigured && authSession?.user?.id) {
+      void supabase
+        .from('notifications')
+        .update({ is_read: true })
+        .eq('user_id', authSession.user.id)
+        .eq('is_read', false);
+    }
+  }, [authSession?.user?.id]);
+
+  const deleteNotification = useCallback(async (id: string) => {
+    setNotifications((prev) => prev.filter((n) => n._id !== id));
+    if (isSupabaseConfigured) {
+      await supabase.from('notifications').delete().eq('id', id);
+    }
+  }, []);
+
+  const deleteReadNotifications = useCallback(async () => {
+    setNotifications((prev) => prev.filter((n) => !n.read));
+    if (isSupabaseConfigured && authSession?.user?.id) {
+      await supabase
+        .from('notifications')
+        .delete()
+        .eq('user_id', authSession.user.id)
+        .eq('is_read', true);
+    }
+  }, [authSession?.user?.id]);
+
+  const deleteAllNotifications = useCallback(async () => {
+    setNotifications([]);
+    setUnreadTotal(0);
+    if (isSupabaseConfigured && authSession?.user?.id) {
+      await supabase.from('notifications').delete().eq('user_id', authSession.user.id);
+    }
+  }, [authSession?.user?.id]);
+
+  const addNotification = useCallback((notification: Notification) => {
+    setNotifications((prev) => [notification, ...prev]);
+  }, []);
+
+  const paidDiamonds = userInfo?.paidDiamonds ?? 0;
+  const freeDiamonds = userInfo?.freeDiamonds ?? 0;
+  const unreadNotificationCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const value: AppDataContextType = useMemo(
+    () => ({
+      userInfo,
+      authSession,
+      isAuthenticated: Boolean(authSession?.user),
+      paidDiamonds,
+      freeDiamonds,
+      diamonds: paidDiamonds + freeDiamonds,
+      userStats,
+      personas,
+      currentPersona,
+      activePersonaId,
+      rooms,
+      unreadTotal,
+      friends,
+      friendRequests,
+      friendRequestCount: friendRequests.length,
+      transactions,
+      redeemHistory: [],
+      walletStats: null,
+      notifications,
+      unreadNotificationCount,
+      isLoading,
+      isInitialized,
+      lastUpdated,
+      isOnline,
+      refreshAll,
+      refreshRooms,
+      refreshFriends,
+      refreshPersonas,
+      refreshWallet,
+      refreshNotifications,
+      refreshUserInfo,
+      refreshQuickSync,
+      switchPersona,
+      setRooms,
+      setUnreadTotal,
+      setFriendRequests,
+      setCurrentPersona,
+      setPersonas,
+      markNotificationRead,
+      markAllNotificationsRead,
+      deleteNotification,
+      deleteReadNotifications,
+      deleteAllNotifications,
+      addNotification,
+      pausePolling: noop,
+      resumePolling: noop,
+    }),
+    [
+      userInfo,
+      authSession,
+      paidDiamonds,
+      freeDiamonds,
+      userStats,
+      personas,
+      currentPersona,
+      activePersonaId,
+      rooms,
+      unreadTotal,
+      friends,
+      friendRequests,
+      transactions,
+      notifications,
+      unreadNotificationCount,
+      isLoading,
+      isInitialized,
+      lastUpdated,
+      isOnline,
+      refreshAll,
+      refreshRooms,
+      refreshFriends,
+      refreshPersonas,
+      refreshWallet,
+      refreshNotifications,
+      refreshUserInfo,
+      refreshQuickSync,
+      switchPersona,
+      markNotificationRead,
+      markAllNotificationsRead,
+      deleteNotification,
+      deleteReadNotifications,
+      deleteAllNotifications,
+      addNotification,
+    ]
+  );
+
+  return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 };

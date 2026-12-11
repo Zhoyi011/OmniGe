@@ -1,17 +1,56 @@
 // client/src/components/onboarding/OnboardingModal.tsx
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { User, Sparkles, Search, PlusCircle, Check, ArrowRight, X, Clock, ShieldCheck, Gift, Calendar, Award } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { motion } from 'framer-motion';
+import {
+  Sparkles,
+  Search,
+  PlusCircle,
+  Check,
+  ArrowRight,
+  ArrowLeft,
+  Gift,
+  Camera,
+  X,
+  UserCheck,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
+import { useAppData } from '../../contexts/AppDataContext';
+import { useCropDraft } from '../../contexts/CropDraftContext';
+import { personaApi } from '../../services/personaApi';
+import { userApi } from '../../services/userApi';
+import { inviteApi } from '../../services/inviteApi';
+import { roomApi } from '../../services/api';
+import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import BirthdayPicker from '../common/BirthdayPicker';
+import { getZodiacByDate } from '../../utils/zodiacHelpers';
+import { useI18n } from '../../i18n/I18nContext';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+export const ONBOARDING_DRAFT_KEY = 'onboarding_modal';
+export const ONBOARDING_CROP_SCOPE = 'onboarding_persona';
+
+interface OnboardingDraft {
+  isOpen: boolean;
+  currentStep: 1 | 2 | 3;
+  username: string;
+  displayName: string;
+  birthday: string;
+  personaTab: 'public' | 'create';
+  selectedPersonaId: string | null;
+  newPersonaName: string;
+  newPersonaDesc: string;
+  newPersonaAvatar: string;
+  newPersonaTags: string;
+  inviteCode: string;
+}
 
 interface PersonaItem {
   _id: string;
   name: string;
   displayName?: string;
   description: string;
-  avatar: string;
+  avatar?: string;
   tags?: string[];
   usageCount?: number;
   status?: string;
@@ -21,132 +60,240 @@ interface OnboardingModalProps {
   isOpen: boolean;
   onClose?: () => void;
   onComplete?: () => void;
+  allowSkip?: boolean;
 }
 
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   isOpen,
   onClose,
-  onComplete
+  onComplete,
+  allowSkip = true,
 }) => {
-  const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(1);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { userInfo, switchPersona, refreshUserInfo, refreshPersonas } = useAppData();
+  const {
+    saveDraft,
+    getDraft,
+    clearDraft,
+    startCropJob,
+    peekCropResult,
+    clearCropResult,
+  } = useCropDraft();
+  const { t } = useI18n();
+
+  const initialDraft = getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+
+  const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(initialDraft?.currentStep || 1);
 
   // Step 1: 基本信息
-  const [username, setUsername] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [birthday, setBirthday] = useState('');
+  const [username, setUsername] = useState(initialDraft?.username || '');
+  const [displayName, setDisplayName] = useState(initialDraft?.displayName || '');
+  const [birthday, setBirthday] = useState(initialDraft?.birthday || '');
   const [usernameError, setUsernameError] = useState('');
-  const [checkingUsername, setCheckingUsername] = useState(false);
 
-  // Step 2: 角色选择 / 申请
-  const [personaTab, setPersonaTab] = useState<'public' | 'create'>('public');
+  // Step 2: 角色选择 / 创建
+  const [personaTab, setPersonaTab] = useState<'public' | 'create'>(initialDraft?.personaTab || 'public');
   const [publicPersonas, setPublicPersonas] = useState<PersonaItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(null); // 拒绝预选，默认为 null
+  const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(initialDraft?.selectedPersonaId || null);
   const [loadingPersonas, setLoadingPersonas] = useState(false);
 
-  // 自定义角色申请表单
-  const [newPersonaName, setNewPersonaName] = useState('');
-  const [newPersonaDesc, setNewPersonaDesc] = useState('');
-  const [newPersonaAvatar, setNewPersonaAvatar] = useState('');
-  const [newPersonaTags, setNewPersonaTags] = useState('');
+  // 自定义角色表单 + 头像裁剪
+  const [newPersonaName, setNewPersonaName] = useState(initialDraft?.newPersonaName || '');
+  const [newPersonaDesc, setNewPersonaDesc] = useState(initialDraft?.newPersonaDesc || '');
+  const [newPersonaAvatar, setNewPersonaAvatar] = useState(initialDraft?.newPersonaAvatar || '');
+  const [newPersonaTags, setNewPersonaTags] = useState(initialDraft?.newPersonaTags || '');
   const [creatingPersona, setCreatingPersona] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const [appliedPersona, setAppliedPersona] = useState<{
     _id: string;
     name: string;
     status: string;
-    pendingAhead: number;
-    queuePosition: number;
   } | null>(null);
+  const isMountedRef = useRef(true);
+  const processedJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Step 3: 邀请码
-  const [inviteCode, setInviteCode] = useState('');
+  const [inviteCode, setInviteCode] = useState(initialDraft?.inviteCode || '');
   const [submitting, setSubmitting] = useState(false);
 
-  // 获取当前用户信息填充默认值
+  useEffect(() => {
+    if (!isOpen || !userInfo) return;
+    const saved = getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+    if (saved) {
+      setCurrentStep(saved.currentStep);
+      setUsername(saved.username);
+      setDisplayName(saved.displayName);
+      setBirthday(saved.birthday);
+      setPersonaTab(saved.personaTab);
+      setSelectedPersonaId(saved.selectedPersonaId);
+      setNewPersonaName(saved.newPersonaName);
+      setNewPersonaDesc(saved.newPersonaDesc);
+      setNewPersonaAvatar(saved.newPersonaAvatar);
+      setNewPersonaTags(saved.newPersonaTags);
+      setInviteCode(saved.inviteCode);
+      return;
+    }
+    setCurrentStep(1);
+    setUsername(userInfo.username || '');
+    setDisplayName(userInfo.displayName || '');
+    setBirthday(userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : '');
+    if (userInfo.activePersonaId) {
+      setSelectedPersonaId(userInfo.activePersonaId);
+    }
+  }, [isOpen, userInfo, getDraft]);
+
   useEffect(() => {
     if (!isOpen) return;
-    const fetchMe = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        if (!token) return;
-        const res = await fetch(`${API_BASE}/auth/me`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (res.ok) {
-          const user = await res.json();
-          if (user.username && !user.username.startsWith('user_')) {
-            setUsername(user.username);
-          }
-          if (user.displayName) {
-            setDisplayName(user.displayName);
-          }
-        }
-      } catch (e) {}
-    };
-    fetchMe();
-  }, [isOpen]);
+    saveDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY, {
+      isOpen: true,
+      currentStep,
+      username,
+      displayName,
+      birthday,
+      personaTab,
+      selectedPersonaId,
+      newPersonaName,
+      newPersonaDesc,
+      newPersonaAvatar,
+      newPersonaTags,
+      inviteCode,
+    });
+  }, [
+    isOpen,
+    currentStep,
+    username,
+    displayName,
+    birthday,
+    personaTab,
+    selectedPersonaId,
+    newPersonaName,
+    newPersonaDesc,
+    newPersonaAvatar,
+    newPersonaTags,
+    inviteCode,
+    saveDraft,
+  ]);
 
-  // 加载热门角色列表
   useEffect(() => {
-    if (!isOpen || currentStep !== 2) return;
-    const fetchPublicPersonas = async () => {
-      setLoadingPersonas(true);
+    if (!isOpen) return;
+    const cropped = peekCropResult(ONBOARDING_CROP_SCOPE);
+    if (!cropped) return;
+    if (processedJobIdRef.current === cropped.jobId) return;
+    processedJobIdRef.current = cropped.jobId;
+
+    const uploadCropped = async () => {
+      if (isMountedRef.current) setUploadingAvatar(true);
       try {
-        const url = `${API_BASE}/persona/public${searchQuery ? `?q=${encodeURIComponent(searchQuery)}` : ''}`;
-        const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          setPublicPersonas(Array.isArray(data) ? data : []);
+        const result = await uploadAvatarToCloudinary(cropped.blob || cropped.dataUrl, 'persona');
+        clearCropResult(ONBOARDING_CROP_SCOPE, cropped.jobId);
+        const existingDraft = getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+        if (existingDraft) {
+          saveDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY, {
+            ...existingDraft,
+            newPersonaAvatar: result.url,
+          });
         }
-      } catch (err) {
-        console.error('获取热门角色失败:', err);
+        if (isMountedRef.current) {
+          setNewPersonaAvatar(result.url);
+        }
+        toast.success('角色头像已裁剪并上传');
+      } catch {
+        clearCropResult(ONBOARDING_CROP_SCOPE, cropped.jobId);
+        if (isMountedRef.current) {
+          setNewPersonaAvatar(cropped.dataUrl);
+        }
+        toast.success('头像已裁剪预览');
       } finally {
-        setLoadingPersonas(false);
+        if (isMountedRef.current) setUploadingAvatar(false);
       }
     };
-    fetchPublicPersonas();
+    void uploadCropped();
+  }, [isOpen, peekCropResult, clearCropResult, getDraft, saveDraft]);
+
+  useEffect(() => {
+    if (!isOpen || currentStep !== 2) return;
+    let active = true;
+    const fetchPersonas = async () => {
+      setLoadingPersonas(true);
+      try {
+        const res = await personaApi.searchPersonas(searchQuery.trim(), 1, 20);
+        if (active) setPublicPersonas(res.personas || []);
+      } catch {
+        if (active) setPublicPersonas([]);
+      } finally {
+        if (active) setLoadingPersonas(false);
+      }
+    };
+    void fetchPersonas();
+    return () => {
+      active = false;
+    };
   }, [isOpen, currentStep, searchQuery]);
 
-  // 校验用户名
-  const validateUsername = async (val: string) => {
+  const validateUsername = (val: string) => {
     if (!val || val.length < 2) {
       setUsernameError('用户名至少需要 2 个字符');
       return false;
     }
-    setCheckingUsername(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/user/check-username`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({ username: val.trim() })
-      });
-      const data = await res.json();
-      if (data.exists) {
-        setUsernameError('该用户名已被占用');
-        return false;
-      }
-      setUsernameError('');
-      return true;
-    } catch (e) {
-      return true;
-    } finally {
-      setCheckingUsername(false);
-    }
+    setUsernameError('');
+    return true;
   };
 
-  const handleStep1Next = async () => {
-    if (username.trim()) {
-      const valid = await validateUsername(username.trim());
-      if (!valid) return;
-    }
+  const handleStep1Next = () => {
+    if (username.trim() && !validateUsername(username.trim())) return;
     setCurrentStep(2);
   };
 
-  // 提交角色创建申请
+  const handleAvatarFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('请选择图片文件');
+      if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+      return;
+    }
+    if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const imageSrc = reader.result as string;
+      saveDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY, {
+        isOpen: true,
+        currentStep,
+        username,
+        displayName,
+        birthday,
+        personaTab,
+        selectedPersonaId,
+        newPersonaName,
+        newPersonaDesc,
+        newPersonaAvatar,
+        newPersonaTags,
+        inviteCode,
+      });
+      startCropJob({
+        scope: ONBOARDING_CROP_SCOPE,
+        imageSrc,
+        returnTo: `${location.pathname}${location.search}`,
+        title: '裁剪角色头像',
+        defaultPreset: 'avatar',
+        aspect: 1,
+        cropShape: 'round',
+      });
+      navigate('/crop');
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleApplyPersona = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPersonaName.trim()) {
@@ -159,86 +306,83 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     }
     setCreatingPersona(true);
     try {
-      const token = localStorage.getItem('token');
-      const tagsArray = newPersonaTags
+      const tags = newPersonaTags
         .split(/[,，\s]+/)
         .map((t) => t.trim())
         .filter(Boolean);
-      const res = await fetch(`${API_BASE}/persona/apply`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          name: newPersonaName.trim(),
-          description: newPersonaDesc.trim(),
-          avatar: newPersonaAvatar.trim() || undefined,
-          tags: tagsArray.length > 0 ? tagsArray : ['自定义角色']
-        })
+      const { persona: created } = await personaApi.requestPersona({
+        name: newPersonaName.trim(),
+        description: newPersonaDesc.trim(),
+        avatar: newPersonaAvatar.trim() || undefined,
+        tags,
       });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('角色申请提交成功！');
-        const applied = {
-          _id: data.persona._id,
-          name: data.persona.name,
-          status: data.persona.status || 'pending',
-          pendingAhead: data.pendingAhead || 0,
-          queuePosition: data.queuePosition || 1
-        };
-        setAppliedPersona(applied);
-        setSelectedPersonaId(applied._id);
-      } else {
-        toast.error(data.error || '申请失败');
-      }
-    } catch (err) {
-      toast.error('网络连接错误');
+      toast.success('角色创建成功');
+      setAppliedPersona({
+        _id: created._id,
+        name: created.name,
+        status: created.status,
+      });
+      setSelectedPersonaId(created._id);
+      await switchPersona(created);
+      await refreshPersonas();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '创建角色失败，请重试');
     } finally {
       setCreatingPersona(false);
     }
   };
 
-  // 完成所有 Onboarding 提交
   const handleFinalSubmit = async (skipInviteCode = false) => {
     setSubmitting(true);
     try {
-      const token = localStorage.getItem('token');
-      const payload: Record<string, unknown> = {};
-      if (username.trim()) payload.username = username.trim();
-      if (displayName.trim()) payload.displayName = displayName.trim();
-      if (birthday) payload.birthday = birthday;
-      if (selectedPersonaId) payload.initialPersonaId = selectedPersonaId;
-      if (!skipInviteCode && inviteCode.trim()) payload.inviteCode = inviteCode.trim();
-
-      const res = await fetch(`${API_BASE}/auth/onboarding`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify(payload)
+      const computedZodiac = birthday ? getZodiacByDate(birthday)?.zhCN || null : null;
+      await userApi.updateProfile({
+        username: username.trim() || undefined,
+        displayName: displayName.trim() || username.trim() || undefined,
+        birthday: birthday || null,
+        zodiac: computedZodiac,
+        onboarded: true,
       });
 
-      const data = await res.json();
-      if (res.ok) {
-        toast.success('🎉 引导流程完成！欢迎来到万物阁');
-        if (data.user) {
-          localStorage.setItem('cached_user_info', JSON.stringify(data.user));
-        }
-        if (onComplete) {
-          onComplete();
-        } else if (onClose) {
-          onClose();
-        } else {
-          window.location.href = '/chat';
-        }
-      } else {
-        toast.error(data.error || '提交失败');
+      if (selectedPersonaId) {
+        await roomApi.setActivePersona(selectedPersonaId).catch(() => {});
       }
-    } catch (err) {
-      toast.error('提交失败，请检查网络');
+
+      if (!skipInviteCode && inviteCode.trim()) {
+        const res = await inviteApi.bindInviteCode(inviteCode.trim());
+        toast.success(res.message || '邀请码激活成功');
+      }
+
+      await refreshUserInfo();
+      window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
+      clearDraft(ONBOARDING_DRAFT_KEY);
+      toast.success('欢迎来到万物阁，引导即将开始');
+      if (onComplete) {
+        onComplete();
+      } else if (onClose) {
+        onClose();
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '保存引导信息失败，请重试');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleQuickSkipOnboarding = async () => {
+    setSubmitting(true);
+    try {
+      await userApi.updateProfile({ onboarded: true });
+      await refreshUserInfo();
+      clearDraft(ONBOARDING_DRAFT_KEY);
+      if (onComplete) {
+        onComplete();
+      } else if (onClose) {
+        onClose();
+      }
+    } catch {
+      clearDraft(ONBOARDING_DRAFT_KEY);
+      onClose?.();
     } finally {
       setSubmitting(false);
     }
@@ -246,371 +390,434 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   if (!isOpen) return null;
 
+  const stepMeta = [
+    { num: 1 as const, label: t('onboarding.step1') },
+    { num: 2 as const, label: t('onboarding.step2') },
+    { num: 3 as const, label: t('onboarding.step3') },
+  ];
+
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xl">
+    <div className="fixed inset-0 z-[9998] flex items-end sm:items-center justify-center p-0 sm:p-4 lg:p-6 bg-slate-950/65 backdrop-blur-md">
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 15 }}
+        initial={{ opacity: 0, scale: 0.96, y: 16 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="w-full max-w-2xl bg-slate-900/90 border border-slate-700/60 rounded-3xl shadow-2xl overflow-hidden flex flex-col text-slate-100 relative"
+        exit={{ opacity: 0, scale: 0.96, y: 16 }}
+        className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[88dvh] bg-white/95 dark:bg-slate-900/95 border border-sky-200/70 dark:border-slate-700/70 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col text-slate-800 dark:text-slate-100"
       >
-        {/* 顶部标题栏与步骤进度条 */}
-        <div className="p-6 border-b border-slate-800 bg-gradient-to-r from-slate-900 via-indigo-950/40 to-slate-900 flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-                <Sparkles className="w-5 h-5 text-white animate-pulse" />
+        {/* 顶部海盐玻璃标题栏 + 步骤条 */}
+        <div className="px-5 py-4 sm:px-6 sm:py-5 border-b border-sky-100 dark:border-slate-800 bg-gradient-to-r from-sky-50 via-white to-indigo-50/70 dark:from-slate-900 dark:via-slate-800/80 dark:to-indigo-950/40 flex flex-col gap-3.5 shrink-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center shadow-md shadow-sky-500/20 shrink-0">
+                <Sparkles className="w-5 h-5 text-white" />
               </div>
-              <div>
-                <h2 className="text-xl font-bold bg-gradient-to-r from-white via-indigo-100 to-purple-200 bg-clip-text text-transparent">
-                  欢迎开启万物阁之旅
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+                  {t('onboarding.title')}
                 </h2>
-                <p className="text-xs text-slate-400">仅需 3 步完成新身份初始化</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {t('onboarding.stepProgress', { step: currentStep })}
+                </p>
               </div>
             </div>
 
-            {/* 右上角醒目的跳过按钮（仅在第 3 步显示） */}
-            {currentStep === 3 && (
-              <button
-                type="button"
-                onClick={() => handleFinalSubmit(true)}
-                disabled={submitting}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-amber-300 font-semibold text-xs rounded-xl transition flex items-center gap-1.5 shadow-md hover:scale-105 active:scale-95"
-              >
-                <span>跳过邀请码</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {currentStep === 3 && (
+                <button
+                  type="button"
+                  onClick={() => handleFinalSubmit(true)}
+                  disabled={submitting}
+                  className="px-3 py-1.5 min-h-[36px] bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-700/60 text-amber-700 dark:text-amber-300 font-semibold text-xs rounded-xl transition flex items-center gap-1 whitespace-nowrap"
+                >
+                  <span>{t('onboarding.skipInvite')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {allowSkip && (
+                <button
+                  type="button"
+                  onClick={handleQuickSkipOnboarding}
+                  disabled={submitting}
+                  className="p-2 min-w-[36px] min-h-[36px] rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition flex items-center justify-center"
+                  title={t('onboarding.skipDirect')}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* 进度指示条 */}
           <div className="grid grid-cols-3 gap-2">
-            {[
-              { num: 1, title: '基本资料' },
-              { num: 2, title: '角色选角与申请' },
-              { num: 3, title: '邀请码礼遇' }
-            ].map((s) => {
+            {stepMeta.map((s) => {
               const isActive = currentStep === s.num;
               const isDone = currentStep > s.num;
               return (
-                <div
+                <button
                   key={s.num}
-                  className={`h-1.5 rounded-full transition-all duration-300 ${
-                    isDone
-                      ? 'bg-emerald-400 shadow-sm shadow-emerald-400/50'
-                      : isActive
-                      ? 'bg-gradient-to-r from-indigo-500 to-purple-500 shadow-sm shadow-indigo-500/50'
-                      : 'bg-slate-800'
-                  }`}
-                />
+                  type="button"
+                  onClick={() => {
+                    if (s.num < currentStep) setCurrentStep(s.num);
+                  }}
+                  className="flex flex-col gap-1.5 text-left group"
+                >
+                  <div
+                    className={`h-1.5 w-full rounded-full transition-all duration-300 ${
+                      isDone
+                        ? 'bg-emerald-500'
+                        : isActive
+                        ? 'bg-gradient-to-r from-sky-500 to-indigo-500'
+                        : 'bg-slate-200 dark:bg-slate-700'
+                    }`}
+                  />
+                  <span
+                    className={`text-[11px] font-medium truncate ${
+                      isActive
+                        ? 'text-sky-600 dark:text-sky-400'
+                        : isDone
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {s.num}. {s.label}
+                  </span>
+                </button>
               );
             })}
           </div>
         </div>
 
-        {/* 内容区域 */}
-        <div className="p-6 max-h-[70vh] overflow-y-auto space-y-6 custom-scrollbar">
-          {/* STEP 1: 基本资料 */}
+        {/* 主内容区域（Flexbox 滚动区） */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6 space-y-5">
           {currentStep === 1 && (
-            <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-              <div className="text-slate-300 text-sm">
-                首先，请为您的御用身份设置基础档案信息：
-              </div>
+            <motion.div
+              initial={{ opacity: 0, x: 16 }}
+              animate={{ opacity: 1, x: 0 }}
+              className="flex flex-col gap-4"
+            >
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {t('onboarding.step1Desc')}
+              </p>
 
-              <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    唯一用户名 (系统登录与主页标识)
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    {t('onboarding.usernameLabel')}
                   </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => {
-                        setUsername(e.target.value);
-                        setUsernameError('');
-                      }}
-                      onBlur={() => username.trim() && validateUsername(username.trim())}
-                      placeholder="设置个性用户名 (例如：linxiu_2026)"
-                      className="w-full px-4 py-3 bg-slate-800/80 border border-slate-700 rounded-xl text-white text-sm placeholder:text-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition"
-                    />
-                    {checkingUsername && (
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-indigo-400 animate-pulse">
-                        校验中...
-                      </span>
-                    )}
-                  </div>
-                  {usernameError && <p className="mt-1 text-xs text-rose-400">{usernameError}</p>}
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      setUsernameError('');
+                    }}
+                    onBlur={() => username.trim() && validateUsername(username.trim())}
+                    placeholder={t('onboarding.usernamePlaceholder')}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none transition"
+                  />
+                  {usernameError && <p className="mt-1 text-xs text-rose-500">{usernameError}</p>}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    显示昵称 (对外公开显示，选填)
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    {t('onboarding.nicknameLabel')}
                   </label>
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="例如：逍遥剑仙 (留空则同用户名)"
-                    className="w-full px-4 py-3 bg-slate-800/80 border border-slate-700 rounded-xl text-white text-sm placeholder:text-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition"
+                    placeholder={t('onboarding.nicknamePlaceholder')}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none transition"
                   />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    生日日期 (用于星座解锁与专属生日贺卡，选填)
-                  </label>
-                  <div className="relative flex items-center">
-                    <Calendar className="absolute left-3.5 w-4 h-4 text-slate-400" />
-                    <input
-                      type="date"
-                      value={birthday}
-                      onChange={(e) => setBirthday(e.target.value)}
-                      className="w-full pl-10 pr-4 py-3 bg-slate-800/80 border border-slate-700 rounded-xl text-white text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition"
-                    />
-                  </div>
                 </div>
               </div>
 
-              <div className="pt-4 flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleStep1Next}
-                  className="px-6 py-2.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-semibold text-sm rounded-xl hover:opacity-95 transition flex items-center gap-2 shadow-lg shadow-indigo-500/20"
-                >
-                  <span>下一步：选择角色</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  {t('onboarding.birthdayHint')}
+                </label>
+                <div className="max-w-sm">
+                  <BirthdayPicker
+                    value={birthday}
+                    onChange={(iso) => setBirthday(iso)}
+                  />
+                </div>
               </div>
             </motion.div>
           )}
 
-          {/* STEP 2: 角色选角与申请 */}
           {currentStep === 2 && (
-            <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                <div className="flex gap-2">
+            <motion.div
+              initial={{ opacity: 0, x: 16 }}
+              animate={{ opacity: 1, x: 0 }}
+              className="flex flex-col gap-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setPersonaTab('public')}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${
+                    className={`px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-semibold transition whitespace-nowrap ${
                       personaTab === 'public'
-                        ? 'bg-indigo-600 text-white shadow-md'
-                        : 'bg-slate-800 text-slate-400 hover:text-white'
+                        ? 'bg-sky-500 text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
-                    🔥 热门推荐角色
+                    {t('onboarding.explorePublic')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setPersonaTab('create')}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 ${
+                    className={`px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap ${
                       personaTab === 'create'
-                        ? 'bg-emerald-600 text-white shadow-md'
-                        : 'bg-slate-800 text-slate-400 hover:text-white'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
                     <PlusCircle className="w-3.5 h-3.5" />
-                    <span>申请自定义角色</span>
+                    <span>{t('onboarding.createOwn')}</span>
                   </button>
                 </div>
+
                 {selectedPersonaId && (
-                  <span className="text-xs text-emerald-400 font-medium flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" /> 已选择角色
+                  <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                    <UserCheck className="w-3.5 h-3.5" /> {t('onboarding.selectedActive')}
                   </span>
                 )}
               </div>
 
               {personaTab === 'public' ? (
-                <div className="space-y-4">
+                <div className="flex flex-col gap-3">
                   <div className="relative">
                     <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="搜索感兴趣的角色名称或标签..."
-                      className="w-full pl-10 pr-4 py-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-white text-xs placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                      placeholder={t('onboarding.searchPersonaPlaceholder')}
+                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-sky-500 transition"
                     />
                   </div>
 
                   {loadingPersonas ? (
-                    <div className="py-12 text-center text-slate-400 text-xs">加载热门角色中...</div>
+                    <div className="py-10 text-center text-slate-400 text-xs">{t('onboarding.loadingSquare')}</div>
                   ) : publicPersonas.length === 0 ? (
-                    <div className="py-12 text-center text-slate-400 text-xs">
-                      未检索到相关角色，欢迎切换至【申请自定义角色】亲自创建！
+                    <div className="py-10 text-center text-slate-400 text-xs">
+                      {t('onboarding.emptySquare')}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-60 overflow-y-auto pr-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-64 overflow-y-auto pr-1">
                       {publicPersonas.map((p) => {
                         const isSelected = selectedPersonaId === p._id;
                         return (
-                          <div
+                          <button
                             key={p._id}
+                            type="button"
                             onClick={() => setSelectedPersonaId(p._id)}
-                            className={`p-3 rounded-2xl border transition cursor-pointer flex gap-3 relative overflow-hidden ${
+                            className={`p-3 rounded-2xl border text-left transition flex items-start gap-3 relative ${
                               isSelected
-                                ? 'bg-indigo-950/50 border-indigo-500 shadow-md shadow-indigo-500/20'
-                                : 'bg-slate-800/60 border-slate-700/60 hover:border-slate-600 hover:bg-slate-800'
+                                ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-500 shadow-sm'
+                                : 'bg-slate-50/80 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/70 hover:border-sky-300 dark:hover:border-slate-600'
                             }`}
                           >
                             <img
-                              src={p.avatar || 'https://api.dicebear.com/7.x/bottts/svg?seed=' + p.name}
+                              src={p.avatar || DEFAULT_AVATAR_URL}
                               alt={p.name}
-                              className="w-12 h-12 rounded-xl object-cover bg-slate-700 flex-shrink-0"
+                              className="w-12 h-12 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"
                             />
                             <div className="flex-1 min-w-0">
-                              <h4 className="text-xs font-bold text-white truncate">{p.displayName || p.name}</h4>
-                              <p className="text-[11px] text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                              <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {p.displayName || p.name}
+                              </h4>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
                                 {p.description}
                               </p>
                             </div>
                             {isSelected && (
-                              <div className="absolute top-2 right-2 w-5 h-5 bg-indigo-500 rounded-full flex items-center justify-center text-white">
-                                <Check className="w-3.5 h-3.5" />
-                              </div>
+                              <span className="w-5 h-5 bg-sky-500 rounded-full flex items-center justify-center text-white shrink-0">
+                                <Check className="w-3 h-3" />
+                              </span>
                             )}
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
                   )}
                 </div>
               ) : (
-                <form onSubmit={handleApplyPersona} className="space-y-3">
-                  <div>
-                    <label className="block text-xs text-slate-300 font-semibold mb-1">角色名称</label>
-                    <input
-                      type="text"
-                      value={newPersonaName}
-                      onChange={(e) => setNewPersonaName(e.target.value)}
-                      placeholder="例如：苏清月"
-                      className="w-full px-3.5 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
-                      required
-                    />
+                <form onSubmit={handleApplyPersona} className="flex flex-col gap-3.5">
+                  <div className="flex items-center gap-4">
+                    <div className="relative shrink-0">
+                      <img
+                        src={newPersonaAvatar || DEFAULT_AVATAR_URL}
+                        alt="角色头像"
+                        className="w-16 h-16 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => avatarFileInputRef.current?.click()}
+                        disabled={uploadingAvatar}
+                        className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-sky-500 hover:bg-sky-600 text-white flex items-center justify-center shadow-md transition"
+                        title="上传并裁剪头像"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handleAvatarFileSelect}
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <label className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                        {t('persona.name')}
+                      </label>
+                      <input
+                        type="text"
+                        value={newPersonaName}
+                        onChange={(e) => setNewPersonaName(e.target.value)}
+                        placeholder={t('onboarding.personaNamePlaceholder')}
+                        className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
+                      />
+                    </div>
                   </div>
+
                   <div>
-                    <label className="block text-xs text-slate-300 font-semibold mb-1">角色人设与性格描述</label>
+                    <label className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                      {t('onboarding.personaDescLabel')}
+                    </label>
                     <textarea
                       value={newPersonaDesc}
                       onChange={(e) => setNewPersonaDesc(e.target.value)}
-                      placeholder="详细描述角色的外貌、性格特征、口头禅及背景故事..."
+                      placeholder={t('onboarding.personaDescPlaceholder')}
                       rows={3}
-                      className="w-full px-3.5 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
                       required
                     />
                   </div>
+
                   <div>
-                    <label className="block text-xs text-slate-300 font-semibold mb-1">头像图片 URL (可选)</label>
+                    <label className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                      {t('onboarding.personaTagsLabel')}
+                    </label>
                     <input
                       type="text"
-                      value={newPersonaAvatar}
-                      onChange={(e) => setNewPersonaAvatar(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full px-3.5 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                      value={newPersonaTags}
+                      onChange={(e) => setNewPersonaTags(e.target.value)}
+                      placeholder={t('onboarding.personaTagsPlaceholder')}
+                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
 
                   {appliedPersona ? (
-                    <div className="p-3 bg-emerald-950/60 border border-emerald-500/40 rounded-2xl space-y-2">
-                      <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs">
-                        <Clock className="w-4 h-4 animate-spin" />
-                        <span>角色申请已提交 (审核状态: pending)</span>
-                      </div>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        🎉 申请成功！当前为您安排审核队列：前面还有{' '}
-                        <span className="text-amber-300 font-bold">{appliedPersona.pendingAhead}</span> 人在排队，您的排队序号为{' '}
-                        <span className="text-emerald-300 font-bold">#{appliedPersona.queuePosition}</span>。
-                      </p>
+                    <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold text-xs">
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>{appliedPersona.name}</span>
                     </div>
                   ) : (
                     <button
                       type="submit"
-                      disabled={creatingPersona}
-                      className="w-full py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-semibold text-xs rounded-xl hover:opacity-95 transition"
+                      disabled={creatingPersona || uploadingAvatar}
+                      className="w-full py-2.5 min-h-[42px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-semibold text-xs rounded-xl hover:opacity-95 transition disabled:opacity-60"
                     >
-                      {creatingPersona ? '正在提交申请...' : '提交角色创建申请'}
+                      {creatingPersona ? t('onboarding.creatingPersona') : t('onboarding.createAndUse')}
                     </button>
                   )}
                 </form>
               )}
-
-              <div className="pt-4 flex justify-between items-center border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep(1)}
-                  className="px-4 py-2 bg-slate-800 text-slate-300 hover:text-white rounded-xl text-xs font-semibold transition"
-                >
-                  ↩ 上一步
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep(3)}
-                  className="px-6 py-2.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-semibold text-sm rounded-xl hover:opacity-95 transition flex items-center gap-2 shadow-lg shadow-indigo-500/20"
-                >
-                  <span>下一步：填写邀请码</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
             </motion.div>
           )}
 
-          {/* STEP 3: 填写 / 跳过邀请码 */}
           {currentStep === 3 && (
-            <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-              <div className="p-4 bg-gradient-to-br from-amber-500/10 via-purple-500/10 to-indigo-500/10 border border-amber-500/30 rounded-2xl text-left space-y-2">
-                <div className="flex items-center gap-2 text-amber-300 font-bold text-xs">
+            <motion.div
+              initial={{ opacity: 0, x: 16 }}
+              animate={{ opacity: 1, x: 0 }}
+              className="flex flex-col gap-4"
+            >
+              <div className="p-4 bg-gradient-to-br from-amber-50 via-sky-50 to-indigo-50 dark:from-amber-950/30 dark:via-slate-800 dark:to-indigo-950/30 border border-amber-200/80 dark:border-amber-700/40 rounded-2xl space-y-1.5">
+                <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-xs">
                   <Gift className="w-4 h-4" />
-                  <span>迎新邀请码礼遇</span>
+                  <span>{t('onboarding.inviteTitle')}</span>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  若有好友分享给您的推荐码，请在此填写。成功绑定即可领取{' '}
-                  <span className="text-yellow-300 font-bold">10 钻石</span> 迎新礼包！如无推荐码，可随时点击右上角【跳过邀请码】直接开启应用。
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {t('onboarding.inviteDesc')}
                 </p>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  好友推荐码 / 邀请码 (选填)
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  {t('onboarding.inviteLabel')}
                 </label>
                 <input
                   type="text"
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                  placeholder="例如：INVITE8888"
-                  className="w-full px-4 py-3 bg-slate-800/80 border border-slate-700 rounded-xl text-white text-sm placeholder:text-slate-500 tracking-wider uppercase focus:ring-2 focus:ring-amber-500 outline-none transition font-mono"
+                  placeholder="OMNIGE-XXXX"
+                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-sm placeholder:text-slate-400 tracking-wider uppercase focus:ring-2 focus:ring-amber-500 outline-none transition font-mono"
                 />
               </div>
-
-              <div className="pt-4 flex justify-between items-center border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep(2)}
-                  className="px-4 py-2 bg-slate-800 text-slate-300 hover:text-white rounded-xl text-xs font-semibold transition"
-                >
-                  ↩ 上一步
-                </button>
-
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleFinalSubmit(true)}
-                    disabled={submitting}
-                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-semibold rounded-xl transition"
-                  >
-                    跳过
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleFinalSubmit(false)}
-                    disabled={submitting}
-                    className="px-6 py-2.5 bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 text-white font-bold text-xs rounded-xl hover:opacity-95 transition shadow-lg shadow-emerald-500/20"
-                  >
-                    {submitting ? '正在开启...' : '完成引导，开启旅程 🚀'}
-                  </button>
-                </div>
-              </div>
             </motion.div>
+          )}
+        </div>
+
+        {/* 底部操作栏（固定在 Flexbox 底部） */}
+        <div className="px-5 py-4 sm:px-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95 flex items-center justify-between gap-3 shrink-0">
+          {currentStep > 1 ? (
+            <button
+              type="button"
+              onClick={() => setCurrentStep((prev) => (prev === 3 ? 2 : 1))}
+              className="px-4 py-2.5 min-h-[42px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{t('common.prev')}</span>
+            </button>
+          ) : (
+            <span className="text-xs text-slate-400 dark:text-slate-500">{t('onboarding.cloudSyncNote')}</span>
+          )}
+
+          {currentStep === 1 && (
+            <button
+              type="button"
+              onClick={handleStep1Next}
+              className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-semibold text-xs sm:text-sm rounded-xl hover:opacity-95 transition flex items-center gap-1.5 shadow-md shadow-sky-500/20 whitespace-nowrap"
+            >
+              <span>{t('onboarding.nextStep2')}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
+
+          {currentStep === 2 && (
+            <button
+              type="button"
+              onClick={() => setCurrentStep(3)}
+              className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-semibold text-xs sm:text-sm rounded-xl hover:opacity-95 transition flex items-center gap-1.5 shadow-md shadow-sky-500/20 whitespace-nowrap"
+            >
+              <span>{t('onboarding.nextStep3')}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
+
+          {currentStep === 3 && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleFinalSubmit(true)}
+                disabled={submitting}
+                className="px-4 py-2.5 min-h-[42px] bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition whitespace-nowrap"
+              >
+                {t('common.skip')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFinalSubmit(false)}
+                disabled={submitting}
+                className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-bold text-xs sm:text-sm rounded-xl hover:opacity-95 transition shadow-md shadow-emerald-500/20 whitespace-nowrap"
+              >
+                {submitting ? t('onboarding.finishing') : t('onboarding.finishBtn')}
+              </button>
+            </div>
           )}
         </div>
       </motion.div>

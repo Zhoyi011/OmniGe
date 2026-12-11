@@ -12,6 +12,7 @@ import {
   deleteEmoji, searchEmojis, incrementEmojiUse,
   type EmojiType, type EmojiCategoryType
 } from '../../services/emojiApi';
+import toast from 'react-hot-toast';
 
 interface EmojiPickerProps {
   onSelect: (emojiUrl: string, emojiId: string) => void;
@@ -136,7 +137,7 @@ export const EmojiPicker: React.FC<EmojiPickerProps> = ({
   const handleCreateCategory = async () => {
     if (!newCategoryName.trim()) return;
     if (newCategoryName.length > 20) {
-      alert('分组名称不能超过20个字符');
+      toast.error('分组名称不能超过20个字符');
       return;
     }
     try {
@@ -146,7 +147,7 @@ export const EmojiPicker: React.FC<EmojiPickerProps> = ({
       setShowCreateCategory(false);
     } catch (error) {
       console.error('创建分组失败:', error);
-      alert('创建失败，分组名可能已存在');
+      toast.error('创建失败，分组名可能已存在');
     }
   };
 

@@ -1,20 +1,25 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import { X, Bot, RefreshCw } from 'lucide-react';
 import { useResponsive } from '../../hooks/useResponsive';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { supabase } from '../../lib/supabase';
+import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
+import { AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
+import SmartBackButton from '../common/SmartBackButton';
+import { useSmartBack } from '../../hooks/useSmartBack';
 
 interface PendingMember {
   _id: string;
-  userId: { 
-    _id: string; 
-    username: string; 
+  userId: {
+    _id: string;
+    username: string;
     email: string;
     avatar?: string;
   };
-  personaId: { 
-    _id: string; 
-    name: string; 
+  personaId: {
+    _id: string;
+    name: string;
     avatar?: string;
     displayName?: string;
   };
@@ -24,74 +29,105 @@ interface PendingMember {
 
 const PendingRequests = () => {
   const { roomId } = useParams();
-  const navigate = useNavigate();
+  const { goBack } = useSmartBack(roomId ? `/group/${roomId}` : '/chat');
   const { isMobile } = useResponsive();
   const [requests, setRequests] = useState<PendingMember[]>([]);
+  const [pendingAiRequests, setPendingAiRequests] = useState<RoomAiMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [roomName, setRoomName] = useState('');
   const [selectedRequest, setSelectedRequest] = useState<PendingMember | null>(null);
   const [showDetail, setShowDetail] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadRoomAndRequests();
-  }, [roomId]);
-
-  const loadRoomAndRequests = async () => {
+  const loadRoomAndRequests = useCallback(async () => {
+    if (!roomId) return;
+    setLoading(true);
     try {
-      setLoading(true);
-      const token = localStorage.getItem('token');
-      
-      const roomRes = await fetch(`${API_BASE}/room/${roomId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const roomData = await roomRes.json();
-      setRoomName(roomData.name);
-      
-      const res = await fetch(`${API_BASE}/room/${roomId}/pending`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      setRequests(Array.isArray(data) ? data : []);
-      console.log('📋 待审核申请:', data);
-    } catch (error) {
-      console.error('加载失败:', error);
+      const [{ data: roomRow }, { data: pendRows, error }, pendingAis] = await Promise.all([
+        supabase.from('rooms').select('name').eq('id', roomId).maybeSingle(),
+        supabase
+          .from('room_members')
+          .select(
+            'id, application_message, joined_at, profiles:user_id(id, username, email, avatar_url), personas:persona_id(id, name, display_name, avatar_url)'
+          )
+          .eq('room_id', roomId)
+          .eq('status', 'pending')
+          .order('joined_at', { ascending: false }),
+        groupAiService.getPendingAiMembers(roomId),
+      ]);
+      if (error) throw error;
+
+      setRoomName(String(roomRow?.name || '万物阁群聊'));
+      setPendingAiRequests(pendingAis);
+      setRequests(
+        (pendRows || []).map((row: any) => ({
+          _id: String(row.id),
+          userId: {
+            _id: String(row.profiles?.id || ''),
+            username: String(row.profiles?.username || '旅人'),
+            email: String(row.profiles?.email || ''),
+            avatar: row.profiles?.avatar_url || undefined,
+          },
+          personaId: {
+            _id: String(row.personas?.id || ''),
+            name: String(row.personas?.name || '旅人'),
+            displayName: String(row.personas?.display_name || row.personas?.name || '旅人'),
+            avatar: row.personas?.avatar_url || undefined,
+          },
+          message: String(row.application_message || ''),
+          appliedAt: String(row.joined_at),
+        }))
+      );
+    } catch (err: any) {
+      toast.error(err?.message || '加载待审核申请失败');
     } finally {
       setLoading(false);
     }
+  }, [roomId]);
+
+  useEffect(() => {
+    void loadRoomAndRequests();
+  }, [loadRoomAndRequests]);
+
+  const handleApprove = async (memberId: string, approve: boolean) => {
+    if (processingId) return;
+    setProcessingId(memberId);
+    try {
+      if (approve) {
+        const { error } = await supabase
+          .from('room_members')
+          .update({ status: 'active' })
+          .eq('id', memberId);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('room_members').delete().eq('id', memberId);
+        if (error) throw error;
+      }
+      setRequests((prev) => prev.filter((r) => r._id !== memberId));
+      toast.success(approve ? '已批准加入' : '已拒绝申请');
+      setShowDetail(false);
+      window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
+    } catch (err: any) {
+      toast.error(err?.message || '处理申请失败');
+    } finally {
+      setProcessingId(null);
+    }
   };
 
-  // ✅ 修复：使用 personaId 而不是 userId
-  const handleApprove = async (personaId: string, approve: boolean, rejectReason?: string) => {
-    if (processingId) return;
-    setProcessingId(personaId);
-    
+  const handleApproveAi = async (item: RoomAiMember, approve: boolean) => {
+    if (!roomId || processingId) return;
+    setProcessingId(item._id);
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/room/${roomId}/approve-request`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ 
-          personaId,  // ✅ 后端期望的是 personaId
-          approve, 
-          rejectReason 
-        })
-      });
-      
-      const data = await res.json();
-      if (res.ok) {
-        setRequests(prev => prev.filter(r => r.personaId._id !== personaId));
-        alert(approve ? '✅ 已批准加入' : '❌ 已拒绝申请');
-        setShowDetail(false);
-      } else {
-        alert(data.error || '操作失败');
-      }
-    } catch (error) {
-      console.error('操作失败:', error);
-      alert('操作失败，请重试');
+      await groupAiService.approveAiMember(roomId, item.aiPersonaId, approve);
+      setPendingAiRequests((prev) => prev.filter((r) => r._id !== item._id));
+      toast.success(
+        approve
+          ? `已批准「${item.aiPersona.name}」作为普通 AI 成员进驻群聊`
+          : `已拒绝「${item.aiPersona.name}」进群申请`
+      );
+      window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
+    } catch (err: any) {
+      toast.error(err?.message || '审批 AI 入群申请失败');
     } finally {
       setProcessingId(null);
     }
@@ -101,116 +137,194 @@ const PendingRequests = () => {
     return persona?.displayName || persona?.name || '未知角色';
   };
 
+  const totalPending = requests.length + pendingAiRequests.length;
+
   if (loading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
-        <div className="text-gray-400">加载中...</div>
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
+        <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
-      {/* 头部 */}
-      <div className="bg-white/80 backdrop-blur-xl border-b border-gray-100 px-4 py-3 sticky top-0 z-10">
-        <div className="flex items-center gap-3">
-          <button onClick={() => navigate(-1)} className="p-1 hover:bg-gray-100 rounded-lg transition">
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
-          <h1 className="text-xl font-bold flex-1 bg-gradient-to-r from-blue-600 to-cyan-600 bg-clip-text text-transparent">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-sky-50/40 dark:from-slate-950 dark:to-slate-900">
+      <div className="bg-white/85 dark:bg-slate-900/90 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800 px-4 py-3 sticky top-0 z-10">
+        <div className="flex items-center gap-2">
+          <SmartBackButton
+            fallback={roomId ? `/group/${roomId}` : '/chat'}
+            variant="ghost"
+            title="返回"
+            ariaLabel="返回"
+          />
+          <h1 className="text-xl font-bold flex-1 bg-gradient-to-r from-sky-600 to-cyan-600 bg-clip-text text-transparent">
             待审核申请
           </h1>
           <button
-            onClick={loadRoomAndRequests}
-            className="p-2 text-gray-400 hover:text-gray-600 rounded-lg transition"
+            type="button"
+            onClick={() => void loadRoomAndRequests()}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
             title="刷新"
+            aria-label="刷新"
           >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
+            <RefreshCw className="w-5 h-5" />
           </button>
         </div>
-        <p className="text-sm text-gray-500 mt-1">{roomName}</p>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{roomName}</p>
       </div>
 
-      <div className={`${isMobile ? 'p-3' : 'p-4'}`}>
-        {requests.length === 0 ? (
-          <div className="bg-white rounded-2xl shadow p-8 text-center">
-            <div className="w-20 h-20 mx-auto bg-gradient-to-br from-gray-100 to-gray-200 rounded-full flex items-center justify-center mb-4">
-              <svg className="w-10 h-10 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div className={`${isMobile ? 'p-3' : 'p-4'} max-w-2xl mx-auto`}>
+        {totalPending === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-2xl shadow-sm p-8 text-center">
+            <div className="w-20 h-20 mx-auto bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-4">
+              <svg className="w-10 h-10 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
             </div>
-            <p className="text-gray-400">暂无待审核申请</p>
+            <p className="text-slate-400 dark:text-slate-500">暂无待审核申请</p>
             <button
-              onClick={() => navigate(-1)}
-              className="mt-4 text-sm text-blue-500 hover:text-blue-600"
+              type="button"
+              onClick={() => goBack()}
+              className="mt-4 inline-flex items-center justify-center min-h-[44px] px-4 text-sm font-medium text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/30 rounded-xl transition"
             >
               返回群聊
             </button>
           </div>
         ) : (
-          <div className="space-y-3">
-            <div className="bg-blue-50 rounded-xl p-3 mb-2">
-              <p className="text-sm text-blue-700">
-                共有 <span className="font-bold">{requests.length}</span> 个申请待处理
+          <div className="space-y-4">
+            <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-800/50 rounded-xl p-3">
+              <p className="text-sm text-sky-700 dark:text-sky-300">
+                共有 <span className="font-bold">{totalPending}</span> 个申请待处理
+                {pendingAiRequests.length > 0 && `（含 ${pendingAiRequests.length} 个 AI 邀请）`}
               </p>
             </div>
-            
-            {requests.map(req => (
-              <div 
-                key={req._id} 
-                className="bg-white rounded-2xl shadow overflow-hidden cursor-pointer hover:shadow-md transition"
+
+            {pendingAiRequests.length > 0 && (
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-bold text-sky-600 dark:text-sky-400 flex items-center gap-1.5 px-1">
+                  <Bot className="w-4 h-4" />
+                  <span>AI 共演角色入群申请（仅可作为普通成员加入）</span>
+                </h2>
+                {pendingAiRequests.map((item) => (
+                  <div
+                    key={item._id}
+                    className="bg-white dark:bg-slate-900 border border-sky-200/70 dark:border-sky-800/60 rounded-2xl shadow-sm overflow-hidden"
+                  >
+                    <div className="h-1 bg-gradient-to-r from-sky-500 to-cyan-500" />
+                    <div className="p-4 flex items-center gap-3">
+                      <img
+                        src={item.aiPersona.avatar}
+                        alt={item.aiPersona.name}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-full object-cover border border-sky-200 dark:border-sky-700 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-slate-900 dark:text-white truncate">
+                            {item.aiPersona.name}
+                          </span>
+                          <AiRoleBadge />
+                          {item.aiPersona.aiOrigin === 'original' ? (
+                            <OriginalRoleBadge />
+                          ) : (
+                            <PublicNumberBadge number={item.aiPersona.instanceNumber} />
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {item.applicationMessage || item.aiPersona.personality || item.aiPersona.description}
+                        </p>
+                      </div>
+                      <div className="flex gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleApproveAi(item, false)}
+                          disabled={processingId === item._id}
+                          className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white rounded-xl transition disabled:opacity-50"
+                        >
+                          拒绝
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleApproveAi(item, true)}
+                          disabled={processingId === item._id}
+                          className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-xl hover:opacity-95 transition shadow-sm disabled:opacity-50"
+                        >
+                          批准入群
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {requests.map((req) => (
+              <div
+                key={req._id}
+                className="bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden cursor-pointer hover:shadow-md transition"
                 onClick={() => {
                   setSelectedRequest(req);
                   setShowDetail(true);
                 }}
               >
-                <div className="h-1 bg-gradient-to-r from-amber-500 to-orange-500"></div>
+                <div className="h-1 bg-gradient-to-r from-amber-500 to-orange-500" />
                 <div className="p-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white font-bold text-lg shadow-md">
-                      {req.personaId?.name?.charAt(0) || '?'}
-                    </div>
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="font-semibold text-gray-800">{getDisplayName(req.personaId)}</p>
-                        <span className="text-xs bg-amber-100 text-amber-600 px-2 py-0.5 rounded-full">待审核</span>
+                    {req.personaId?.avatar ? (
+                      <img
+                        src={req.personaId.avatar}
+                        alt={getDisplayName(req.personaId)}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-full object-cover shadow-sm shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white font-bold text-lg shadow-md shrink-0">
+                        {req.personaId?.name?.charAt(0) || '?'}
                       </div>
-                      <p className="text-sm text-gray-500">{req.userId?.username}</p>
-                      <p className="text-xs text-gray-400 mt-1">
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">
+                          {getDisplayName(req.personaId)}
+                        </p>
+                        <span className="text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-lg font-medium">
+                          待审核
+                        </span>
+                      </div>
+                      <p className="text-sm text-slate-500 dark:text-slate-400">{req.userId?.username}</p>
+                      <p className="text-xs text-slate-400 mt-1">
                         申请于 {new Date(req.appliedAt).toLocaleString()}
                       </p>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 shrink-0">
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleApprove(req.personaId._id, false);
+                          void handleApprove(req._id, false);
                         }}
-                        disabled={processingId === req.personaId._id}
-                        className="px-3 py-1.5 text-sm bg-red-500 text-white rounded-lg hover:bg-red-600 transition disabled:opacity-50"
+                        disabled={processingId === req._id}
+                        className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-rose-500 text-white rounded-xl hover:bg-rose-600 transition disabled:opacity-50"
                       >
                         拒绝
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleApprove(req.personaId._id, true);
+                          void handleApprove(req._id, true);
                         }}
-                        disabled={processingId === req.personaId._id}
-                        className="px-3 py-1.5 text-sm bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-lg hover:from-blue-600 hover:to-cyan-600 transition shadow-sm disabled:opacity-50"
+                        disabled={processingId === req._id}
+                        className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-xl hover:opacity-95 transition shadow-sm disabled:opacity-50"
                       >
                         批准
                       </button>
                     </div>
                   </div>
                   {req.message && (
-                    <div className="mt-3 p-3 bg-gray-50 rounded-lg">
-                      <p className="text-xs text-gray-500 mb-1">📝 申请理由：</p>
-                      <p className="text-sm text-gray-600">"{req.message}"</p>
+                    <div className="mt-3 p-3 bg-slate-50 dark:bg-slate-800/70 rounded-xl">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mb-1">申请理由：</p>
+                      <p className="text-sm text-slate-700 dark:text-slate-200">{req.message}</p>
                     </div>
                   )}
                 </div>
@@ -220,56 +334,71 @@ const PendingRequests = () => {
         )}
       </div>
 
-      {/* 申请详情弹窗 */}
       {showDetail && selectedRequest && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setShowDetail(false)}>
-          <div className="bg-white rounded-2xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="h-2 bg-gradient-to-r from-amber-500 to-orange-500"></div>
+        <div
+          className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={() => setShowDetail(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-1.5 bg-gradient-to-r from-amber-500 to-orange-500" />
             <div className="p-6">
               <div className="flex justify-between items-center mb-4">
-                <h3 className="text-lg font-semibold text-gray-800">申请详情</h3>
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-white">申请详情</h3>
                 <button
+                  type="button"
                   onClick={() => setShowDetail(false)}
-                  className="text-gray-400 hover:text-gray-600"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  aria-label="关闭"
                 >
-                  ✕
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-              
+
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-16 h-16 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white font-bold text-2xl shadow-md">
                   {selectedRequest.personaId?.name?.charAt(0) || '?'}
                 </div>
                 <div>
-                  <p className="font-bold text-gray-800">{getDisplayName(selectedRequest.personaId)}</p>
-                  <p className="text-sm text-gray-500">{selectedRequest.userId?.username}</p>
-                  <p className="text-xs text-gray-400">{selectedRequest.userId?.email}</p>
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    {getDisplayName(selectedRequest.personaId)}
+                  </p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {selectedRequest.userId?.username}
+                  </p>
+                  <p className="text-xs text-slate-400">{selectedRequest.userId?.email}</p>
                 </div>
               </div>
-              
+
               {selectedRequest.message && (
-                <div className="mb-4 p-3 bg-gray-50 rounded-lg">
-                  <p className="text-xs text-gray-500 mb-1">📝 申请理由：</p>
-                  <p className="text-sm text-gray-600 whitespace-pre-wrap">{selectedRequest.message}</p>
+                <div className="mb-4 p-3 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-1">申请理由：</p>
+                  <p className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
+                    {selectedRequest.message}
+                  </p>
                 </div>
               )}
-              
-              <p className="text-xs text-gray-400 mb-4">
-                📅 申请时间：{new Date(selectedRequest.appliedAt).toLocaleString()}
+
+              <p className="text-xs text-slate-400 mb-4">
+                申请时间：{new Date(selectedRequest.appliedAt).toLocaleString()}
               </p>
-              
+
               <div className="flex gap-3">
                 <button
-                  onClick={() => handleApprove(selectedRequest.personaId._id, false)}
-                  disabled={processingId === selectedRequest.personaId._id}
-                  className="flex-1 bg-red-500 text-white px-4 py-2 rounded-xl hover:bg-red-600 transition shadow-md disabled:opacity-50"
+                  type="button"
+                  onClick={() => void handleApprove(selectedRequest._id, false)}
+                  disabled={processingId === selectedRequest._id}
+                  className="flex-1 min-h-[44px] bg-rose-500 text-white px-4 py-2 rounded-xl hover:bg-rose-600 transition shadow-sm disabled:opacity-50"
                 >
                   拒绝申请
                 </button>
                 <button
-                  onClick={() => handleApprove(selectedRequest.personaId._id, true)}
-                  disabled={processingId === selectedRequest.personaId._id}
-                  className="flex-1 bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-2 rounded-xl hover:from-blue-600 hover:to-cyan-600 transition shadow-md disabled:opacity-50"
+                  type="button"
+                  onClick={() => void handleApprove(selectedRequest._id, true)}
+                  disabled={processingId === selectedRequest._id}
+                  className="flex-1 min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-500 text-white px-4 py-2 rounded-xl hover:opacity-95 transition shadow-sm disabled:opacity-50"
                 >
                   批准加入
                 </button>

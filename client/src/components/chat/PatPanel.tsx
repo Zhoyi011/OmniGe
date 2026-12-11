@@ -3,14 +3,21 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-
 interface PatAction {
   id: string;
   name: string;
   icon: string;
   defaultPattern: string;
 }
+
+const DEFAULT_PAT_ACTIONS: PatAction[] = [
+  { id: 'pat_head', name: '摸摸头', icon: '🫶', defaultPattern: '{actor} 轻轻摸了摸 {target} 的头' },
+  { id: 'hug', name: '抱一抱', icon: '🫂', defaultPattern: '{actor} 给了 {target} 一个温暖的拥抱' },
+  { id: 'poke', name: '戳一戳', icon: '👉', defaultPattern: '{actor} 悄悄戳了戳 {target} 的脸颊' },
+  { id: 'cheer', name: '加油打气', icon: '✨', defaultPattern: '{actor} 给 {target} 比了个大大的赞' },
+  { id: 'tea', name: '递茶', icon: '🍵', defaultPattern: '{actor} 给 {target} 递上一杯热茶' },
+  { id: 'highfive', name: '击掌', icon: '🙌', defaultPattern: '{actor} 和 {target} 默契击掌' },
+];
 
 interface PatPanelProps {
   isOpen: boolean;
@@ -71,27 +78,11 @@ const PatPanel: React.FC<PatPanelProps> = ({
     return saved || '我';
   };
 
-  // 加载预设动作
+  // 加载预设动作（纯静态）
   useEffect(() => {
     if (!isOpen) return;
-    
-    const loadActions = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        const res = await fetch(`${API_BASE}/pat/actions`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const data = await res.json();
-        setActions(data.actions);
-      } catch (error) {
-        console.error('加载动作失败:', error);
-        toast.error('加载失败');
-      } finally {
-        setLoading(false);
-      }
-    };
-    
-    loadActions();
+    setActions(DEFAULT_PAT_ACTIONS);
+    setLoading(false);
   }, [isOpen]);
 
   // 更新预览
@@ -105,38 +96,17 @@ const PatPanel: React.FC<PatPanelProps> = ({
     }
   }, [customText, customMode, targetPersonaName]);
 
-  // 发送拍一拍
-  const sendPat = async (actionId?: string, customPattern?: string) => {
+  // 发送拍一拍（本地演示反馈）
+  const sendPat = (actionId?: string, customPattern?: string) => {
     setSending(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/pat/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          roomId,
-          targetPersonaId,
-          actionId,
-          customPattern
-        })
-      });
-      
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message, { icon: '👋', duration: 2000 });
-        if (onSuccess) onSuccess();
-        onClose();
-      } else {
-        toast.error(data.error || '发送失败');
-      }
-    } catch (error) {
-      toast.error('发送失败');
-    } finally {
-      setSending(false);
-    }
+    const actorName = getCurrentPersonaName();
+    const matched = actions.find((a) => a.id === actionId);
+    const pattern = customPattern || matched?.defaultPattern || '{actor} 拍了拍 {target}';
+    const rendered = pattern.replace(/{actor}/g, actorName).replace(/{target}/g, targetPersonaName);
+    toast.success(rendered, { icon: '👋', duration: 2000 });
+    if (onSuccess) onSuccess();
+    setSending(false);
+    onClose();
   };
 
   // 处理自定义发送

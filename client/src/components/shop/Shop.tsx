@@ -1,27 +1,26 @@
 // client/src/components/shop/Shop.tsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Gift, ShoppingBag, Sparkles, Castle, Shield, Heart } from 'lucide-react';
 import { GiftModal } from '../gift/GiftModal';
 import AvatarFrame from '../common/AvatarFrame';
+import SmartBackButton from '../common/SmartBackButton';
 import toast from 'react-hot-toast';
 import { shopApi } from '../../services/shopApi';
 import type { ShopItem, InventoryItem } from '../../services/shopApi';
 import { useAppData } from '../../contexts/AppDataContext';
-
-const CATEGORIES = [
-  { id: 'all', label: '✨ 全部商品', icon: '🛍️' },
-  { id: 'wedding_ring', label: '💍 婚戒专区', icon: '💍' },
-  { id: 'avatarFrame', label: '🖼️ 尊贵框饰', icon: '🖼️' },
-  { id: 'relationshipCard', label: '📜 关系卡片', icon: '📜' },
-];
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { useI18n } from '../../i18n/I18nContext';
 
 export const Shop: React.FC = () => {
-  const navigate = useNavigate();
   const { currentPersona, userInfo } = useAppData();
-  const DEFAULT_BUTLER_AVATAR = 'https://ui-avatars.com/api/?name=%E4%B8%87%E7%89%A9%E9%98%81%E7%AE%A1%E5%AE%B6&background=ec4899&color=fff&size=200';
-  const userAvatar = currentPersona?.avatar || userInfo?.avatar || DEFAULT_BUTLER_AVATAR;
+  const { t } = useI18n();
+  const categories = [
+    { id: 'all', label: `✨ ${t('shop.allItems')}`, icon: '🛍️' },
+    { id: 'avatarFrame', label: `🖼️ ${t('shop.avatarFrames')}`, icon: '🖼️' },
+    { id: 'relationshipCard', label: `📜 ${t('shop.relationshipCards')}`, icon: '📜' },
+  ];
+  const userAvatar = currentPersona?.avatar || userInfo?.avatar || DEFAULT_AVATAR_URL;
   const [activeTab, setActiveTab] = useState<string>('all');
   const [items, setItems] = useState<ShopItem[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
@@ -69,8 +68,8 @@ export const Shop: React.FC = () => {
       const targetType = categoryType && categoryType !== 'all' ? categoryType : undefined;
 
       const [itemsData, inventoryData] = await Promise.all([
-        shopApi.getItems(targetType, controller.signal),
-        shopApi.getMyItems(controller.signal)
+        shopApi.getItems(targetType),
+        shopApi.getMyItems()
       ]);
 
       if (isMountedRef.current) {
@@ -140,10 +139,10 @@ export const Shop: React.FC = () => {
 
   const getRarityBadge = (rarity: string) => {
     switch (rarity) {
-      case 'legendary': return <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-sm">👑 传说</span>;
-      case 'epic': return <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-sm">🔮 史诗</span>;
-      case 'rare': return <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-gradient-to-r from-blue-500 to-cyan-400 text-white shadow-sm">💎 稀有</span>;
-      default: return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-700 text-slate-300">普通</span>;
+      case 'legendary': return <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-sm">{t('shop.rarityLegendary')}</span>;
+      case 'epic': return <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-sm">{t('shop.rarityEpic')}</span>;
+      case 'rare': return <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-gradient-to-r from-blue-500 to-cyan-400 text-white shadow-sm">{t('shop.rarityRare')}</span>;
+      default: return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-700 text-slate-300">{t('shop.rarityCommon')}</span>;
     }
   };
 
@@ -153,27 +152,26 @@ export const Shop: React.FC = () => {
       <div className="bg-slate-900/90 border-b border-slate-800 backdrop-blur-md sticky top-0 z-20 shadow-lg">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => navigate(-1)}
-              className="p-1.5 rounded-full bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
+            <SmartBackButton
+              fallback="/chat"
+              variant="dark"
+              className="!rounded-full"
+              title={t('common.back')}
+              ariaLabel={t('common.back')}
+            />
             <div>
               <h1 className="text-lg sm:text-xl font-bold flex items-center gap-2 bg-gradient-to-r from-pink-300 via-rose-200 to-amber-200 bg-clip-text text-transparent">
                 <ShoppingBag className="w-5 h-5 text-pink-400" />
-                万物阁 · 奇妙商城
+                {t('shop.title')}
               </h1>
-              <p className="text-[11px] text-slate-400">订购婚礼尊贵信物、独家圣殿主题与限定周边饰品</p>
+              <p className="text-[11px] text-slate-400">{t('shop.subtitle')}</p>
             </div>
           </div>
         </div>
 
         {/* 分类选项卡 Tab 栏 */}
         <div className="max-w-6xl mx-auto px-4 overflow-x-auto scrollbar-none flex items-center gap-2 py-2 border-t border-slate-800/60">
-          {CATEGORIES.map((cat) => {
+          {categories.map((cat) => {
             const isActive = activeTab === cat.id;
             return (
               <button
@@ -196,12 +194,12 @@ export const Shop: React.FC = () => {
         {loading ? (
           <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-3">
             <Sparkles className="w-8 h-8 text-pink-400 animate-spin" />
-            <p className="text-sm">正在加载商品库...</p>
+            <p className="text-sm">{t('shop.loading')}</p>
           </div>
         ) : items.length === 0 ? (
           <div className="text-center py-20 text-slate-400 bg-slate-900/40 rounded-3xl border border-slate-800">
-            <p className="text-base font-bold text-slate-300 mb-1">暂无该分类商品</p>
-            <p className="text-xs">请切换其他商品选项卡查看</p>
+            <p className="text-base font-bold text-slate-300 mb-1">{t('shop.empty')}</p>
+            <p className="text-xs">{t('shop.emptyHint')}</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
@@ -234,12 +232,11 @@ export const Shop: React.FC = () => {
                     ) : (
                       <div className="relative group flex items-center justify-center">
                         <img
-                          src={item.image || item.previewImage || 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=200&q=80'}
+                          src={item.image || item.previewImage || DEFAULT_AVATAR_URL}
                           alt={item.name}
                           className="h-28 w-28 object-cover rounded-2xl shadow-lg border border-slate-700 group-hover:scale-105 transition-transform duration-300"
                           onError={(e) => {
-                            // Fallback image
-                            (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=200&q=80';
+                            (e.target as HTMLImageElement).src = DEFAULT_AVATAR_URL;
                           }}
                         />
                       </div>
@@ -248,7 +245,7 @@ export const Shop: React.FC = () => {
                     {/* 右上角已拥有数量 */}
                     {isOwned && (
                       <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-extrabold text-[10px] shadow-md border border-emerald-300">
-                        已拥有 x{ownedCount}
+                        {t('shop.owned')} x{ownedCount}
                       </span>
                     )}
 
@@ -265,7 +262,7 @@ export const Shop: React.FC = () => {
                         {item.name}
                       </h3>
                       <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
-                        {item.description || '万物阁独家精选信物道具'}
+                        {item.description || t('shop.defaultDesc')}
                       </p>
                     </div>
 
@@ -273,7 +270,7 @@ export const Shop: React.FC = () => {
                       <div className="flex items-center gap-1 font-bold text-sm">
                         <span>💎</span>
                         <span className="text-cyan-300 font-mono">
-                          {item.price} 钻石
+                          {item.price} {t('shop.currencyDiamonds')}
                         </span>
                       </div>
 
@@ -282,7 +279,7 @@ export const Shop: React.FC = () => {
                           <button
                             onClick={() => handleOpenGift(item)}
                             className="p-2 rounded-xl bg-pink-500/20 hover:bg-pink-500/30 text-pink-300 border border-pink-500/30 transition active:scale-95"
-                            title="赠送好友"
+                            title={t('shop.gift')}
                           >
                             <Gift className="w-4 h-4" />
                           </button>
@@ -294,11 +291,11 @@ export const Shop: React.FC = () => {
                           className="px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 bg-gradient-to-r from-pink-500 via-rose-500 to-amber-500 text-white shadow-md shadow-pink-500/20 hover:scale-105 active:scale-95 disabled:opacity-50 border border-pink-200/30"
                         >
                           {buying === item._id ? (
-                            '购买中...'
+                            t('shop.buying')
                           ) : (
                             <>
                               <ShoppingBag className="w-3.5 h-3.5" />
-                              {isOwned ? '再次购买' : '立即购买'}
+                              {isOwned ? t('shop.buyAgain') : t('shop.buy')}
                             </>
                           )}
                         </button>

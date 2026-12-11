@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { auth } from '../../firebase/config';
 import { adminApi, type User } from '../../services/api';
-import { useResponsive } from '../../hooks/useResponsive';
+import { useAppData } from '../../contexts/AppDataContext';
 
 interface Props {
   onSelectUser?: (user: User) => void;
@@ -12,9 +11,7 @@ const UserList: React.FC<Props> = ({ onSelectUser }) => {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const navigate = useNavigate();
-  const { isMobile } = useResponsive();
-  const currentUser = auth.currentUser;
+  const { userInfo } = useAppData();
 
   useEffect(() => {
     loadUsers();
@@ -24,7 +21,7 @@ const UserList: React.FC<Props> = ({ onSelectUser }) => {
     try {
       setLoading(true);
       const data = await adminApi.getUsers();
-      const filtered = data.filter(u => u.email !== currentUser?.email);
+      const filtered = userInfo?.email ? data.filter(u => u.email !== userInfo.email) : data;
       setUsers(filtered);
     } catch (error) {
       console.error('加载用户列表失败:', error);

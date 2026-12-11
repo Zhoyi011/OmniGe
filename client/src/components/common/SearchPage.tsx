@@ -1,8 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '../../hooks/useDebounce';
-
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+import { personaApi } from '../../services/personaApi';
+import { supabase } from '../../lib/supabase';
+import SmartBackButton from '../common/SmartBackButton';
+import { RoleIdentityBadges, type RoleCategory } from '../common/RoleBadge';
+import { useI18n } from '../../i18n/I18nContext';
+import { Search, Users, Sparkles, ChevronRight } from 'lucide-react';
 
 interface SearchResult {
   type: 'persona' | 'room';
@@ -13,7 +17,11 @@ interface SearchResult {
   description?: string;
   memberCount?: number;
   tags?: string[];
-  globalNumber?: number;
+  category?: RoleCategory;
+  roleMode?: 'normal' | 'oc';
+  aiOrigin?: 'public' | 'original' | null;
+  instanceNumber?: number | null;
+  sameNameNumber?: number | null;
   usageCount?: number;
   creatorName?: string;
 }
@@ -24,46 +32,64 @@ const SearchPage = () => {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
-  const debouncedSearch = useDebounce(searchTerm, 500);
+  const debouncedSearch = useDebounce(searchTerm, 300);
   const navigate = useNavigate();
+  const { t } = useI18n();
+
+  const search = useCallback(async () => {
+    setLoading(true);
+    setHasSearched(true);
+    const q = debouncedSearch.trim();
+    try {
+      if (activeTab === 'persona') {
+        const { personas } = await personaApi.searchPersonas(q, 1, 30);
+        setResults(
+          (personas || []).map((p) => ({
+            ...p,
+            type: 'persona' as const,
+            category: p.category,
+            roleMode: p.roleMode,
+            aiOrigin: p.aiOrigin,
+            instanceNumber: p.instanceNumber,
+            sameNameNumber: p.sameNameNumber,
+          }))
+        );
+      } else {
+        const { data, error } = await supabase
+          .from('rooms')
+          .select('id, name, description, avatar_url, room_members(id)')
+          .eq('is_active', true)
+          .eq('is_public', true)
+          .or(`name.ilike.%${q}%,description.ilike.%${q}%`)
+          .limit(30);
+        if (error) throw error;
+        setResults(
+          (data || []).map((r: any) => ({
+            type: 'room' as const,
+            _id: String(r.id),
+            name: String(r.name || '未命名群组'),
+            description: String(r.description || ''),
+            avatar: r.avatar_url || undefined,
+            memberCount: Array.isArray(r.room_members) ? r.room_members.length : 0,
+          }))
+        );
+      }
+    } catch (err) {
+      console.error('搜索失败:', err);
+      setResults([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedSearch, activeTab]);
 
   useEffect(() => {
     if (debouncedSearch.length >= 1) {
-      search();
+      void search();
     } else {
       setResults([]);
       setHasSearched(false);
     }
-  }, [debouncedSearch, activeTab]);
-
-  const search = async () => {
-    setLoading(true);
-    setHasSearched(true);
-    try {
-      const token = localStorage.getItem('token');
-      let url = '';
-      if (activeTab === 'persona') {
-        url = `${API_BASE}/search/personas?q=${encodeURIComponent(debouncedSearch)}`;
-      } else {
-        url = `${API_BASE}/search/rooms?q=${encodeURIComponent(debouncedSearch)}`;
-      }
-      
-      const res = await fetch(url, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      
-      if (activeTab === 'persona') {
-        setResults(data.personas?.map((p: any) => ({ ...p, type: 'persona' })) || []);
-      } else {
-        setResults(data.rooms?.map((r: any) => ({ ...r, type: 'room' })) || []);
-      }
-    } catch (error) {
-      console.error('搜索失败:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [debouncedSearch, activeTab, search]);
 
   const handleResultClick = (result: SearchResult) => {
     if (result.type === 'persona') {
@@ -77,155 +103,157 @@ const SearchPage = () => {
     if (!highlight || !text) return text;
     const regex = new RegExp(`(${highlight.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
     const parts = text.split(regex);
-    return parts.map((part, i) => 
-      regex.test(part) ? <mark key={i} className="bg-yellow-200 rounded px-0.5">{part}</mark> : part
+    return parts.map((part, i) =>
+      regex.test(part) ? (
+        <mark key={i} className="bg-sky-200/80 dark:bg-sky-800/70 text-slate-900 dark:text-white rounded px-0.5">
+          {part}
+        </mark>
+      ) : (
+        part
+      )
     );
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
-      {/* 头部 */}
-      <div className="bg-white/80 backdrop-blur-xl border-b border-gray-100 px-4 py-3 sticky top-0 z-10">
-        <div className="flex items-center gap-3">
-          <button onClick={() => navigate(-1)} className="p-1 hover:bg-gray-100 rounded-lg transition">
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
+    <div className="min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800 px-4 py-3 sticky top-0 z-10">
+        <div className="max-w-3xl mx-auto flex items-center gap-2">
+          <SmartBackButton
+            fallback="/chat"
+            variant="ghost"
+            title={t('common.back')}
+            ariaLabel={t('common.back')}
+          />
           <div className="flex-1 relative">
-            <svg className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="搜索角色或群组..."
-              className="w-full bg-gray-100 rounded-full pl-10 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 placeholder-gray-400"
+              placeholder={t('search.placeholder')}
+              className="w-full min-h-[44px] bg-slate-100 dark:bg-slate-800 rounded-xl pl-10 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-sky-500 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-base sm:text-sm"
               autoFocus
             />
           </div>
         </div>
 
-        {/* 分类切换 */}
-        <div className="flex gap-2 mt-4">
+        <div className="max-w-3xl mx-auto flex gap-2 mt-3">
           <button
+            type="button"
             onClick={() => setActiveTab('persona')}
-            className={`px-4 py-1.5 rounded-full text-sm font-medium transition ${
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${
               activeTab === 'persona'
-                ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-md'
-                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-500/20'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
-            🎭 角色
+            <Sparkles className="w-4 h-4" />
+            <span>{t('search.tabPersona')}</span>
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('room')}
-            className={`px-4 py-1.5 rounded-full text-sm font-medium transition ${
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${
               activeTab === 'room'
-                ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-md'
-                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-500/20'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
-            💬 群组
+            <Users className="w-4 h-4" />
+            <span>{t('search.tabRoom')}</span>
           </button>
         </div>
       </div>
 
-      {/* 内容区域 */}
-      <div className="p-4">
-        {/* 搜索提示 */}
+      <div className="max-w-3xl mx-auto p-4">
         {!hasSearched && (
-          <div className="text-center py-12">
-            <div className="text-6xl mb-4">🔍</div>
-            <p className="text-gray-400">输入关键词搜索角色或群组</p>
-            <p className="text-xs text-gray-400 mt-2">支持模糊搜索、简繁转换</p>
+          <div className="text-center py-14">
+            <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-sky-50 dark:bg-sky-900/30 border border-sky-200/70 dark:border-sky-800/50 flex items-center justify-center text-sky-500">
+              <Search className="w-7 h-7" />
+            </div>
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              {t('search.emptyPrompt')}
+            </p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1.5">{t('search.emptyHint')}</p>
           </div>
         )}
 
-        {/* 加载状态 */}
         {loading && (
           <div className="flex justify-center py-12">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
+            <div className="animate-spin rounded-full h-8 w-8 border-2 border-sky-500 border-t-transparent" />
           </div>
         )}
 
-        {/* 无结果 */}
         {!loading && hasSearched && results.length === 0 && (
           <div className="text-center py-12">
-            <div className="text-5xl mb-4">😢</div>
-            <p className="text-gray-500">没有找到相关结果</p>
-            <p className="text-xs text-gray-400 mt-2">试试其他关键词</p>
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">{t('search.noResult')}</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1.5">{t('search.noResultHint')}</p>
           </div>
         )}
 
-        {/* 结果列表 */}
         {!loading && results.length > 0 && (
           <div className="space-y-3">
-            {/* 结果数量 */}
-            <p className="text-xs text-gray-400 px-1">找到 {results.length} 个结果</p>
-            
+            <p className="text-xs text-slate-400 dark:text-slate-500 px-1">{t('search.resultCount', { count: results.length })}</p>
+
             {results.map((result, index) => (
               <div
                 key={result._id || index}
                 onClick={() => handleResultClick(result)}
-                className="bg-white rounded-xl shadow p-4 flex items-center gap-3 cursor-pointer hover:shadow-md transition active:bg-gray-50"
+                className="bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm p-4 flex items-center gap-3 cursor-pointer hover:shadow-md hover:border-sky-300 dark:hover:border-sky-700 transition"
               >
-                {/* 头像 */}
-                <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center text-white font-bold text-lg shadow-md flex-shrink-0">
-                  {result.displayName?.charAt(0) || result.name?.charAt(0) || '?'}
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-400 to-cyan-500 flex items-center justify-center text-white font-bold text-lg shadow-sm shrink-0 overflow-hidden">
+                  {result.avatar ? (
+                    <img src={result.avatar} alt={result.name} className="w-full h-full object-cover" />
+                  ) : (
+                    result.displayName?.charAt(0) || result.name?.charAt(0) || '?'
+                  )}
                 </div>
-                
-                {/* 信息 */}
+
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-semibold text-gray-800">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h3 className="font-semibold text-slate-900 dark:text-white truncate">
                       {getHighlightedText(result.displayName || result.name, searchTerm)}
                     </h3>
-                    {result.type === 'persona' && result.globalNumber && (
-                      <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full">
-                        #{result.globalNumber}
-                      </span>
+                    {result.type === 'persona' && (
+                      <RoleIdentityBadges
+                        category={result.category}
+                        roleMode={result.roleMode}
+                        aiOrigin={result.aiOrigin}
+                        instanceNumber={result.instanceNumber}
+                        sameNameNumber={result.sameNameNumber}
+                      />
                     )}
                     {result.type === 'room' && result.memberCount !== undefined && (
-                      <span className="text-xs text-gray-400">
-                        {result.memberCount}人
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {t('search.memberCount', { count: result.memberCount })}
                       </span>
                     )}
                   </div>
-                  
+
                   {result.description && (
-                    <p className="text-sm text-gray-500 truncate mt-1">
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate mt-1">
                       {getHighlightedText(result.description, searchTerm)}
                     </p>
                   )}
-                  
-                  <div className="flex items-center gap-3 mt-1 text-xs text-gray-400">
-                    {result.type === 'persona' && result.usageCount !== undefined && (
-                      <span>使用 {result.usageCount} 次</span>
-                    )}
-                    {result.type === 'room' && result.creatorName && (
-                      <span>创建者: {result.creatorName}</span>
-                    )}
-                  </div>
-                  
-                  {/* 标签 */}
+
                   {result.type === 'persona' && result.tags && result.tags.length > 0 && (
-                    <div className="flex gap-1 mt-1">
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
                       {result.tags.slice(0, 3).map((tag, i) => (
-                        <span key={i} className="text-xs text-gray-400">#{tag}</span>
+                        <span
+                          key={i}
+                          className="text-[11px] px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
+                        >
+                          #{tag}
+                        </span>
                       ))}
                       {result.tags.length > 3 && (
-                        <span className="text-xs text-gray-400">+{result.tags.length - 3}</span>
+                        <span className="text-[11px] text-slate-400">+{result.tags.length - 3}</span>
                       )}
                     </div>
                   )}
                 </div>
-                
-                {/* 箭头 */}
-                <svg className="w-5 h-5 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
+
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
               </div>
             ))}
           </div>

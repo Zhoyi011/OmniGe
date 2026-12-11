@@ -1,0 +1,507 @@
+// supabase/functions/ai-proxy/index.ts
+// Supabase Edge Function：高可用 AI 代理（严格支持调用者个人 BYOK + 可选 Base URL / 自定义模型 + 系统容灾池）
+// 部署命令：supabase functions deploy ai-proxy --no-verify-jwt=false
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+};
+//请勿更改以下模型
+const MODEL_FALLBACK_CHAIN = [
+  'gemini-3-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+] as const;
+
+function shuffleArray<T>(array: T[]): T[] {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+interface NormalizedTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+const MAX_TOTAL_CHARS = 24000;
+
+function toGeminiContents(turns: NormalizedTurn[]) {
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  for (const turn of turns) {
+    const mappedRole: 'user' | 'model' = turn.role === 'assistant' ? 'model' : 'user';
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === mappedRole) {
+      prev.parts[0].text = `${prev.parts[0].text}\n\n${turn.content}`;
+    } else {
+      contents.push({ role: mappedRole, parts: [{ text: turn.content }] });
+    }
+  }
+  if (contents.length > 0 && contents[0].role === 'model') {
+    contents.unshift({ role: 'user', parts: [{ text: '（继续当前对话）' }] });
+  }
+  return contents;
+}
+
+function compactTurns(turns: NormalizedTurn[], maxChars = MAX_TOTAL_CHARS): NormalizedTurn[] {
+  const cleaned = turns
+    .map((t) => ({ role: t.role, content: t.content.trim() }))
+    .filter((t) => t.content.length > 0);
+
+  if (cleaned.length === 0) return [];
+
+  let total = cleaned.reduce((acc, t) => acc + t.content.length, 0);
+  while (cleaned.length > 1 && total > maxChars) {
+    const removed = cleaned.shift();
+    total -= removed ? removed.content.length : 0;
+  }
+
+  if (cleaned.length === 1 && cleaned[0].content.length > maxChars) {
+    cleaned[0] = {
+      role: cleaned[0].role,
+      content: cleaned[0].content.slice(cleaned[0].content.length - maxChars),
+    };
+  }
+
+  return cleaned;
+}
+
+async function callGeminiSingleAttempt(
+  apiKey: string,
+  model: string,
+  turns: NormalizedTurn[],
+  systemInstruction?: string,
+  responseMimeType?: string,
+  temperature?: number
+) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 28000);
+
+  try {
+    const generationConfig: Record<string, unknown> = {};
+    if (responseMimeType) {
+      generationConfig.responseMimeType = responseMimeType;
+    }
+    if (typeof temperature === 'number' && !Number.isNaN(temperature)) {
+      generationConfig.temperature = temperature;
+    }
+
+    const payload: Record<string, unknown> = {
+      contents: toGeminiContents(turns),
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+    };
+
+    if (systemInstruction) {
+      payload.systemInstruction = {
+        parts: [{ text: systemInstruction }],
+      };
+    }
+
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      }
+    );
+
+    const data = await resp.json().catch(() => ({}));
+    return { ok: resp.ok, status: resp.status, data };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      status: isTimeout ? 504 : 502,
+      data: { error: { message: isTimeout ? 'Upstream request timeout' : 'Network error' } },
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function callOpenAiCompatibleEndpoint(
+  apiKey: string,
+  baseUrl: string,
+  model: string,
+  turns: NormalizedTurn[],
+  systemInstruction?: string,
+  responseMimeType?: string,
+  temperature?: number
+) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 28000);
+
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, '');
+  const endpoint = normalizedBase.endsWith('/chat/completions')
+    ? normalizedBase
+    : `${normalizedBase}/chat/completions`;
+
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  if (systemInstruction) {
+    messages.push({ role: 'system', content: systemInstruction });
+  }
+  for (const turn of turns) {
+    messages.push({ role: turn.role, content: turn.content });
+  }
+
+  const sendAttempt = async (withJsonFormat: boolean) => {
+    const bodyPayload: Record<string, unknown> = {
+      model: model || 'gpt-4o-mini',
+      messages,
+      ...(typeof temperature === 'number' && !Number.isNaN(temperature) ? { temperature } : {}),
+      ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    };
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: controller.signal,
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { ok: resp.ok, status: resp.status, data };
+  };
+
+  try {
+    const wantsJson = responseMimeType === 'application/json';
+    let result = await sendAttempt(wantsJson);
+    if (!result.ok && wantsJson && result.status === 400) {
+      result = await sendAttempt(false);
+    }
+    return result;
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      status: isTimeout ? 504 : 502,
+      data: { error: { message: isTimeout ? 'Upstream request timeout' : 'Network error' } },
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders });
+  }
+
+  try {
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: 'Missing Authorization header' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+    const parsePublishableKey = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('{')) {
+        try {
+          const dict = JSON.parse(trimmed) as Record<string, unknown>;
+          if (typeof dict.default === 'string' && dict.default.trim()) return dict.default.trim();
+          for (const v of Object.values(dict)) {
+            if (typeof v === 'string' && v.trim()) return v.trim();
+            if (v && typeof v === 'object') {
+              const obj = v as Record<string, unknown>;
+              if (typeof obj.key === 'string' && obj.key.trim()) return obj.key.trim();
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (trimmed.startsWith('[')) {
+        try {
+          const list = JSON.parse(trimmed) as unknown[];
+          const firstStr = list.find((item): item is string => typeof item === 'string' && item.trim().length > 0);
+          if (firstStr) return firstStr.trim();
+        } catch {
+          // ignore
+        }
+      }
+      return trimmed.split(',').map((s) => s.trim()).find(Boolean) || '';
+    };
+
+    const supabaseClientKey =
+      parsePublishableKey(Deno.env.get('SUPABASE_PUBLISHABLE_KEYS') ?? '') ||
+      (Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '').trim() ||
+      (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
+
+    const supabaseClient = createClient(supabaseUrl, supabaseClientKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+
+    const {
+      data: { user },
+      error: authError,
+    } = await supabaseClient.auth.getUser();
+
+    if (authError || !user) {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    const body = await req.json();
+    const rawSystemParts: string[] = [];
+    if (typeof body?.systemPrompt === 'string' && body.systemPrompt.trim()) {
+      rawSystemParts.push(body.systemPrompt.trim());
+    } else if (typeof body?.systemInstruction === 'string' && body.systemInstruction.trim()) {
+      rawSystemParts.push(body.systemInstruction.trim());
+    }
+
+    const rawTurns: NormalizedTurn[] = [];
+    if (Array.isArray(body?.messages)) {
+      for (const item of body.messages) {
+        if (!item || typeof item !== 'object') continue;
+        const roleRaw = String((item as Record<string, unknown>).role || '').toLowerCase();
+        const contentRaw =
+          typeof (item as Record<string, unknown>).content === 'string'
+            ? ((item as Record<string, unknown>).content as string).trim()
+            : '';
+        if (!contentRaw) continue;
+        if (roleRaw === 'system') {
+          rawSystemParts.push(contentRaw);
+        } else if (roleRaw === 'assistant' || roleRaw === 'ai' || roleRaw === 'model') {
+          rawTurns.push({ role: 'assistant', content: contentRaw });
+        } else {
+          rawTurns.push({ role: 'user', content: contentRaw });
+        }
+      }
+    }
+
+    if (rawTurns.length === 0 && typeof body?.prompt === 'string' && body.prompt.trim()) {
+      rawTurns.push({ role: 'user', content: body.prompt.trim() });
+    }
+
+    const systemInstruction = rawSystemParts.length > 0 ? rawSystemParts.join('\n\n') : undefined;
+    const turns = compactTurns(rawTurns, MAX_TOTAL_CHARS);
+
+    const preferredModel =
+      typeof body?.model === 'string' ? body.model.trim() : undefined;
+    const responseMimeType =
+      typeof body?.responseMimeType === 'string' ? body.responseMimeType.trim() : undefined;
+    const temperature =
+      typeof body?.temperature === 'number' ? body.temperature : undefined;
+    const byokOnly = Boolean(body?.byokOnly);
+
+    if (turns.length === 0) {
+      return new Response(JSON.stringify({ error: 'Invalid prompt length (1 - 24000 chars)' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // 严格读取【当前触发请求用户本人】的 BYOK 密钥与自定义端点
+    const { data: secretRow } = await supabaseClient
+      .from('user_secrets')
+      .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    const byokKey = secretRow?.gemini_api_key?.trim() || '';
+    const byokBaseUrl = secretRow?.ai_base_url?.trim() || '';
+    const byokModel = secretRow?.ai_model?.trim() || '';
+    const byokProvider = secretRow?.ai_provider?.trim() || (byokBaseUrl ? 'openai_compatible' : 'gemini');
+
+    if (byokOnly && !byokKey) {
+      return new Response(
+        JSON.stringify({
+          code: 'BYOK_REQUIRED',
+          error: '未配置个人 BYOK API Key，请先填写您自己的密钥后继续使用 AI 功能',
+        }),
+        {
+          status: 428,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
+    }
+
+    // 若用户配置了自定义 OpenAI-Compatible Base URL（走触发者本人端点与计费）
+    if (byokKey && byokBaseUrl && !byokBaseUrl.includes('generativelanguage.googleapis.com')) {
+      const targetModel = preferredModel || byokModel || 'gpt-4o-mini';
+      const customRes = await callOpenAiCompatibleEndpoint(
+        byokKey,
+        byokBaseUrl,
+        targetModel,
+        turns,
+        systemInstruction,
+        responseMimeType,
+        temperature
+      );
+
+      if (customRes.ok) {
+        const text =
+          customRes.data?.choices?.[0]?.message?.content ??
+          customRes.data?.output_text ??
+          '';
+        return new Response(
+          JSON.stringify({
+            success: true,
+            reply: text,
+            text,
+            model: targetModel,
+            provider: byokProvider,
+            usedByok: true,
+            meta: {
+              modelUsed: targetModel,
+              keySource: 'byok',
+              provider: byokProvider,
+            },
+          }),
+          {
+            status: 200,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          }
+        );
+      }
+
+      const customErrMsg =
+        customRes.data?.error?.message || customRes.data?.message || `HTTP ${customRes.status}`;
+      return new Response(
+        JSON.stringify({
+          code: customRes.status === 401 || customRes.status === 403 ? 'BYOK_INVALID' : 'BYOK_UPSTREAM_ERROR',
+          error: `您的自定义 BYOK 接口调用失败: ${customErrMsg}`,
+        }),
+        {
+          status: customRes.status >= 400 ? customRes.status : 502,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
+    }
+
+    // Gemini 模式（byokOnly 时严禁放入系统 Key）
+    const keyQueue: Array<{ key: string; source: 'byok' | 'system' }> = [];
+    if (byokKey) {
+      keyQueue.push({ key: byokKey, source: 'byok' });
+    }
+
+    if (!byokOnly) {
+      const rawSystemKeys = [
+        ...(Deno.env.get('GEMINI_API_KEYS') || '').split(','),
+        Deno.env.get('GEMINI_API_KEY') || '',
+      ]
+        .map((k) => k.trim())
+        .filter((k) => k.length > 10 && k !== byokKey);
+
+      for (const sysKey of shuffleArray(Array.from(new Set(rawSystemKeys)))) {
+        keyQueue.push({ key: sysKey, source: 'system' });
+      }
+    }
+
+    if (keyQueue.length === 0) {
+      return new Response(
+        JSON.stringify({
+          code: byokOnly ? 'BYOK_REQUIRED' : 'NO_KEYS',
+          error: byokOnly ? '请先配置个人 BYOK API Key' : 'No Gemini API keys configured',
+        }),
+        {
+          status: byokOnly ? 428 : 503,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
+    }
+
+    const customPreferredModel = preferredModel || byokModel || '';
+    const modelChain: string[] = [...MODEL_FALLBACK_CHAIN];
+    if (customPreferredModel) {
+      const filtered = modelChain.filter((m) => m !== customPreferredModel);
+      modelChain.length = 0;
+      modelChain.push(customPreferredModel, ...filtered);
+    }
+
+    let lastErrorMessage = 'All Gemini models and keys exhausted';
+    let lastStatus = 503;
+
+    for (const keyItem of keyQueue) {
+      for (const model of modelChain) {
+        const result = await callGeminiSingleAttempt(
+          keyItem.key,
+          model,
+          turns,
+          systemInstruction,
+          responseMimeType,
+          temperature
+        );
+
+        if (result.ok) {
+          const text = result.data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          return new Response(
+            JSON.stringify({
+              success: true,
+              reply: text,
+              text,
+              model,
+              provider: 'gemini',
+              usedByok: keyItem.source === 'byok',
+              meta: {
+                modelUsed: model,
+                keySource: keyItem.source,
+                provider: 'gemini',
+              },
+            }),
+            {
+              status: 200,
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            }
+          );
+        }
+
+        lastStatus = result.status;
+        lastErrorMessage = result.data?.error?.message || `HTTP ${result.status}`;
+        console.warn(
+          `[ai-proxy] Attempt failed | source=${keyItem.source} | byokOnly=${byokOnly} | model=${model} | status=${result.status} | msg=${lastErrorMessage}`
+        );
+
+        if (result.status === 400) {
+          return new Response(JSON.stringify({ error: lastErrorMessage }), {
+            status: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
+
+        if (result.status === 429 || result.status === 401 || result.status === 403) {
+          break;
+        }
+      }
+    }
+
+    return new Response(
+      JSON.stringify({
+        code: byokOnly && (lastStatus === 401 || lastStatus === 403) ? 'BYOK_INVALID' : 'AI_UNAVAILABLE',
+        error: byokOnly
+          ? `个人 BYOK 密钥调用失败：${lastErrorMessage}`
+          : 'AI 服务当前繁忙，已尝试所有备用线路仍未响应，请稍后再试',
+        detail: lastErrorMessage,
+      }),
+      {
+        status: lastStatus === 429 ? 429 : lastStatus === 401 || lastStatus === 403 ? lastStatus : 503,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      }
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    return new Response(JSON.stringify({ error: message }), {
+      status: 500,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+});
