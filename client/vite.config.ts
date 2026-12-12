@@ -23,8 +23,13 @@ export default defineConfig(({ mode }) => {
     }
   }
 
+  const viteCacheDir = fs.existsSync(path.resolve(__dirname, 'node_modules'))
+    ? path.resolve(__dirname, 'node_modules/.vite')
+    : path.resolve(__dirname, '../node_modules/.vite');
+
   return {
     base: '/',
+    cacheDir: viteCacheDir,
     define: {
       __APP_VERSION__: JSON.stringify(clientPkg.version || '1.0.0'),
     },
