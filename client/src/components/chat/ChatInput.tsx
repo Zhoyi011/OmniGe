@@ -559,7 +559,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     color: string;
     disabled?: boolean;
   }> = [
-    { icon: <Music2 className="w-4 h-4" />, label: t('chat.shareMusic'), onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
+    { icon: <Music2 className="w-4 h-4" />, label: '分享音乐 / 链接', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
     { icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
     { icon: <Coins className="w-4 h-4" />, label: t('chat.sendRedPacket'), onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
   ];
@@ -813,7 +813,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 hover:bg-blue-100 transition border border-blue-200/50 dark:border-blue-700/30"
                         >
                           <Music2 className="w-5 h-5 text-blue-500" />
-                          <span className="text-[11px] font-medium">{t('chat.shareMusic')}</span>
+                          <span className="text-[11px] font-medium whitespace-nowrap">音乐 / 链接</span>
                         </button>
                       </div>
                     </div>

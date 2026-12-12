@@ -3,28 +3,64 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Sparkles, MessageSquare, Download, Heart, Zap, ArrowRight, ShieldCheck, Flame } from 'lucide-react';
+import {
+  Sparkles,
+  MessageSquare,
+  Download,
+  Heart,
+  Zap,
+  ArrowRight,
+  ShieldCheck,
+  Users,
+  Drama,
+  User as UserIcon,
+} from 'lucide-react';
 import type { User, Persona } from '../../services/api';
 import { useI18n } from '../../i18n/I18nContext';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+
+export interface HeroFeaturedPersona {
+  id: string;
+  source: 'persona' | 'ai';
+  name: string;
+  avatar: string;
+  subtitle: string;
+}
 
 interface HeroSectionProps {
   userInfo: User | null;
   personas: Persona[];
+  heroBadge?: string;
   slogan?: string;
   subSlogan?: string;
+  featuredPersonas?: HeroFeaturedPersona[];
+  loadingFeatured?: boolean;
+  stats?: {
+    users: number;
+    personas: number;
+    rooms: number;
+  } | null;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
   userInfo,
   personas,
+  heroBadge,
   slogan,
   subSlogan,
+  featuredPersonas = [],
+  loadingFeatured = false,
+  stats = null,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useI18n();
-  const displaySlogan = slogan || t('auth.tagline');
-  const displaySubSlogan = subSlogan || t('nav.chatDesc');
+
+  const displayBadge = heroBadge || '万物阁 OmniGe · 双模式 AI 对戏与社交宇宙';
+  const displaySlogan = slogan || '一面入戏扮演 · 一面真实同行';
+  const displaySubSlogan =
+    subSlogan ||
+    '随时在「角色说」与「本人说」之间丝滑切换，与海量性格鲜明的 AI 伙伴及同好共创沉浸对白、语音房共演与墨香阁联动故事。';
 
   const getRedirectParam = () => {
     return encodeURIComponent(location.pathname + location.search);
@@ -34,64 +70,39 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     navigate(`/login?redirect=${getRedirectParam()}`);
   };
 
-  // Find recent persona or fallback
   const recentPersona = personas.length > 0 ? personas[0] : null;
-
-  // Default curated preview personas for logged-out visitors
-  const defaultHighlightPersonas = [
-    {
-      name: '白狐千寻',
-      avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=QianxunFox',
-      tag: '傲娇九尾狐 · 跨时空守护',
-      desc: '“主公，你终于来了！千寻为你泡好了红梅白茶……”'
-    },
-    {
-      name: '顾星河',
-      avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=XingheGu',
-      tag: '清冷天文系学长',
-      desc: '“今晚三点会有双子座流星雨，要和我一起看吗？”'
-    },
-    {
-      name: '桃桃酱',
-      avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=TaotaoJiang',
-      tag: '元气电竞少女',
-      desc: '“队长加油！这一把我们一定能拿五杀！”'
-    }
-  ];
+  const sloganParts = displaySlogan.split('·').map((s) => s.trim()).filter(Boolean);
+  const sloganTop = sloganParts[0] || displaySlogan;
+  const sloganBottom = sloganParts.slice(1).join(' · ') || '一面真实同行';
 
   return (
-    <section className="relative pt-32 pb-20 px-4 overflow-hidden">
+    <section className="relative pt-28 sm:pt-32 pb-16 sm:pb-20 px-4 overflow-x-hidden">
       {/* Background ambient lighting */}
-      <div className="absolute top-10 left-1/2 -translate-x-1/2 w-[600px] h-[350px] bg-gradient-to-r from-sky-300/30 via-purple-300/30 to-pink-300/30 rounded-full blur-3xl pointer-events-none -z-10" />
+      <div className="absolute top-10 left-1/2 -translate-x-1/2 w-[560px] h-[320px] bg-gradient-to-r from-sky-300/25 via-blue-300/20 to-indigo-300/25 dark:from-sky-900/20 dark:via-blue-900/15 dark:to-indigo-900/20 rounded-full blur-3xl pointer-events-none -z-10" />
 
       <div className="max-w-6xl mx-auto flex flex-col lg:flex-row items-center justify-between gap-12">
-        {/* Left Column: Slogan & CTAs */}
+        {/* Left Column: Brand Positioning & CTAs */}
         <div className="flex-1 text-center lg:text-left space-y-6">
-          {/* Badge */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/90 dark:bg-slate-800/90 border border-sky-200/80 dark:border-slate-700 shadow-sm backdrop-blur-md">
-            <span className="flex h-2 w-2 rounded-full bg-sky-500 animate-ping" />
-            <Sparkles className="w-4 h-4 text-sky-500" />
-            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-              {t('portal.heroBadge')}
-            </span>
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 tracking-wide">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>{displayBadge}</span>
           </div>
 
-          {/* Main Title */}
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15]">
-            {displaySlogan.split('·')[0]} <br />
-            <span className="bg-gradient-to-r from-sky-500 via-blue-600 to-purple-600 bg-clip-text text-transparent">
-              {displaySlogan.split('·')[1] || t('portal.heroFallback')}
+          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15] [text-wrap:balance]">
+            {sloganTop} <br />
+            <span className="bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 dark:from-sky-400 dark:via-blue-400 dark:to-indigo-400 bg-clip-text text-transparent">
+              {sloganBottom}
             </span>
           </h1>
 
-          {/* Sub Title */}
           <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base max-w-2xl mx-auto lg:mx-0 leading-relaxed font-medium">
             {displaySubSlogan}
           </p>
 
           {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-center lg:justify-start gap-4 pt-2">
+          <div className="flex flex-wrap items-center justify-center lg:justify-start gap-3.5 pt-2">
             <button
+              type="button"
               onClick={() => {
                 if (userInfo) {
                   navigate('/chat');
@@ -99,124 +110,199 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   handleLoginNav();
                 }
               }}
-              className="px-7 py-3.5 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-sm shadow-xl shadow-sky-500/25 hover:shadow-sky-500/35 hover:scale-[1.02] active:scale-[0.98] transition flex items-center gap-2"
+              className="min-h-[44px] px-6 py-3 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl font-semibold text-sm shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-[0.98] transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
-              <Zap className="w-4 h-4 text-amber-200 fill-amber-200" />
-              <span>🌐 {t('portal.webExperience')}</span>
-              <ArrowRight className="w-4 h-4" />
+              <Zap className="w-4 h-4 shrink-0" />
+              <span>{userInfo ? t('portal.enterChat') : t('portal.webExperience')}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 const downloadEl = document.getElementById('download');
                 if (downloadEl) downloadEl.scrollIntoView({ behavior: 'smooth' });
               }}
-              className="px-6 py-3.5 bg-white/80 dark:bg-slate-800/80 backdrop-blur-md text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-sm shadow-md hover:bg-slate-50 dark:hover:bg-slate-700 transition flex items-center gap-2"
+              className="min-h-[44px] px-5 py-3 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 rounded-xl font-semibold text-sm shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.98] transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
-              <Download className="w-4 h-4 text-sky-500" />
-              <span>📲 {t('portal.downloadClient')}</span>
+              <Download className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span>{t('portal.downloadClient')}</span>
             </button>
           </div>
 
-          {/* Key Metrics */}
-          <div className="pt-6 border-t border-slate-200/60 dark:border-slate-800 flex flex-wrap items-center justify-center lg:justify-start gap-6 text-xs text-slate-500 dark:text-slate-400 font-medium">
+          {/* Live Platform Metrics / Highlights */}
+          <div className="pt-6 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-center lg:justify-start gap-x-6 gap-y-2.5 text-xs text-slate-500 dark:text-slate-400 font-medium tabular-nums">
             <div className="flex items-center gap-1.5">
-              <Flame className="w-4 h-4 text-rose-500" />
-              <span><strong className="text-slate-800 dark:text-slate-200 font-bold">100,000+</strong> {t('portal.metricRoles')}</span>
+              <Drama className="w-4 h-4 text-sky-500 shrink-0" />
+              {stats ? (
+                <span>
+                  已汇聚 <strong className="text-slate-800 dark:text-slate-200 font-bold">{stats.personas}</strong> 个角色灵魂
+                </span>
+              ) : (
+                <span>角色说 · 沉浸语C对戏</span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
-              <MessageSquare className="w-4 h-4 text-sky-500" />
-              <span><strong className="text-slate-800 dark:text-slate-200 font-bold">1,000,000+</strong> {t('portal.metricDialogues')}</span>
+              <Users className="w-4 h-4 text-indigo-500 shrink-0" />
+              {stats ? (
+                <span>
+                  <strong className="text-slate-800 dark:text-slate-200 font-bold">{stats.users}</strong> 位注册旅人 ·{' '}
+                  <strong className="text-slate-800 dark:text-slate-200 font-bold">{stats.rooms}</strong> 间活跃聊天室
+                </span>
+              ) : (
+                <span>本人说 · 真实同好社交</span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-teal-500" />
-              <span>{t('portal.metricPrivacy')}</span>
+              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>AFK 一键防窥 · 多端数据云同步</span>
             </div>
           </div>
         </div>
 
-        {/* Right Column: 3D Floating Preview Card / Recent Persona */}
+        {/* Right Column: Live Role Preview Card */}
         <div className="w-full max-w-md">
           <motion.div
-            initial={{ opacity: 0, y: 30, scale: 0.95 }}
+            initial={{ opacity: 0, y: 24, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-            className="relative bg-white/80 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-slate-800 rounded-3xl p-6 shadow-2xl shadow-sky-500/10 space-y-5"
+            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            className="relative bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-5"
           >
-            {/* Header / Persona Badge */}
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold text-sky-600 dark:text-sky-400 flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5" />
-                {userInfo ? t('portal.recentPersonaHeader') : t('portal.hotPersonaHeader')}
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {userInfo && recentPersona
+                    ? t('portal.recentPersonaHeader')
+                    : '实时开放角色档案'}
+                </span>
               </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200">
-                {t('portal.onlineBadge')}
+              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {userInfo ? '羁绊已同步' : '公开档案'}
               </span>
             </div>
 
             {userInfo && recentPersona ? (
-              /* Logged in view - show recent persona */
               <div className="space-y-4">
                 <div className="flex items-center gap-4">
                   <img
-                    src={recentPersona.avatar || 'https://api.dicebear.com/7.x/bottts/svg?seed=OmniGeDefault'}
-                    alt={recentPersona.name}
-                    className="w-16 h-16 rounded-2xl object-cover border-2 border-sky-300 shadow-md"
+                    src={recentPersona.avatar || DEFAULT_AVATAR_URL}
+                    alt={recentPersona.displayName || recentPersona.name}
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-16 rounded-2xl object-cover border border-sky-200 dark:border-slate-700 bg-sky-50 dark:bg-slate-800 shrink-0"
                   />
-                  <div>
-                    <h3 className="text-lg font-bold text-slate-800 dark:text-white flex items-center gap-2">
-                      {recentPersona.name}
-                      <span className="text-xs font-semibold px-2 py-0.5 bg-amber-100 text-amber-700 rounded-lg">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                        {recentPersona.displayName || recentPersona.name}
+                      </h3>
+                      <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
                         Lv.{recentPersona.level || 1}
                       </span>
-                    </h3>
-                    <p className="text-xs text-sky-600 dark:text-sky-400 font-medium mt-0.5">
-                      {recentPersona.gender === 'female' ? '🌸 恋爱陪伴' : '⚡ 灵魂伙伴'} · 羁绊羁绊已连线
+                    </div>
+                    <p className="text-xs text-sky-600 dark:text-sky-400 font-medium mt-0.5 flex items-center gap-1.5">
+                      <span>{recentPersona.category === 'original' ? '原创角色' : '公开角色'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>支持角色说 / 本人说</span>
                     </p>
                   </div>
                 </div>
 
-                <div className="p-3 bg-sky-50/80 dark:bg-slate-800/80 rounded-2xl border border-sky-100 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed italic">
-                  “{recentPersona.description || recentPersona.personality || '与你建立灵魂链接，随时准备展开心动对话…'}”
+                <div className="p-3.5 bg-slate-50/90 dark:bg-slate-800/70 rounded-2xl border border-slate-200/70 dark:border-slate-700/70 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  “{recentPersona.description || recentPersona.personality || '随时携带你的专属角色进入大厅或 1v1 演绎对戏。'}”
                 </div>
 
                 <button
-                  onClick={() => navigate(`/chat`)}
-                  className="w-full py-3 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-xs shadow-lg shadow-sky-500/25 hover:opacity-95 transition flex items-center justify-center gap-2"
+                  type="button"
+                  onClick={() => navigate('/chat')}
+                  className="w-full min-h-[42px] py-2.5 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl font-semibold text-xs shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Zap className="w-4 h-4 text-amber-300 fill-amber-300" />
+                  <MessageSquare className="w-4 h-4 shrink-0" />
                   <span>{t('portal.wakeChatBtn')}</span>
                 </button>
               </div>
-            ) : (
-              /* Logged out view - show curated cards preview */
+            ) : loadingFeatured ? (
               <div className="space-y-3">
-                {defaultHighlightPersonas.map((p, idx) => (
+                {[0, 1, 2].map((idx) => (
                   <div
                     key={idx}
-                    onClick={handleLoginNav}
-                    className="p-3 bg-slate-50/80 dark:bg-slate-800/50 hover:bg-sky-50 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 rounded-2xl transition cursor-pointer flex items-center justify-between gap-3 group"
+                    className="h-16 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : featuredPersonas.length > 0 ? (
+              <div className="space-y-3">
+                {featuredPersonas.slice(0, 3).map((p) => (
+                  <button
+                    type="button"
+                    key={`${p.source}-${p.id}`}
+                    onClick={() => {
+                      if (userInfo) {
+                        navigate(`/private-chat/${p.id}`);
+                      } else {
+                        handleLoginNav();
+                      }
+                    }}
+                    className="w-full text-left p-3 bg-slate-50/90 dark:bg-slate-800/60 hover:bg-sky-50/80 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 rounded-2xl transition-colors cursor-pointer flex items-center justify-between gap-3 group"
                   >
-                    <div className="flex items-center gap-3">
-                      <img src={p.avatar} alt={p.name} className="w-10 h-10 rounded-xl object-cover border border-white shadow-sm" />
-                      <div>
-                        <h4 className="text-xs font-bold text-slate-800 dark:text-white group-hover:text-sky-600 transition">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={p.avatar || DEFAULT_AVATAR_URL}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <h4 className="text-xs font-bold text-slate-800 dark:text-white group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors truncate">
                           {p.name}
                         </h4>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">{p.tag}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {p.subtitle}
+                        </p>
                       </div>
                     </div>
-                    <button className="px-2.5 py-1 text-[11px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-xl group-hover:bg-sky-500 group-hover:text-white transition">
-                      {t('portal.chatAction')}
-                    </button>
-                  </div>
+                    <span className="px-2.5 py-1 text-[11px] font-semibold bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-xl group-hover:bg-sky-500 group-hover:text-white transition-colors whitespace-nowrap shrink-0">
+                      {p.source === 'ai' ? 'AI 对戏' : t('portal.chatAction')}
+                    </span>
+                  </button>
                 ))}
 
                 <button
-                  onClick={handleLoginNav}
-                  className="w-full mt-2 py-3 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-xs shadow-md hover:opacity-95 transition flex items-center justify-center gap-1.5"
+                  type="button"
+                  onClick={userInfo ? () => navigate('/chat') : handleLoginNav}
+                  className="w-full min-h-[42px] mt-1 py-2.5 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl font-semibold text-xs shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Heart className="w-3.5 h-3.5 fill-rose-300 text-rose-300" />
+                  <Heart className="w-3.5 h-3.5 fill-rose-200 text-rose-200 shrink-0" />
+                  <span>{userInfo ? '进入星海大厅探索更多' : t('portal.loginUnlockBtn')}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-white">
+                    <Drama className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span>角色说 · 沉浸语C演绎</span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    创建你的原创 OC 或公开形象，使用 *动作* / 【心理】展开多人群戏或 1v1 私聊。
+                  </p>
+                </div>
+                <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-white">
+                    <UserIcon className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>本人说 · 一键切换真实身份</span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    对戏间隙随时切回本人发言讨论剧情，互不混淆，兼容音乐与链接预览分享。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLoginNav}
+                  className="w-full min-h-[42px] py-2.5 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl font-semibold text-xs shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-4 h-4 shrink-0" />
                   <span>{t('portal.loginUnlockBtn')}</span>
                 </button>
               </div>

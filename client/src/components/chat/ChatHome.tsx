@@ -3037,7 +3037,7 @@ const ChatHome = () => {
                       <p className="text-xs text-gray-400 mt-0.5">暂无消息</p>
                     )}
                     
-                    <p className="text-[10px] text-gray-400 mt-0.5">群主: {room.creatorName || '?'}</p>
+                    <p className="text-[10px] text-gray-400 mt-0.5">群主: {room.creatorName || '星海群主'}</p>
                   </div>
                 </div>
               </div>
@@ -3511,6 +3511,7 @@ const ChatHome = () => {
           isOpen={showMusicSearch}
           onClose={() => setShowMusicSearch(false)}
           onSelect={handleShareMusic}
+          onSendLink={(url) => handleSendMessage(url, false)}
         />
 
         <RedPacketModal

@@ -90,6 +90,22 @@ export function mapDbPersona(row: Record<string, any>): Persona {
 export function mapDbRoom(row: Record<string, any>): Room {
   const members = Array.isArray(row.room_members) ? row.room_members : [];
   const activeMembers = members.filter((m: any) => !m.status || m.status === 'active');
+  const creatorObj =
+    row.creator && typeof row.creator === 'object'
+      ? row.creator
+      : row.profiles && typeof row.profiles === 'object'
+      ? row.profiles
+      : null;
+  const ownerMember = members.find((m: any) => m.role === 'owner');
+  const resolvedCreatorName =
+    creatorObj?.display_name ||
+    creatorObj?.username ||
+    ownerMember?.profiles?.display_name ||
+    ownerMember?.profiles?.username ||
+    ownerMember?.personas?.display_name ||
+    ownerMember?.personas?.name ||
+    row.creator_name ||
+    undefined;
 
   return {
     _id: String(row.id),
@@ -99,6 +115,7 @@ export function mapDbRoom(row: Record<string, any>): Room {
     announcement: String(row.announcement || ''),
     createdBy: row.creator_user_id ? String(row.creator_user_id) : undefined,
     creatorUserId: row.creator_user_id ? String(row.creator_user_id) : undefined,
+    creatorName: resolvedCreatorName ? String(resolvedCreatorName) : undefined,
     createdAt: String(row.created_at || new Date().toISOString()),
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     isPublic: row.is_public !== false,

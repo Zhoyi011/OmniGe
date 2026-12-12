@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const rootDir = path.resolve(__dirname, '..');
 const clientDir = path.resolve(__dirname, '../client');
 
 console.log('🚀 [AI Studio Orchestrator] 正在启动万物阁纯前端开发环境...');
@@ -17,6 +18,8 @@ console.log('📁 [AI Studio Orchestrator] 前端路径:', clientDir);
 const isWin = process.platform === 'win32';
 const npmBin = isWin ? 'npm.cmd' : 'npm';
 
+const rootNodeModulesPath = path.join(rootDir, 'node_modules');
+const rootViteEntryPath = path.join(rootNodeModulesPath, 'vite', 'bin', 'vite.js');
 const nodeModulesPath = path.join(clientDir, 'node_modules');
 const viteEntryPath = path.join(nodeModulesPath, 'vite', 'bin', 'vite.js');
 const viteBinPath = path.join(nodeModulesPath, '.bin', isWin ? 'vite.cmd' : 'vite');
@@ -30,16 +33,28 @@ const hasBun = () => {
   }
 };
 
-if (!fs.existsSync(viteEntryPath) || !fs.existsSync(viteBinPath)) {
-  console.log('📦 [AI Studio Orchestrator] 检测到 client 依赖不完整，正在安装前端依赖...');
+let resolvedViteEntry = fs.existsSync(rootViteEntryPath)
+  ? rootViteEntryPath
+  : fs.existsSync(viteEntryPath)
+  ? viteEntryPath
+  : null;
+
+if (!resolvedViteEntry) {
+  console.log('📦 [AI Studio Orchestrator] 检测到 Vite 依赖缺失，正在安装根目录前端依赖...');
   try {
     if (hasBun()) {
-      execSync('bun install', { cwd: clientDir, stdio: 'inherit' });
+      execSync('bun install', { cwd: rootDir, stdio: 'inherit' });
     } else {
+      execSync(`${npmBin} install --legacy-peer-deps`, { cwd: rootDir, stdio: 'inherit' });
+    }
+    if (fs.existsSync(rootViteEntryPath)) {
+      resolvedViteEntry = rootViteEntryPath;
+    } else if (!fs.existsSync(viteEntryPath) || !fs.existsSync(viteBinPath)) {
       if (fs.existsSync(nodeModulesPath)) {
         fs.rmSync(nodeModulesPath, { recursive: true, force: true });
       }
       execSync(`${npmBin} install --legacy-peer-deps`, { cwd: clientDir, stdio: 'inherit' });
+      resolvedViteEntry = viteEntryPath;
     }
     console.log('✅ [AI Studio Orchestrator] 前端依赖安装完成！');
   } catch (err) {
@@ -48,8 +63,8 @@ if (!fs.existsSync(viteEntryPath) || !fs.existsSync(viteBinPath)) {
   }
 }
 
-const viteProcess = fs.existsSync(viteEntryPath)
-  ? spawn(process.execPath, [viteEntryPath, '--host', '0.0.0.0', '--port', '3000'], {
+const viteProcess = resolvedViteEntry && fs.existsSync(resolvedViteEntry)
+  ? spawn(process.execPath, [resolvedViteEntry, '--host', '0.0.0.0', '--port', '3000'], {
       cwd: clientDir,
       stdio: 'inherit',
       env: {

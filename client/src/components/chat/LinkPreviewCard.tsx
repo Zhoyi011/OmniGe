@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { LinkPreview } from '../../services/linkPreviewApi';
+import { sanitizeHttpUrl, type LinkPreview } from '../../services/linkPreviewApi';
 import { openLink } from '../../utils/openLink';
 
 interface Props {
@@ -69,7 +69,7 @@ const LinkPreviewCard: React.FC<Props> = ({ preview, isSelf, isCompact = false }
   if (preview.error) {
     return (
       <a
-        href={preview.url}
+        href={sanitizeHttpUrl(preview.url)}
         target="_blank"
         rel="noopener noreferrer"
         onClick={(e) => {

@@ -1,13 +1,21 @@
 // client/src/services/inviteApi.ts
-// Supabase 邀请码与推荐返利云端接口
+// Supabase 邀请码云端接口（含普通管理员月配额校验，无钻石奖励）
 
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 export interface AdminGrantCodePayload {
-  type?: 'admin_grant' | 'admin' | 'super_admin';
+  type?: 'user' | 'admin' | 'super_admin' | 'admin_grant';
   maxUses?: number;
   expiresInDays?: number;
   customCode?: string;
+}
+
+export interface InviteQuotaInfo {
+  role: 'owner' | 'super_admin' | 'admin' | 'user';
+  adminInviteMonthlyLimit: number | null;
+  adminInviteUsedThisMonth: number;
+  adminInviteRemaining: number | null;
+  monthStart?: string;
 }
 
 export interface ReferralRecordItem {
@@ -28,7 +36,7 @@ export interface ReferralStatsResponse {
 export interface AdminGrantCodeItem {
   _id: string;
   code: string;
-  type: 'admin_grant' | 'admin' | 'super_admin' | 'user_referral' | 'user';
+  type: 'user' | 'admin' | 'super_admin';
   createdBy: { username: string; role: string };
   usedBy?: { username: string; email: string };
   usedAt?: string;
@@ -37,6 +45,13 @@ export interface AdminGrantCodeItem {
   createdAt: string;
   maxUses: number;
   usesCount: number;
+}
+
+function normalizeInviteType(raw?: string | null): 'user' | 'admin' | 'super_admin' {
+  const val = String(raw || '').toLowerCase().trim();
+  if (val === 'super_admin') return 'super_admin';
+  if (val === 'admin' || val === 'admin_grant') return 'admin';
+  return 'user';
 }
 
 export const inviteApi = {
@@ -103,8 +118,85 @@ export const inviteApi = {
       success: true,
       referralCode: String(profile?.my_referral_code || ''),
       inviteCount: list.length,
-      referralEarnings: list.length * 50,
+      referralEarnings: 0,
       referrals: list,
+    };
+  },
+
+  async getQuota(): Promise<InviteQuotaInfo> {
+    if (!isSupabaseConfigured) {
+      return {
+        role: 'user',
+        adminInviteMonthlyLimit: 0,
+        adminInviteUsedThisMonth: 0,
+        adminInviteRemaining: 0,
+      };
+    }
+
+    const { data, error } = await supabase.rpc('rpc_get_invite_quota');
+    if (!error && data) {
+      return {
+        role: (data.role || 'user') as InviteQuotaInfo['role'],
+        adminInviteMonthlyLimit:
+          data.adminInviteMonthlyLimit === null || data.adminInviteMonthlyLimit === undefined
+            ? null
+            : Number(data.adminInviteMonthlyLimit),
+        adminInviteUsedThisMonth: Number(data.adminInviteUsedThisMonth ?? 0),
+        adminInviteRemaining:
+          data.adminInviteRemaining === null || data.adminInviteRemaining === undefined
+            ? null
+            : Number(data.adminInviteRemaining),
+        monthStart: data.monthStart ? String(data.monthStart) : undefined,
+      };
+    }
+
+    // 兼容尚未执行新 SQL 迁移时的降级统计
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      return {
+        role: 'user',
+        adminInviteMonthlyLimit: 0,
+        adminInviteUsedThisMonth: 0,
+        adminInviteRemaining: 0,
+      };
+    }
+
+    const { data: prof } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle();
+    const role = ((prof?.role || 'user') as InviteQuotaInfo['role']);
+
+    if (role === 'owner' || role === 'super_admin') {
+      return {
+        role,
+        adminInviteMonthlyLimit: null,
+        adminInviteUsedThisMonth: 0,
+        adminInviteRemaining: null,
+      };
+    }
+
+    const monthStart = new Date();
+    monthStart.setDate(1);
+    monthStart.setHours(0, 0, 0, 0);
+
+    const { count } = await supabase
+      .from('invite_codes')
+      .select('id', { count: 'exact', head: true })
+      .eq('created_by_user_id', user.id)
+      .eq('type', 'admin')
+      .gte('created_at', monthStart.toISOString());
+
+    const used = Number(count ?? 0);
+    return {
+      role,
+      adminInviteMonthlyLimit: role === 'admin' ? 1 : 0,
+      adminInviteUsedThisMonth: used,
+      adminInviteRemaining: role === 'admin' ? Math.max(0, 1 - used) : 0,
+      monthStart: monthStart.toISOString(),
     };
   },
 
@@ -115,29 +207,67 @@ export const inviteApi = {
     } = await supabase.auth.getUser();
     if (!user) throw new Error('请先登录');
 
+    const normalizedType = normalizeInviteType(payload.type);
+    const custom = payload.customCode?.trim().toUpperCase() || null;
+    const maxUses = Math.max(1, Math.min(1000, Number(payload.maxUses || 1)));
+    const expiresInDays = Math.max(1, Math.min(365, Number(payload.expiresInDays || 30)));
+
+    // 优先走数据库原子 RPC（含月配额并发锁与权限校验）
+    const { data, error } = await supabase.rpc('rpc_create_invite_code', {
+      p_type: normalizedType,
+      p_custom_code: custom,
+      p_max_uses: maxUses,
+      p_expires_in_days: expiresInDays,
+    });
+
+    if (!error && data) {
+      return {
+        success: true,
+        code: String(data.code),
+        type: normalizeInviteType(data.type),
+      };
+    }
+
+    const errMsg = String(error?.message || '').toLowerCase();
+    const missingRpc =
+      error?.code === 'PGRST202' ||
+      error?.code === '42883' ||
+      errMsg.includes('could not find the function') ||
+      errMsg.includes('does not exist');
+
+    if (!missingRpc) {
+      throw error;
+    }
+
+    // 若 RPC 尚未执行迁移，前端执行同级校验后写入
+    const quota = await inviteApi.getQuota();
+    if (quota.role === 'admin') {
+      if (normalizedType === 'super_admin') {
+        throw new Error('普通管理员不可创建超级管理员邀请码');
+      }
+      if (normalizedType === 'admin' && (quota.adminInviteRemaining ?? 0) <= 0) {
+        throw new Error('普通管理员每月最多创建 1 个管理员邀请码，本月配额已用完');
+      }
+    } else if (quota.role !== 'owner' && quota.role !== 'super_admin') {
+      throw new Error('仅管理员可创建邀请码');
+    }
+
     const code = (
-      payload.customCode?.trim() ||
-      `OMNIGE-${Math.random().toString(36).slice(2, 8)}`
+      custom || `OMNI-${Math.random().toString(36).slice(2, 10)}`
     ).toUpperCase();
+    const expiresAt = new Date(Date.now() + expiresInDays * 86400000).toISOString();
 
-    const days = payload.expiresInDays || 30;
-    const expiresAt = new Date(Date.now() + days * 86400000).toISOString();
-    const dbType =
-      payload.type === 'admin' || payload.type === 'super_admin' || payload.type === 'admin_grant'
-        ? 'admin'
-        : 'beta';
-
-    const { error } = await supabase.from('invite_codes').insert({
+    const { error: insertErr } = await supabase.from('invite_codes').insert({
       code,
-      type: dbType,
+      type: normalizedType,
       created_by_user_id: user.id,
-      max_uses: payload.maxUses || 1,
+      max_uses: maxUses,
       expires_at: expiresAt,
       is_active: true,
     });
-    if (error) throw error;
+    if (insertErr) throw insertErr;
 
-    return { success: true, code };
+    return { success: true, code, type: normalizedType };
   },
 
   async getAdminGrantCodes(): Promise<AdminGrantCodeItem[]> {
@@ -153,7 +283,7 @@ export const inviteApi = {
     return (data || []).map((row: any) => ({
       _id: String(row.id),
       code: String(row.code),
-      type: (row.type === 'admin' ? 'admin_grant' : 'user') as AdminGrantCodeItem['type'],
+      type: normalizeInviteType(row.type),
       createdBy: {
         username: String(row.creator?.username || 'Admin'),
         role: String(row.creator?.role || 'admin'),

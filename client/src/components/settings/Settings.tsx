@@ -1,10 +1,9 @@
 // client/src/components/settings/Settings.tsx
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { authApi, type User, type UserSettings, adminApi } from '../../services/api';
+import { authApi, type User, type UserSettings } from '../../services/api';
 import { userApi } from '../../services/userApi';
-import { supabase } from '../../lib/supabase';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -12,8 +11,6 @@ import { useAFK } from '../../contexts/AFKContext';
 import { useLogout } from '../../contexts/LogoutContext';
 import { useAppData } from '../../contexts/AppDataContext';
 import NotificationSettings from '../common/NotificationSettings';
-import MaintenanceScheduler from '../admin/MaintenanceScheduler';
-import GlassDatePicker from '../common/GlassDatePicker';
 import BirthdayPicker from '../common/BirthdayPicker';
 import { LanguageSelector } from '../common/LanguageSelector';
 import SmartBackButton from '../common/SmartBackButton';
@@ -28,7 +25,6 @@ import {
 } from '../../services/appUpdateService';
 import { getOS, getRuntimePlatform } from '../../utils/platform';
 import { openLink } from '../../utils/openLink';
-import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 import { useI18n } from '../../i18n/I18nContext';
 import {
   formatLocalDateISO,
@@ -38,27 +34,6 @@ import {
   getLocalizedZodiacLabel,
   formatLocalizedDate,
 } from '../../utils/zodiacHelpers';
-
-interface InviteCode {
-  _id: string;
-  code: string;
-  type: 'user' | 'admin' | 'super_admin';
-  createdBy: { username: string; role: string };
-  usedBy?: { username: string; email: string };
-  usedAt?: string;
-  isActive: boolean;
-  expiresAt: string;
-  createdAt: string;
-  maxUses: number;
-  usesCount: number;
-}
-
-interface NavItem {
-  id: string;
-  label: string;
-  icon: string;
-  color: string;
-}
 
 // 动画变体
 const pageVariants = {
@@ -85,40 +60,41 @@ const itemVariants = {
 
 const Settings: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { language, t } = useI18n();
   const { logoutWithTransition } = useLogout();
   const { userInfo, refreshUserInfo } = useAppData();
   const { isAdmin, isOwner } = usePermissions();
-  const { theme: currentTheme, setTheme: setCurrentTheme, toggleTheme } = useTheme();
-  const { 
-    setCustomTimeout, 
-    isAFK, 
-    afkDuration, 
-    setAFKPassword, 
-    afkPassword, 
-    afkPasswordEnabled, 
-    setAFKPasswordEnabled 
+  const { theme: currentTheme, setTheme: setCurrentTheme } = useTheme();
+  const {
+    setCustomTimeout,
+    isAFK,
+    afkDuration,
+    setAFKPassword,
+    afkPassword,
+    afkPasswordEnabled,
+    setAFKPasswordEnabled,
   } = useAFK();
-  
-  // 🔥 使用 ref 来跟踪是否已经加载过 AFK 设置，防止重复加载
+
+  // 使用 ref 来跟踪是否已经加载过 AFK 设置，防止重复加载
   const afkSettingsLoadedRef = useRef(false);
-  
+
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'account' | 'preferences' | 'admin'>('account');
-  const [activeSection, setActiveSection] = useState<string>('maintenance');
-  const contentRef = useRef<HTMLDivElement>(null);
-  
+  const [activeTab, setActiveTab] = useState<'account' | 'preferences'>(() =>
+    searchParams.get('tab') === 'preferences' ? 'preferences' : 'account'
+  );
+
   const [displayName, setDisplayName] = useState('');
   const [birthday, setBirthday] = useState<Date | null>(null);
   const [zodiac, setZodiac] = useState('');
   const [editing, setEditing] = useState(false);
-  
+
   const [settings, setSettings] = useState<UserSettings>({
     theme: 'light',
     notifications: true,
     soundEnabled: true,
-    defaultTranslate: 'off'
+    defaultTranslate: 'off',
   });
   const [saving, setSaving] = useState(false);
 
@@ -126,23 +102,6 @@ const Settings: React.FC = () => {
   const [afkTimeout, setAfkTimeout] = useState(5);
   const [localAfkPassword, setLocalAfkPassword] = useState('');
   const [localAfkPasswordEnabled, setLocalAfkPasswordEnabled] = useState(false);
-
-  const [inviteCodes, setInviteCodes] = useState<InviteCode[]>([]);
-  const [creatingInvite, setCreatingInvite] = useState(false);
-  const [inviteType, setInviteType] = useState<'user' | 'admin' | 'super_admin'>('user');
-  const [maxUses, setMaxUses] = useState(1);
-  const [expiresInDays, setExpiresInDays] = useState(7);
-  const [customCode, setCustomCode] = useState('');
-  const [loadingInvites, setLoadingInvites] = useState(false);
-
-  const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
-  const [maintenanceMessage, setMaintenanceMessage] = useState('');
-  const [maintenanceEndTime, setMaintenanceEndTime] = useState<Date | null>(null);
-  const [maintenanceTriggerType, setMaintenanceTriggerType] = useState<'manual' | 'schedule'>('manual');
-  const [togglingMaintenance, setTogglingMaintenance] = useState(false);
-  
-  const [exemptAdmin, setExemptAdmin] = useState(false);
-  const [togglingExempt, setTogglingExempt] = useState(false);
 
   // 🔑 个人 BYOK AI 密钥与接口配置
   const [geminiKeyStatus, setGeminiKeyStatus] = useState<{
@@ -230,60 +189,15 @@ const Settings: React.FC = () => {
     }
   };
 
-  const canCreateAdmin = user?.role === 'owner' || user?.role === 'super_admin';
-  const canCreateSuperAdmin = user?.role === 'owner';
-  const isSuperAdmin = user?.role === 'owner' || user?.role === 'super_admin';
-
-  const adminNavItems: NavItem[] = [
-    { id: 'maintenance', label: t('settings.adminNavMaint'), icon: '🔧', color: 'from-blue-500 to-cyan-500' },
-    { id: 'schedule', label: t('settings.adminNavSchedule'), icon: '📅', color: 'from-purple-500 to-pink-500' },
-    { id: 'invite', label: t('settings.adminNavInvite'), icon: '📨', color: 'from-emerald-500 to-teal-500' },
-    { id: 'inviteList', label: t('settings.adminNavInviteList'), icon: '📋', color: 'from-indigo-500 to-purple-500' },
-  ];
-
-  const scrollToSection = (sectionId: string) => {
-    setActiveSection(sectionId);
-    const element = document.getElementById(`admin-section-${sectionId}`);
-    if (element) {
-      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  useEffect(() => {
+    if (searchParams.get('tab') === 'admin' && (isAdmin || isOwner)) {
+      navigate('/admin/dashboard', { replace: true });
     }
-  };
+  }, [isAdmin, isOwner, navigate, searchParams]);
 
-  const loadExemptSetting = async () => {
-    const { data } = await readSystemSetting<{ exemptAdmin?: boolean }>('maintenance', {});
-    setExemptAdmin(data?.exemptAdmin !== false);
-  };
-
-  const toggleExemptAdmin = async () => {
-    setTogglingExempt(true);
-    try {
-      const next = !exemptAdmin;
-      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
-      const res = await upsertSystemSetting('maintenance', {
-        ...prevVal,
-        exemptAdmin: next,
-      });
-      if (!res.ok) throw new Error(res.errorMessage);
-      setExemptAdmin(next);
-      toast.success(next ? '管理员将不受维护模式影响' : '管理员将受维护模式影响');
-    } catch (err: any) {
-      toast.error(err?.message || '更新白名单配置失败');
-    } finally {
-      setTogglingExempt(false);
-    }
-  };
-
-  // 🔥 修复：使用 useRef 确保只执行一次，并移除会导致循环的依赖项
   useEffect(() => {
     loadUserData();
-    if (isAdmin || isOwner) {
-      loadInviteCodes();
-    }
-    if (isSuperAdmin) {
-      loadMaintenanceStatus();
-      loadExemptSetting();
-    }
-  }, [isAdmin, isOwner, isSuperAdmin]);
+  }, []);
 
   // 🔥 修复 AFK 设置加载 - 使用 ref 防止重复执行，并且只在组件挂载时执行一次
   useEffect(() => {
@@ -401,74 +315,7 @@ const Settings: React.FC = () => {
     }
   };
 
-  const loadInviteCodes = async () => {
-    try {
-      setLoadingInvites(true);
-      const codes = await adminApi.getInviteCodes();
-      setInviteCodes(codes);
-    } catch (error) {
-      console.error('加载邀请码失败:', error);
-    } finally {
-      setLoadingInvites(false);
-    }
-  };
 
-  const loadMaintenanceStatus = async () => {
-    const { data: val } = await readSystemSetting<{
-      enabled?: boolean;
-      message?: string;
-      triggerType?: string;
-      estimatedEnd?: string | null;
-    }>('maintenance', {});
-    setMaintenanceEnabled(Boolean(val?.enabled));
-    setMaintenanceMessage(val?.message || '系统正在常规巡检中，请稍后再试。');
-    setMaintenanceTriggerType(val?.triggerType === 'schedule' ? 'schedule' : 'manual');
-    setMaintenanceEndTime(val?.estimatedEnd ? new Date(val.estimatedEnd) : null);
-  };
-
-  const toggleMaintenance = async () => {
-    setTogglingMaintenance(true);
-    try {
-      const next = !maintenanceEnabled;
-      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
-      const res = await upsertSystemSetting('maintenance', {
-        ...prevVal,
-        enabled: next,
-        message: maintenanceMessage || '系统维护中，请稍后再试。',
-        estimatedEnd: maintenanceEndTime ? maintenanceEndTime.toISOString() : null,
-        triggerType: 'manual',
-        exemptAdmin,
-      });
-      if (!res.ok) throw new Error(res.errorMessage);
-      setMaintenanceEnabled(next);
-      toast.success(next ? '已开启系统维护模式' : '已关闭系统维护模式');
-    } catch (err: any) {
-      toast.error(err?.message || '切换维护模式失败');
-    } finally {
-      setTogglingMaintenance(false);
-    }
-  };
-
-  const saveMaintenanceSettings = async () => {
-    setTogglingMaintenance(true);
-    try {
-      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
-      const res = await upsertSystemSetting('maintenance', {
-        ...prevVal,
-        enabled: maintenanceEnabled,
-        message: maintenanceMessage || '系统维护中，请稍后再试。',
-        estimatedEnd: maintenanceEndTime ? maintenanceEndTime.toISOString() : null,
-        triggerType: maintenanceTriggerType,
-        exemptAdmin,
-      });
-      if (!res.ok) throw new Error(res.errorMessage);
-      toast.success('维护配置已保存至云端');
-    } catch (err: any) {
-      toast.error(err?.message || '保存维护配置失败');
-    } finally {
-      setTogglingMaintenance(false);
-    }
-  };
 
   const calculateZodiacFromDate = (date: Date | null) => {
     const meta = getZodiacByDate(date);
@@ -543,49 +390,12 @@ const Settings: React.FC = () => {
     toast.success(newValue ? 'AFK 密码保护已开启' : 'AFK 密码保护已关闭');
   };
 
-  const handleCreateInviteCode = async () => {
-    setCreatingInvite(true);
-    try {
-      const res = await adminApi.generateInviteCode(
-        customCode.trim() || undefined,
-        inviteType,
-        expiresInDays,
-        maxUses
-      );
-      toast.success(`邀请码创建成功: ${res.code}`);
-      setCustomCode('');
-      await loadInviteCodes();
-    } catch (err: any) {
-      toast.error(err?.message || '创建邀请码失败');
-    } finally {
-      setCreatingInvite(false);
-    }
-  };
-
-  const handleDeleteInviteCode = async (codeId: string) => {
-    try {
-      await adminApi.deleteInviteCode(codeId);
-      setInviteCodes((prev) => prev.filter((c) => c._id !== codeId));
-      toast.success('邀请码已删除');
-    } catch (err: any) {
-      toast.error(err?.message || '删除失败');
-    }
-  };
-
   const getZodiacIcon = (zodiacName: string) => {
     return findZodiacMeta(zodiacName)?.icon || '✨';
   };
 
   const getZodiacColor = (zodiacName: string) => {
     return findZodiacMeta(zodiacName)?.color || 'from-gray-400 to-gray-500';
-  };
-
-  const getInviteTypeDisplay = (type: string) => {
-    switch (type) {
-      case 'super_admin': return { text: '超级管理员', color: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400', icon: '👑' };
-      case 'admin': return { text: '管理员', color: 'bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400', icon: '⚙️' };
-      default: return { text: '普通用户', color: 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400', icon: '👤' };
-    }
   };
 
   if (loading) {
@@ -633,26 +443,14 @@ const Settings: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab('preferences')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 ${
-                activeTab === 'preferences' 
-                  ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 whitespace-nowrap shrink-0 ${
+                activeTab === 'preferences'
+                  ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm'
                   : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
               {t('settings.tabPreferences')}
             </button>
-            {(isAdmin || isOwner) && (
-              <button
-                onClick={() => setActiveTab('admin')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all duration-200 ${
-                  activeTab === 'admin' 
-                    ? 'bg-white dark:bg-gray-700 text-purple-600 dark:text-purple-400 shadow-sm' 
-                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
-                }`}
-              >
-                👑 {t('settings.tabAdmin')}
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -788,10 +586,13 @@ const Settings: React.FC = () => {
                     </span>
                   </div>
                   {(user?.role === 'admin' || user?.role === 'super_admin' || user?.role === 'owner') && (
-                    <div className="pt-3 border-t border-dashed border-gray-100 dark:border-gray-700 flex justify-center">
+                    <div className="pt-3 border-t border-dashed border-gray-100 dark:border-gray-700 space-y-2">
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        用户权限、落地页配置、邀请码配额与系统维护已统一归入全屏管理控制台。
+                      </p>
                       <button
                         onClick={() => navigate('/admin/dashboard')}
-                        className="w-full py-2.5 px-4 bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-xl text-sm font-semibold shadow-md hover:opacity-90 transition flex items-center justify-center gap-2"
+                        className="w-full min-h-[42px] py-2.5 px-4 bg-gradient-to-r from-sky-500 to-indigo-600 text-white rounded-xl text-sm font-semibold shadow-sm hover:opacity-95 transition flex items-center justify-center gap-2"
                       >
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
@@ -1256,444 +1057,6 @@ const Settings: React.FC = () => {
             </motion.div>
           )}
 
-          {/* 管理面板 */}
-          {(isAdmin || isOwner) && activeTab === 'admin' && (
-            <motion.div
-              key="admin"
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              variants={cardVariants}
-              className="flex flex-col lg:flex-row gap-6"
-            >
-              {/* 移动端/平板端快速导航 */}
-              <div className="block lg:hidden w-full overflow-x-auto pb-2 scrollbar-none sticky top-16 bg-gradient-to-b from-gray-50 to-transparent dark:from-gray-900 z-10 py-1">
-                <div className="flex gap-2 px-1">
-                  {adminNavItems.map((item) => (
-                    <button
-                      key={item.id}
-                      onClick={() => scrollToSection(item.id)}
-                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shadow-sm transition-all duration-200 ${
-                        activeSection === item.id
-                          ? `bg-gradient-to-r ${item.color} text-white`
-                          : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-700 hover:bg-gray-50'
-                      }`}
-                    >
-                      <span>{item.icon}</span>
-                      <span>{item.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 左侧目录导航 */}
-              <div className="hidden lg:block w-64 flex-shrink-0 sticky top-24 h-fit">
-                <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-4 border border-gray-100 dark:border-gray-700">
-                  <div className="flex items-center gap-2 mb-4 px-2 pb-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-lg">📋</span>
-                    <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400">{t('settings.adminQuickNav')}</h3>
-                  </div>
-                  <div className="space-y-1.5">
-                    {adminNavItems.map((item) => (
-                      <button
-                        key={item.id}
-                        onClick={() => scrollToSection(item.id)}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-200 ${
-                          activeSection === item.id
-                            ? `bg-gradient-to-r ${item.color} text-white shadow-md`
-                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
-                        }`}
-                      >
-                        <span className="text-lg">{item.icon}</span>
-                        <span className="font-medium">{item.label}</span>
-                        {activeSection === item.id && <span className="ml-auto text-xs opacity-70">●</span>}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* 右侧内容区 */}
-              <div ref={contentRef} className="flex-1 space-y-6">
-                {/* 维护模式控制 */}
-                {isSuperAdmin && (
-                  <div id="admin-section-maintenance" className="scroll-mt-20">
-                    <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-xl overflow-hidden border border-gray-100 dark:border-gray-700 transition-all">
-                      {/* 头部渐变栏 */}
-                      <div className="bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-500 px-6 py-5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-3">
-                            <span className="text-3xl filter drop-shadow">🔧</span>
-                            <div>
-                              <h2 className="text-xl font-bold text-white tracking-wide">服务器维护控制中心</h2>
-                              <p className="text-white/80 text-xs mt-0.5">实时配置服务器可访问状态、公告与时间同步</p>
-                            </div>
-                          </div>
-                          {maintenanceEnabled ? (
-                            <span className="px-3.5 py-1 text-xs font-bold bg-red-500/90 text-white rounded-full animate-pulse border border-red-400 flex items-center gap-1.5 shadow">
-                              <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
-                              正在维护中
-                            </span>
-                          ) : (
-                            <span className="px-3.5 py-1 text-xs font-bold bg-emerald-500/90 text-white rounded-full border border-emerald-400 flex items-center gap-1.5 shadow">
-                              <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                              正常运行中
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      
-                      <div className="p-6 space-y-6">
-                        {/* 状态看板 (Bento Style Card) */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-5 bg-gray-50 dark:bg-gray-900/60 rounded-2xl border border-gray-100 dark:border-gray-800">
-                          <div className="space-y-1.5">
-                            <span className="text-xs text-gray-400 font-medium">当前控制源</span>
-                            <div className="flex items-center gap-2">
-                              {maintenanceEnabled ? (
-                                maintenanceTriggerType === 'schedule' ? (
-                                  <span className="px-2.5 py-1 text-xs bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400 font-semibold rounded-lg border border-purple-200 dark:border-purple-800">
-                                    ⏰ 定时维护计划
-                                  </span>
-                                ) : (
-                                  <span className="px-2.5 py-1 text-xs bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-semibold rounded-lg border border-amber-200 dark:border-amber-800">
-                                    👤 管理员手动
-                                  </span>
-                                )
-                              ) : (
-                                <span className="text-sm font-semibold text-gray-600 dark:text-gray-300">无活跃限制</span>
-                              )}
-                            </div>
-                          </div>
-                          <div className="space-y-1.5">
-                            <span className="text-xs text-gray-400 font-medium">管理员权限</span>
-                            <div>
-                              {exemptAdmin ? (
-                                <span className="px-2.5 py-1 text-xs bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400 font-semibold rounded-lg border border-purple-200 dark:border-purple-800">
-                                  👑 免受维护拦截
-                                </span>
-                              ) : (
-                                <span className="px-2.5 py-1 text-xs bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400 font-semibold rounded-lg border border-gray-200 dark:border-gray-700">
-                                  🔒 同样拦截管理员
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <div className="space-y-1.5">
-                            <span className="text-xs text-gray-400 font-medium">时间状态同步</span>
-                            <div>
-                              {maintenanceEnabled && maintenanceEndTime ? (
-                                <span className="text-xs font-semibold text-rose-500 flex items-center gap-1">
-                                  ⏳ 倒计时进行中...
-                                </span>
-                              ) : (
-                                <span className="text-xs font-medium text-gray-500">
-                                  {maintenanceEnabled ? '未设置预计恢复时间' : '服务器处于对外开放状态'}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* 核心开关组 */}
-                        <div className="space-y-4">
-                          <div className="flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 hover:shadow-sm transition-all">
-                            <div>
-                              <span className="text-gray-800 dark:text-gray-200 font-semibold text-sm">紧急维护模式总开关</span>
-                              <p className="text-xs text-gray-400 mt-0.5">开启后，系统将拒绝一切普通用户的访问请求</p>
-                            </div>
-                            <button
-                              onClick={toggleMaintenance}
-                              disabled={togglingMaintenance}
-                              className={`relative inline-flex h-8 w-14 items-center rounded-full transition-all duration-300 outline-none ${maintenanceEnabled ? 'bg-red-500 shadow-md shadow-red-200 dark:shadow-none' : 'bg-gray-300 dark:bg-gray-600'}`}
-                            >
-                              <span className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-all duration-300 ${maintenanceEnabled ? 'translate-x-7' : 'translate-x-1'}`} />
-                            </button>
-                          </div>
-
-                          <div className="flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 hover:shadow-sm transition-all">
-                            <div>
-                              <span className="text-gray-800 dark:text-gray-200 font-semibold text-sm">👑 授权管理员白名单豁免</span>
-                              <p className="text-xs text-gray-400 mt-0.5">开启后，应用管理员将免受维护提示拦截，可正常登录系统调试</p>
-                            </div>
-                            <button
-                              onClick={toggleExemptAdmin}
-                              disabled={togglingExempt}
-                              className={`relative inline-flex h-8 w-14 items-center rounded-full transition-all duration-300 outline-none ${exemptAdmin ? 'bg-indigo-500 shadow-md shadow-indigo-200 dark:shadow-none' : 'bg-gray-300 dark:bg-gray-600'}`}
-                            >
-                              <span className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-all duration-300 ${exemptAdmin ? 'translate-x-7' : 'translate-x-1'}`} />
-                            </button>
-                          </div>
-                        </div>
-                        
-                        {/* 提示消息与预计恢复时间设置 */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                          <div className="space-y-2">
-                            <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider">📝 维护提示公告</label>
-                            <textarea
-                              value={maintenanceMessage}
-                              onChange={(e) => setMaintenanceMessage(e.target.value)}
-                              className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-600 outline-none transition resize-none text-sm leading-relaxed text-gray-700 dark:text-gray-300"
-                              rows={3}
-                              placeholder="服务器正在维护中，请稍后再试。"
-                              disabled={togglingMaintenance}
-                            />
-                          </div>
-                          
-                          <div className="space-y-2 flex flex-col justify-between">
-                            <div className="space-y-2">
-                              <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider">⏰ 预计恢复时间 (倒计时同步)</label>
-                              <GlassDatePicker
-                                selected={maintenanceEndTime}
-                                onChange={setMaintenanceEndTime}
-                                showTimeSelect
-                                placeholderText="选择预计恢复截止时间"
-                                className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl focus:ring-2 focus:ring-purple-500 outline-none transition text-sm text-gray-700 dark:text-gray-300"
-                                disabled={togglingMaintenance}
-                              />
-                            </div>
-                            <p className="text-xs text-gray-400 leading-relaxed">
-                              💡 倒计时设置将自动同步至前端，用户可实时查看剩余维护时间，到期将自动重连或引导用户刷新。
-                            </p>
-                          </div>
-                        </div>
-                        
-                        {/* 保存设置按钮 */}
-                        <div className="flex gap-4 pt-2 border-t border-gray-100 dark:border-gray-700">
-                          {maintenanceEnabled && (
-                            <button
-                              onClick={saveMaintenanceSettings}
-                              disabled={togglingMaintenance}
-                              className="flex-1 bg-gradient-to-r from-blue-500 to-indigo-600 text-white py-3 rounded-2xl font-semibold hover:from-blue-600 hover:to-indigo-700 transition active:scale-[0.98] disabled:opacity-50 shadow-md shadow-blue-200 dark:shadow-none"
-                            >
-                              {togglingMaintenance ? '保存中...' : '💾 保存实时配置'}
-                            </button>
-                          )}
-                          <button
-                            onClick={toggleMaintenance}
-                            disabled={togglingMaintenance}
-                            className={`flex-1 py-3 rounded-2xl font-semibold transition active:scale-[0.98] disabled:opacity-50 shadow-md ${
-                              maintenanceEnabled 
-                                ? 'bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300' 
-                                : 'bg-gradient-to-r from-red-500 to-rose-600 text-white hover:from-red-600 hover:to-rose-700 shadow-rose-200 dark:shadow-none'
-                            }`}
-                          >
-                            {togglingMaintenance ? '处理中...' : (maintenanceEnabled ? '🔒 关闭紧急维护' : '🔓 启动紧急维护')}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 定时维护计划 */}
-                {isSuperAdmin && (
-                  <div id="admin-section-schedule" className="scroll-mt-20">
-                    <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg overflow-hidden">
-                      <div className="bg-gradient-to-r from-purple-500 to-pink-500 px-6 py-4">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl">📅</span>
-                          <h2 className="text-lg font-semibold text-white">定时维护计划</h2>
-                        </div>
-                        <p className="text-white/80 text-sm mt-1">设置定时维护，到时间自动开启，结束后自动关闭</p>
-                      </div>
-                      <div className="p-6">
-                        <MaintenanceScheduler />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 创建邀请码 */}
-                <div id="admin-section-invite" className="scroll-mt-20">
-                  <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg overflow-hidden">
-                    <div className="bg-gradient-to-r from-emerald-500 to-teal-500 px-6 py-4">
-                      <div className="flex items-center gap-2">
-                        <span className="text-2xl">📨</span>
-                        <h2 className="text-lg font-semibold text-white">创建邀请码</h2>
-                      </div>
-                      <p className="text-white/80 text-sm mt-1">生成新用户注册所需的邀请码</p>
-                    </div>
-                    <div className="p-6">
-                      <div className="space-y-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">邀请码类型</label>
-                          <div className="flex gap-3 flex-wrap">
-                            <button
-                              onClick={() => setInviteType('user')}
-                              className={`px-4 py-2 rounded-xl font-medium transition ${
-                                inviteType === 'user'
-                                  ? 'bg-gradient-to-r from-blue-500 to-cyan-600 text-white shadow-md'
-                                  : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200'
-                              }`}
-                            >
-                              👤 普通用户
-                            </button>
-                            {canCreateAdmin && (
-                              <button
-                                onClick={() => setInviteType('admin')}
-                                className={`px-4 py-2 rounded-xl font-medium transition ${
-                                  inviteType === 'admin'
-                                    ? 'bg-gradient-to-r from-purple-500 to-pink-600 text-white shadow-md'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200'
-                                }`}
-                              >
-                                ⚙️ 管理员
-                              </button>
-                            )}
-                            {canCreateSuperAdmin && (
-                              <button
-                                onClick={() => setInviteType('super_admin')}
-                                className={`px-4 py-2 rounded-xl font-medium transition ${
-                                  inviteType === 'super_admin'
-                                    ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md'
-                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200'
-                                }`}
-                              >
-                                👑 超级管理员
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">🎫 自定义邀请码（可选）</label>
-                          <input
-                            type="text"
-                            value={customCode}
-                            onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-                            placeholder="留空则自动生成，如: SA-MYCODE001"
-                            className="w-full px-4 py-2 border border-gray-200 dark:border-gray-700 rounded-xl bg-gray-50 dark:bg-gray-900 focus:ring-2 focus:ring-emerald-500 outline-none"
-                            maxLength={30}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">📊 最大使用次数: {maxUses}</label>
-                          <input
-                            type="range"
-                            min="1"
-                            max="100"
-                            value={maxUses}
-                            onChange={(e) => setMaxUses(parseInt(e.target.value))}
-                            className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer dark:bg-gray-700 accent-emerald-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">⏰ 有效期: {expiresInDays} 天</label>
-                          <input
-                            type="range"
-                            min="1"
-                            max="365"
-                            value={expiresInDays}
-                            onChange={(e) => setExpiresInDays(parseInt(e.target.value))}
-                            className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer dark:bg-gray-700 accent-emerald-500"
-                          />
-                        </div>
-
-                        <button
-                          onClick={handleCreateInviteCode}
-                          disabled={creatingInvite}
-                          className="w-full bg-gradient-to-r from-emerald-500 to-teal-600 text-white py-3 rounded-xl font-medium hover:from-emerald-600 hover:to-teal-700 transition disabled:opacity-50 shadow-md"
-                        >
-                          {creatingInvite ? '✨ 创建中...' : '🎁 生成邀请码'}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 邀请码列表 */}
-                <div id="admin-section-inviteList" className="scroll-mt-20">
-                  <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg overflow-hidden">
-                    <div className="bg-gradient-to-r from-indigo-500 to-purple-500 px-6 py-4">
-                      <div className="flex justify-between items-center">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl">📋</span>
-                          <h2 className="text-lg font-semibold text-white">邀请码列表</h2>
-                        </div>
-                        <button onClick={loadInviteCodes} className="text-sm bg-white/20 hover:bg-white/30 px-3 py-1 rounded-lg transition text-white">🔄 刷新</button>
-                      </div>
-                      <p className="text-white/80 text-sm mt-1">管理已生成的邀请码</p>
-                    </div>
-                    <div className="p-6">
-                      {loadingInvites ? (
-                        <div className="text-center py-12 text-gray-400">
-                          <div className="animate-spin inline-block w-6 h-6 border-2 border-gray-400 border-t-transparent rounded-full"></div>
-                          <p className="mt-2">加载中...</p>
-                        </div>
-                      ) : inviteCodes.length === 0 ? (
-                        <div className="text-center py-12 text-gray-400">
-                          <span className="text-5xl mb-3 block">📭</span>
-                          <p>暂无邀请码</p>
-                          <p className="text-xs mt-1">点击上方创建你的第一个邀请码</p>
-                        </div>
-                      ) : (
-                        <div className="space-y-3 max-h-96 overflow-y-auto pr-2">
-                          {inviteCodes.map((code) => {
-                            const typeInfo = getInviteTypeDisplay(code.type);
-                            const isExpired = new Date(code.expiresAt) < new Date() && code.usesCount < code.maxUses;
-                            const isFullyUsed = code.usesCount >= code.maxUses;
-                            const isUsed = !!code.usedBy;
-                            
-                            return (
-                              <div key={code._id} className={`p-4 rounded-xl border transition-all hover:shadow-md ${
-                                isUsed || isFullyUsed
-                                  ? 'bg-gray-50 dark:bg-gray-700/50 border-gray-200 dark:border-gray-600 opacity-70'
-                                  : isExpired
-                                  ? 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800'
-                                  : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-emerald-300'
-                              }`}>
-                                <div className="flex items-center justify-between flex-wrap gap-2">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <code className={`text-sm font-mono font-bold px-2 py-1 rounded ${
-                                      code.type === 'super_admin' ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400' :
-                                      code.type === 'admin' ? 'bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400' : 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400'
-                                    }`}>{code.code}</code>
-                                    <span className={`text-xs px-2 py-0.5 rounded-full ${typeInfo.color}`}>{typeInfo.icon} {typeInfo.text}</span>
-                                    {isUsed && <span className="text-xs bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400 px-2 py-0.5 rounded-full">✅ 已使用</span>}
-                                    {!isUsed && isFullyUsed && <span className="text-xs bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400 px-2 py-0.5 rounded-full">📊 已达上限</span>}
-                                    {!isUsed && !isFullyUsed && isExpired && <span className="text-xs bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 px-2 py-0.5 rounded-full">⏰ 已过期</span>}
-                                  </div>
-                                  <div className="flex items-center gap-3">
-                                    <span className="text-xs text-gray-400">📊 {code.usesCount}/{code.maxUses} 次</span>
-                                    {!isUsed && !isFullyUsed && !isExpired && (
-                                      <button onClick={() => handleDeleteInviteCode(code._id)} className="text-xs text-red-400 hover:text-red-600 transition px-2 py-1 rounded hover:bg-red-50">🗑️ 删除</button>
-                                    )}
-                                  </div>
-                                </div>
-                                <div className="mt-2 text-xs text-gray-500 flex flex-wrap gap-3">
-                                  <span>👤 创建者: {code.createdBy?.username}</span>
-                                  <span>📅 有效期至: {new Date(code.expiresAt).toLocaleDateString()}</span>
-                                </div>
-                                {code.usedBy && (
-                                  <div className="mt-1 text-xs text-green-600">✅ 使用者: {code.usedBy.username} {code.usedAt && `于 ${new Date(code.usedAt).toLocaleDateString()}`}</div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 权限说明 */}
-                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 rounded-2xl p-5 border border-blue-100 dark:border-blue-800">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-xl">👑</span>
-                    <h3 className="font-semibold text-blue-700 dark:text-blue-300">权限说明</h3>
-                  </div>
-                  <p className="text-sm text-blue-700 dark:text-blue-300 leading-relaxed">
-                    • 超级管理员 (owner/super_admin)：可以创建所有类型的邀请码<br />
-                    • 管理员 (admin)：只能创建普通用户邀请码，每天1个<br />
-                    • 邀请码支持多次使用（可设置最大使用次数）<br />
-                    • 支持自定义邀请码（注意不要重复）
-                  </p>
-                </div>
-              </div>
-            </motion.div>
-          )}
         </AnimatePresence>
       </div>
     </motion.div>

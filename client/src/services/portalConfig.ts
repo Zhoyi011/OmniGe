@@ -21,110 +21,113 @@ export interface MilestoneItem {
   highlight?: boolean;
 }
 
-export interface PortalConfig {
+export interface LandingConfig {
   version: string;
+  heroBadge: string;
   slogan: string;
   subSlogan: string;
+  announcementEnabled: boolean;
+  announcement: string;
+  characterModeTitle: string;
+  characterModeDesc: string;
+  selfModeTitle: string;
+  selfModeDesc: string;
+  featuredPersonaIds: string[];
+}
+
+export interface PortalConfig extends LandingConfig {
   team: TeamMember[];
   timeline: MilestoneItem[];
-  announcement?: string;
 }
 
-export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
+export const DEFAULT_LANDING_CONFIG: LandingConfig = {
   version: 'v1.0.0',
-  slogan: 'AI 角色扮演聊天室 · 开启你的第二人生',
-  subSlogan: '海量高灵性 AI 角色，跨时空心动对白，星海语音大厅与墨香阁独立站联动宇宙。',
-  team: [
-    {
-      id: 'member-1',
-      name: 'OmniGe 架构团队',
-      roleTag: '核心研发 & 双核隔离架构',
-      avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=OmniGeCore',
-      socialUrl: 'https://github.com',
-      githubUrl: 'https://github.com',
-      joinDate: '2025-01',
-      bio: '专注高性能 Full-Stack 双核隔离架构，打造灵敏、安全、极速响应的二次元 AI 社交场景。'
-    },
-    {
-      id: 'member-2',
-      name: '墨香阁文案团队',
-      roleTag: '互动剧情 & 角色世界观',
-      avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=MoxianggeWriter',
-      githubUrl: 'https://github.com',
-      joinDate: '2025-03',
-      bio: '为角色赋予独一无二的灵魂与故事线，设计百变羁绊、好感度事件及千人千面对话风格。'
-    },
-    {
-      id: 'member-3',
-      name: '天仪阁 UI 视觉引擎',
-      roleTag: '海盐玻璃 UI & 交互设计',
-      avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=TianyiVisual',
-      socialUrl: 'https://github.com',
-      joinDate: '2025-06',
-      bio: '匠心雕琢晶莹毛玻璃美学与海盐彩虹渐变，完美适配 Mobile, Tablet 与 Desktop 三端。'
-    }
-  ],
-  timeline: [
-    {
-      id: 'm-1',
-      version: 'v0.1.0',
-      date: '2025-01-15',
-      title: '万物阁项目正式立项',
-      description: '确定“二次元 AI 角色陪伴与双核隔离架构”全景构想，搭建前后端解耦基础设施。',
-      badge: '创世纪',
-      highlight: false
-    },
-    {
-      id: 'm-2',
-      version: 'v0.5.0',
-      date: '2025-06-20',
-      title: '墨香阁互动小说与信封邮箱上线',
-      description: '引入互动创想社区与跨时空角色来信功能，实现好感度触发礼物派送与心动日记。',
-      badge: '重大升级',
-      highlight: false
-    },
-    {
-      id: 'm-3',
-      version: 'v0.8.0',
-      date: '2025-11-10',
-      title: '教堂大厅与 CP 专属小窝',
-      description: '解锁角色婚誓缔结、语音群聊房间与 24h 陪伴打卡，社交羁绊全量铺开。',
-      badge: '生态扩展',
-      highlight: false
-    },
-    {
-      id: 'm-4',
-      version: 'v1.0.0',
-      date: '2026-08-11',
-      title: '万物阁 1.0 正式版 & 动态 Portal 发布',
-      description: '全量推出动态 Portal 门户页、滚动渐变展台、多端下载矩阵与 24h 维护通行口令。',
-      badge: '正式上线',
-      highlight: true
-    }
-  ]
+  heroBadge: '万物阁 OmniGe · 双模式 AI 对戏与社交宇宙',
+  slogan: '一面入戏扮演 · 一面真实同行',
+  subSlogan:
+    '随时在「角色说」与「本人说」之间丝滑切换，与海量性格鲜明的 AI 伙伴及同好共创沉浸对白、语音房共演与墨香阁联动故事。',
+  announcementEnabled: false,
+  announcement: '',
+  characterModeTitle: '角色说 · 沉浸语C对戏',
+  characterModeDesc:
+    '佩戴专属角色马甲进入群聊或 1v1 对戏，搭配动作神态描写、*动作* 高亮与好感度记忆，随时 @AI 共演推进剧情。',
+  selfModeTitle: '本人说 · 真实社交沟通',
+  selfModeDesc:
+    '一键卸下剧本以真实身份与好友或 AI 伙伴日常畅聊，清晰标记发言身份，打破二次元演绎与真实交友的边界。',
+  featuredPersonaIds: [],
 };
 
-const STORAGE_KEY = 'omnige_portal_config';
+export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
+  ...DEFAULT_LANDING_CONFIG,
+  team: [],
+  timeline: [],
+};
 
-export function getPortalConfig(): PortalConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return { ...DEFAULT_PORTAL_CONFIG, ...parsed };
-    }
-  } catch (e) {
-    console.warn('Failed to parse portal config, using default:', e);
-  }
-  return DEFAULT_PORTAL_CONFIG;
+const LANDING_STORAGE_KEY = 'omnige_landing_config';
+const LEGACY_STORAGE_KEY = 'omnige_portal_config';
+
+export function normalizeLandingConfig(raw?: Partial<LandingConfig> | null): LandingConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_LANDING_CONFIG };
+  return {
+    version: typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : DEFAULT_LANDING_CONFIG.version,
+    heroBadge: typeof raw.heroBadge === 'string' && raw.heroBadge.trim() ? raw.heroBadge.trim() : DEFAULT_LANDING_CONFIG.heroBadge,
+    slogan: typeof raw.slogan === 'string' && raw.slogan.trim() ? raw.slogan.trim() : DEFAULT_LANDING_CONFIG.slogan,
+    subSlogan: typeof raw.subSlogan === 'string' && raw.subSlogan.trim() ? raw.subSlogan.trim() : DEFAULT_LANDING_CONFIG.subSlogan,
+    announcementEnabled: Boolean(raw.announcementEnabled && typeof raw.announcement === 'string' && raw.announcement.trim()),
+    announcement: typeof raw.announcement === 'string' ? raw.announcement : '',
+    characterModeTitle:
+      typeof raw.characterModeTitle === 'string' && raw.characterModeTitle.trim()
+        ? raw.characterModeTitle.trim()
+        : DEFAULT_LANDING_CONFIG.characterModeTitle,
+    characterModeDesc:
+      typeof raw.characterModeDesc === 'string' && raw.characterModeDesc.trim()
+        ? raw.characterModeDesc.trim()
+        : DEFAULT_LANDING_CONFIG.characterModeDesc,
+    selfModeTitle:
+      typeof raw.selfModeTitle === 'string' && raw.selfModeTitle.trim()
+        ? raw.selfModeTitle.trim()
+        : DEFAULT_LANDING_CONFIG.selfModeTitle,
+    selfModeDesc:
+      typeof raw.selfModeDesc === 'string' && raw.selfModeDesc.trim()
+        ? raw.selfModeDesc.trim()
+        : DEFAULT_LANDING_CONFIG.selfModeDesc,
+    featuredPersonaIds: Array.isArray(raw.featuredPersonaIds)
+      ? raw.featuredPersonaIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [],
+  };
 }
 
-export function savePortalConfig(config: PortalConfig): void {
+export function getLandingConfig(): LandingConfig {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-    // Trigger custom window event for instant update across components
+    const raw = localStorage.getItem(LANDING_STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (raw) {
+      return normalizeLandingConfig(JSON.parse(raw));
+    }
+  } catch (e) {
+    console.warn('Failed to parse landing config, using default:', e);
+  }
+  return { ...DEFAULT_LANDING_CONFIG };
+}
+
+export function saveLandingConfig(config: LandingConfig): void {
+  const normalized = normalizeLandingConfig(config);
+  try {
+    localStorage.setItem(LANDING_STORAGE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new Event('omnige_landing_config_updated'));
     window.dispatchEvent(new Event('omnige_portal_config_updated'));
   } catch (e) {
-    console.error('Failed to save portal config:', e);
+    console.error('Failed to save landing config:', e);
   }
+}
+
+export function getPortalConfig(): PortalConfig {
+  const landing = getLandingConfig();
+  return {
+    ...DEFAULT_PORTAL_CONFIG,
+    ...landing,
+  };
+}
+
+export function savePortalConfig(config: Partial<PortalConfig>): void {
+  saveLandingConfig(normalizeLandingConfig(config));
 }

@@ -1,0 +1,1769 @@
+// client/src/components/admin/AdminWorkbench.tsx
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  BarChart3,
+  Users,
+  Sparkles,
+  Server,
+  Megaphone,
+  Search,
+  CheckCircle2,
+  Lock,
+  Unlock,
+  Send,
+  Shield,
+  ArrowLeft,
+  ExternalLink,
+  Copy,
+  Trash2,
+  RefreshCw,
+  Key,
+  CalendarClock,
+  Check,
+  AlertTriangle,
+  Bot,
+  User as UserIcon,
+} from 'lucide-react';
+import toast from 'react-hot-toast';
+import { adminApi, type User } from '../../services/api';
+import { type InviteQuotaInfo } from '../../services/inviteApi';
+import {
+  DEFAULT_LANDING_CONFIG,
+  getLandingConfig,
+  normalizeLandingConfig,
+  saveLandingConfig,
+  type LandingConfig,
+} from '../../services/portalConfig';
+import { supabase } from '../../lib/supabase';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
+import {
+  canManageTargetUser,
+  getRoleDisplayMeta,
+  getUserStatusMeta,
+  isNormalUserStatus,
+} from '../../utils/userStatus';
+import { useAppData } from '../../contexts/AppDataContext';
+import MaintenanceControl from './MaintenanceControl';
+import MaintenanceScheduler from './MaintenanceScheduler';
+
+export type AdminModuleTab = 'overview' | 'users' | 'landing' | 'operations' | 'broadcast';
+
+interface InviteCodeRecord {
+  _id: string;
+  code: string;
+  type: 'user' | 'admin' | 'super_admin';
+  createdBy: { username: string; role: string };
+  usedBy?: { username: string; email: string };
+  usedAt?: string;
+  isActive: boolean;
+  expiresAt: string;
+  createdAt: string;
+  maxUses: number;
+  usesCount: number;
+}
+
+interface SelectableCharacter {
+  key: string;
+  source: 'persona' | 'ai';
+  id: string;
+  name: string;
+  avatar: string;
+  subtitle: string;
+}
+
+interface AdminWorkbenchProps {
+  initialTab?: AdminModuleTab;
+  onClose?: () => void;
+}
+
+const MODULE_NAV: Array<{
+  id: AdminModuleTab;
+  label: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'overview', label: '概览指标', subtitle: '全站实时统计', icon: BarChart3 },
+  { id: 'users', label: '用户与权限', subtitle: '角色等级与风控', icon: Users },
+  { id: 'landing', label: '落地页配置', subtitle: '品牌内容与展示角色', icon: Sparkles },
+  { id: 'operations', label: '运维与邀请码', subtitle: '维护计划与邀请配额', icon: Server },
+  { id: 'broadcast', label: '全站广播', subtitle: '系统通知推送', icon: Megaphone },
+];
+
+export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
+  initialTab = 'overview',
+  onClose,
+}) => {
+  const navigate = useNavigate();
+  const { userInfo } = useAppData();
+  const currentRole = userInfo?.role || 'user';
+  const currentUserId = userInfo?._id || '';
+  const isSuperOrOwner = currentRole === 'owner' || currentRole === 'super_admin';
+
+  const [activeTab, setActiveTab] = useState<AdminModuleTab>(initialTab);
+
+  // Overview stats
+  const [stats, setStats] = useState<{
+    totalUsers: number;
+    totalApprovedPersonas: number;
+    totalAiPersonas: number;
+    totalChatMessages: number;
+    totalGroups: number;
+    activeInvites: number;
+  } | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+
+  // Users & permissions
+  const [users, setUsers] = useState<User[]>([]);
+  const [allUsersCache, setAllUsersCache] = useState<User[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'owner' | 'super_admin' | 'admin' | 'user'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'normal' | 'muted' | 'banned'>('all');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [showFreezeModal, setShowFreezeModal] = useState(false);
+  const [freezeDuration, setFreezeDuration] = useState('24h');
+  const [freezeReason, setFreezeReason] = useState('违规发言与扰乱秩序');
+  const [freezing, setFreezing] = useState(false);
+  const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+
+  // Landing Page config
+  const [landingConfig, setLandingConfig] = useState<LandingConfig>(() => getLandingConfig());
+  const [landingLoading, setLandingLoading] = useState(false);
+  const [savingLanding, setSavingLanding] = useState(false);
+  const [availableChars, setAvailableChars] = useState<SelectableCharacter[]>([]);
+
+  // Operations: Exempt Admin & Invites
+  const [exemptAdmin, setExemptAdmin] = useState(true);
+  const [togglingExempt, setTogglingExempt] = useState(false);
+  const [inviteCodes, setInviteCodes] = useState<InviteCodeRecord[]>([]);
+  const [loadingInvites, setLoadingInvites] = useState(false);
+  const [inviteQuota, setInviteQuota] = useState<InviteQuotaInfo | null>(null);
+  const [inviteType, setInviteType] = useState<'user' | 'admin' | 'super_admin'>('user');
+  const [customCode, setCustomCode] = useState('');
+  const [maxUses, setMaxUses] = useState(1);
+  const [expiresInDays, setExpiresInDays] = useState(7);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Broadcast
+  const [broadcastTitle, setBroadcastTitle] = useState('');
+  const [broadcastContent, setBroadcastContent] = useState('');
+  const [broadcasting, setBroadcasting] = useState(false);
+
+  const loadOverviewStats = useCallback(async () => {
+    setStatsLoading(true);
+    try {
+      const [
+        { count: userCount },
+        { count: personaCount },
+        { count: aiPersonaCount },
+        { count: messageCount },
+        { count: roomCount },
+        { count: inviteCount },
+      ] = await Promise.all([
+        supabase.from('profiles').select('id', { count: 'exact', head: true }),
+        supabase.from('personas').select('id', { count: 'exact', head: true }).eq('status', 'approved'),
+        supabase.from('ai_personas').select('id', { count: 'exact', head: true }),
+        supabase.from('messages').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
+        supabase.from('rooms').select('id', { count: 'exact', head: true }).eq('is_active', true),
+        supabase.from('invite_codes').select('id', { count: 'exact', head: true }).eq('is_active', true),
+      ]);
+      setStats({
+        totalUsers: userCount || 0,
+        totalApprovedPersonas: personaCount || 0,
+        totalAiPersonas: aiPersonaCount || 0,
+        totalChatMessages: messageCount || 0,
+        totalGroups: roomCount || 0,
+        activeInvites: inviteCount || 0,
+      });
+    } catch (err: any) {
+      toast.error(err?.message || '加载全站统计失败');
+    } finally {
+      setStatsLoading(false);
+    }
+  }, []);
+
+  const applyUserFilters = useCallback(
+    (source: User[], targetPage: number) => {
+      const q = userSearch.trim().toLowerCase();
+      const filtered = source.filter((u) => {
+        if (q) {
+          const hit =
+            u.username.toLowerCase().includes(q) ||
+            (u.displayName || '').toLowerCase().includes(q) ||
+            (u.email || '').toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+        if (statusFilter === 'normal' && !isNormalUserStatus(u.status)) return false;
+        if (statusFilter === 'muted' && String(u.status).toLowerCase() !== 'muted') return false;
+        if (statusFilter === 'banned' && String(u.status).toLowerCase() !== 'banned') return false;
+        return true;
+      });
+      const pageSize = 20;
+      const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      const safePage = Math.min(targetPage, pages);
+      setTotalPages(pages);
+      setUsers(filtered.slice((safePage - 1) * pageSize, safePage * pageSize));
+    },
+    [roleFilter, statusFilter, userSearch]
+  );
+
+  const loadUsers = useCallback(async () => {
+    setUsersLoading(true);
+    try {
+      const all = await adminApi.getUsers();
+      setAllUsersCache(all);
+      applyUserFilters(all, page);
+    } catch (err: any) {
+      toast.error(err?.message || '加载用户列表失败');
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [applyUserFilters, page]);
+
+  useEffect(() => {
+    if (allUsersCache.length > 0) {
+      applyUserFilters(allUsersCache, page);
+    }
+  }, [allUsersCache, applyUserFilters, page]);
+
+  const loadLandingSection = useCallback(async () => {
+    setLandingLoading(true);
+    try {
+      const [{ data: landingRemote }, { data: legacyRemote }, personasRes, aiRes] = await Promise.all([
+        readSystemSetting<Partial<LandingConfig> | null>('landing_config', null),
+        readSystemSetting<Partial<LandingConfig> | null>('portal_config', null),
+        supabase
+          .from('personas')
+          .select('id, name, avatar, description, personality')
+          .eq('is_public', true)
+          .eq('status', 'approved')
+          .order('created_at', { ascending: false })
+          .limit(30),
+        supabase
+          .from('ai_personas')
+          .select('id, name, avatar, description, personality')
+          .or('is_public.eq.true,is_default.eq.true')
+          .order('created_at', { ascending: false })
+          .limit(30),
+      ]);
+
+      const sourceConfig =
+        landingRemote && Object.keys(landingRemote).length > 0
+          ? landingRemote
+          : legacyRemote && Object.keys(legacyRemote).length > 0
+          ? legacyRemote
+          : getLandingConfig();
+      const merged = normalizeLandingConfig(sourceConfig);
+      saveLandingConfig(merged);
+      setLandingConfig(merged);
+
+      const chars: SelectableCharacter[] = [];
+      for (const row of aiRes.data || []) {
+        chars.push({
+          key: `ai:${row.id}`,
+          source: 'ai',
+          id: String(row.id),
+          name: String(row.name || '未命名 AI'),
+          avatar: String(row.avatar || DEFAULT_AVATAR_URL),
+          subtitle: String(row.personality || row.description || 'AI 共演伙伴'),
+        });
+      }
+      for (const row of personasRes.data || []) {
+        chars.push({
+          key: `persona:${row.id}`,
+          source: 'persona',
+          id: String(row.id),
+          name: String(row.name || '未命名角色'),
+          avatar: String(row.avatar || DEFAULT_AVATAR_URL),
+          subtitle: String(row.description || row.personality || '用户创作角色'),
+        });
+      }
+      setAvailableChars(chars);
+    } catch (err: any) {
+      toast.error(err?.message || '加载落地页配置失败');
+    } finally {
+      setLandingLoading(false);
+    }
+  }, []);
+
+  const loadOperationsData = useCallback(async () => {
+    setLoadingInvites(true);
+    try {
+      const [exemptRes, codes, quota] = await Promise.all([
+        readSystemSetting<{ exemptAdmin?: boolean }>('maintenance', {}),
+        adminApi.getInviteCodes(),
+        adminApi.getInviteQuota().catch(() => null),
+      ]);
+      setExemptAdmin(exemptRes.data?.exemptAdmin !== false);
+      setInviteCodes(codes as InviteCodeRecord[]);
+      if (quota) setInviteQuota(quota);
+    } catch (err: any) {
+      toast.error(err?.message || '加载运维与邀请码数据失败');
+    } finally {
+      setLoadingInvites(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'overview') void loadOverviewStats();
+    else if (activeTab === 'users') void loadUsers();
+    else if (activeTab === 'landing') void loadLandingSection();
+    else if (activeTab === 'operations') void loadOperationsData();
+  }, [activeTab, loadLandingSection, loadOperationsData, loadOverviewStats, loadUsers]);
+
+  const handleExit = () => {
+    if (onClose) {
+      onClose();
+    } else {
+      navigate('/chat');
+    }
+  };
+
+  const handleRoleChange = async (u: User, newRole: 'user' | 'admin' | 'super_admin') => {
+    if (u.role === newRole) return;
+    setUpdatingRoleId(u._id);
+    try {
+      await adminApi.updateUserRole(u._id, newRole);
+      setUsers((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item)));
+      setAllUsersCache((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item)));
+      toast.success(`已将 ${u.username} 的身份更新为 ${getRoleDisplayMeta(newRole).label}`);
+    } catch (err: any) {
+      toast.error(err?.message || '更新角色等级失败');
+    } finally {
+      setUpdatingRoleId(null);
+    }
+  };
+
+  const handleFreezeUser = async () => {
+    if (!selectedUser) return;
+    setFreezing(true);
+    try {
+      const targetStatus = freezeDuration === '7d' || freezeDuration === 'perm' ? 'banned' : 'muted';
+      await adminApi.updateUserStatus(selectedUser._id, targetStatus);
+      setUsers((prev) =>
+        prev.map((item) => (item._id === selectedUser._id ? { ...item, status: targetStatus } : item))
+      );
+      setAllUsersCache((prev) =>
+        prev.map((item) => (item._id === selectedUser._id ? { ...item, status: targetStatus } : item))
+      );
+      toast.success(`已更新风控状态：${freezeReason}`);
+      setShowFreezeModal(false);
+    } catch (err: any) {
+      toast.error(err?.message || '操作失败');
+    } finally {
+      setFreezing(false);
+    }
+  };
+
+  const handleUnbanUser = async (u: User) => {
+    try {
+      await adminApi.updateUserStatus(u._id, 'active');
+      setUsers((prev) => prev.map((item) => (item._id === u._id ? { ...item, status: 'active' } : item)));
+      setAllUsersCache((prev) => prev.map((item) => (item._id === u._id ? { ...item, status: 'active' } : item)));
+      toast.success(`用户 ${u.username} 已恢复正常状态`);
+    } catch (err: any) {
+      toast.error(err?.message || '恢复账号失败');
+    }
+  };
+
+  const handleSaveLanding = async () => {
+    setSavingLanding(true);
+    try {
+      const normalized = normalizeLandingConfig(landingConfig);
+      saveLandingConfig(normalized);
+      const res = await upsertSystemSetting(
+        'landing_config',
+        normalized as unknown as Record<string, unknown>
+      );
+      if (!res.ok) throw new Error(res.errorMessage);
+      setLandingConfig(normalized);
+      toast.success('落地页配置已保存并同步全站');
+    } catch (err: any) {
+      toast.error(err?.message || '保存落地页配置失败');
+    } finally {
+      setSavingLanding(false);
+    }
+  };
+
+  const toggleFeaturedChar = (charKey: string) => {
+    setLandingConfig((prev) => {
+      const exists = prev.featuredPersonaIds.includes(charKey);
+      if (exists) {
+        return {
+          ...prev,
+          featuredPersonaIds: prev.featuredPersonaIds.filter((k) => k !== charKey),
+        };
+      }
+      if (prev.featuredPersonaIds.length >= 6) {
+        toast.error('最多可精选 6 个展示角色');
+        return prev;
+      }
+      return {
+        ...prev,
+        featuredPersonaIds: [...prev.featuredPersonaIds, charKey],
+      };
+    });
+  };
+
+  const handleToggleExemptAdmin = async () => {
+    setTogglingExempt(true);
+    try {
+      const next = !exemptAdmin;
+      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
+      const res = await upsertSystemSetting('maintenance', {
+        ...prevVal,
+        exemptAdmin: next,
+      });
+      if (!res.ok) throw new Error(res.errorMessage);
+      setExemptAdmin(next);
+      toast.success(next ? '已开启管理员维护豁免' : '已关闭管理员维护豁免');
+    } catch (err: any) {
+      toast.error(err?.message || '更新白名单配置失败');
+    } finally {
+      setTogglingExempt(false);
+    }
+  };
+
+  const handleCreateInviteCode = async () => {
+    if (
+      inviteType === 'admin' &&
+      inviteQuota &&
+      inviteQuota.adminMonthlyLimit !== null &&
+      inviteQuota.adminRemainingThisMonth <= 0
+    ) {
+      toast.error('普通管理员本月仅可创建 1 个管理员邀请码，额度已用完');
+      return;
+    }
+
+    setCreatingInvite(true);
+    try {
+      const res = await adminApi.generateInviteCode(
+        customCode.trim() || undefined,
+        inviteType,
+        expiresInDays,
+        maxUses
+      );
+      toast.success(`邀请码已创建：${res.code}`);
+      setCustomCode('');
+      await loadOperationsData();
+    } catch (err: any) {
+      toast.error(err?.message || '创建邀请码失败');
+    } finally {
+      setCreatingInvite(false);
+    }
+  };
+
+  const handleDeleteInviteCode = async (codeId: string) => {
+    try {
+      await adminApi.deleteInviteCode(codeId);
+      setInviteCodes((prev) => prev.filter((c) => c._id !== codeId));
+      toast.success('邀请码已删除');
+    } catch (err: any) {
+      toast.error(err?.message || '删除邀请码失败');
+    }
+  };
+
+  const handleCopyInvite = async (codeId: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedId(codeId);
+      toast.success('已复制邀请码');
+      setTimeout(() => setCopiedId((curr) => (curr === codeId ? null : curr)), 1800);
+    } catch {
+      toast.error('复制失败，请手动复制');
+    }
+  };
+
+  const handleSendBroadcast = async () => {
+    if (!broadcastTitle.trim() || !broadcastContent.trim()) {
+      toast.error('请填写完整的广播标题与正文');
+      return;
+    }
+
+    setBroadcasting(true);
+    try {
+      const targetUsers = allUsersCache.length > 0 ? allUsersCache : await adminApi.getUsers();
+      const rows = targetUsers.map((u) => ({
+        user_id: u._id,
+        type: 'system',
+        message: `【${broadcastTitle.trim()}】${broadcastContent.trim()}`,
+      }));
+      if (rows.length > 0) {
+        const { error } = await supabase.from('notifications').insert(rows);
+        if (error) throw error;
+      }
+      toast.success(`全站广播已推送给 ${rows.length} 位用户`);
+      setBroadcastTitle('');
+      setBroadcastContent('');
+    } catch (err: any) {
+      toast.error(err?.message || '发送全站广播失败');
+    } finally {
+      setBroadcasting(false);
+    }
+  };
+
+  const activeNavMeta = MODULE_NAV.find((m) => m.id === activeTab) || MODULE_NAV[0];
+  const currentRoleMeta = getRoleDisplayMeta(currentRole);
+
+  const adminMonthlyExhausted =
+    !isSuperOrOwner &&
+    inviteQuota !== null &&
+    inviteQuota.adminMonthlyLimit !== null &&
+    inviteQuota.adminRemainingThisMonth <= 0;
+
+  return (
+    <div
+      data-unified-ui="true"
+      className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row overflow-x-hidden"
+    >
+      {/* 桌面端左侧固定侧边栏 */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-[100dvh] bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-r border-slate-200/80 dark:border-slate-800">
+        <div className="px-5 h-16 border-b border-slate-200/80 dark:border-slate-800 flex items-center gap-3 shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/60 flex items-center justify-center shrink-0">
+            <Shield className="w-4.5 h-4.5 text-sky-600 dark:text-sky-400" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-slate-900 dark:text-white truncate whitespace-nowrap">
+              万物阁管理后台
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              OmniGe Console
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {MODULE_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-semibold border border-sky-200/80 dark:border-sky-800/70'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 border border-transparent'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    active ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                />
+                <span className="text-sm whitespace-nowrap">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3 shrink-0">
+          {userInfo && (
+            <div className="flex items-center gap-2.5 px-2">
+              <img
+                src={userInfo.avatar || DEFAULT_AVATAR_URL}
+                alt={userInfo.username}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {userInfo.displayName || userInfo.username}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {currentRoleMeta.label}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleExit}
+            className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>返回聊天大厅</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* 右侧主内容区 */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* 顶部标题栏 */}
+        <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={handleExit}
+                className="lg:hidden min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+                aria-label="返回"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                  {activeNavMeta.label}
+                </h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                  管理后台 / {activeNavMeta.label} · {activeNavMeta.subtitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>品牌落地页</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 移动端横向滚动单行胶囊导航 */}
+          <div className="lg:hidden border-t border-slate-200/70 dark:border-slate-800 px-3 py-2 overflow-x-auto scrollbar-none">
+            <div className="flex items-center gap-2 min-w-max">
+              {MODULE_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </header>
+
+        {/* 工作台内容主体 */}
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+          {/* ==================== 1. 概览指标 ==================== */}
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>注册总用户数</span>
+                    <Users className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  </div>
+                  <div className="mt-3 text-3xl font-bold text-slate-900 dark:text-white font-mono tabular-nums">
+                    {statsLoading ? '—' : stats?.totalUsers ?? 0}
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    含站长、管理员与社区成员
+                  </p>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>已审批角色 · AI 伙伴</span>
+                    <Bot className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  </div>
+                  <div className="mt-3 text-3xl font-bold text-slate-900 dark:text-white font-mono tabular-nums">
+                    {statsLoading
+                      ? '—'
+                      : `${stats?.totalApprovedPersonas ?? 0} / ${stats?.totalAiPersonas ?? 0}`}
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    用户角色与 AI 共演角色总数
+                  </p>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>群组房间 · 全站消息</span>
+                    <Send className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div className="mt-3 text-3xl font-bold text-slate-900 dark:text-white font-mono tabular-nums">
+                    {statsLoading
+                      ? '—'
+                      : `${stats?.totalGroups ?? 0} · ${stats?.totalChatMessages ?? 0}`}
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    活跃聊天室与有效消息统计
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">快捷管理入口</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      常用运维、权限管控与落地页内容配置
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadOverviewStats()}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${statsLoading ? 'animate-spin' : ''}`} />
+                    <span>刷新数据</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('users')}
+                    className="min-h-[44px] p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">用户与风控</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      调整身份权限、禁言或解封异常账号
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('landing')}
+                    className="min-h-[44px] p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">品牌落地页</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      编辑主标题、双模式介绍与首页精选角色
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('operations')}
+                    className="min-h-[44px] p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      邀请码（{stats?.activeInvites ?? 0} 生效中）
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      生成邀请码、管理维护开关与定时计划
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('broadcast')}
+                    className="min-h-[44px] p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">全站广播</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      向全站用户信箱推送公告或活动提醒
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 2. 用户与权限 ==================== */}
+          {activeTab === 'users' && (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl overflow-x-auto">
+                    {(
+                      [
+                        { id: 'all', label: '全部状态' },
+                        { id: 'normal', label: '正常' },
+                        { id: 'muted', label: '已禁言' },
+                        { id: 'banned', label: '已封禁' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter(st.id);
+                          setPage(1);
+                        }}
+                        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          statusFilter === st.id
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <select
+                    value={roleFilter}
+                    onChange={(e) => {
+                      setRoleFilter(e.target.value as any);
+                      setPage(1);
+                    }}
+                    className="min-h-[40px] px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-700 dark:text-slate-200 outline-none"
+                  >
+                    <option value="all">全部身份</option>
+                    <option value="owner">站长 (Owner)</option>
+                    <option value="super_admin">超级管理员</option>
+                    <option value="admin">管理员</option>
+                    <option value="user">普通用户</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2 w-full md:w-72">
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      placeholder="搜索用户名、昵称或邮箱..."
+                      value={userSearch}
+                      onChange={(e) => {
+                        setUserSearch(e.target.value);
+                        setPage(1);
+                      }}
+                      className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-3.5 pr-9 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-500"
+                    />
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadUsers()}
+                    className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer"
+                    title="刷新用户列表"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${usersLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* 桌面端表格 */}
+              <div className="hidden md:block bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
+                <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">用户</th>
+                      <th className="py-3 px-4 font-semibold">身份权限</th>
+                      <th className="py-3 px-4 font-semibold">账号状态</th>
+                      <th className="py-3 px-4 font-semibold">注册时间</th>
+                      <th className="py-3 px-4 font-semibold text-right">管理操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {usersLoading ? (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-slate-400">
+                          正在加载用户数据...
+                        </td>
+                      </tr>
+                    ) : users.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-slate-400">
+                          没有找到符合筛选条件的用户
+                        </td>
+                      </tr>
+                    ) : (
+                      users.map((u) => {
+                        const statusMeta = getUserStatusMeta(u.status);
+                        const roleMeta = getRoleDisplayMeta(u.role);
+                        const perm = canManageTargetUser(currentRole, currentUserId, u.role, u._id);
+                        const isNormal = isNormalUserStatus(u.status);
+
+                        return (
+                          <tr key={u._id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2.5">
+                                <img
+                                  src={u.avatar || DEFAULT_AVATAR_URL}
+                                  alt={u.username}
+                                  referrerPolicy="no-referrer"
+                                  className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                    {u.displayName || u.username}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                                    @{u.username} {u.email ? `· ${u.email}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-4">
+                              {perm.canChangeRole && isSuperOrOwner ? (
+                                <select
+                                  value={u.role || 'user'}
+                                  disabled={updatingRoleId === u._id}
+                                  onChange={(e) =>
+                                    void handleRoleChange(
+                                      u,
+                                      e.target.value as 'user' | 'admin' | 'super_admin'
+                                    )
+                                  }
+                                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none"
+                                >
+                                  <option value="user">普通用户</option>
+                                  <option value="admin">管理员</option>
+                                  {currentRole === 'owner' && (
+                                    <option value="super_admin">超级管理员</option>
+                                  )}
+                                </select>
+                              ) : (
+                                <span className={`font-semibold ${roleMeta.textClass}`}>
+                                  {roleMeta.label}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-4">
+                              <span className={`inline-flex items-center gap-1.5 font-semibold ${statusMeta.textClass}`}>
+                                {statusMeta.label}
+                              </span>
+                            </td>
+
+                            <td className="py-3 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—'}
+                            </td>
+
+                            <td className="py-3 px-4 text-right">
+                              {perm.isProtected ? (
+                                <span className="text-xs text-slate-400 dark:text-slate-500">
+                                  {perm.reason || '受系统保护'}
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center gap-2">
+                                  {isNormal ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedUser(u);
+                                        setShowFreezeModal(true);
+                                      }}
+                                      className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                    >
+                                      <Lock className="w-3.5 h-3.5" />
+                                      <span>风控处置</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleUnbanUser(u)}
+                                      className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                    >
+                                      <Unlock className="w-3.5 h-3.5" />
+                                      <span>恢复正常</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 移动端卡片列表 */}
+              <div className="md:hidden space-y-3">
+                {usersLoading ? (
+                  <div className="p-8 text-center text-xs text-slate-400 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
+                    正在加载用户数据...
+                  </div>
+                ) : users.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
+                    没有找到符合筛选条件的用户
+                  </div>
+                ) : (
+                  users.map((u) => {
+                    const statusMeta = getUserStatusMeta(u.status);
+                    const roleMeta = getRoleDisplayMeta(u.role);
+                    const perm = canManageTargetUser(currentRole, currentUserId, u.role, u._id);
+                    const isNormal = isNormalUserStatus(u.status);
+
+                    return (
+                      <div
+                        key={u._id}
+                        className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={u.avatar || DEFAULT_AVATAR_URL}
+                              alt={u.username}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {u.displayName || u.username}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
+                                @{u.username}
+                              </div>
+                            </div>
+                          </div>
+                          <span className={`text-xs font-semibold shrink-0 ${statusMeta.textClass}`}>
+                            {statusMeta.label}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                          <span className={`font-semibold ${roleMeta.textClass}`}>{roleMeta.label}</span>
+                          <span className="font-mono tabular-nums">
+                            {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—'}
+                          </span>
+                        </div>
+
+                        {perm.isProtected ? (
+                          <div className="text-xs text-slate-400 dark:text-slate-500">
+                            {perm.reason || '受系统保护账号'}
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {perm.canChangeRole && isSuperOrOwner && (
+                              <select
+                                value={u.role || 'user'}
+                                disabled={updatingRoleId === u._id}
+                                onChange={(e) =>
+                                  void handleRoleChange(
+                                    u,
+                                    e.target.value as 'user' | 'admin' | 'super_admin'
+                                  )
+                                }
+                                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200"
+                              >
+                                <option value="user">普通用户</option>
+                                <option value="admin">管理员</option>
+                                {currentRole === 'owner' && (
+                                  <option value="super_admin">超级管理员</option>
+                                )}
+                              </select>
+                            )}
+                            {isNormal ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedUser(u);
+                                  setShowFreezeModal(true);
+                                }}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>风控处置</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnbanUser(u)}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                              >
+                                <Unlock className="w-3.5 h-3.5" />
+                                <span>恢复正常</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
+                <span className="font-mono tabular-nums">
+                  第 {page} / {totalPages} 页
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPage(Math.max(1, page - 1))}
+                    disabled={page <= 1}
+                    className="min-h-[40px] px-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl disabled:opacity-40 font-medium cursor-pointer"
+                  >
+                    上一页
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPage(Math.min(totalPages, page + 1))}
+                    disabled={page >= totalPages}
+                    className="min-h-[40px] px-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl disabled:opacity-40 font-medium cursor-pointer"
+                  >
+                    下一页
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 3. 落地页配置 ==================== */}
+          {activeTab === 'landing' && (
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    万物阁 OmniGe 品牌落地页配置
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    实时同步至首页 `/` 的品牌标语、公告横幅、双模式玩法说明及精选角色展示。
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLandingConfig({ ...DEFAULT_LANDING_CONFIG })}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    恢复默认文案
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveLanding()}
+                    disabled={savingLanding || landingLoading}
+                    className="min-h-[40px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{savingLanding ? '保存中...' : '保存并发布落地页'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* 品牌主视觉文案 */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">品牌定位与主标语</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                        顶部引导标语
+                      </label>
+                      <input
+                        type="text"
+                        value={landingConfig.heroBadge}
+                        onChange={(e) => setLandingConfig({ ...landingConfig, heroBadge: e.target.value })}
+                        className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                        展示版本号
+                      </label>
+                      <input
+                        type="text"
+                        value={landingConfig.version}
+                        onChange={(e) => setLandingConfig({ ...landingConfig, version: e.target.value })}
+                        className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-mono outline-none focus:border-sky-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      主标题 Slogan（支持以 · 分行突出）
+                    </label>
+                    <input
+                      type="text"
+                      value={landingConfig.slogan}
+                      onChange={(e) => setLandingConfig({ ...landingConfig, slogan: e.target.value })}
+                      className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      副标题阐述
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={landingConfig.subSlogan}
+                      onChange={(e) => setLandingConfig({ ...landingConfig, subSlogan: e.target.value })}
+                      className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500 resize-none"
+                    />
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        顶部运营公告横幅
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLandingConfig({
+                            ...landingConfig,
+                            announcementEnabled: !landingConfig.announcementEnabled,
+                          })
+                        }
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
+                          landingConfig.announcementEnabled ? 'bg-sky-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                            landingConfig.announcementEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={landingConfig.announcement}
+                      onChange={(e) => setLandingConfig({ ...landingConfig, announcement: e.target.value })}
+                      placeholder="输入首页顶部公告文案（开启开关后展示）"
+                      className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                    />
+                  </div>
+                </div>
+
+                {/* 双模式玩法文案 */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">双模式玩法介绍</h3>
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                        模式一标题（角色说）
+                      </label>
+                      <input
+                        type="text"
+                        value={landingConfig.characterModeTitle}
+                        onChange={(e) =>
+                          setLandingConfig({ ...landingConfig, characterModeTitle: e.target.value })
+                        }
+                        className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                        模式一说明
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={landingConfig.characterModeDesc}
+                        onChange={(e) =>
+                          setLandingConfig({ ...landingConfig, characterModeDesc: e.target.value })
+                        }
+                        className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500 resize-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                        模式二标题（本人说）
+                      </label>
+                      <input
+                        type="text"
+                        value={landingConfig.selfModeTitle}
+                        onChange={(e) =>
+                          setLandingConfig({ ...landingConfig, selfModeTitle: e.target.value })
+                        }
+                        className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                        模式二说明
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={landingConfig.selfModeDesc}
+                        onChange={(e) =>
+                          setLandingConfig({ ...landingConfig, selfModeDesc: e.target.value })
+                        }
+                        className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500 resize-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 精选展示角色（从真实 Supabase 公开角色/AI角色勾选） */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      落地页特色角色展示（已选 {landingConfig.featuredPersonaIds.length} / 6）
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      直接从云端已审核公开角色与 AI 共演伙伴中挑选；若未指定，首页将自动拉取最新公开角色。
+                    </p>
+                  </div>
+                  {landingConfig.featuredPersonaIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLandingConfig({ ...landingConfig, featuredPersonaIds: [] })}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      清空手选（使用自动推荐）
+                    </button>
+                  )}
+                </div>
+
+                {landingLoading ? (
+                  <div className="py-8 text-center text-xs text-slate-400">正在同步云端公开角色...</div>
+                ) : availableChars.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">
+                    暂无已审核的公开角色或 AI 伙伴可供展示
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[360px] overflow-y-auto pr-1">
+                    {availableChars.map((ch) => {
+                      const selected = landingConfig.featuredPersonaIds.includes(ch.key);
+                      return (
+                        <button
+                          key={ch.key}
+                          type="button"
+                          onClick={() => toggleFeaturedChar(ch.key)}
+                          className={`p-3 rounded-xl border text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                            selected
+                              ? 'bg-sky-50/90 dark:bg-sky-950/50 border-sky-400 dark:border-sky-600'
+                              : 'bg-slate-50/80 dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                          }`}
+                        >
+                          <img
+                            src={ch.avatar || DEFAULT_AVATAR_URL}
+                            alt={ch.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {ch.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {ch.source === 'ai' ? 'AI 伙伴' : '社区角色'} · {ch.subtitle}
+                            </div>
+                          </div>
+                          {selected && <Check className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 4. 运维与邀请码 ==================== */}
+          {activeTab === 'operations' && (
+            <div className="space-y-6">
+              {/* 邀请码创建 & 配额 */}
+              <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+                <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Key className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">创建邀请码</h2>
+                    </div>
+                  </div>
+
+                  {/* 本月配额状态提示 */}
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
+                    {isSuperOrOwner ? (
+                      <div className="text-slate-700 dark:text-slate-200 font-medium">
+                        {currentRole === 'owner' ? '站长权限' : '超级管理员权限'} · 可无限创建所有等级邀请码
+                      </div>
+                    ) : (
+                      <>
+                        <div className="font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
+                          本月管理员邀请码配额：已用 {inviteQuota?.adminUsedThisMonth ?? 0} / 1
+                        </div>
+                        <div className="text-slate-500 dark:text-slate-400">
+                          普通成员邀请码可随时创建；每月最多发放 1 个管理员邀请码，不附带额外货币奖励。
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* 邀请码类型选择 */}
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
+                      邀请码类型
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setInviteType('user')}
+                        className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                          inviteType === 'user'
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <UserIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span>普通用户</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setInviteType('admin')}
+                        disabled={adminMonthlyExhausted}
+                        className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                          inviteType === 'admin'
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <Shield className="w-3.5 h-3.5 shrink-0" />
+                        <span>管理员</span>
+                      </button>
+
+                      {isSuperOrOwner && (
+                        <button
+                          type="button"
+                          onClick={() => setInviteType('super_admin')}
+                          className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                            inviteType === 'super_admin'
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>超级管理员</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      自定义邀请码（可选）
+                    </label>
+                    <input
+                      type="text"
+                      value={customCode}
+                      onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                      placeholder="留空自动生成，如 OMNIGE2026"
+                      maxLength={30}
+                      className="w-full min-h-[40px] px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                      <span>最大使用次数</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">{maxUses} 次</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="1"
+                      max="100"
+                      value={maxUses}
+                      onChange={(e) => setMaxUses(parseInt(e.target.value, 10))}
+                      className="w-full accent-sky-600 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                      <span>有效天数</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">{expiresInDays} 天</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="1"
+                      max="365"
+                      value={expiresInDays}
+                      onChange={(e) => setExpiresInDays(parseInt(e.target.value, 10))}
+                      className="w-full accent-sky-600 cursor-pointer"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateInviteCode()}
+                    disabled={
+                      creatingInvite || (inviteType === 'admin' && adminMonthlyExhausted)
+                    }
+                    className="w-full min-h-[44px] py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {creatingInvite ? '生成中...' : '生成邀请码'}
+                  </button>
+                </div>
+
+                {/* 邀请码列表 */}
+                <div className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 mb-4">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                        已生成邀请码（<span className="font-mono tabular-nums">{inviteCodes.length}</span>）
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        点击复制分享给新成员或受邀管理员
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadOperationsData()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingInvites ? 'animate-spin' : ''}`} />
+                      <span>刷新</span>
+                    </button>
+                  </div>
+
+                  {loadingInvites ? (
+                    <div className="py-12 text-center text-xs text-slate-400">正在加载邀请码列表...</div>
+                  ) : inviteCodes.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">
+                      暂无邀请码，可在左侧创建第一枚邀请码
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                      {inviteCodes.map((code) => {
+                        const isExpired =
+                          new Date(code.expiresAt) < new Date() && code.usesCount < code.maxUses;
+                        const isFullyUsed = code.usesCount >= code.maxUses;
+                        const typeLabel =
+                          code.type === 'super_admin'
+                            ? '超级管理员'
+                            : code.type === 'admin'
+                            ? '管理员'
+                            : '普通用户';
+                        const statusLabel = isFullyUsed
+                          ? '已用尽'
+                          : isExpired
+                          ? '已过期'
+                          : '生效中';
+                        const statusClass = isFullyUsed
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : isExpired
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-600 dark:text-emerald-400';
+
+                        return (
+                          <div
+                            key={code._id}
+                            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <code className="text-sm font-mono font-bold text-slate-900 dark:text-white tracking-wide">
+                                  {code.code}
+                                </code>
+                                <span className="text-xs text-slate-500 dark:text-slate-400">
+                                  {typeLabel}
+                                </span>
+                                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                                  ·
+                                </span>
+                                <span className={`text-xs font-semibold ${statusClass}`}>
+                                  {statusLabel}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
+                                <span>创建者：{code.createdBy?.username || '系统'}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  次数 {code.usesCount}/{code.maxUses}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>到期 {new Date(code.expiresAt).toLocaleDateString()}</span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyInvite(code._id, code.code)}
+                                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                              >
+                                {copiedId === code._id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                <span>{copiedId === code._id ? '已复制' : '复制'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteInviteCode(code._id)}
+                                className="min-w-[36px] min-h-[36px] p-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer"
+                                title="删除邀请码"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 系统维护模式 & 定时计划（仅超级管理员与站长可见） */}
+              {isSuperOrOwner && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="space-y-4">
+                    <MaintenanceControl isSuperAdmin={isSuperOrOwner} />
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                          授权管理员维护白名单豁免
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          开启后，管理员账号在系统维护期间可正常进入调试与验证。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleExemptAdmin()}
+                        disabled={togglingExempt}
+                        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          exemptAdmin ? 'bg-sky-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                            exemptAdmin ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                    <div className="flex items-center gap-2">
+                      <CalendarClock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">定时维护计划</h2>
+                    </div>
+                    <MaintenanceScheduler />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== 5. 全站广播 ==================== */}
+          {activeTab === 'broadcast' && (
+            <div className="max-w-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">全站公告广播推送</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  公告将直接投递至全站所有已注册成员的系统通知信箱。
+                </p>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                    广播标题
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="例如：万物阁版本更新与新功能上线公告"
+                    value={broadcastTitle}
+                    onChange={(e) => setBroadcastTitle(e.target.value)}
+                    className="w-full min-h-[42px] px-4 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                    正文内容
+                  </label>
+                  <textarea
+                    rows={5}
+                    placeholder="请输入需要通知全站成员的完整说明..."
+                    value={broadcastContent}
+                    onChange={(e) => setBroadcastContent(e.target.value)}
+                    className="w-full p-4 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500 resize-none"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleSendBroadcast()}
+                    disabled={broadcasting || !broadcastTitle.trim() || !broadcastContent.trim()}
+                    className="min-h-[44px] px-6 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-2 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{broadcasting ? '广播推送中...' : '发送全站广播'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* 风控处罚确认弹窗 */}
+      {showFreezeModal && selectedUser && (
+        <div
+          className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm"
+          onClick={() => setShowFreezeModal(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-2xl space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <h4 className="text-sm font-bold">账号风控处置：{selectedUser.username}</h4>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="text-slate-600 dark:text-slate-300 block mb-1.5 font-medium">
+                  处罚类型
+                </label>
+                <select
+                  value={freezeDuration}
+                  onChange={(e) => setFreezeDuration(e.target.value)}
+                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+                >
+                  <option value="1h">禁言限制 (1 小时)</option>
+                  <option value="24h">禁言限制 (24 小时)</option>
+                  <option value="7d">封禁账号 (7 天)</option>
+                  <option value="perm">封禁账号 (永久)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-slate-600 dark:text-slate-300 block mb-1.5 font-medium">
+                  处罚原因说明
+                </label>
+                <input
+                  type="text"
+                  value={freezeReason}
+                  onChange={(e) => setFreezeReason(e.target.value)}
+                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowFreezeModal(false)}
+                className="min-h-[40px] px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 rounded-xl font-medium cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleFreezeUser()}
+                disabled={freezing}
+                className="min-h-[40px] px-4 py-2 bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                {freezing ? '提交中...' : '确认处置'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default AdminWorkbench;

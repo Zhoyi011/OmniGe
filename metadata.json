@@ -1,0 +1,10 @@
+{
+  "name": "万物阁 - 角色扮演聊天室",
+  "description": "沉浸式二次元 AI 角色扮演聊天与陪伴社区，支持 Web、PWA、Android、Windows 与 Linux 多端畅玩。",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

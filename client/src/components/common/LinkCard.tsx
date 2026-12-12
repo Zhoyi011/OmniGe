@@ -438,7 +438,7 @@ const LinkCard: React.FC<LinkCardProps> = ({ url, isSelf = false, onClose }) => 
       <motion.a
         initial={{ opacity: 0, y: 5 }}
         animate={{ opacity: 1, y: 0 }}
-        href={url}
+        href={/^https?:\/\//i.test(url) ? url : '#'}
         target="_blank"
         rel="noopener,noreferrer"
         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${

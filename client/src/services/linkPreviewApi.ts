@@ -1,4 +1,7 @@
 // client/src/services/linkPreviewApi.ts
+import { supabase } from '../lib/supabase';
+import { getDomain, getLinkType, isValidUrl } from '../utils/linkParser';
+
 export interface LinkPreview {
   originalUrl: string;
   expandedUrl?: string;
@@ -17,31 +20,96 @@ export interface LinkPreview {
   error?: boolean;
 }
 
-const buildLocalPreview = (url: string): LinkPreview => {
-  let domain = 'omnige.app';
+const previewSessionCache = new Map<string, LinkPreview>();
+
+export function sanitizeHttpUrl(rawUrl: string): string {
   try {
-    domain = new URL(url).hostname;
-  } catch {}
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '#';
+}
+
+const buildFallbackPreview = (url: string, hadError = false): LinkPreview => {
+  const safeUrl = sanitizeHttpUrl(url);
+  const normalizedUrl = safeUrl === '#' ? url : safeUrl;
+  const domain = getDomain(normalizedUrl) || 'external-link';
+  const linkType = getLinkType(normalizedUrl);
+  let originFavicon = '/favicon.svg';
+  try {
+    originFavicon = `${new URL(normalizedUrl).origin}/favicon.ico`;
+  } catch {
+    originFavicon = '/favicon.svg';
+  }
+
   return {
     originalUrl: url,
-    url,
+    url: normalizedUrl,
     title: domain,
-    description: '外部链接预览（纯前端展示模式）',
-    image: '',
-    favicon: '/favicon.svg',
+    description: hadError ? '暂未能拉取完整摘要，点击可安全确认后跳转访问' : normalizedUrl,
+    image: linkType === 'image' ? normalizedUrl : '',
+    favicon: originFavicon,
     siteName: domain,
-    type: 'website',
-    linkType: 'website',
+    type: linkType,
+    linkType,
     domain,
-    riskLevel: 'safe',
-    warnings: [],
+    riskLevel: normalizedUrl.startsWith('http://') ? 'suspicious' : 'safe',
+    warnings: normalizedUrl.startsWith('http://')
+      ? ['该链接未使用 HTTPS 加密传输，请注意隐私保护']
+      : [],
     isShortUrl: false,
+    error: hadError,
   };
 };
 
 export const linkPreviewApi = {
-  getBatchPreviews: async (urls: string[]): Promise<LinkPreview[]> =>
-    (urls || []).map(buildLocalPreview),
-  getSinglePreview: async (url: string): Promise<LinkPreview> => buildLocalPreview(url),
-  expandUrl: async (url: string) => ({ originalUrl: url, expandedUrl: url, isShortUrl: false }),
+  async getSinglePreview(url: string): Promise<LinkPreview> {
+    const trimmed = (url || '').trim();
+    if (!trimmed || !isValidUrl(trimmed) || sanitizeHttpUrl(trimmed) === '#') {
+      return buildFallbackPreview(trimmed, true);
+    }
+
+    const cached = previewSessionCache.get(trimmed);
+    if (cached) return cached;
+
+    try {
+      const { data, error } = await supabase.functions.invoke('media-proxy', {
+        body: {
+          action: 'link_preview',
+          url: trimmed,
+        },
+      });
+
+      if (!error && data?.preview && typeof data.preview === 'object') {
+        const preview = data.preview as LinkPreview;
+        previewSessionCache.set(trimmed, preview);
+        return preview;
+      }
+    } catch {
+      // fall through to clean domain-based fallback
+    }
+
+    const fallback = buildFallbackPreview(trimmed, false);
+    previewSessionCache.set(trimmed, fallback);
+    return fallback;
+  },
+
+  async getBatchPreviews(urls: string[]): Promise<LinkPreview[]> {
+    const uniqueUrls = Array.from(new Set((urls || []).filter(Boolean))).slice(0, 6);
+    if (uniqueUrls.length === 0) return [];
+    return Promise.all(uniqueUrls.map((u) => this.getSinglePreview(u)));
+  },
+
+  async expandUrl(url: string) {
+    const preview = await this.getSinglePreview(url);
+    return {
+      originalUrl: preview.originalUrl,
+      expandedUrl: preview.expandedUrl || preview.url,
+      isShortUrl: preview.isShortUrl,
+    };
+  },
 };

@@ -585,12 +585,57 @@ export const roomApi = {
     const user = await requireAuthUser();
     const { data: roomRows, error } = await supabase
       .from('rooms')
-      .select('*, room_members(id, user_id, status, last_read_at)')
+      .select('*, room_members(id, user_id, role, status, last_read_at, personas:persona_id(name, display_name))')
       .eq('is_active', true)
       .order('updated_at', { ascending: false });
 
     if (error) throw error;
-    const rooms = (roomRows || []).map((row) => mapDbRoom(row as Record<string, any>));
+    const rawRooms = roomRows || [];
+    const rooms = rawRooms.map((row) => mapDbRoom(row as Record<string, any>));
+
+    // 批量查询群主与房主成员资料，彻底解决“群主: ?”问题
+    const creatorUserIds = Array.from(
+      new Set(
+        rawRooms
+          .flatMap((r: any) => {
+            const ownerMember = Array.isArray(r.room_members)
+              ? r.room_members.find((m: any) => m.role === 'owner')
+              : null;
+            return [r.creator_user_id, ownerMember?.user_id];
+          })
+          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      )
+    );
+
+    const profileNameMap = new Map<string, string>();
+    if (creatorUserIds.length > 0) {
+      const { data: creatorProfiles } = await supabase
+        .from('profiles')
+        .select('id, username, display_name')
+        .in('id', creatorUserIds);
+
+      for (const p of creatorProfiles || []) {
+        const display = String(p.display_name || p.username || '').trim();
+        if (display) {
+          profileNameMap.set(String(p.id), display);
+        }
+      }
+    }
+
+    for (let i = 0; i < rooms.length; i++) {
+      const room = rooms[i];
+      const raw = rawRooms[i] as any;
+      if (!room.creatorName) {
+        const ownerMember = Array.isArray(raw?.room_members)
+          ? raw.room_members.find((m: any) => m.role === 'owner')
+          : null;
+        const ownerId = raw?.creator_user_id || ownerMember?.user_id;
+        const fromProfile = ownerId ? profileNameMap.get(String(ownerId)) : undefined;
+        const fromPersona =
+          ownerMember?.personas?.display_name || ownerMember?.personas?.name || undefined;
+        room.creatorName = fromProfile || fromPersona || '星海群主';
+      }
+    }
 
     // 获取最新激活角色
     const { activePersona } = await roomApi.getActivePersona();
@@ -631,7 +676,7 @@ export const roomApi = {
             isRecalled: Boolean(last.is_recalled),
           };
         }
-        const myMember = (roomRows || [])
+        const myMember = rawRooms
           .find((r: any) => String(r.id) === room._id)
           ?.room_members?.find((m: any) => m.user_id === user.id);
         if (!myMember) {
@@ -672,7 +717,10 @@ export const roomApi = {
     if (error) throw error;
 
     // 房主自动加入成员表（严禁将 AI 角色写入群主/管理员位置）
-    const { activePersona } = await roomApi.getActivePersona().catch(() => ({ activePersona: null }));
+    const [{ activePersona }, { data: creatorProfile }] = await Promise.all([
+      roomApi.getActivePersona().catch(() => ({ activePersona: null })),
+      supabase.from('profiles').select('username, display_name').eq('id', user.id).maybeSingle(),
+    ]);
     const activeP = activePersona?.personaId;
     const safeOwnerPersonaId = activeP?.category === 'ai' ? null : (activeP?._id || null);
     await supabase.from('room_members').upsert(
@@ -688,6 +736,13 @@ export const roomApi = {
 
     const mapped = mapDbRoom(roomRow as Record<string, any>);
     mapped.memberCount = 1;
+    mapped.creatorName =
+      creatorProfile?.display_name ||
+      creatorProfile?.username ||
+      activeP?.displayName ||
+      activeP?.name ||
+      user.email?.split('@')[0] ||
+      '群主';
     return {
       message: '聊天室创建成功',
       room: mapped,
@@ -784,33 +839,63 @@ export const roomApi = {
       options?.aiPersonaId ||
       (typeof options?.metadata?.aiPersonaId === 'string' ? options.metadata.aiPersonaId : null) ||
       null;
-    const { data, error } = await supabase
+
+    if (!roomId || !user?.id) {
+      throw new Error('会话身份或聊天室无效，请重新登录后重试');
+    }
+    const cleanContent = typeof content === 'string' ? content : String(content ?? '');
+    if (!cleanContent.trim() && !options?.isEmoji && !options?.isAudio && !options?.isPat) {
+      throw new Error('消息内容不能为空');
+    }
+
+    const basePayload = {
+      room_id: roomId,
+      user_id: user.id,
+      sender_user_id: user.id,
+      persona_id: personaId || null,
+      ai_persona_id: resolvedAiPersonaId,
+      speak_mode: resolvedSpeakMode,
+      content: cleanContent,
+      is_action: Boolean(options?.isAction),
+      is_audio: Boolean(options?.isAudio),
+      audio_url: options?.audioUrl || null,
+      audio_duration: options?.audioDuration ?? null,
+      is_pat: Boolean(options?.isPat),
+      pat_data: options?.patData || null,
+      is_emoji: Boolean(options?.isEmoji),
+      emoji_url: options?.emojiUrl || null,
+      reply_to: options?.replyToId || null,
+      mentions: options?.mentions || [],
+      metadata: {
+        ...(options?.metadata || {}),
+        speakerMode: resolvedSpeakMode,
+        ...(resolvedAiPersonaId ? { aiPersonaId: resolvedAiPersonaId } : {}),
+      },
+    };
+
+    let { data, error } = await supabase
       .from('messages')
-      .insert({
-        room_id: roomId,
-        user_id: user.id,
-        persona_id: personaId || null,
-        ai_persona_id: resolvedAiPersonaId,
-        speak_mode: resolvedSpeakMode,
-        content,
-        is_action: Boolean(options?.isAction),
-        is_audio: Boolean(options?.isAudio),
-        audio_url: options?.audioUrl || null,
-        audio_duration: options?.audioDuration ?? null,
-        is_pat: Boolean(options?.isPat),
-        pat_data: options?.patData || null,
-        is_emoji: Boolean(options?.isEmoji),
-        emoji_url: options?.emojiUrl || null,
-        reply_to: options?.replyToId || null,
-        mentions: options?.mentions || [],
-        metadata: {
-          ...(options?.metadata || {}),
-          speakerMode: resolvedSpeakMode,
-          ...(resolvedAiPersonaId ? { aiPersonaId: resolvedAiPersonaId } : {}),
-        },
-      })
+      .insert(basePayload)
       .select(MESSAGE_SELECT)
       .single();
+
+    // 兼容尚未新增 sender_user_id 列的早期库结构
+    if (error) {
+      const msgLower = String(error.message || '').toLowerCase();
+      if (
+        (error.code === 'PGRST204' || error.code === '42703') &&
+        msgLower.includes('sender_user_id')
+      ) {
+        const { sender_user_id: _omitted, ...legacyPayload } = basePayload;
+        const retry = await supabase
+          .from('messages')
+          .insert(legacyPayload)
+          .select(MESSAGE_SELECT)
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+    }
 
     if (error) throw error;
 
@@ -1118,6 +1203,10 @@ export const adminApi = {
     }));
   },
 
+  getInviteQuota: async () => {
+    return inviteApi.getQuota();
+  },
+
   generateInviteCode: async (
     customCode?: string,
     type: 'user' | 'admin' | 'super_admin' = 'user',
@@ -1126,14 +1215,14 @@ export const adminApi = {
   ): Promise<CreateInviteResponse> => {
     const res = await inviteApi.createAdminGrantCode({
       customCode,
-      type: type === 'user' ? 'admin_grant' : type,
+      type,
       expiresInDays,
       maxUses,
     });
     return {
       message: '邀请码已生成并写入云端',
       code: res.code,
-      type,
+      type: res.type || type,
       expiresAt: new Date(Date.now() + expiresInDays * 86400000).toISOString(),
       maxUses,
     };

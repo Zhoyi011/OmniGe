@@ -105,9 +105,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     return sanitizeInternalRedirectPath(params.get('redirect'), defaultTarget);
   };
 
+  const activePopupAuth = isAuthenticated ? null : pendingPopupAuth;
+
   useEffect(() => {
     if (isInitialized && isAuthenticated) {
-      setPendingPopupAuth(null);
       const params = new URLSearchParams(location.search);
       const target = sanitizeInternalRedirectPath(params.get('redirect'), '/chat');
       navigate(target, { replace: true });
@@ -128,12 +129,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   }, [location.search]);
 
   useEffect(() => {
-    if (!pendingPopupAuth) return;
+    if (!activePopupAuth) return;
     const timer = window.setInterval(() => {
       void refreshUserInfo();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [pendingPopupAuth, refreshUserInfo]);
+  }, [activePopupAuth, refreshUserInfo]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -264,43 +265,42 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const isBusy = loading || oauthLoading !== null;
 
   return (
-    <div className="min-h-screen bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 flex items-center justify-center p-4 relative overflow-hidden selection:bg-sky-200">
-      {/* 动态梦幻弥散浮动光晕 */}
-      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-pink-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob pointer-events-none" />
-      <div className="absolute top-1/3 right-1/4 w-96 h-96 bg-purple-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob animation-delay-2000 pointer-events-none" />
-      <div className="absolute bottom-1/4 left-1/3 w-96 h-96 bg-sky-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob animation-delay-4000 pointer-events-none" />
+    <div
+      data-unified-ui="true"
+      className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 flex items-center justify-center p-4 relative overflow-x-hidden selection:bg-sky-500 selection:text-white transition-colors duration-300"
+    >
+      {/* 统一海盐天青弥散背景光晕 */}
+      <div className="fixed top-0 left-1/4 w-[460px] h-[460px] bg-sky-200/35 dark:bg-sky-900/20 rounded-full blur-[120px] pointer-events-none" />
+      <div className="fixed bottom-0 right-1/4 w-[500px] h-[500px] bg-indigo-200/30 dark:bg-indigo-950/25 rounded-full blur-[130px] pointer-events-none" />
 
-      {/* 主卡片容器：高透光白晶毛玻璃质感 */}
+      {/* 主卡片容器：统一毛玻璃白晶/深曜石卡片 */}
       <motion.div
-        initial={{ opacity: 0, y: 20, scale: 0.95 }}
+        initial={{ opacity: 0, y: 16, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.5, ease: 'easeOut' }}
-        className="relative bg-white/80 backdrop-blur-2xl rounded-3xl shadow-2xl shadow-purple-500/10 w-full max-w-md border border-white/90 overflow-hidden text-slate-800"
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        className="relative z-10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl rounded-3xl shadow-sm w-full max-w-md border border-slate-200/80 dark:border-slate-800 overflow-hidden text-slate-800 dark:text-slate-100"
       >
-        {/* 顶部海盐彩虹渐变条 */}
-        <div className="h-2 bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400" />
+        {/* 顶部统一渐变条 */}
+        <div className="h-1.5 bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600" />
 
         <div className="p-6 sm:p-7">
           {/* Logo 与 标题 */}
           <div className="text-center mb-5">
-            <div className="inline-block p-3 bg-gradient-to-br from-sky-50 to-blue-50/80 rounded-2xl backdrop-blur-md mb-2.5 border border-sky-100 hover:scale-105 transition duration-300 shadow-md">
-              <img src="/favicon.svg" alt={t('common.appName')} className="w-12 h-12 drop-shadow-sm" />
+            <div className="inline-block p-3 bg-sky-50 dark:bg-slate-800 rounded-2xl mb-2.5 border border-sky-200/70 dark:border-slate-700 hover:scale-105 transition-transform duration-200 shadow-sm">
+              <img src="/favicon.svg" alt={t('common.appName')} className="w-11 h-11" />
             </div>
-            <h1
-              className="text-3xl font-extrabold text-slate-800 tracking-tight"
-              style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}
-            >
+            <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               {t('common.appName')}
             </h1>
-            <p className="text-slate-500 text-xs mt-1 font-medium">
+            <p className="text-slate-500 dark:text-slate-400 text-xs mt-1 font-medium">
               {t('auth.tagline')}
             </p>
           </div>
 
           {/* 深度链接意图暂存提示 Banner */}
           {pendingAction && (
-            <div className="mb-4 p-3 rounded-2xl bg-sky-50/90 border border-sky-200 text-sky-800 text-xs flex items-center gap-2.5 shadow-sm">
-              <Sparkles className="w-5 h-5 text-sky-500 shrink-0" />
+            <div className="mb-4 p-3 rounded-2xl bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/60 text-sky-800 dark:text-sky-200 text-xs flex items-center gap-2.5">
+              <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
               <p className="flex-1 leading-relaxed font-medium">{pendingAction.bannerHint}</p>
             </div>
           )}
@@ -311,7 +311,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               type="button"
               onClick={() => handleOAuthLogin('google')}
               disabled={isBusy}
-              className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white/95 hover:bg-white border border-slate-200/90 hover:border-sky-300 rounded-xl text-xs font-semibold text-slate-700 shadow-sm transition active:scale-[0.98] disabled:opacity-50"
+              className="min-h-[40px] flex items-center justify-center gap-1.5 py-2 px-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 hover:border-sky-300 dark:hover:border-sky-500/60 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 shadow-sm transition active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
             >
               {oauthLoading === 'google' ? (
                 <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
@@ -325,7 +325,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               type="button"
               onClick={() => handleOAuthLogin('github')}
               disabled={isBusy}
-              className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-900 rounded-xl text-xs font-semibold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-50"
+              className="min-h-[40px] flex items-center justify-center gap-1.5 py-2 px-3 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 border border-slate-900 dark:border-slate-700 rounded-xl text-xs font-semibold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
             >
               {oauthLoading === 'github' ? (
                 <Loader2 className="w-4 h-4 animate-spin text-white" />
@@ -339,7 +339,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               type="button"
               onClick={() => handleOAuthLogin('discord')}
               disabled={isBusy}
-              className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-[#5865F2] hover:bg-[#4752C4] border border-[#5865F2] rounded-xl text-xs font-semibold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-50"
+              className="min-h-[40px] flex items-center justify-center gap-1.5 py-2 px-3 bg-[#5865F2] hover:bg-[#4752C4] border border-[#5865F2] rounded-xl text-xs font-semibold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
             >
               {oauthLoading === 'discord' ? (
                 <Loader2 className="w-4 h-4 animate-spin text-white" />
@@ -351,21 +351,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           </div>
 
           {/* iframe 破框弹窗授权提示 */}
-          {pendingPopupAuth && (
-            <div className="mb-4 p-3.5 rounded-2xl bg-sky-50/95 border border-sky-200 text-sky-900 text-xs space-y-2 shadow-sm">
+          {activePopupAuth && (
+            <div className="mb-4 p-3.5 rounded-2xl bg-sky-50/95 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/60 text-sky-900 dark:text-sky-100 text-xs space-y-2">
               <p className="font-semibold flex items-center gap-1.5">
                 <ExternalLink className="w-4 h-4 text-sky-500 shrink-0" />
                 <span>{t('auth.oauthOpened')}</span>
               </p>
-              <p className="text-sky-700 leading-relaxed">
+              <p className="text-sky-700 dark:text-sky-300 leading-relaxed">
                 {t('auth.oauthPopupHint')}
               </p>
               <div className="flex flex-wrap gap-2 pt-0.5">
-                {pendingPopupAuth.url && (
+                {activePopupAuth.url && (
                   <button
                     type="button"
-                    onClick={() => window.open(pendingPopupAuth.url, '_blank', 'noopener,noreferrer')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500 text-white font-semibold hover:bg-sky-600 transition"
+                    onClick={() => window.open(activePopupAuth.url, '_blank', 'noopener,noreferrer')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500 text-white font-semibold hover:bg-sky-600 transition"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>{t('auth.openAuthPage')}</span>
@@ -375,7 +375,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   type="button"
                   onClick={handleManualSyncSession}
                   disabled={syncingSession}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-sky-200 text-sky-700 font-semibold hover:bg-sky-100/60 transition disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-semibold hover:bg-sky-50 dark:hover:bg-slate-700 transition disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingSession ? 'animate-spin' : ''}`} />
                   <span>{t('auth.syncAuthNow')}</span>
@@ -385,26 +385,26 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           )}
 
           <div className="relative flex items-center justify-center mb-4">
-            <div className="w-full border-t border-slate-200/80" />
-            <span className="px-3 bg-white/80 text-[11px] text-slate-400 font-medium whitespace-nowrap rounded-full">
+            <div className="w-full border-t border-slate-200/80 dark:border-slate-800" />
+            <span className="px-3 bg-white dark:bg-slate-900 text-[11px] text-slate-400 dark:text-slate-500 font-medium whitespace-nowrap">
               {authMode === 'forgot' ? t('auth.forgotSubtitle') : t('auth.orEmailPass')}
             </span>
-            <div className="w-full border-t border-slate-200/80" />
+            <div className="w-full border-t border-slate-200/80 dark:border-slate-800" />
           </div>
 
           {authMode === 'forgot' ? (
             <form onSubmit={handleForgotPassword} className="space-y-3">
-              <div className="p-3 rounded-xl bg-slate-50/90 border border-slate-200/80 text-xs text-slate-600 flex items-start gap-2">
+              <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
                 <KeyRound className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
                 <span>{t('auth.forgotHint')}</span>
               </div>
 
               {resetEmailSent && (
-                <div className="p-3 rounded-xl bg-emerald-50/95 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
+                <div className="p-3 rounded-xl bg-emerald-50/95 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-semibold">{t('auth.resetSentTitle')}</p>
-                    <p className="text-emerald-700 mt-0.5">
+                    <p className="text-emerald-700 dark:text-emerald-300 mt-0.5">
                       {t('auth.resetSentDesc', { email: email.trim() })}
                     </p>
                   </div>
@@ -412,14 +412,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               )}
 
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={t('auth.resetEmailPlaceholder')}
                   autoComplete="email"
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                   required
                 />
               </div>
@@ -427,7 +427,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               <button
                 type="submit"
                 disabled={isBusy || resendCooldown > 0}
-                className="w-full bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-lg shadow-sky-500/20 disabled:opacity-50"
+                className="w-full min-h-[44px] bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-md shadow-sky-500/20 disabled:opacity-50"
               >
                 {loading ? (
                   <>
@@ -450,7 +450,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   setAuthMode('login');
                   setResetEmailSent(false);
                 }}
-                className="w-full text-xs text-sky-600 hover:text-sky-700 font-medium py-1.5 transition"
+                className="w-full text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold py-1.5 transition"
               >
                 {t('auth.backToLogin')}
               </button>
@@ -458,14 +458,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           ) : (
             <>
               {/* 登录 / 注册模式切换 */}
-              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/80 rounded-xl mb-4 border border-slate-200/60">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/90 dark:bg-slate-800/90 rounded-xl mb-4 border border-slate-200/70 dark:border-slate-700">
                 <button
                   type="button"
                   onClick={() => setAuthMode('login')}
-                  className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                  className={`py-2 rounded-lg text-xs font-semibold transition ${
                     authMode === 'login'
-                      ? 'bg-white text-sky-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
+                      ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
                   {t('auth.login')}
@@ -473,10 +473,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 <button
                   type="button"
                   onClick={() => setAuthMode('register')}
-                  className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                  className={`py-2 rounded-lg text-xs font-semibold transition ${
                     authMode === 'register'
-                      ? 'bg-white text-sky-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
+                      ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
                   {t('auth.register')}
@@ -487,33 +487,33 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               <form onSubmit={handleEmailAuth} className="space-y-3">
                 {authMode === 'register' && (
                   <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <UserIcon className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       placeholder={t('auth.nicknameOptional')}
                       maxLength={32}
-                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                     />
                   </div>
                 )}
 
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder={t('auth.emailPlaceholder')}
                     autoComplete="email"
-                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                     required
                   />
                 </div>
 
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="password"
                     value={password}
@@ -521,7 +521,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                     placeholder={t('auth.passwordPlaceholder')}
                     autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
                     minLength={6}
-                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                     required
                   />
                 </div>
@@ -534,7 +534,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                         setResetEmailSent(false);
                         setAuthMode('forgot');
                       }}
-                      className="text-xs text-sky-600 hover:text-sky-700 font-medium transition"
+                      className="text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold transition"
                     >
                       {t('auth.forgotPassword')}
                     </button>
@@ -544,7 +544,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="w-full bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-lg shadow-sky-500/20 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
+                  className="w-full min-h-[44px] bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-md shadow-sky-500/20 active:scale-[0.99] disabled:opacity-50"
                 >
                   {loading ? (
                     <>
@@ -563,55 +563,45 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           )}
 
           {/* 返回主页 */}
-          <div className="mt-4 pt-3.5 border-t border-slate-200/70">
+          <div className="mt-4 pt-3.5 border-t border-slate-200/70 dark:border-slate-800">
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="w-full text-slate-500 hover:text-slate-700 py-1.5 text-xs font-medium transition"
+              className="w-full text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 py-1.5 text-xs font-medium transition"
             >
               {t('auth.backToPortal')}
             </button>
           </div>
 
           {/* 服务条款与隐私政策 */}
-          <div className="mt-4 text-center">
-            <p className="text-slate-400 text-[11px]">
+          <div className="mt-3 text-center">
+            <p className="text-slate-400 dark:text-slate-500 text-[11px]">
               {t('auth.termsPrefix')}
-              <span
+              <button
+                type="button"
                 onClick={() => {
                   setLegalTab('tab1');
                   setShowLegalModal(true);
                 }}
-                className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer"
+                className="text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 underline mx-1 cursor-pointer"
               >
                 {t('auth.termsLink')}
-              </span>
+              </button>
               {t('auth.termsAnd')}
-              <span
+              <button
+                type="button"
                 onClick={() => {
                   setLegalTab('tab5');
                   setShowLegalModal(true);
                 }}
-                className="text-slate-600 hover:text-sky-600 underline mx-1 cursor-pointer"
+                className="text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 underline mx-1 cursor-pointer"
               >
                 {t('auth.privacyLink')}
-              </span>
+              </button>
             </p>
           </div>
         </div>
       </motion.div>
-
-      <style>{`
-        @keyframes blob {
-          0% { transform: translate(0px, 0px) scale(1); }
-          33% { transform: translate(30px, -40px) scale(1.08); }
-          66% { transform: translate(-20px, 20px) scale(0.92); }
-          100% { transform: translate(0px, 0px) scale(1); }
-        }
-        .animate-blob { animation: blob 8s infinite; }
-        .animation-delay-2000 { animation-delay: 2s; }
-        .animation-delay-4000 { animation-delay: 4s; }
-      `}</style>
 
       <LanguageSelector variant="floating" />
 

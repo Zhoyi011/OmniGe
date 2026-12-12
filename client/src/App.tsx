@@ -71,10 +71,10 @@ const TianyiGe = lazy(() => import('./pages/tianyige/TianyiGe'));
 const LazyLoadingFallback: React.FC = () => {
   const { t } = useI18n();
   return (
-    <div className="min-h-[100dvh] bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 flex items-center justify-center overflow-x-hidden">
+    <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex items-center justify-center overflow-x-hidden transition-colors duration-200">
       <div className="text-center">
-        <div className="w-12 h-12 border-4 border-sky-400 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        <p className="text-white/70 text-base animate-pulse">{t('nav.connecting')}</p>
+        <div className="w-11 h-11 border-4 border-sky-500 border-t-transparent rounded-full animate-spin mx-auto mb-3.5" />
+        <p className="text-slate-500 dark:text-slate-400 text-sm font-medium">{t('nav.connecting')}</p>
       </div>
     </div>
   );
@@ -158,51 +158,6 @@ function AppContent() {
     <AFKScreen>
       <NavigationTracker />
       <PWAStatusPrompt />
-      <Toaster
-        position="top-center"
-        reverseOrder={false}
-        gutter={8}
-        toastOptions={{
-          duration: 3500,
-        }}
-      >
-        {(t) => (
-          <div
-            className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl shadow-xl border backdrop-blur-md transition-all duration-300 max-w-sm sm:max-w-md ${
-              t.visible ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-95 -translate-y-2'
-            } ${
-              t.type === 'success'
-                ? 'bg-emerald-50/95 dark:bg-emerald-950/95 text-emerald-800 dark:text-emerald-200 border-emerald-200/50 dark:border-emerald-800/50'
-                : t.type === 'error'
-                ? 'bg-rose-50/95 dark:bg-rose-950/95 text-rose-800 dark:text-rose-200 border-rose-200/50 dark:border-rose-800/50'
-                : t.type === 'loading'
-                ? 'bg-blue-50/95 dark:bg-blue-950/95 text-blue-800 dark:text-blue-200 border-blue-200/50 dark:border-blue-800/50'
-                : 'bg-white/95 dark:bg-gray-850/95 text-gray-800 dark:text-gray-200 border-gray-200/50 dark:border-gray-700/50'
-            }`}
-          >
-            <span className="text-base flex-shrink-0 flex items-center justify-center">
-              {t.type === 'success' ? '✅' : t.type === 'error' ? '❌' : t.type === 'loading' ? '⏳' : ''}
-            </span>
-            <div className="text-xs sm:text-sm font-medium pr-1 select-none break-all leading-snug">
-              {resolveValue(t.message, t)}
-            </div>
-            {t.type !== 'loading' && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toast.dismiss(t.id);
-                }}
-                className="ml-2 p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-200 transition-all flex-shrink-0"
-                aria-label="Close"
-              >
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            )}
-          </div>
-        )}
-      </Toaster>
 
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
@@ -210,8 +165,8 @@ function AppContent() {
           initial={{ opacity: 0, y: 6, scale: 0.995 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.995 }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          className="w-full h-full min-h-[100dvh] overflow-x-hidden"
+          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased selection:bg-sky-500 selection:text-white"
         >
           <Routes location={location}>
             {/* 公开与门户页面 */}
@@ -266,6 +221,54 @@ function AppContent() {
           </Routes>
         </motion.div>
       </AnimatePresence>
+
+      <Toaster
+        position="top-center"
+        reverseOrder={false}
+        gutter={8}
+        toastOptions={{
+          duration: 3500,
+        }}
+      >
+        {(t) => (
+          <div
+            data-unified-ui="true"
+            className={`flex items-center gap-2.5 px-4 py-2.5 rounded-2xl shadow-xl border backdrop-blur-xl transition-all duration-200 max-w-sm sm:max-w-md ${
+              t.visible ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-95 -translate-y-2'
+            } ${
+              t.type === 'success'
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/95 text-emerald-800 dark:text-emerald-200 border-emerald-200/70 dark:border-emerald-800/60'
+                : t.type === 'error'
+                ? 'bg-rose-50/95 dark:bg-rose-950/95 text-rose-800 dark:text-rose-200 border-rose-200/70 dark:border-rose-800/60'
+                : t.type === 'loading'
+                ? 'bg-sky-50/95 dark:bg-sky-950/95 text-sky-800 dark:text-sky-200 border-sky-200/70 dark:border-sky-800/60'
+                : 'bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border-slate-200/70 dark:border-slate-700/70'
+            }`}
+          >
+            <span className="text-base flex-shrink-0 flex items-center justify-center">
+              {t.type === 'success' ? '✅' : t.type === 'error' ? '❌' : t.type === 'loading' ? '⏳' : ''}
+            </span>
+            <div className="text-xs sm:text-sm font-medium pr-1 select-none break-words leading-snug">
+              {resolveValue(t.message, t)}
+            </div>
+            {t.type !== 'loading' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toast.dismiss(t.id);
+                }}
+                className="ml-2 p-1.5 rounded-xl hover:bg-slate-900/5 dark:hover:bg-white/10 text-slate-400 hover:text-slate-600 dark:text-slate-400 dark:hover:text-slate-200 transition-colors flex-shrink-0"
+                aria-label="Close"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
+      </Toaster>
     </AFKScreen>
   );
 }

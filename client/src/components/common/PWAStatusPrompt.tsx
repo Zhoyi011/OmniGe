@@ -133,6 +133,8 @@ export const PWAUpdateManager: React.FC = () => {
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
+    // 仅在生产构建中启用 Service Worker，避免预览环境与原生容器受缓存干扰
+    if (!import.meta.env.PROD) return;
     // 原生容器（Capacitor / Tauri）已内置静态资源，跳过浏览器 Service Worker 注册以免缓存干扰
     if (isCapacitorApp() || isTauriDesktop()) return;
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;

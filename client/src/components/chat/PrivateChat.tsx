@@ -17,9 +17,11 @@ import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import TranslatableMessage from './TranslatableMessage';
+import MusicSearchModal, { type MusicResult } from './MusicSearchModal';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
 import { useI18n } from '../../i18n/I18nContext';
+import { extractUrls } from '../../utils/linkParser';
 import {
   Send,
   X,
@@ -33,6 +35,7 @@ import {
   Play,
   Clapperboard,
   Music,
+  Music2,
   Trash2,
   SlidersHorizontal,
   ArrowLeft,
@@ -141,6 +144,7 @@ const PrivateChat: React.FC<Props> = ({
     }
   });
   const [showLyricsModal, setShowLyricsModal] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
   const [showAiSettings, setShowAiSettings] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [actionModal, setActionModal] = useState<{
@@ -699,6 +703,23 @@ const PrivateChat: React.FC<Props> = ({
     toast.success('已开启新的对话篇章');
   };
 
+  const handleShareMusic = async (music: MusicResult) => {
+    const musicData = {
+      type: 'music',
+      title: music.title,
+      artist: music.artist,
+      channelName: music.channelName || music.artist,
+      publishDate: music.publishDate || null,
+      coverUrl: music.coverUrl,
+      videoUrl: music.videoUrl,
+      platform: music.platform || 'youtube',
+      duration: music.duration,
+      durationSeconds: music.durationSeconds,
+    };
+    await sendMessage(JSON.stringify(musicData));
+    toast.success(`🎵 已分享：${music.title}`);
+  };
+
   const handleSendRequest = async () => {
     const name = currentPersona?.displayName || currentPersona?.name || '旅人';
     await sendRequest(targetPersonaId, `你好，我是 ${name}，想和你成为好友`);
@@ -1032,6 +1053,14 @@ const PrivateChat: React.FC<Props> = ({
             <>
               {filteredAiMessages.map((msg) => {
                 const isSelf = msg.role === 'user';
+                const isMusicMsg = (() => {
+                  try {
+                    return JSON.parse(msg.content)?.type === 'music';
+                  } catch {
+                    return false;
+                  }
+                })();
+                const urls = !isMusicMsg ? extractUrls(msg.content || '') : [];
                 return (
                   <div key={msg.id} className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
                     <div className={`max-w-[85%] sm:max-w-[78%] min-w-0 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
@@ -1047,6 +1076,11 @@ const PrivateChat: React.FC<Props> = ({
                         }`}
                       >
                         <TranslatableMessage content={msg.content} isOwn={isSelf} className="break-words whitespace-pre-wrap max-w-full" />
+                        {urls.length > 0 && (
+                          <div className="mt-1">
+                            <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+                          </div>
+                        )}
                         <div
                           className={`text-[10px] mt-1 ${
                             isSelf ? 'text-sky-100' : 'text-slate-400'
@@ -1091,9 +1125,16 @@ const PrivateChat: React.FC<Props> = ({
                 myPersonaId &&
                 String(senderPersonaId) === String(myPersonaId)
               );
+              const isMusicMsg = (() => {
+                try {
+                  return JSON.parse(msg.content)?.type === 'music';
+                } catch {
+                  return false;
+                }
+              })();
               const urls =
-                msg.content && typeof msg.content === 'string'
-                  ? msg.content.match(/https?:\/\/[^\s]+/g) || []
+                !isMusicMsg && msg.content && typeof msg.content === 'string'
+                  ? extractUrls(msg.content)
                   : [];
               const msgIsSelfMode =
                 msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self';
@@ -1113,7 +1154,11 @@ const PrivateChat: React.FC<Props> = ({
                           : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
                       }`}
                     >
-                      <div className="text-sm whitespace-pre-wrap break-words">{msg.content}</div>
+                      <TranslatableMessage
+                        content={msg.content}
+                        isOwn={isSelf}
+                        className="text-sm whitespace-pre-wrap break-words max-w-full"
+                      />
                       {urls.length > 0 && (
                         <div className="mt-1">
                           <LinkPreviewContainer urls={urls} isSelf={isSelf} />
@@ -1227,6 +1272,16 @@ const PrivateChat: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowShareModal(true)}
+            disabled={isSending}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 border border-slate-200/70 dark:border-slate-700 transition shrink-0 disabled:opacity-50"
+            title="分享音乐或链接"
+            aria-label="分享音乐或链接"
+          >
+            <Music2 className="w-4 h-4" />
+          </button>
           <input
             ref={inputRef}
             type="text"
@@ -1324,6 +1379,13 @@ const PrivateChat: React.FC<Props> = ({
             void sendMessage(lyricText);
           }
         }}
+      />
+
+      <MusicSearchModal
+        isOpen={showShareModal}
+        onClose={() => setShowShareModal(false)}
+        onSelect={(music) => void handleShareMusic(music)}
+        onSendLink={(url) => sendMessage(url)}
       />
 
       {showAiSettings && aiPersona && (

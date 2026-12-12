@@ -6,7 +6,6 @@ import { Sparkles, MessageSquare, Mail, Settings, LogIn } from 'lucide-react';
 import type { User } from '../../services/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { PWAInstallButton } from '../common/PWAStatusPrompt';
-import { getCurrentAppVersion } from '../../services/appUpdateService';
 
 interface PortalNavbarProps {
   userInfo: User | null;
@@ -21,12 +20,16 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
   unreadCount = 0,
   onOpenAdmin,
   onOpenMailbox,
-  version = `v${getCurrentAppVersion()}`
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useI18n();
-  const isAdmin = userInfo?.role === 'admin' || userInfo?.username === 'admin' || localStorage.getItem('omnige_admin_passcode_token') !== null;
+  const isAdmin =
+    userInfo?.role === 'owner' ||
+    userInfo?.role === 'super_admin' ||
+    userInfo?.role === 'admin' ||
+    userInfo?.username === 'admin' ||
+    localStorage.getItem('omnige_admin_passcode_token') !== null;
 
   const getRedirectParam = () => {
     return encodeURIComponent(location.pathname + location.search);
@@ -40,125 +43,122 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
   };
 
   return (
-    <header className="fixed top-4 left-0 right-0 z-50 px-4 max-w-6xl mx-auto pointer-events-none">
-      <div className="pointer-events-auto bg-white/80 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-slate-800 rounded-2xl shadow-xl shadow-sky-500/5 px-4 py-2.5 flex items-center justify-between transition-all duration-300">
-        {/* Brand Logo & Version Badge */}
-        <div 
-          onClick={() => navigate('/')} 
-          className="flex items-center gap-2.5 cursor-pointer group"
+    <header className="fixed top-3.5 left-0 right-0 z-50 px-4 max-w-6xl mx-auto pointer-events-none">
+      <div className="pointer-events-auto bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm px-4 sm:px-5 py-2.5 flex items-center justify-between gap-4 sm:gap-8 transition-colors duration-200">
+        {/* Zone 1: Brand Wordmark */}
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="flex items-center gap-2.5 cursor-pointer group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-xl"
         >
-          <div className="relative p-1.5 bg-gradient-to-br from-sky-100 to-indigo-100 dark:from-slate-800 dark:to-indigo-950 rounded-xl border border-sky-200/80 dark:border-slate-700 shadow-sm group-hover:scale-105 transition-transform">
-            <img src="/favicon.svg" alt={t('common.appName')} className="w-7 h-7 drop-shadow-sm" />
+          <div className="p-1.5 bg-sky-50 dark:bg-slate-800 rounded-xl border border-sky-200/70 dark:border-slate-700 transition-transform duration-200 group-hover:scale-105">
+            <img src="/favicon.svg" alt={t('common.appName')} className="w-6 h-6" />
           </div>
-          <div className="flex flex-col">
-            <div className="flex items-center gap-1.5">
-              <span className="text-lg font-extrabold bg-gradient-to-r from-sky-600 via-indigo-600 to-purple-600 dark:from-sky-400 dark:to-purple-400 bg-clip-text text-transparent tracking-tight">
-                {t('common.appName')}
-              </span>
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 border border-sky-200/60 dark:border-sky-800">
-                {version}
-              </span>
-            </div>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium hidden sm:inline">
-              OmniGe Character Portal
-            </span>
-          </div>
-        </div>
+          <span className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap shrink-0">
+            {t('common.appName')}
+          </span>
+        </button>
 
-        {/* Center Nav Links */}
+        {/* Zone 2: Center Nav Links */}
         <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-600 dark:text-slate-300">
-          <button 
-            onClick={() => scrollToSection('features')} 
-            className="hover:text-sky-600 dark:hover:text-sky-400 transition"
+          <button
+            type="button"
+            onClick={() => scrollToSection('gameplay')}
+            className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 py-1 cursor-pointer"
           >
-            {t('portal.features')}
+            双模式玩法
           </button>
-          <button 
-            onClick={() => scrollToSection('showcase')} 
-            className="hover:text-sky-600 dark:hover:text-sky-400 transition"
+          <button
+            type="button"
+            onClick={() => scrollToSection('characters')}
+            className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 py-1 cursor-pointer"
           >
-            {t('portal.showcase')}
+            特色角色
           </button>
-          <button 
-            onClick={() => scrollToSection('timeline')} 
-            className="hover:text-sky-600 dark:hover:text-sky-400 transition"
+          <button
+            type="button"
+            onClick={() => scrollToSection('showcase')}
+            className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 py-1 cursor-pointer"
           >
-            {t('portal.timeline')}
+            界面预览
           </button>
-          <button 
-            onClick={() => scrollToSection('download')} 
-            className="hover:text-sky-600 dark:hover:text-sky-400 transition"
+          <button
+            type="button"
+            onClick={() => scrollToSection('download')}
+            className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 py-1 cursor-pointer"
           >
-            {t('portal.download')}
-          </button>
-          <button 
-            onClick={() => scrollToSection('team')} 
-            className="hover:text-sky-600 dark:hover:text-sky-400 transition"
-          >
-            {t('portal.team')}
+            多端下载
           </button>
         </nav>
 
-        {/* Right Actions */}
-        <div className="flex items-center gap-2">
+        {/* Zone 3: Right Actions */}
+        <div className="flex items-center gap-2 shrink-0">
           <div className="hidden sm:block">
             <PWAInstallButton compact />
           </div>
-          {/* Admin Toggle Button (if Admin) */}
+
           {isAdmin && (
             <button
+              type="button"
               onClick={onOpenAdmin}
-              className="px-2.5 py-1.5 text-xs font-bold bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-xl transition flex items-center gap-1 shadow-sm"
-              title={t('portal.adminConfig')}
+              className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              title="进入管理后台"
             >
-              <Settings className="w-3.5 h-3.5 animate-spin-slow" />
-              <span className="hidden sm:inline">⚙️ {t('portal.adminConfig')}</span>
+              <Settings className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span className="hidden sm:inline">管理后台</span>
             </button>
           )}
 
           {userInfo ? (
             <div className="flex items-center gap-2">
-              {/* Mailbox Icon */}
               {onOpenMailbox && (
                 <button
+                  type="button"
                   onClick={onOpenMailbox}
-                  className="relative p-2 text-slate-600 dark:text-slate-300 hover:text-sky-600 hover:bg-sky-50 dark:hover:bg-slate-800 rounded-xl transition"
+                  className="relative min-h-[38px] min-w-[38px] p-2 text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors flex items-center justify-center shrink-0"
                   title={t('nav.mailbox')}
                 >
                   <Mail className="w-4 h-4" />
                   {unreadCount > 0 && (
-                    <span className="absolute top-1 right-1 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white" />
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
                   )}
                 </button>
               )}
 
-              {/* Enter Chat CTA */}
               <button
+                type="button"
                 onClick={() => navigate('/chat')}
-                className="px-3.5 py-1.5 text-xs font-bold bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-95 transition flex items-center gap-1.5"
+                className="min-h-[38px] px-4 py-1.5 text-xs font-semibold bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-[0.98] transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 {userInfo.avatar ? (
-                  <img src={userInfo.avatar} alt="Avatar" className="w-4 h-4 rounded-full object-cover border border-white/50" />
+                  <img
+                    src={userInfo.avatar}
+                    alt={userInfo.username || 'Avatar'}
+                    referrerPolicy="no-referrer"
+                    className="w-4 h-4 rounded-full object-cover border border-white/50 shrink-0"
+                  />
                 ) : (
-                  <MessageSquare className="w-3.5 h-3.5" />
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>{t('portal.enterChat')}</span>
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => navigate(`/login?redirect=${getRedirectParam()}`)}
-                className="px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition flex items-center gap-1"
+                className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <LogIn className="w-3.5 h-3.5 text-sky-500" />
+                <LogIn className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>{t('portal.login')}</span>
               </button>
               <button
+                type="button"
                 onClick={() => navigate('/chat')}
-                className="px-3.5 py-1.5 text-xs font-bold bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 text-white rounded-xl shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-95 transition flex items-center gap-1"
+                className="min-h-[38px] px-4 py-1.5 text-xs font-semibold bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white rounded-xl shadow-md shadow-sky-500/20 hover:opacity-95 active:scale-[0.98] transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <Sparkles className="w-3.5 h-3.5 text-amber-200" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('portal.tryNow')}</span>
               </button>
             </div>

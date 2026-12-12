@@ -82,21 +82,21 @@ html.dark #root {
 /* ========== 深色模式全局覆盖 ========== */
 
 /* 基础容器背景 */
-html.dark .bg-gray-50,
-html.dark .bg-gray-100,
-html.dark .bg-gray-50\/50,
-html.dark .bg-white\/90,
-html.dark .bg-white\/80,
-html.dark .bg-white,
-html.dark .bg-white\/50,
-html.dark .bg-gray-100\/50,
-html.dark .bg-gray-100\/90 {
+html.dark .bg-gray-50:not([data-unified-ui] *),
+html.dark .bg-gray-100:not([data-unified-ui] *),
+html.dark .bg-gray-50\/50:not([data-unified-ui] *),
+html.dark .bg-white\/90:not([data-unified-ui] *),
+html.dark .bg-white\/80:not([data-unified-ui] *),
+html.dark .bg-white:not([data-unified-ui] *),
+html.dark .bg-white\/50:not([data-unified-ui] *),
+html.dark .bg-gray-100\/50:not([data-unified-ui] *),
+html.dark .bg-gray-100\/90:not([data-unified-ui] *) {
   background-color: #1e293b !important;
 }
 
 /* 卡片和侧边栏背景 */
-html.dark .bg-white\/80,
-html.dark .backdrop-blur-xl {
+html.dark .bg-white\/80:not([data-unified-ui] *),
+html.dark .backdrop-blur-xl:not([data-unified-ui] *) {
   background-color: #1e293b !important;
   backdrop-filter: none !important;
 }
@@ -249,19 +249,19 @@ html.dark .bg-blue-50 {
 }
 
 /* 渐变按钮 */
-html.dark button.bg-gradient-to-r,
-html.dark .bg-gradient-to-r {
+html.dark button.bg-gradient-to-r:not([data-unified-ui] *),
+html.dark .bg-gradient-to-r:not([data-unified-ui] *) {
   background-color: transparent !important;
 }
 
 /* 禁用按钮 */
-html.dark button:disabled {
+html.dark button:disabled:not([data-unified-ui] *) {
   background-color: #334155 !important;
   color: #64748b !important;
 }
 
 /* 图标按钮 */
-html.dark button.text-gray-400:hover {
+html.dark button.text-gray-400:hover:not([data-unified-ui] *) {
   background-color: #334155 !important;
 }
 
@@ -375,112 +375,112 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 /* =============================================== */
 
 /* 所有白色/灰色背景强制替换 */
-html.dark .bg-white,
-html.dark .bg-gray-50,
-html.dark .bg-gray-100,
-html.dark .bg-gray-200,
-html.dark .bg-gray-50\/50,
-html.dark .bg-white\/90,
-html.dark .bg-white\/80,
-html.dark .bg-white\/50,
-html.dark .bg-gray-100\/50,
-html.dark .bg-gray-100\/90,
-html.dark .bg-gray-50\/80,
-html.dark [class*="bg-white"],
-html.dark [class*="bg-gray-50"],
-html.dark [class*="bg-gray-100"] {
+html.dark .bg-white:not([data-unified-ui] *),
+html.dark .bg-gray-50:not([data-unified-ui] *),
+html.dark .bg-gray-100:not([data-unified-ui] *),
+html.dark .bg-gray-200:not([data-unified-ui] *),
+html.dark .bg-gray-50\/50:not([data-unified-ui] *),
+html.dark .bg-white\/90:not([data-unified-ui] *),
+html.dark .bg-white\/80:not([data-unified-ui] *),
+html.dark .bg-white\/50:not([data-unified-ui] *),
+html.dark .bg-gray-100\/50:not([data-unified-ui] *),
+html.dark .bg-gray-100\/90:not([data-unified-ui] *),
+html.dark .bg-gray-50\/80:not([data-unified-ui] *),
+html.dark [class*="bg-white"]:not([data-unified-ui] *),
+html.dark [class*="bg-gray-50"]:not([data-unified-ui] *),
+html.dark [class*="bg-gray-100"]:not([data-unified-ui] *) {
   background-color: #1e293b !important;
 }
 
 /* 深色背景（已经是深色的保持不变） */
-html.dark .bg-gray-800,
-html.dark .bg-gray-900,
-html.dark .bg-gray-800\/90,
-html.dark .bg-gray-900\/90 {
+html.dark .bg-gray-800:not([data-unified-ui] *),
+html.dark .bg-gray-900:not([data-unified-ui] *),
+html.dark .bg-gray-800\/90:not([data-unified-ui] *),
+html.dark .bg-gray-900\/90:not([data-unified-ui] *) {
   background-color: #0f172a !important;
 }
 
 /* 所有文字颜色强制替换 */
-html.dark .text-gray-900,
-html.dark .text-gray-800,
-html.dark .text-gray-700,
-html.dark .text-gray-600,
-html.dark .text-gray-500,
-html.dark .text-gray-400,
-html.dark .text-gray-300,
-html.dark .text-gray-200,
-html.dark .text-gray-100,
-html.dark .text-black,
-html.dark .text-slate-900,
-html.dark .text-slate-800,
-html.dark .text-slate-700,
-html.dark .text-slate-600 {
+html.dark .text-gray-900:not([data-unified-ui] *),
+html.dark .text-gray-800:not([data-unified-ui] *),
+html.dark .text-gray-700:not([data-unified-ui] *),
+html.dark .text-gray-600:not([data-unified-ui] *),
+html.dark .text-gray-500:not([data-unified-ui] *),
+html.dark .text-gray-400:not([data-unified-ui] *),
+html.dark .text-gray-300:not([data-unified-ui] *),
+html.dark .text-gray-200:not([data-unified-ui] *),
+html.dark .text-gray-100:not([data-unified-ui] *),
+html.dark .text-black:not([data-unified-ui] *),
+html.dark .text-slate-900:not([data-unified-ui] *),
+html.dark .text-slate-800:not([data-unified-ui] *),
+html.dark .text-slate-700:not([data-unified-ui] *),
+html.dark .text-slate-600:not([data-unified-ui] *) {
   color: #e2e8f0 !important;
 }
 
 /* 次要文字保留一点灰色 */
-html.dark .text-gray-500,
-html.dark .text-gray-400 {
+html.dark .text-gray-500:not([data-unified-ui] *),
+html.dark .text-gray-400:not([data-unified-ui] *) {
   color: #94a3b8 !important;
 }
 
 /* 所有边框强制替换 */
-html.dark .border,
-html.dark .border-t,
-html.dark .border-b,
-html.dark .border-l,
-html.dark .border-r,
-html.dark .border-gray-100,
-html.dark .border-gray-200,
-html.dark .border-gray-300,
-html.dark .border-gray-50,
-html.dark [class*="border-gray-"] {
+html.dark .border:not([data-unified-ui] *),
+html.dark .border-t:not([data-unified-ui] *),
+html.dark .border-b:not([data-unified-ui] *),
+html.dark .border-l:not([data-unified-ui] *),
+html.dark .border-r:not([data-unified-ui] *),
+html.dark .border-gray-100:not([data-unified-ui] *),
+html.dark .border-gray-200:not([data-unified-ui] *),
+html.dark .border-gray-300:not([data-unified-ui] *),
+html.dark .border-gray-50:not([data-unified-ui] *),
+html.dark [class*="border-gray-"]:not([data-unified-ui] *) {
   border-color: #334155 !important;
 }
 
 /* 分割线 */
-html.dark .divide-gray-100,
-html.dark .divide-gray-200,
-html.dark .divide-gray-300 {
+html.dark .divide-gray-100:not([data-unified-ui] *),
+html.dark .divide-gray-200:not([data-unified-ui] *),
+html.dark .divide-gray-300:not([data-unified-ui] *) {
   border-color: #334155 !important;
 }
 
 /* 输入框和表单元素 */
-html.dark input,
-html.dark textarea,
-html.dark select,
-html.dark .input,
-html.dark .form-input,
-html.dark .form-textarea,
-html.dark .form-select {
+html.dark input:not([data-unified-ui] *),
+html.dark textarea:not([data-unified-ui] *),
+html.dark select:not([data-unified-ui] *),
+html.dark .input:not([data-unified-ui] *),
+html.dark .form-input:not([data-unified-ui] *),
+html.dark .form-textarea:not([data-unified-ui] *),
+html.dark .form-select:not([data-unified-ui] *) {
   background-color: #334155 !important;
   color: #e2e8f0 !important;
   border-color: #475569 !important;
 }
 
-html.dark input::placeholder,
-html.dark textarea::placeholder {
+html.dark input:not([data-unified-ui] *)::placeholder,
+html.dark textarea:not([data-unified-ui] *)::placeholder {
   color: #64748b !important;
 }
 
 /* 按钮（非渐变） */
-html.dark button:not(.bg-gradient-to-r):not(.bg-gradient-to-br):not([class*="bg-gradient"]) {
+html.dark button:not(.bg-gradient-to-r):not(.bg-gradient-to-br):not([class*="bg-gradient"]):not([data-unified-ui] *) {
   background-color: #334155 !important;
   color: #e2e8f0 !important;
 }
 
-html.dark button:not(.bg-gradient-to-r):not(.bg-gradient-to-br):hover:not(:disabled) {
+html.dark button:not(.bg-gradient-to-r):not(.bg-gradient-to-br):hover:not(:disabled):not([data-unified-ui] *) {
   background-color: #475569 !important;
 }
 
 /* 卡片和容器 */
-html.dark .rounded-lg,
-html.dark .rounded-xl,
-html.dark .rounded-2xl,
-html.dark .shadow-sm,
-html.dark .shadow-md,
-html.dark .shadow-lg,
-html.dark .shadow-xl {
+html.dark .rounded-lg:not([data-unified-ui] *),
+html.dark .rounded-xl:not([data-unified-ui] *),
+html.dark .rounded-2xl:not([data-unified-ui] *),
+html.dark .shadow-sm:not([data-unified-ui] *),
+html.dark .shadow-md:not([data-unified-ui] *),
+html.dark .shadow-lg:not([data-unified-ui] *),
+html.dark .shadow-xl:not([data-unified-ui] *) {
   background-color: #1e293b !important;
 }
 
@@ -523,13 +523,13 @@ html.dark .bg-gradient-to-r.from-blue-500.to-cyan-500 {
 }
 
 /* 链接 */
-html.dark a,
-html.dark .link {
+html.dark a:not([data-unified-ui] *),
+html.dark .link:not([data-unified-ui] *) {
   color: #60a5fa !important;
 }
 
-html.dark a:hover,
-html.dark .link:hover {
+html.dark a:not([data-unified-ui] *):hover,
+html.dark .link:not([data-unified-ui] *):hover {
   color: #93c5fd !important;
 }
 
