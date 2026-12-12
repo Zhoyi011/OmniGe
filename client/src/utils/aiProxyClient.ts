@@ -9,6 +9,26 @@ export class ByokRequiredError extends Error {
   }
 }
 
+export function isByokConfigurationError(message: string, code?: string): boolean {
+  if (code === 'BYOK_REQUIRED' || code === 'INVALID_API_KEY' || code === 'BYOK_INVALID') {
+    return true;
+  }
+  const normalized = (message || '').toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.includes('byok') ||
+    normalized.includes('428') ||
+    normalized.includes('api_key_invalid') ||
+    normalized.includes('api key not valid') ||
+    normalized.includes('invalid api key') ||
+    normalized.includes('invalid_api_key') ||
+    normalized.includes('incorrect api key') ||
+    normalized.includes('未配置') && normalized.includes('key') ||
+    normalized.includes('密钥无效') ||
+    normalized.includes('密钥已过期')
+  );
+}
+
 export interface AiProxyMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -103,13 +123,13 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
     }
 
     const msg = parsedBody?.error || data?.error || error.message || 'AI 服务调用失败';
-    if (msg.includes('BYOK') || msg.includes('428')) {
+    if (isByokConfigurationError(msg, parsedBody?.code || data?.code)) {
       throw new ByokRequiredError(msg);
     }
     throw new Error(msg);
   }
 
-  if (data?.code === 'BYOK_REQUIRED') {
+  if (isByokConfigurationError(data?.error || '', data?.code)) {
     throw new ByokRequiredError(data?.error);
   }
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { normalizeCloudinaryOriginalUrl } from '../../utils/cloudinaryMedia';
 
 interface Props {
   avatarUrl: string;
@@ -162,14 +163,15 @@ const AvatarFrame: React.FC<Props> = ({
         };
       } else {
         if (frameNameStr.includes('/') || frameNameStr.includes('http')) {
-          frameUrl = frameNameStr;
+          frameUrl = normalizeCloudinaryOriginalUrl(frameNameStr);
         } else {
           frameUrl = `/frames/${frameNameStr}.png`;
         }
       }
     }
   }
-  
+
+  const normalizedAvatarUrl = avatarUrl ? normalizeCloudinaryOriginalUrl(avatarUrl) : '';
   const defaultAvatar = `https://ui-avatars.com/api/?name=U&background=3b82f6&color=fff&size=128`;
   
   // 未进入视图时的骨架占位，避免布局抖动 (CLS)
@@ -192,7 +194,7 @@ const AvatarFrame: React.FC<Props> = ({
         onClick={onClick}
         onDoubleClick={onDoubleClick}
       >
-        <img src={avatarUrl || defaultAvatar} alt="头像" className="w-full h-full object-cover" />
+        <img src={normalizedAvatarUrl || defaultAvatar} alt="头像" className="w-full h-full object-cover" />
       </div>
     );
   }
@@ -236,7 +238,7 @@ const AvatarFrame: React.FC<Props> = ({
         }
       `}</style>
       <img
-        src={avatarUrl || defaultAvatar}
+        src={normalizedAvatarUrl || defaultAvatar}
         alt="头像"
         className="absolute object-cover avatar-frame-avatar"
         style={{

@@ -31,6 +31,71 @@ export interface SaveByokConfigPayload {
   provider?: string;
 }
 
+const BYOK_STATUS_CACHE_KEY = 'omnige_byok_status_cache_v1';
+const BYOK_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface CachedByokEnvelope {
+  userId?: string;
+  status: ByokConfigStatus;
+  cachedAt: number;
+}
+
+let inMemoryByokCache: CachedByokEnvelope | null = null;
+
+function readStoredByokCache(expectedUserId?: string): ByokConfigStatus | null {
+  const now = Date.now();
+  if (inMemoryByokCache) {
+    const expired = now - inMemoryByokCache.cachedAt > BYOK_CACHE_TTL_MS;
+    const mismatch = expectedUserId && inMemoryByokCache.userId && inMemoryByokCache.userId !== expectedUserId;
+    if (!expired && !mismatch) {
+      return inMemoryByokCache.status;
+    }
+  }
+
+  try {
+    const raw = localStorage.getItem(BYOK_STATUS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedByokEnvelope;
+    if (!parsed || typeof parsed.cachedAt !== 'number' || !parsed.status) return null;
+    if (now - parsed.cachedAt > BYOK_CACHE_TTL_MS) return null;
+    if (expectedUserId && parsed.userId && parsed.userId !== expectedUserId) return null;
+    inMemoryByokCache = parsed;
+    return parsed.status;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredByokCache(userId: string, status: ByokConfigStatus): void {
+  // 仅持久化非敏感脱敏状态，严禁在 localStorage 中写入明文 API Key
+  const envelope: CachedByokEnvelope = {
+    userId,
+    status: {
+      hasKey: Boolean(status.hasKey),
+      maskedKey: status.maskedKey || '',
+      provider: status.provider || 'gemini',
+      baseUrl: status.baseUrl || '',
+      model: status.model || '',
+    },
+    cachedAt: Date.now(),
+  };
+  inMemoryByokCache = envelope;
+  try {
+    localStorage.setItem(BYOK_STATUS_CACHE_KEY, JSON.stringify(envelope));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearStoredByokCache(): void {
+  inMemoryByokCache = null;
+  try {
+    localStorage.removeItem(BYOK_STATUS_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function requireAuthUser() {
   if (!isSupabaseConfigured) {
     throw new Error('Supabase 未配置');
@@ -177,8 +242,19 @@ export const userApi = {
     };
   },
 
-  async getByokConfig(): Promise<ByokConfigStatus> {
+  getCachedByokConfig(): ByokConfigStatus | null {
+    return readStoredByokCache();
+  },
+
+  async getByokConfig(options?: { forceRefresh?: boolean }): Promise<ByokConfigStatus> {
     const authUser = await requireAuthUser();
+    if (!options?.forceRefresh) {
+      const cached = readStoredByokCache(authUser.id);
+      if (cached) {
+        return cached;
+      }
+    }
+
     const { data, error } = await supabase
       .from('user_secrets')
       .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
@@ -187,13 +263,15 @@ export const userApi = {
 
     if (error) throw error;
     const rawKey = typeof data?.gemini_api_key === 'string' ? data.gemini_api_key.trim() : '';
-    return {
+    const status: ByokConfigStatus = {
       hasKey: Boolean(rawKey),
       maskedKey: maskSecretKey(rawKey),
       provider: typeof data?.ai_provider === 'string' && data.ai_provider ? data.ai_provider : 'gemini',
       baseUrl: typeof data?.ai_base_url === 'string' ? data.ai_base_url : '',
       model: typeof data?.ai_model === 'string' ? data.ai_model : '',
     };
+    writeStoredByokCache(authUser.id, status);
+    return status;
   },
 
   async saveByokConfig(payload: SaveByokConfigPayload): Promise<ByokConfigStatus> {
@@ -237,13 +315,15 @@ export const userApi = {
     if (error) throw error;
 
     const finalKey = cleanKey || existingKey;
-    return {
+    const status: ByokConfigStatus = {
       hasKey: Boolean(finalKey),
       maskedKey: maskSecretKey(finalKey),
       provider: inferredProvider,
       baseUrl: finalBaseUrl,
       model: finalModel,
     };
+    writeStoredByokCache(authUser.id, status);
+    return status;
   },
 
   async clearByokConfig(): Promise<{ success: boolean }> {
@@ -260,6 +340,7 @@ export const userApi = {
       { onConflict: 'user_id' }
     );
     if (error) throw error;
+    clearStoredByokCache();
     return { success: true };
   },
 

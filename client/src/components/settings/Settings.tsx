@@ -1,7 +1,8 @@
 // client/src/components/settings/Settings.tsx
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { PlayCircle, ChevronDown, ExternalLink, AlertCircle } from 'lucide-react';
 import { authApi, type User, type UserSettings } from '../../services/api';
 import { userApi } from '../../services/userApi';
 import toast from 'react-hot-toast';
@@ -25,6 +26,8 @@ import {
 } from '../../services/appUpdateService';
 import { getOS, getRuntimePlatform } from '../../utils/platform';
 import { openLink } from '../../utils/openLink';
+import { openSmartLink } from '../../utils/openSmartLink';
+import { BYOK_TUTORIAL_VIDEO_URL, updateByokTutorialCacheState } from '../../utils/cloudinaryMedia';
 import { useI18n } from '../../i18n/I18nContext';
 import {
   formatLocalDateISO,
@@ -60,6 +63,7 @@ const itemVariants = {
 
 const Settings: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const { language, t } = useI18n();
   const { logoutWithTransition } = useLogout();
@@ -78,6 +82,7 @@ const Settings: React.FC = () => {
 
   // 使用 ref 来跟踪是否已经加载过 AFK 设置，防止重复加载
   const afkSettingsLoadedRef = useRef(false);
+  const byokSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
@@ -103,22 +108,27 @@ const Settings: React.FC = () => {
   const [localAfkPassword, setLocalAfkPassword] = useState('');
   const [localAfkPasswordEnabled, setLocalAfkPasswordEnabled] = useState(false);
 
-  // 🔑 个人 BYOK AI 密钥与接口配置
+  // 🔑 个人 BYOK AI 密钥与接口配置（优先使用本地脱敏状态缓存首屏渲染）
+  const initialCachedByok = userApi.getCachedByokConfig();
   const [geminiKeyStatus, setGeminiKeyStatus] = useState<{
     hasKey: boolean;
     maskedKey: string;
     baseUrl: string;
     model: string;
   }>({
-    hasKey: false,
-    maskedKey: '',
-    baseUrl: '',
-    model: '',
+    hasKey: initialCachedByok?.hasKey ?? false,
+    maskedKey: initialCachedByok?.maskedKey ?? '',
+    baseUrl: initialCachedByok?.baseUrl ?? '',
+    model: initialCachedByok?.model ?? '',
   });
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
-  const [byokBaseUrlInput, setByokBaseUrlInput] = useState('');
-  const [byokModelInput, setByokModelInput] = useState('');
+  const [byokBaseUrlInput, setByokBaseUrlInput] = useState(initialCachedByok?.baseUrl ?? '');
+  const [byokModelInput, setByokModelInput] = useState(initialCachedByok?.model ?? '');
   const [savingGeminiKey, setSavingGeminiKey] = useState(false);
+  const [showByokTutorial, setShowByokTutorial] = useState(
+    () => searchParams.get('byokTutorial') === '1' || location.hash === '#byok-settings'
+  );
+  const [tutorialVideoError, setTutorialVideoError] = useState(false);
 
   // 🚀 PWA & 跨平台版本更新检测 States & Effects
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -194,6 +204,32 @@ const Settings: React.FC = () => {
       navigate('/admin/dashboard', { replace: true });
     }
   }, [isAdmin, isOwner, navigate, searchParams]);
+
+  useEffect(() => {
+    const wantsTutorial =
+      searchParams.get('byokTutorial') === '1' || location.hash === '#byok-settings';
+    const requestedTab = searchParams.get('tab');
+
+    const timer = window.setTimeout(() => {
+      if (requestedTab === 'preferences' && !wantsTutorial) {
+        setActiveTab('preferences');
+      } else if (requestedTab === 'account' || wantsTutorial) {
+        setActiveTab('account');
+      }
+
+      if (wantsTutorial) {
+        setShowByokTutorial(true);
+        setTutorialVideoError(false);
+        if (!loading) {
+          window.setTimeout(() => {
+            byokSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        }
+      }
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [loading, location.hash, searchParams]);
 
   useEffect(() => {
     loadUserData();
@@ -605,7 +641,12 @@ const Settings: React.FC = () => {
               </motion.div>
 
               {/* 🔑 AI 个人密钥配置 (BYOK) */}
-              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6 space-y-4">
+              <motion.div
+                id="byok-settings"
+                ref={byokSectionRef}
+                variants={itemVariants}
+                className="scroll-mt-20 bg-white dark:bg-gray-800 rounded-2xl shadow p-6 space-y-4"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-2">
@@ -624,6 +665,101 @@ const Settings: React.FC = () => {
                   >
                     {geminiKeyStatus.hasKey ? t('settings.byokBound') : t('settings.byokUnbound')}
                   </span>
+                </div>
+
+                {/* 🎬 可折叠 BYOK 视频教程模块（默认折叠，展开时才加载原始 MP4，避免闲置流量与 Cloudinary 变换） */}
+                <div className="rounded-xl border border-sky-100 dark:border-slate-700/80 bg-sky-50/60 dark:bg-slate-900/50 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowByokTutorial((prev) => !prev);
+                      setTutorialVideoError(false);
+                    }}
+                    aria-expanded={showByokTutorial}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-sky-100/50 dark:hover:bg-slate-800/70 transition"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlayCircle className="w-4 h-4 text-sky-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-semibold text-sky-800 dark:text-sky-200">
+                          {showByokTutorial
+                            ? t('settings.byokTutorialBtnHide', '收起教程视频')
+                            : t('settings.byokTutorialBtnShow', '查看配置教程视频')}
+                        </div>
+                        <p className="text-[11px] text-sky-700/75 dark:text-slate-400 truncate">
+                          {t(
+                            'settings.byokTutorialDesc',
+                            '点击展开后按步骤获取并绑定个人 API Key（默认折叠，展开后按需加载视频）'
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 transition-transform duration-200 ${
+                        showByokTutorial ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showByokTutorial && (
+                    <div className="px-3.5 pb-3.5 pt-1 border-t border-sky-100 dark:border-slate-800 space-y-2.5">
+                      {!tutorialVideoError ? (
+                        <div className="w-full overflow-hidden rounded-xl bg-black border border-slate-200/60 dark:border-slate-700">
+                          <video
+                            src={BYOK_TUTORIAL_VIDEO_URL}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="w-full max-h-[360px] object-contain mx-auto block"
+                            onLoadedMetadata={() => {
+                              setTutorialVideoError(false);
+                              updateByokTutorialCacheState({ metadataLoaded: true });
+                            }}
+                            onPlay={() => {
+                              updateByokTutorialCacheState({ lastViewedAt: Date.now() });
+                            }}
+                            onError={() => {
+                              setTutorialVideoError(true);
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <p className="leading-relaxed">
+                            {t(
+                              'settings.byokTutorialError',
+                              '教程视频加载失败或当前网络受限，可点击下方按钮在外部浏览器查看。'
+                            )}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openSmartLink(BYOK_TUTORIAL_VIDEO_URL);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-medium hover:bg-sky-50 dark:hover:bg-slate-700 transition"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>
+                            {t('settings.byokTutorialOpenExternal', '外部浏览器打开教程视频')}
+                          </span>
+                        </button>
+
+                        <a
+                          href={BYOK_TUTORIAL_VIDEO_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline truncate max-w-full"
+                        >
+                          MP4 直链备用入口 ↗
+                        </a>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {geminiKeyStatus.hasKey && (

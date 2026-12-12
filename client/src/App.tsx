@@ -120,9 +120,19 @@ function AppContent() {
         toast.error(e.detail.message);
       }
     };
+    const handleGlobalNavigate = (e: Event) => {
+      const detail = (e as CustomEvent<{ to?: string; replace?: boolean }>).detail;
+      if (detail?.to) {
+        navigate(detail.to, { replace: Boolean(detail.replace) });
+      }
+    };
     window.addEventListener('showToast', handleShowToast as EventListener);
-    return () => window.removeEventListener('showToast', handleShowToast as EventListener);
-  }, []);
+    window.addEventListener('omnige:navigate', handleGlobalNavigate);
+    return () => {
+      window.removeEventListener('showToast', handleShowToast as EventListener);
+      window.removeEventListener('omnige:navigate', handleGlobalNavigate);
+    };
+  }, [navigate]);
 
   // 监听 Capacitor 原生深度链接回跳（如 com.omnige.app://auth/callback?code=...）
   useEffect(() => {

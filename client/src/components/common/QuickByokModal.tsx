@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { KeyRound, Globe, Cpu, X, Check, ShieldCheck, Loader2 } from 'lucide-react';
+import { KeyRound, Globe, Cpu, X, Check, ShieldCheck, Loader2, PlayCircle, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { userApi } from '../../services/userApi';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface QuickByokModalProps {
   isOpen: boolean;
@@ -17,17 +18,21 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const { t } = useI18n();
+  const initialCached = userApi.getCachedByokConfig();
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [model, setModel] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [baseUrl, setBaseUrl] = useState(() => initialCached?.baseUrl || '');
+  const [model, setModel] = useState(() => initialCached?.model || '');
+  const [showAdvanced, setShowAdvanced] = useState(() =>
+    Boolean(initialCached?.baseUrl || initialCached?.model)
+  );
   const [loadingExisting, setLoadingExisting] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    setLoadingExisting(true);
+
     userApi
       .getByokConfig()
       .then((cfg) => {
@@ -44,6 +49,15 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
       active = false;
     };
   }, [isOpen]);
+
+  const handleGoToSettingsTutorial = () => {
+    onClose();
+    window.dispatchEvent(
+      new CustomEvent('omnige:navigate', {
+        detail: { to: '/settings?tab=account&byokTutorial=1#byok-settings' },
+      })
+    );
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,12 +126,25 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
             </div>
 
             <form onSubmit={handleSave} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
-              <div className="p-3 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-800/50 flex items-start gap-2.5 text-xs text-sky-800 dark:text-sky-200">
-                <ShieldCheck className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
-                <p className="leading-relaxed">
-                  {reason ||
-                    '当前操作需要调用您个人的大模型密钥。密钥将安全加密保存在您的云端账户中，群内 @AI 对话不占用群主或创建者的额度。'}
-                </p>
+              <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-800/50 space-y-2.5 text-xs text-sky-800 dark:text-sky-200">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    {reason ||
+                      '当前操作需要调用您个人的大模型密钥。密钥将安全加密保存在您的云端账户中，群内 @AI 对话不占用群主或创建者的额度。'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGoToSettingsTutorial}
+                  className="w-full min-h-[38px] px-3 py-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-sky-200 dark:border-sky-700/70 text-sky-700 dark:text-sky-300 font-semibold hover:bg-sky-100/80 dark:hover:bg-sky-900/40 transition flex items-center justify-between gap-2"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <PlayCircle className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span>{t('byok.goToSettingsTutorial', '前往设置查看教程')}</span>
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                </button>
               </div>
 
               <div>
@@ -148,7 +175,7 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
                   <div>
                     <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       <Globe className="w-3.5 h-3.5 text-sky-500" />
-                      <span>自定义 Base URL（选填，留空默认使用 Gemini 官方）</span>
+                      <span>自定义 Base URL（选填，留空默认 Gemini 官方）</span>
                     </label>
                     <input
                       type="url"

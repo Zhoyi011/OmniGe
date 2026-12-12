@@ -16,25 +16,22 @@ const Z_INDEX = {
   AFK_UI: 9010,
 };
 
-// Cloudinary 视频配置（带优化参数）
+// Cloudinary 视频直链基址（不使用 q_auto,f_auto 动态变换参数，避免触发视频变换额度消耗）
 const CLOUDINARY_BASE = 'https://res.cloudinary.com/dz8luzlsg/video/upload';
 
-// 优化参数：自动质量、自动格式
-const OPTIMIZE_PARAMS = 'q_auto,f_auto';
-
-// 桌面壁纸 URL
+// 桌面壁纸 URL（原始 MP4 直链，便于浏览器与 Service Worker 缓存复用）
 const DESKTOP_WALLPAPERS = [
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819022/n7bvtcenqp9qleeq3dw7.mp4`,
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819009/w2lda6t1i9xkjrz9xa2y.mp4`,
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819019/y4k8tk4jspm1vsik81fx.mp4`,
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819007/ckhxxrjjmz1eong0l0ws.mp4`,
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819017/pttctlrvgzsuij0ld1xo.mp4`,
+  `${CLOUDINARY_BASE}/v1796819022/n7bvtcenqp9qleeq3dw7.mp4`,
+  `${CLOUDINARY_BASE}/v1796819009/w2lda6t1i9xkjrz9xa2y.mp4`,
+  `${CLOUDINARY_BASE}/v1796819019/y4k8tk4jspm1vsik81fx.mp4`,
+  `${CLOUDINARY_BASE}/v1796819007/ckhxxrjjmz1eong0l0ws.mp4`,
+  `${CLOUDINARY_BASE}/v1796819017/pttctlrvgzsuij0ld1xo.mp4`,
 ];
 
-// 手机壁纸 URL
+// 手机壁纸 URL（原始 MP4 直链）
 const MOBILE_WALLPAPERS = [
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819005/laexvojwrj3vvksafn9p.mp4`,
-  `${CLOUDINARY_BASE}/${OPTIMIZE_PARAMS}/v1796819017/pttctlrvgzsuij0ld1xo.mp4`,
+  `${CLOUDINARY_BASE}/v1796819005/laexvojwrj3vvksafn9p.mp4`,
+  `${CLOUDINARY_BASE}/v1796819017/pttctlrvgzsuij0ld1xo.mp4`,
 ];
 
 // 动画变体
@@ -298,11 +295,16 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
 
   const loadVideoToLayer = useCallback((layer: 'A' | 'B', videoUrl: string, shouldPlay = false) => {
     const video = getVideoByLayer(layer);
-    if (!video) return;
-    
-    video.pause();
-    video.src = videoUrl;
-    video.load();
+    if (!video || !videoUrl) return;
+
+    const currentSrc = video.currentSrc || video.getAttribute('src') || '';
+    const isSameVideo = currentSrc === videoUrl && video.readyState >= 1;
+
+    if (!isSameVideo) {
+      video.pause();
+      video.src = videoUrl;
+      video.load();
+    }
     video.loop = isRepeating;
     video.style.opacity = layer === activeLayerRef.current ? '1' : '0';
     video.onerror = () => handleVideoError();
@@ -613,7 +615,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
               playsInline
               webkitplaysinline="true"
               autoPlay
-              preload="auto"
+              preload="metadata"
               controls={false}
               loop={false}
               className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
@@ -626,7 +628,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
               playsInline
               webkitplaysinline="true"
               autoPlay
-              preload="auto"
+              preload="metadata"
               controls={false}
               loop={false}
               className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
