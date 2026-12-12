@@ -80,22 +80,123 @@ if (fs.existsSync(manifestPath)) {
   }
 }
 
-// 3. Copy app launcher icons from public/ if target mipmaps exist
-const icon512 = path.join(clientDir, 'public', 'pwa-512x512.png');
-const icon192 = path.join(clientDir, 'public', 'pwa-192x192.png');
+// 3. Sync app launcher icons & Android 8+ adaptive icon resources from client/public/
+const publicDir = path.join(clientDir, 'public');
 const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
-if (fs.existsSync(icon512) && fs.existsSync(resDir)) {
-  const densities = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi'];
-  for (const density of densities) {
-    const dir = path.join(resDir, density);
-    if (!fs.existsSync(dir)) continue;
-    const src = density === 'mipmap-mdpi' || density === 'mipmap-hdpi' ? (fs.existsSync(icon192) ? icon192 : icon512) : icon512;
-    for (const targetName of ['ic_launcher.png', 'ic_launcher_round.png']) {
-      const target = path.join(dir, targetName);
-      if (fs.existsSync(target)) {
-        fs.copyFileSync(src, target);
-      }
+
+function resolveFirstExistingIcon(candidates) {
+  for (const filename of candidates) {
+    const fullPath = path.join(publicDir, filename);
+    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+      return { filename, fullPath };
     }
   }
-  console.log('✅ [configure-android] Synced launcher icons from client/public');
+  return null;
 }
+
+const highResCandidates = [
+  'pwa-512x512.png',
+  'icon-512.png',
+  'pwa-maskable-512x512.png',
+  'pwa-192x192.png',
+  'icon-192.png',
+  'apple-touch-icon.png',
+];
+
+const mediumResCandidates = [
+  'pwa-192x192.png',
+  'icon-192.png',
+  'pwa-512x512.png',
+  'icon-512.png',
+  'pwa-maskable-512x512.png',
+  'apple-touch-icon.png',
+];
+
+const foregroundCandidates = [
+  'pwa-maskable-512x512.png',
+  'pwa-512x512.png',
+  'icon-512.png',
+  'pwa-192x192.png',
+  'icon-192.png',
+  'apple-touch-icon.png',
+];
+
+const highResIcon = resolveFirstExistingIcon(highResCandidates);
+const mediumResIcon = resolveFirstExistingIcon(mediumResCandidates);
+const foregroundIcon = resolveFirstExistingIcon(foregroundCandidates);
+
+if (!highResIcon && !mediumResIcon && !foregroundIcon) {
+  console.error(
+    `❌ [configure-android] No app icon PNGs found in ${publicDir}. Searched: ${highResCandidates.join(', ')}. Keeping default Android icons.`
+  );
+} else if (!fs.existsSync(resDir)) {
+  console.error(`❌ [configure-android] Android res directory not found: ${resDir}`);
+} else {
+  const highResSrc = (highResIcon || mediumResIcon || foregroundIcon).fullPath;
+  const mediumResSrc = (mediumResIcon || highResIcon || foregroundIcon).fullPath;
+  const foregroundSrc = (foregroundIcon || highResIcon || mediumResIcon).fullPath;
+
+  console.log(
+    `🎨 [configure-android] Resolved launcher icons -> highRes=${path.basename(highResSrc)}, mediumRes=${path.basename(mediumResSrc)}, foreground=${path.basename(foregroundSrc)}`
+  );
+
+  // 3a. Copy ic_launcher.png, ic_launcher_round.png, and ic_launcher_foreground.png into all mipmap-* density folders
+  const densities = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi'];
+  let copiedCount = 0;
+
+  for (const density of densities) {
+    const dir = path.join(resDir, density);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const baseIconSrc = density === 'mipmap-mdpi' || density === 'mipmap-hdpi' ? mediumResSrc : highResSrc;
+    fs.copyFileSync(baseIconSrc, path.join(dir, 'ic_launcher.png'));
+    fs.copyFileSync(baseIconSrc, path.join(dir, 'ic_launcher_round.png'));
+    fs.copyFileSync(foregroundSrc, path.join(dir, 'ic_launcher_foreground.png'));
+    copiedCount += 3;
+  }
+
+  // 3b. Ensure @color/ic_launcher_background exists without creating duplicate resource definitions
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(valuesDir, { recursive: true });
+  const brandBgColor = '#121212';
+  const colorDeclRegex = /(<color\s+name="ic_launcher_background"[^>]*>)([\s\S]*?)(<\/color>)/i;
+  let updatedExistingBgColor = false;
+
+  for (const entry of fs.readdirSync(valuesDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.xml')) continue;
+    const xmlPath = path.join(valuesDir, entry.name);
+    const xmlContent = fs.readFileSync(xmlPath, 'utf-8');
+    if (colorDeclRegex.test(xmlContent)) {
+      const nextContent = xmlContent.replace(colorDeclRegex, `$1${brandBgColor}$3`);
+      fs.writeFileSync(xmlPath, nextContent, 'utf-8');
+      updatedExistingBgColor = true;
+      console.log(`✅ [configure-android] Updated ic_launcher_background color in values/${entry.name} -> ${brandBgColor}`);
+    }
+  }
+
+  if (!updatedExistingBgColor) {
+    const bgColorXmlPath = path.join(valuesDir, 'ic_launcher_background.xml');
+    const bgColorXml = `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">${brandBgColor}</color>\n</resources>\n`;
+    fs.writeFileSync(bgColorXmlPath, bgColorXml, 'utf-8');
+    console.log(`✅ [configure-android] Created values/ic_launcher_background.xml (${brandBgColor})`);
+  }
+
+  // If Capacitor generated drawable/ic_launcher_background.xml (default green grid), replace it with solid brand color
+  const drawableBgPath = path.join(resDir, 'drawable', 'ic_launcher_background.xml');
+  if (fs.existsSync(drawableBgPath)) {
+    const solidBgXml = `<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <solid android:color="@color/ic_launcher_background"/>\n</shape>\n`;
+    fs.writeFileSync(drawableBgPath, solidBgXml, 'utf-8');
+    console.log('✅ [configure-android] Replaced drawable/ic_launcher_background.xml with solid brand background');
+  }
+
+  // 3c. Update mipmap-anydpi-v26/ic_launcher.xml and ic_launcher_round.xml so Android 8+ uses @mipmap/ic_launcher_foreground
+  const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  fs.mkdirSync(anydpiDir, { recursive: true });
+  const adaptiveIconXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n`;
+
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveIconXml, 'utf-8');
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveIconXml, 'utf-8');
+
+  console.log(`✅ [configure-android] Synced ${copiedCount} mipmap PNGs and updated mipmap-anydpi-v26 adaptive icon XMLs`);
+}
+
