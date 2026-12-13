@@ -379,7 +379,7 @@ const CropStudioPage: React.FC = () => {
   }, [isAvatarTask, showMoreRatios, selectedPreset]);
 
   return (
-    <div className="min-h-[100dvh] lg:h-[100dvh] w-full flex flex-col lg:overflow-hidden overflow-x-hidden bg-gradient-to-br from-slate-50 via-sky-50/40 to-cyan-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100">
+    <div className="min-h-[100dvh] w-full flex flex-col bg-gradient-to-br from-slate-50 via-sky-50/40 to-cyan-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 overflow-x-hidden">
       {/* 顶部栏 */}
       <header className="shrink-0 pt-[env(safe-area-inset-top)] bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 z-20">
         <div className="max-w-7xl mx-auto px-3 sm:px-5 h-13 sm:h-14 flex items-center justify-between gap-2">
@@ -469,7 +469,7 @@ const CropStudioPage: React.FC = () => {
       ) : (
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
           {/* 左侧 / 上方：画布裁剪舞台 */}
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-slate-950 relative">
+          <div className="w-full h-[380px] sm:h-[450px] lg:h-auto lg:flex-1 min-w-0 flex flex-col bg-slate-950 relative shrink-0">
             {/* 精简比例选择栏 */}
             <div className="shrink-0 px-3 sm:px-4 py-2 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -614,7 +614,7 @@ const CropStudioPage: React.FC = () => {
             </div>
 
             {/* 控件内容区 */}
-            <div className="flex-1 min-h-0 lg:overflow-y-auto px-3 sm:px-4 py-3 pb-[calc(0.85rem+env(safe-area-inset-bottom))] space-y-3">
+            <div className="flex-1 min-h-0 px-3 sm:px-4 py-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))] space-y-3">
               {activeToolTab === 'transform' && (
                 <>
                   {/* 缩放控制卡片 */}
