@@ -142,19 +142,15 @@ export default defineConfig(({ mode }) => {
               },
             },
             {
-              urlPattern: /^https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'cloudinary-videos-cache',
-                rangeRequests: true,
-                expiration: {
-                  maxEntries: 16,
-                  maxAgeSeconds: 60 * 60 * 24 * 14,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
+              urlPattern: /^https:\/\/res\.cloudinary\.com\/[^/]+\/(?:video|raw)\/upload\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ request, url }) =>
+                url.hostname.includes('cloudinary.com') ||
+                request.destination === 'video' ||
+                request.destination === 'audio',
+              handler: 'NetworkOnly',
             },
           ],
         },
