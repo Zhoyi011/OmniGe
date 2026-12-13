@@ -18,7 +18,7 @@ interface NormalizeInput {
   mode: 'search' | 'lyrics';
 }
 
-const CACHE_KEY = 'omnige_music_ai_cache_v1';
+const CACHE_KEY = 'omnige_music_ai_cache_v2';
 const MAX_CACHE_ENTRIES = 120;
 const memoryCache = new Map<string, NormalizedTrackMetadata>();
 const inflightRequests = new Map<string, Promise<NormalizedTrackMetadata>>();
@@ -81,51 +81,90 @@ function isGenericUploader(name?: string): boolean {
   );
 }
 
-export function cleanTrackMetadataFallback(input: NormalizeInput): NormalizedTrackMetadata {
-  const sourceText = (input.title || input.rawQuery || '').trim();
-  const cleaned = sourceText
-    .replace(/【[^】]*】/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(
-      /\((?:official\s*(?:music\s*)?video|mv|hd|4k|8k|hi-?res|audio|lyric(?:s)?|live|cover|翻唱|纯享版|完整版|现场版|高音质|无损)[^)]*\)/gi,
-      ' '
-    )
-    .replace(
-      /\b(?:official\s*(?:music\s*)?video|music\s*video|official\s*audio|lyric\s*video|4k\s*remaster|mv|live\s*ver\.?|cover)\b/gi,
-      ' '
-    )
-    .replace(/[《》「」『』]/g, ' ')
+function trimEdgeSeparators(text: string): string {
+  return text
+    .replace(/^[\s\-—–|｜/／:：·•~～]+|[\s\-—–|｜/／:：·•~～]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
 
-  let standardTitle = cleaned || sourceText;
+function stripNoiseBrackets(text: string): string {
+  return trimEdgeSeparators(
+    text
+      .replace(/【[^】]*】/g, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(
+        /\((?:official\s*(?:music\s*)?video|mv|hd|4k|8k|hi-?res|audio|lyric(?:s)?|live|cover|翻唱|纯享版|完整版|现场版|高音质|无损|官方版|官方mv)[^)]*\)/gi,
+        ' '
+      )
+      .replace(
+        /（(?:official\s*(?:music\s*)?video|mv|hd|4k|8k|hi-?res|audio|lyric(?:s)?|live|cover|翻唱|纯享版|完整版|现场版|高音质|无损|官方版|官方mv)[^）]*）/gi,
+        ' '
+      )
+      .replace(
+        /\b(?:official\s*(?:music\s*)?video|music\s*video|official\s*audio|lyric\s*video|4k\s*remaster|mv|live\s*ver\.?|cover)\b/gi,
+        ' '
+      )
+  );
+}
+
+export function cleanTrackMetadataFallback(input: NormalizeInput): NormalizedTrackMetadata {
+  const sourceText = trimEdgeSeparators(input.title || input.rawQuery || '');
+
+  // 优先提取书名号内的歌名，例如：周杰伦 Jay Chou - 《晴天》
+  const quotedTitleMatch = sourceText.match(/[《「『]([^》」』]+)[》」』]/);
+  const quotedTitle = quotedTitleMatch?.[1] ? trimEdgeSeparators(quotedTitleMatch[1]) : '';
+
+  const cleaned = stripNoiseBrackets(sourceText.replace(/[《》「」『』]/g, ' '));
+
   let originalArtist =
     !isGenericUploader(input.artist)
-      ? (input.artist || '').trim()
+      ? trimEdgeSeparators(input.artist || '')
       : !isGenericUploader(input.channelName)
-      ? (input.channelName || '').trim()
+      ? trimEdgeSeparators(input.channelName || '')
       : '';
 
-  // Split "Artist - Title" or "Title - Artist" when embedded in video title
-  const dashSplit = cleaned.split(/\s+[-—–]\s+/);
+  let standardTitle = quotedTitle || cleaned;
+
+  // 拆分 "Artist - Title" 或 "Title - Artist"（兼容有无空格的连字符）
+  const dashSplit = cleaned
+    .split(/\s+[-—–]\s+|(?<=[\u4e00-\u9fa5A-Za-z0-9)])[-—–](?=[\u4e00-\u9fa5A-Za-z0-9(])/)
+    .map(trimEdgeSeparators)
+    .filter(Boolean);
+
   if (dashSplit.length >= 2) {
-    const left = dashSplit[0].trim();
-    const right = dashSplit.slice(1).join(' - ').trim();
+    const left = dashSplit[0];
+    const right = trimEdgeSeparators(dashSplit.slice(1).join(' - '));
     if (!originalArtist && left && right) {
       originalArtist = left;
-      standardTitle = right;
-    } else if (originalArtist && left.toLowerCase() === originalArtist.toLowerCase()) {
-      standardTitle = right;
-    } else if (originalArtist && right.toLowerCase() === originalArtist.toLowerCase()) {
-      standardTitle = left;
+      standardTitle = quotedTitle || right;
+    } else if (originalArtist && left.toLowerCase() === originalArtist.toLowerCase() && right) {
+      standardTitle = quotedTitle || right;
+    } else if (originalArtist && right.toLowerCase() === originalArtist.toLowerCase() && left) {
+      standardTitle = quotedTitle || left;
     }
+  } else if (dashSplit.length === 1) {
+    standardTitle = quotedTitle || dashSplit[0];
   }
 
-  standardTitle = standardTitle.replace(/\s+(?:ft\.?|feat\.?)\s+.+$/i, '').trim() || sourceText;
+  standardTitle = trimEdgeSeparators(
+    standardTitle.replace(/\s+(?:ft\.?|feat\.?)\s+.+$/i, '')
+  );
 
-  const searchQuery = [standardTitle, originalArtist].filter(Boolean).join(' ').trim();
+  // 防止标题被清洗成和歌手完全一样（例如原标题是 "周杰伦 Jay Chou -"）
+  if (
+    standardTitle &&
+    originalArtist &&
+    standardTitle.toLowerCase() === originalArtist.toLowerCase()
+  ) {
+    standardTitle = quotedTitle || '';
+  }
+
+  const finalTitle = standardTitle || (input.mode === 'search' ? sourceText : '');
+  const searchQuery = [finalTitle, originalArtist].filter(Boolean).join(' ').trim();
+
   return {
-    standardTitle,
+    standardTitle: finalTitle,
     originalArtist,
     searchQuery: searchQuery || sourceText,
     usedAi: false,
@@ -141,7 +180,9 @@ function buildCacheKey(input: NormalizeInput): string {
   ].join('::');
 }
 
-function parseAiJsonResponse(reply: string): { standardTitle?: string; originalArtist?: string; searchQuery?: string } | null {
+function parseAiJsonResponse(
+  reply: string
+): { standardTitle?: string; originalArtist?: string; searchQuery?: string } | null {
   const trimmed = (reply || '').trim();
   if (!trimmed) return null;
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -195,7 +236,7 @@ export async function normalizeMusicMetadataWithAi(
         '你是一个音乐曲库与歌词检索助手。',
         '请根据用户输入的搜索词或视频标题/频道名，精准识别该歌曲的「标准歌名」与「原唱歌手/作曲音乐人」。',
         '规则：',
-        '1. 去除 MV、4K、Hi-Res、Live、翻唱、完整版、歌词版、Official Video、频道名、UP主名等噪声。',
+        '1. 去除 MV、4K、Hi-Res、Live、翻唱、完整版、歌词版、Official Video、频道名、UP主名及多余横杠等噪声。',
         '2. 若是翻唱、二创或影视插曲，originalArtist 请尽量填写真正原唱歌手（无明确原唱时可留空）。',
         '3. 仅返回合法 JSON：{"standardTitle":"标准歌名","originalArtist":"原唱歌手","searchQuery":"推荐搜索词"}。',
       ].join('\n');
@@ -226,13 +267,17 @@ export async function normalizeMusicMetadataWithAi(
 
       const res = await Promise.race([proxyPromise, timeoutPromise]);
       const parsed = parseAiJsonResponse(res.reply);
-      const standardTitle = String(parsed?.standardTitle || '').trim() || fallback.standardTitle;
-      const originalArtist =
+
+      const aiTitle = stripNoiseBrackets(String(parsed?.standardTitle || ''));
+      const aiArtist =
         typeof parsed?.originalArtist === 'string'
-          ? parsed.originalArtist.trim()
+          ? trimEdgeSeparators(parsed.originalArtist)
           : fallback.originalArtist;
+
+      const standardTitle = aiTitle || fallback.standardTitle;
+      const originalArtist = aiArtist;
       const searchQuery =
-        String(parsed?.searchQuery || '').trim() ||
+        trimEdgeSeparators(String(parsed?.searchQuery || '')) ||
         [originalArtist, standardTitle].filter(Boolean).join(' ').trim() ||
         fallback.searchQuery;
 
