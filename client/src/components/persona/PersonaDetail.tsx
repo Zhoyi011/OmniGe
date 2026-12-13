@@ -152,15 +152,14 @@ const PersonaDetail = () => {
     setSavingSettings(true);
     try {
       const res = await personaApi.updateSettings(persona._id, {
-        displayName: editDisplayName,
         signature: editSignature,
       });
       if (res.success || res.persona) {
         setPersona((prev) =>
-          prev ? { ...prev, displayName: editDisplayName, signature: editSignature } : null
+          prev ? { ...prev, signature: editSignature } : null
         );
         setShowSettingsModal(false);
-        toast.success('角色设置更新成功');
+        toast.success('个性签名更新成功');
       } else {
         toast.error(res.message || '更新失败');
       }
@@ -930,14 +929,13 @@ const PersonaDetail = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">角色昵称</label>
+                  <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">角色昵称（不可修改）</label>
                   <input
                     type="text"
                     value={editDisplayName}
-                    onChange={(e) => setEditDisplayName(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 text-base sm:text-sm dark:text-white"
-                    placeholder="输入角色昵称"
-                    maxLength={30}
+                    disabled
+                    className="w-full min-h-[42px] px-3.5 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-sm text-slate-500 dark:text-slate-400 cursor-not-allowed select-none"
+                    placeholder="角色昵称"
                   />
                 </div>
 
