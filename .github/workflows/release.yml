@@ -3,11 +3,15 @@ name: Manual Cross-Platform Release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: '发布版本号 (例如 1.0.0，不要加 v 前缀)'
+      bump_type:
+        description: '版本号递增类型 (patch: 修订号+1 / minor: 次版本号+1 / major: 主版本号+1)'
         required: true
-        default: '1.0.0'
-        type: string
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
       release_notes:
         description: '更新说明 (将写入 GitHub Release 与 version.json)'
         required: false
@@ -40,13 +44,56 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Normalize version and tag
+      - name: Resolve next version from latest version.json
         id: meta
+        env:
+          BUMP_TYPE: ${{ inputs.bump_type }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          RAW_VER="${{ inputs.version }}"
-          CLEAN_VER="${RAW_VER#v}"
-          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          LATEST_JSON_URL="https://github.com/${REPO}/releases/latest/download/version.json"
+          CURRENT_VER=""
+
+          if BODY=$(curl -fsSL "$LATEST_JSON_URL" 2>/dev/null); then
+            CURRENT_VER=$(node -e '
+              const data = JSON.parse(process.argv[1]);
+              if (typeof data.version === "string" && data.version.trim()) {
+                console.log(data.version.trim().replace(/^v/, ""));
+              }
+            ' "$BODY")
+          fi
+
+          if [ -z "$CURRENT_VER" ]; then
+            echo "No existing version.json found on latest release, defaulting base version to 0.0.0"
+            CURRENT_VER="0.0.0"
+          else
+            echo "Found latest release version from version.json: ${CURRENT_VER}"
+          fi
+
+          NEXT_VER=$(node -e '
+            const cur = process.argv[1];
+            const bump = process.argv[2];
+            const parts = cur.split(".").map((n) => parseInt(n, 10));
+            let major = Number.isFinite(parts[0]) ? parts[0] : 0;
+            let minor = Number.isFinite(parts[1]) ? parts[1] : 0;
+            let patch = Number.isFinite(parts[2]) ? parts[2] : 0;
+
+            if (bump === "major") {
+              major += 1;
+              minor = 0;
+              patch = 0;
+            } else if (bump === "minor") {
+              minor += 1;
+              patch = 0;
+            } else {
+              patch += 1;
+            }
+            console.log(`${major}.${minor}.${patch}`);
+          ' "$CURRENT_VER" "$BUMP_TYPE")
+
+          echo "Resolved next version: ${NEXT_VER} (bump: ${BUMP_TYPE})"
+          echo "version=${NEXT_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${NEXT_VER}" >> "$GITHUB_OUTPUT"
 
   build-web:
     name: Build Web & PWA Dist
