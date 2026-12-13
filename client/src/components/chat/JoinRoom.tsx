@@ -1,27 +1,30 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { personaApi } from '../../services/personaApi';
+import { Clock, CheckCircle2, MessageSquare } from 'lucide-react';
+import { personaApi, type Persona } from '../../services/personaApi';
 import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
+import { useAppData } from '../../contexts/AppDataContext';
 import SmartBackButton from '../common/SmartBackButton';
+import { RoleIdentityBadges } from '../common/RoleBadge';
 
-interface PersonaOption {
-  _id: string;
-  name: string;
-  displayName?: string;
-  avatar?: string;
-  description: string;
+interface MyMembershipState {
+  id: string;
+  status: 'active' | 'pending' | 'rejected';
+  personaId?: string | null;
+  applicationMessage?: string;
 }
 
 const JoinRoom = () => {
   const { roomId } = useParams();
   const navigate = useNavigate();
+  const { refreshRooms } = useAppData();
   const [room, setRoom] = useState<any>(null);
   const [message, setMessage] = useState('');
-  const [personas, setPersonas] = useState<PersonaOption[]>([]);
+  const [personas, setPersonas] = useState<Persona[]>([]);
   const [selectedPersona, setSelectedPersona] = useState('');
-  const [roomPersonas, setRoomPersonas] = useState<string[]>([]);
+  const [myMembership, setMyMembership] = useState<MyMembershipState | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [showPersonaSelect, setShowPersonaSelect] = useState(false);
@@ -29,6 +32,10 @@ const JoinRoom = () => {
   const loadRoomAndPersonas = useCallback(async () => {
     setLoading(true);
     try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
       const [{ data: roomRow, error: roomErr }, myPersonas] = await Promise.all([
         supabase.from('rooms').select('*').eq('id', roomId).maybeSingle(),
         personaApi.getMyPersonas(),
@@ -38,19 +45,30 @@ const JoinRoom = () => {
         setRoom(mapDbRoom(roomRow as Record<string, any>));
       }
 
-      if (roomId) {
-        const { data: members } = await supabase
+      if (roomId && user) {
+        const { data: myMember } = await supabase
           .from('room_members')
-          .select('persona_id')
+          .select('id, status, persona_id, application_message')
           .eq('room_id', roomId)
-          .in('status', ['active', 'pending']);
-        setRoomPersonas((members || []).map((m: any) => String(m.persona_id || '')).filter(Boolean));
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (myMember) {
+          setMyMembership({
+            id: String(myMember.id),
+            status: (myMember.status as MyMembershipState['status']) || 'pending',
+            personaId: myMember.persona_id ? String(myMember.persona_id) : null,
+            applicationMessage: myMember.application_message ? String(myMember.application_message) : '',
+          });
+        } else {
+          setMyMembership(null);
+        }
       }
 
       const approved = myPersonas.filter((p) => p.status === 'approved');
       setPersonas(approved);
       if (approved.length > 0) {
-        setSelectedPersona(approved[0]._id);
+        setSelectedPersona((prev) => prev || approved[0]._id);
       }
     } catch (error: any) {
       console.error('加载失败:', error);
@@ -65,17 +83,20 @@ const JoinRoom = () => {
   }, [loadRoomAndPersonas]);
 
   const getSelectedPersona = () => personas.find((p) => p._id === selectedPersona);
-  const isPersonaInRoom = (personaId: string) => roomPersonas.includes(personaId);
 
   const handleApply = async () => {
     if (!roomId) return;
     if (!selectedPersona) {
-      toast.error('请选择一个角色');
+      toast.error('请选择一个已通过审核的角色');
       return;
     }
 
-    if (isPersonaInRoom(selectedPersona)) {
-      toast.error('该角色已在群中或正在审核，请勿重复申请');
+    if (myMembership?.status === 'active') {
+      navigate(`/chat/${roomId}`);
+      return;
+    }
+    if (myMembership?.status === 'pending') {
+      toast.error('您已提交过入群申请，正在等待审核');
       return;
     }
 
@@ -87,23 +108,59 @@ const JoinRoom = () => {
       if (!user) throw new Error('请先登录');
 
       const needApproval = Boolean(room?.requireApproval);
-      const { error } = await supabase.from('room_members').upsert(
-        {
+      const nextStatus = needApproval ? 'pending' : 'active';
+
+      if (myMembership?.status === 'rejected') {
+        const { error } = await supabase
+          .from('room_members')
+          .update({
+            persona_id: selectedPersona,
+            status: 'pending',
+            application_message: message.trim(),
+          })
+          .eq('id', myMembership.id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('room_members').insert({
           room_id: roomId,
           user_id: user.id,
           persona_id: selectedPersona,
           role: 'member',
-          status: needApproval ? 'pending' : 'active',
+          status: nextStatus,
           application_message: message.trim(),
-        },
-        { onConflict: 'room_id,user_id' }
-      );
-      if (error) throw error;
+        });
+        if (error) throw error;
+      }
 
-      toast.success(needApproval ? '入群申请已提交，等待管理员审核' : '已成功加入群组！');
-      navigate('/chat');
+      await refreshRooms();
+      if (needApproval) {
+        toast.success('入群申请已提交，等待管理员审核');
+        await loadRoomAndPersonas();
+      } else {
+        toast.success('已成功加入群组！');
+        navigate(`/chat/${roomId}`);
+      }
     } catch (err: any) {
       toast.error(err?.message || '加入群组失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleWithdraw = async () => {
+    if (!myMembership) return;
+    setSubmitting(true);
+    try {
+      const { error } = await supabase
+        .from('room_members')
+        .delete()
+        .eq('id', myMembership.id);
+      if (error) throw error;
+      await refreshRooms();
+      toast.success('已撤回入群申请');
+      setMyMembership(null);
+    } catch (err: any) {
+      toast.error(err?.message || '撤回失败');
     } finally {
       setSubmitting(false);
     }
@@ -117,14 +174,28 @@ const JoinRoom = () => {
     );
   }
 
+  if (!room) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 p-4 flex flex-col items-center justify-center">
+        <p className="text-slate-500 dark:text-slate-400 mb-4">该群组不存在或已被设为私密</p>
+        <button
+          type="button"
+          onClick={() => navigate('/search?tab=room')}
+          className="min-h-[44px] px-5 py-2.5 bg-sky-500 text-white rounded-xl text-sm font-semibold"
+        >
+          返回搜索页
+        </button>
+      </div>
+    );
+  }
+
   const selected = getSelectedPersona();
-  const availablePersonas = personas.filter((p) => !isPersonaInRoom(p._id));
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 p-4">
       <div className="max-w-md mx-auto">
         <SmartBackButton
-          fallback="/chat"
+          fallback="/search?tab=room"
           variant="ghost"
           showLabel
           label="返回"
@@ -135,134 +206,219 @@ const JoinRoom = () => {
           <div className="h-2 bg-gradient-to-r from-sky-500 to-cyan-500"></div>
 
           <div className="p-6">
-            <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100 mb-2">申请加入群组</h2>
+            <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100 mb-2">
+              {myMembership?.status === 'active'
+                ? '已加入群组'
+                : myMembership?.status === 'pending'
+                ? '入群审批中'
+                : '申请加入群组'}
+            </h2>
 
             <div className="bg-gradient-to-r from-sky-50 to-cyan-50 dark:from-sky-950/40 dark:to-cyan-950/30 border border-sky-100 dark:border-sky-800/40 rounded-xl p-4 mb-6">
-              <p className="font-medium text-slate-800 dark:text-slate-100">{room?.name || '未知群组'}</p>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{room?.description || '欢迎加入群聊交流'}</p>
-            </div>
-
-            <div className="mb-5">
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                选择角色 <span className="text-rose-500">*</span>
-              </label>
-
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowPersonaSelect(!showPersonaSelect)}
-                  className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 flex items-center justify-between hover:border-sky-400 transition"
-                >
-                  {selected ? (
-                    <div className="flex items-center gap-3 min-w-0">
-                      {selected.avatar ? (
-                        <img
-                          src={selected.avatar}
-                          alt={selected.displayName || selected.name}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-400 to-cyan-500 flex items-center justify-center text-white text-sm font-bold shrink-0">
-                          {(selected?.displayName || selected?.name || '?').charAt(0)}
-                        </div>
-                      )}
-                      <div className="text-left min-w-0">
-                        <p className="font-medium text-slate-800 dark:text-slate-100 truncate">{selected.displayName || selected.name}</p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">{selected.description}</p>
-                      </div>
-                    </div>
-                  ) : (
-                    <span className="text-slate-400 dark:text-slate-500">请选择角色</span>
-                  )}
-                  <svg className={`w-5 h-5 text-slate-400 transition-transform shrink-0 ${showPersonaSelect ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-
-                {showPersonaSelect && (
-                  <div className="absolute z-10 mt-1 w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg max-h-64 overflow-y-auto">
-                    {availablePersonas.length === 0 ? (
-                      <div className="p-4 text-center text-slate-500 dark:text-slate-400">
-                        所有角色都已加入或待审
-                        <button
-                          onClick={() => navigate('/persona/create')}
-                          className="block mx-auto mt-2 text-sky-500 hover:text-sky-600 font-medium"
-                        >
-                          创建新角色 →
-                        </button>
-                      </div>
-                    ) : (
-                      availablePersonas.map((persona) => {
-                        const isInRoom = isPersonaInRoom(persona._id);
-                        return (
-                          <button
-                            key={persona._id}
-                            onClick={() => {
-                              if (!isInRoom) {
-                                setSelectedPersona(persona._id);
-                                setShowPersonaSelect(false);
-                              }
-                            }}
-                            disabled={isInRoom}
-                            className={`w-full px-4 py-3 flex items-center gap-3 hover:bg-sky-50 dark:hover:bg-slate-800 transition text-left ${
-                              selectedPersona === persona._id
-                                ? 'bg-sky-50/90 dark:bg-sky-950/40 ring-1 ring-inset ring-sky-300 dark:ring-sky-700'
-                                : ''
-                            } ${isInRoom ? 'opacity-50 cursor-not-allowed' : ''}`}
-                          >
-                            {persona.avatar ? (
-                              <img
-                                src={persona.avatar}
-                                alt={persona.displayName || persona.name}
-                                referrerPolicy="no-referrer"
-                                className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-                              />
-                            ) : (
-                              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-400 to-cyan-500 flex items-center justify-center text-white font-bold shrink-0">
-                                {(persona?.displayName || persona?.name || '?').charAt(0)}
-                              </div>
-                            )}
-                            <div className="flex-1 min-w-0">
-                              <p className="font-medium text-slate-800 dark:text-slate-100 truncate">{persona.displayName || persona.name}</p>
-                              <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">{persona.description}</p>
-                            </div>
-                            {selectedPersona === persona._id && !isInRoom && (
-                              <svg className="w-5 h-5 text-sky-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                              </svg>
-                            )}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium text-slate-800 dark:text-slate-100">{room.name}</p>
+                {room.memberCount !== undefined && (
+                  <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                    {room.memberCount} 人
+                  </span>
                 )}
               </div>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                {room.description || '欢迎加入群聊交流'}
+              </p>
             </div>
 
-            <div className="mb-6">
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                申请加入原因 <span className="text-slate-400">(可选)</span>
-              </label>
-              <textarea
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="说说你为什么想加入这个群组..."
-                className="w-full p-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent resize-none"
-                rows={3}
-                maxLength={200}
-              />
-              <p className="text-xs text-slate-400 mt-1">{message.length}/200</p>
-            </div>
+            {myMembership?.status === 'active' ? (
+              <div className="space-y-4">
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 flex items-center gap-2.5 text-emerald-700 dark:text-emerald-300 text-sm font-medium">
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <span>您已是该群聊成员</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/chat/${roomId}`)}
+                  className="w-full min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-500 text-white py-3 rounded-xl font-medium hover:from-sky-600 hover:to-cyan-600 transition shadow-md flex items-center justify-center gap-2"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  进入群聊
+                </button>
+              </div>
+            ) : myMembership?.status === 'pending' ? (
+              <div className="space-y-4">
+                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-1.5 text-amber-800 dark:text-amber-200">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>您的入群申请正在等待群主或管理员审批</span>
+                  </div>
+                  {myMembership.applicationMessage && (
+                    <p className="text-xs text-amber-700/80 dark:text-amber-300/80">
+                      申请留言：{myMembership.applicationMessage}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleWithdraw()}
+                  disabled={submitting}
+                  className="w-full min-h-[44px] bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 py-3 rounded-xl font-medium hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-50"
+                >
+                  {submitting ? '处理中...' : '撤回入群申请'}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="mb-5">
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+                    选择出战角色 <span className="text-rose-500">*</span>
+                  </label>
 
-            <button
-              onClick={handleApply}
-              disabled={submitting || !selectedPersona}
-              className="w-full bg-gradient-to-r from-sky-500 to-cyan-500 text-white py-3 rounded-xl font-medium hover:from-sky-600 hover:to-cyan-600 transition disabled:opacity-50 shadow-md"
-            >
-              {submitting ? '提交中...' : '提交申请'}
-            </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowPersonaSelect(!showPersonaSelect)}
+                      className="w-full min-h-[48px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 flex items-center justify-between hover:border-sky-400 transition"
+                    >
+                      {selected ? (
+                        <div className="flex items-center gap-3 min-w-0">
+                          {selected.avatar ? (
+                            <img
+                              src={selected.avatar}
+                              alt={selected.displayName || selected.name}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-400 to-cyan-500 flex items-center justify-center text-white text-sm font-bold shrink-0">
+                              {(selected.displayName || selected.name || '?').charAt(0)}
+                            </div>
+                          )}
+                          <div className="text-left min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                {selected.displayName || selected.name}
+                              </p>
+                              <RoleIdentityBadges
+                                category={selected.category}
+                                roleMode={selected.roleMode}
+                                aiOrigin={selected.aiOrigin}
+                                instanceNumber={selected.instanceNumber}
+                                sameNameNumber={selected.sameNameNumber}
+                              />
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
+                              {selected.description}
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400 dark:text-slate-500">请选择可用角色</span>
+                      )}
+                      <svg
+                        className={`w-5 h-5 text-slate-400 transition-transform shrink-0 ${
+                          showPersonaSelect ? 'rotate-180' : ''
+                        }`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+
+                    {showPersonaSelect && (
+                      <div className="absolute z-10 mt-1 w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg max-h-64 overflow-y-auto">
+                        {personas.length === 0 ? (
+                          <div className="p-4 text-center text-slate-500 dark:text-slate-400 text-sm">
+                            暂无已通过审核的可用角色
+                            <button
+                              type="button"
+                              onClick={() => navigate('/persona/create')}
+                              className="block mx-auto mt-2 text-sky-500 hover:text-sky-600 font-medium"
+                            >
+                              前往创建或领用角色 →
+                            </button>
+                          </div>
+                        ) : (
+                          personas.map((persona) => (
+                            <button
+                              key={persona._id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedPersona(persona._id);
+                                setShowPersonaSelect(false);
+                              }}
+                              className={`w-full px-4 py-3 flex items-center gap-3 hover:bg-sky-50 dark:hover:bg-slate-800 transition text-left ${
+                                selectedPersona === persona._id
+                                  ? 'bg-sky-50/90 dark:bg-sky-950/40 ring-1 ring-inset ring-sky-300 dark:ring-sky-700'
+                                  : ''
+                              }`}
+                            >
+                              {persona.avatar ? (
+                                <img
+                                  src={persona.avatar}
+                                  alt={persona.displayName || persona.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-400 to-cyan-500 flex items-center justify-center text-white font-bold shrink-0">
+                                  {(persona.displayName || persona.name || '?').charAt(0)}
+                                </div>
+                              )}
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                    {persona.displayName || persona.name}
+                                  </p>
+                                  <RoleIdentityBadges
+                                    category={persona.category}
+                                    roleMode={persona.roleMode}
+                                    aiOrigin={persona.aiOrigin}
+                                    instanceNumber={persona.instanceNumber}
+                                    sameNameNumber={persona.sameNameNumber}
+                                  />
+                                </div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
+                                  {persona.description}
+                                </p>
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mb-6">
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+                    申请加入原因 <span className="text-slate-400">(可选)</span>
+                  </label>
+                  <textarea
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    placeholder="说说你为什么想加入这个群组..."
+                    className="w-full p-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent resize-none text-base sm:text-sm"
+                    rows={3}
+                    maxLength={200}
+                  />
+                  <p className="text-xs text-slate-400 mt-1">{message.length}/200</p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleApply()}
+                  disabled={submitting || !selectedPersona}
+                  className="w-full min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-500 text-white py-3 rounded-xl font-medium hover:from-sky-600 hover:to-cyan-600 transition disabled:opacity-50 shadow-md"
+                >
+                  {submitting
+                    ? '提交中...'
+                    : room.requireApproval
+                    ? '提交入群申请'
+                    : '立即加入群聊'}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>

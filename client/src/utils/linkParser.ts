@@ -56,9 +56,29 @@ export const isImageUrl = (url: string): boolean =>
   /\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)(\?.*)?$/i.test(url) ||
   /(imgur\.com|ibb\.co|gyazo\.com|prnt\.sc)/i.test(url);
 
-// 判断视频链接
+// 判断视频/音频媒体链接
 export const isVideoUrl = (url: string): boolean =>
-  /(youtube\.com|youtu\.be|bilibili\.com|vimeo\.com|tiktok\.com|douyin\.com)/i.test(url);
+  /(youtube\.com|youtu\.be|music\.youtube\.com|bilibili\.com|b23\.tv|vimeo\.com|tiktok\.com|douyin\.com|open\.spotify\.com|soundcloud\.com|music\.163\.com|y\.qq\.com|music\.apple\.com)/i.test(url) ||
+  /\.(mp3|m4a|wav|ogg|flac|aac)(\?.*)?$/i.test(url);
+
+// 判断是否为可转化为音乐卡片的音视频链接
+export const isMusicShareUrl = (url: string): boolean =>
+  /(youtube\.com|youtu\.be|music\.youtube\.com|bilibili\.com|b23\.tv|open\.spotify\.com|soundcloud\.com|music\.163\.com|163cn\.tv|y\.qq\.com|c\.y\.qq\.com|music\.apple\.com)/i.test(url) ||
+  /\.(mp3|m4a|wav|ogg|flac|aac)(\?.*)?$/i.test(url);
+
+// 若整条消息主体仅包含单个受支持音视频/音乐链接，则返回规范化后的 URL
+export const extractStandaloneMusicUrl = (text: string): string | null => {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{') || /\s/.test(trimmed)) return null;
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : isMusicShareUrl(trimmed)
+    ? `https://${trimmed}`
+    : '';
+  if (!candidate || !isValidUrl(candidate)) return null;
+  return isMusicShareUrl(candidate) ? candidate : null;
+};
 
 // 判断社交媒体链接
 export const isSocialUrl = (url: string): boolean =>

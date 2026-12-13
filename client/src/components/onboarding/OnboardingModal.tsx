@@ -1,5 +1,5 @@
 // client/src/components/onboarding/OnboardingModal.tsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -13,6 +13,8 @@ import {
   Camera,
   X,
   UserCheck,
+  Clock,
+  Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/AppDataContext';
@@ -20,15 +22,22 @@ import { useCropDraft } from '../../contexts/CropDraftContext';
 import { personaApi } from '../../services/personaApi';
 import { userApi } from '../../services/userApi';
 import { inviteApi } from '../../services/inviteApi';
-import { roomApi } from '../../services/api';
+import { roomApi, type Persona } from '../../services/api';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import BirthdayPicker from '../common/BirthdayPicker';
+import { RoleIdentityBadges } from '../common/RoleBadge';
 import { getZodiacByDate } from '../../utils/zodiacHelpers';
 import { useI18n } from '../../i18n/I18nContext';
 
 export const ONBOARDING_DRAFT_KEY = 'onboarding_modal';
 export const ONBOARDING_CROP_SCOPE = 'onboarding_persona';
+
+interface AppliedPersonaDraft {
+  _id: string;
+  name: string;
+  status: string;
+}
 
 interface OnboardingDraft {
   isOpen: boolean;
@@ -37,23 +46,14 @@ interface OnboardingDraft {
   displayName: string;
   birthday: string;
   personaTab: 'public' | 'create';
+  searchQuery?: string;
   selectedPersonaId: string | null;
   newPersonaName: string;
   newPersonaDesc: string;
   newPersonaAvatar: string;
   newPersonaTags: string;
+  appliedPersona?: AppliedPersonaDraft | null;
   inviteCode: string;
-}
-
-interface PersonaItem {
-  _id: string;
-  name: string;
-  displayName?: string;
-  description: string;
-  avatar?: string;
-  tags?: string[];
-  usageCount?: number;
-  status?: string;
 }
 
 interface OnboardingModalProps {
@@ -63,15 +63,22 @@ interface OnboardingModalProps {
   allowSkip?: boolean;
 }
 
+function clampStep(step: unknown): 1 | 2 | 3 {
+  const num = Number(step);
+  if (num === 3) return 3;
+  if (num === 2) return 2;
+  return 1;
+}
+
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   isOpen,
   onClose,
   onComplete,
-  allowSkip = true,
+  allowSkip = false,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { userInfo, switchPersona, refreshUserInfo, refreshPersonas } = useAppData();
+  const { userInfo, personas, switchPersona, refreshUserInfo, refreshPersonas } = useAppData();
   const {
     saveDraft,
     getDraft,
@@ -82,24 +89,37 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   } = useCropDraft();
   const { t } = useI18n();
 
-  const initialDraft = getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+  const scopedDraftKey = useMemo(
+    () => (userInfo?._id ? `${ONBOARDING_DRAFT_KEY}:${userInfo._id}` : ONBOARDING_DRAFT_KEY),
+    [userInfo?._id]
+  );
 
-  const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(initialDraft?.currentStep || 1);
+  const initialDraft =
+    getDraft<OnboardingDraft>(scopedDraftKey) || getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+
+  const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(
+    clampStep(initialDraft?.currentStep || userInfo?.onboardingStep || 1)
+  );
 
   // Step 1: 基本信息
   const [username, setUsername] = useState(initialDraft?.username || '');
   const [displayName, setDisplayName] = useState(initialDraft?.displayName || '');
   const [birthday, setBirthday] = useState(initialDraft?.birthday || '');
   const [usernameError, setUsernameError] = useState('');
+  const [savingStep, setSavingStep] = useState(false);
 
-  // Step 2: 角色选择 / 创建
-  const [personaTab, setPersonaTab] = useState<'public' | 'create'>(initialDraft?.personaTab || 'public');
-  const [publicPersonas, setPublicPersonas] = useState<PersonaItem[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(initialDraft?.selectedPersonaId || null);
+  // Step 2: 角色选择 / 原创申请
+  const [personaTab, setPersonaTab] = useState<'public' | 'create'>(
+    initialDraft?.personaTab || 'public'
+  );
+  const [publicPersonas, setPublicPersonas] = useState<Persona[]>([]);
+  const [searchQuery, setSearchQuery] = useState(initialDraft?.searchQuery || '');
+  const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(
+    initialDraft?.selectedPersonaId || null
+  );
   const [loadingPersonas, setLoadingPersonas] = useState(false);
 
-  // 自定义角色表单 + 头像裁剪
+  // 原创角色申请表单 + 头像裁剪
   const [newPersonaName, setNewPersonaName] = useState(initialDraft?.newPersonaName || '');
   const [newPersonaDesc, setNewPersonaDesc] = useState(initialDraft?.newPersonaDesc || '');
   const [newPersonaAvatar, setNewPersonaAvatar] = useState(initialDraft?.newPersonaAvatar || '');
@@ -107,13 +127,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [creatingPersona, setCreatingPersona] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
-  const [appliedPersona, setAppliedPersona] = useState<{
-    _id: string;
-    name: string;
-    status: string;
-  } | null>(null);
+  const [appliedPersona, setAppliedPersona] = useState<AppliedPersonaDraft | null>(
+    initialDraft?.appliedPersona || null
+  );
+
+  // Step 3: 邀请码
+  const [inviteCode, setInviteCode] = useState(initialDraft?.inviteCode || '');
+  const [submitting, setSubmitting] = useState(false);
+
   const isMountedRef = useRef(true);
   const processedJobIdRef = useRef<string | null>(null);
+  const hydratedUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -122,68 +146,85 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     };
   }, []);
 
-  // Step 3: 邀请码
-  const [inviteCode, setInviteCode] = useState(initialDraft?.inviteCode || '');
-  const [submitting, setSubmitting] = useState(false);
-
+  // 仅在打开向导或切换账号时初始化一次状态，避免后台 refreshUserInfo 覆盖用户正在输入的内容
   useEffect(() => {
-    if (!isOpen || !userInfo) return;
-    const saved = getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
-    if (saved) {
-      setCurrentStep(saved.currentStep);
-      setUsername(saved.username);
-      setDisplayName(saved.displayName);
-      setBirthday(saved.birthday);
-      setPersonaTab(saved.personaTab);
-      setSelectedPersonaId(saved.selectedPersonaId);
-      setNewPersonaName(saved.newPersonaName);
-      setNewPersonaDesc(saved.newPersonaDesc);
-      setNewPersonaAvatar(saved.newPersonaAvatar);
-      setNewPersonaTags(saved.newPersonaTags);
-      setInviteCode(saved.inviteCode);
+    if (!isOpen) {
+      hydratedUserIdRef.current = null;
       return;
     }
-    setCurrentStep(1);
+    if (!userInfo) return;
+    if (hydratedUserIdRef.current === userInfo._id) return;
+    hydratedUserIdRef.current = userInfo._id;
+
+    const saved =
+      getDraft<OnboardingDraft>(scopedDraftKey) || getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+
+    if (saved) {
+      setCurrentStep(clampStep(saved.currentStep || userInfo.onboardingStep || 1));
+      setUsername(saved.username || userInfo.username || '');
+      setDisplayName(saved.displayName || userInfo.displayName || '');
+      setBirthday(saved.birthday || (userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : ''));
+      setPersonaTab(saved.personaTab || 'public');
+      setSearchQuery(saved.searchQuery || '');
+      setSelectedPersonaId(saved.selectedPersonaId || userInfo.activePersonaId || null);
+      setNewPersonaName(saved.newPersonaName || '');
+      setNewPersonaDesc(saved.newPersonaDesc || '');
+      setNewPersonaAvatar(saved.newPersonaAvatar || '');
+      setNewPersonaTags(saved.newPersonaTags || '');
+      setAppliedPersona(saved.appliedPersona || null);
+      setInviteCode(saved.inviteCode || '');
+      return;
+    }
+
+    setCurrentStep(clampStep(userInfo.onboardingStep || 1));
     setUsername(userInfo.username || '');
     setDisplayName(userInfo.displayName || '');
     setBirthday(userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : '');
     if (userInfo.activePersonaId) {
       setSelectedPersonaId(userInfo.activePersonaId);
     }
-  }, [isOpen, userInfo, getDraft]);
+  }, [isOpen, userInfo, scopedDraftKey, getDraft]);
 
+  // 实时保存草稿至 localStorage，刷新页面或重启 App 自动续做
   useEffect(() => {
-    if (!isOpen) return;
-    saveDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY, {
+    if (!isOpen || !userInfo?._id) return;
+    saveDraft<OnboardingDraft>(scopedDraftKey, {
       isOpen: true,
       currentStep,
       username,
       displayName,
       birthday,
       personaTab,
+      searchQuery,
       selectedPersonaId,
       newPersonaName,
       newPersonaDesc,
       newPersonaAvatar,
       newPersonaTags,
+      appliedPersona,
       inviteCode,
     });
   }, [
     isOpen,
+    userInfo?._id,
+    scopedDraftKey,
     currentStep,
     username,
     displayName,
     birthday,
     personaTab,
+    searchQuery,
     selectedPersonaId,
     newPersonaName,
     newPersonaDesc,
     newPersonaAvatar,
     newPersonaTags,
+    appliedPersona,
     inviteCode,
     saveDraft,
   ]);
 
+  // 监听图片裁剪返回结果
   useEffect(() => {
     if (!isOpen) return;
     const cropped = peekCropResult(ONBOARDING_CROP_SCOPE);
@@ -196,9 +237,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       try {
         const result = await uploadAvatarToCloudinary(cropped.blob || cropped.dataUrl, 'persona');
         clearCropResult(ONBOARDING_CROP_SCOPE, cropped.jobId);
-        const existingDraft = getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
+        const existingDraft = getDraft<OnboardingDraft>(scopedDraftKey);
         if (existingDraft) {
-          saveDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY, {
+          saveDraft<OnboardingDraft>(scopedDraftKey, {
             ...existingDraft,
             newPersonaAvatar: result.url,
           });
@@ -218,15 +259,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       }
     };
     void uploadCropped();
-  }, [isOpen, peekCropResult, clearCropResult, getDraft, saveDraft]);
+  }, [isOpen, scopedDraftKey, peekCropResult, clearCropResult, getDraft, saveDraft]);
 
+  // Step 2 仅搜索公开模板（category = 'public', status = 'approved', is_public = true）
   useEffect(() => {
     if (!isOpen || currentStep !== 2) return;
     let active = true;
     const fetchPersonas = async () => {
       setLoadingPersonas(true);
       try {
-        const res = await personaApi.searchPersonas(searchQuery.trim(), 1, 20);
+        const res = await personaApi.searchPersonas(searchQuery.trim(), 1, 20, undefined, {
+          category: 'public',
+        });
         if (active) setPublicPersonas(res.personas || []);
       } catch {
         if (active) setPublicPersonas([]);
@@ -249,9 +293,46 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     return true;
   };
 
-  const handleStep1Next = () => {
-    if (username.trim() && !validateUsername(username.trim())) return;
-    setCurrentStep(2);
+  const ownApprovedPersonas = useMemo(
+    () => (personas || []).filter((p) => p.status === 'approved'),
+    [personas]
+  );
+
+  const handleStep1Next = async () => {
+    const cleanUsername = username.trim();
+    const cleanDisplayName = displayName.trim();
+
+    if (!validateUsername(cleanUsername)) {
+      toast.error('请填写至少 2 个字符的用户名');
+      return;
+    }
+    if (!cleanDisplayName) {
+      toast.error('请填写您的昵称');
+      return;
+    }
+
+    setSavingStep(true);
+    try {
+      const computedZodiac = birthday ? getZodiacByDate(birthday)?.zhCN || undefined : undefined;
+      await userApi.updateProfile({
+        username: cleanUsername,
+        displayName: cleanDisplayName,
+        birthday: birthday || null,
+        zodiac: computedZodiac,
+        onboardingStep: 2,
+      });
+      setCurrentStep(2);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      if (message.includes('duplicate') || message.includes('23505') || message.includes('unique')) {
+        setUsernameError('该用户名已被占用，请更换一个');
+        toast.error('该用户名已被占用，请更换后再试');
+      } else {
+        toast.error(message || '保存个人资料失败，请重试');
+      }
+    } finally {
+      setSavingStep(false);
+    }
   };
 
   const handleAvatarFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -266,18 +347,20 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     const reader = new FileReader();
     reader.onloadend = () => {
       const imageSrc = reader.result as string;
-      saveDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY, {
+      saveDraft<OnboardingDraft>(scopedDraftKey, {
         isOpen: true,
         currentStep,
         username,
         displayName,
         birthday,
         personaTab,
+        searchQuery,
         selectedPersonaId,
         newPersonaName,
         newPersonaDesc,
         newPersonaAvatar,
         newPersonaTags,
+        appliedPersona,
         inviteCode,
       });
       startCropJob({
@@ -294,14 +377,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     reader.readAsDataURL(file);
   };
 
+  // Tab 2: 原创角色申请需管理员审核（status = 'pending'）
   const handleApplyPersona = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPersonaName.trim()) {
-      toast.error('请填写角色名称');
+    if (!newPersonaName.trim() || newPersonaName.trim().length < 2) {
+      toast.error('请填写至少 2 个字符的角色名称');
       return;
     }
-    if (!newPersonaDesc.trim()) {
-      toast.error('请填写角色描述');
+    if (!newPersonaDesc.trim() || newPersonaDesc.trim().length < 5) {
+      toast.error('请填写至少 5 个字符的角色描述');
       return;
     }
     setCreatingPersona(true);
@@ -315,48 +399,111 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         description: newPersonaDesc.trim(),
         avatar: newPersonaAvatar.trim() || undefined,
         tags,
+        category: 'original',
+        roleMode: 'oc',
+        isPublic: true,
       });
-      toast.success('角色创建成功');
+
       setAppliedPersona({
         _id: created._id,
         name: created.name,
         status: created.status,
       });
-      setSelectedPersonaId(created._id);
-      await switchPersona(created);
       await refreshPersonas();
+
+      if (created.status === 'approved') {
+        setSelectedPersonaId(created._id);
+        await switchPersona(created);
+        toast.success('角色创建成功 ✨');
+      } else {
+        toast.success('原创角色申请已提交，等待管理员审核');
+      }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '创建角色失败，请重试');
+      toast.error(err instanceof Error ? err.message : '提交原创角色失败，请重试');
     } finally {
       setCreatingPersona(false);
     }
   };
 
-  const handleFinalSubmit = async (skipInviteCode = false) => {
-    setSubmitting(true);
-    try {
-      const computedZodiac = birthday ? getZodiacByDate(birthday)?.zhCN || null : null;
-      await userApi.updateProfile({
-        username: username.trim() || undefined,
-        displayName: displayName.trim() || username.trim() || undefined,
-        birthday: birthday || null,
-        zodiac: computedZodiac,
-        onboarded: true,
-      });
+  // Step 2 -> Step 3: 必须选择已有可用角色或领用公开模板（按同名生成 #序号）
+  const handleStep2Next = async () => {
+    if (!selectedPersonaId) {
+      toast.error('请先选择一个公开角色模板并领号，才可进入下一步');
+      return;
+    }
 
-      if (selectedPersonaId) {
-        await roomApi.setActivePersona(selectedPersonaId).catch(() => {});
+    setSavingStep(true);
+    try {
+      const owned = (personas || []).find((p) => p._id === selectedPersonaId);
+      if (owned) {
+        if (owned.status !== 'approved') {
+          toast.error('所选角色正在审核中，请先在「探索公开角色」中领用一个公开模板');
+          setPersonaTab('public');
+          return;
+        }
+        await roomApi.setActivePersona(owned._id).catch(() => {});
+        await switchPersona(owned);
+      } else {
+        // 选中他人公开模板：克隆领号并在数据库原子生成同名 #序号
+        const { persona: adopted } = await personaApi.adoptTemplate(selectedPersonaId);
+        setSelectedPersonaId(adopted._id);
+        await roomApi.setActivePersona(adopted._id).catch(() => {});
+        await switchPersona(adopted);
+        await refreshPersonas();
+        toast.success(
+          adopted.instanceNumber
+            ? `已领用 ${adopted.displayName || adopted.name} #${adopted.instanceNumber}`
+            : `已领用 ${adopted.displayName || adopted.name}`
+        );
       }
 
+      await userApi.updateProfile({ onboardingStep: 3 }).catch(() => {});
+      setCurrentStep(3);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '领用或激活角色失败，请重试');
+    } finally {
+      setSavingStep(false);
+    }
+  };
+
+  const handleFinalSubmit = async (skipInviteCode = false) => {
+    const cleanUsername = username.trim();
+    const cleanDisplayName = displayName.trim();
+    if (!cleanUsername || cleanUsername.length < 2 || !cleanDisplayName) {
+      toast.error('请先完善用户名与昵称');
+      setCurrentStep(1);
+      return;
+    }
+    if (!selectedPersonaId) {
+      toast.error('请先选择或领用一个角色');
+      setCurrentStep(2);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
       if (!skipInviteCode && inviteCode.trim()) {
         const res = await inviteApi.bindInviteCode(inviteCode.trim());
         toast.success(res.message || '邀请码激活成功');
       }
 
+      const computedZodiac = birthday ? getZodiacByDate(birthday)?.zhCN || undefined : undefined;
+      await userApi.updateProfile({
+        username: cleanUsername,
+        displayName: cleanDisplayName,
+        birthday: birthday || null,
+        zodiac: computedZodiac,
+        onboarded: true,
+        onboardingStep: 3,
+      });
+
+      await roomApi.setActivePersona(selectedPersonaId).catch(() => {});
       await refreshUserInfo();
       window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
+      clearDraft(scopedDraftKey);
       clearDraft(ONBOARDING_DRAFT_KEY);
       toast.success('欢迎来到万物阁，引导即将开始');
+
       if (onComplete) {
         onComplete();
       } else if (onClose) {
@@ -369,25 +516,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     }
   };
 
-  const handleQuickSkipOnboarding = async () => {
-    setSubmitting(true);
-    try {
-      await userApi.updateProfile({ onboarded: true });
-      await refreshUserInfo();
-      clearDraft(ONBOARDING_DRAFT_KEY);
-      if (onComplete) {
-        onComplete();
-      } else if (onClose) {
-        onClose();
-      }
-    } catch {
-      clearDraft(ONBOARDING_DRAFT_KEY);
-      onClose?.();
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   if (!isOpen) return null;
 
   const stepMeta = [
@@ -395,6 +523,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     { num: 2 as const, label: t('onboarding.step2') },
     { num: 3 as const, label: t('onboarding.step3') },
   ];
+
+  const hasValidSelection = Boolean(
+    selectedPersonaId &&
+      ((personas || []).some((p) => p._id === selectedPersonaId && p.status === 'approved') ||
+        publicPersonas.some((p) => p._id === selectedPersonaId))
+  );
 
   return (
     <div className="fixed inset-0 z-[9998] flex items-end sm:items-center justify-center p-0 sm:p-4 lg:p-6 bg-slate-950/65 backdrop-blur-md">
@@ -433,13 +567,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
-              {allowSkip && (
+              {allowSkip && onClose && (
                 <button
                   type="button"
-                  onClick={handleQuickSkipOnboarding}
+                  onClick={onClose}
                   disabled={submitting}
                   className="p-2 min-w-[36px] min-h-[36px] rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition flex items-center justify-center"
-                  title={t('onboarding.skipDirect')}
+                  title={t('common.close')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -455,10 +589,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 <button
                   key={s.num}
                   type="button"
+                  disabled={s.num >= currentStep}
                   onClick={() => {
                     if (s.num < currentStep) setCurrentStep(s.num);
                   }}
-                  className="flex flex-col gap-1.5 text-left group"
+                  className="flex flex-col gap-1.5 text-left group disabled:cursor-default"
                 >
                   <div
                     className={`h-1.5 w-full rounded-full transition-all duration-300 ${
@@ -501,7 +636,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {t('onboarding.usernameLabel')}
+                    {t('onboarding.usernameLabel')} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
@@ -512,21 +647,23 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     }}
                     onBlur={() => username.trim() && validateUsername(username.trim())}
                     placeholder={t('onboarding.usernamePlaceholder')}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none transition"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none transition"
+                    required
                   />
                   {usernameError && <p className="mt-1 text-xs text-rose-500">{usernameError}</p>}
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {t('onboarding.nicknameLabel')}
+                    {t('onboarding.nicknameLabel')} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder={t('onboarding.nicknamePlaceholder')}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none transition"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none transition"
+                    required
                   />
                 </div>
               </div>
@@ -574,11 +711,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     }`}
                   >
                     <PlusCircle className="w-3.5 h-3.5" />
-                    <span>{t('onboarding.createOwn')}</span>
+                    <span>申请原创角色</span>
                   </button>
                 </div>
 
-                {selectedPersonaId && (
+                {hasValidSelection && (
                   <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
                     <UserCheck className="w-3.5 h-3.5" /> {t('onboarding.selectedActive')}
                   </span>
@@ -587,14 +724,67 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
               {personaTab === 'public' ? (
                 <div className="flex flex-col gap-3">
+                  {ownApprovedPersonas.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        我已拥有的角色
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {ownApprovedPersonas.map((p) => {
+                          const isSelected = selectedPersonaId === p._id;
+                          return (
+                            <button
+                              key={p._id}
+                              type="button"
+                              onClick={() => setSelectedPersonaId(p._id)}
+                              className={`p-3 rounded-2xl border text-left transition flex items-start gap-3 ${
+                                isSelected
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 shadow-sm'
+                                  : 'bg-slate-50/80 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/70 hover:border-emerald-300'
+                              }`}
+                            >
+                              <img
+                                src={p.avatar || DEFAULT_AVATAR_URL}
+                                alt={p.name}
+                                className="w-11 h-11 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"
+                              />
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {p.displayName || p.name}
+                                  </h4>
+                                  <RoleIdentityBadges
+                                    category={p.category}
+                                    roleMode={p.roleMode}
+                                    aiOrigin={p.aiOrigin}
+                                    instanceNumber={p.instanceNumber}
+                                    sameNameNumber={p.sameNameNumber}
+                                  />
+                                </div>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                                  {p.description}
+                                </p>
+                              </div>
+                              {isSelected && (
+                                <span className="w-5 h-5 bg-emerald-500 rounded-full flex items-center justify-center text-white shrink-0">
+                                  <Check className="w-3 h-3" />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="relative">
                     <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={t('onboarding.searchPersonaPlaceholder')}
-                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-sky-500 transition"
+                      placeholder="搜索公开角色模板（选定后自动为您领用同名 #序号）..."
+                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-xs placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-sky-500 transition"
                     />
                   </div>
 
@@ -625,9 +815,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                               className="w-12 h-12 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"
                             />
                             <div className="flex-1 min-w-0">
-                              <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                {p.displayName || p.name}
-                              </h4>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  {p.displayName || p.name}
+                                </h4>
+                                <RoleIdentityBadges
+                                  category={p.category}
+                                  roleMode={p.roleMode}
+                                  aiOrigin={p.aiOrigin}
+                                  instanceNumber={p.instanceNumber}
+                                  sameNameNumber={p.sameNameNumber}
+                                />
+                              </div>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
                                 {p.description}
                               </p>
@@ -645,6 +844,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 </div>
               ) : (
                 <form onSubmit={handleApplyPersona} className="flex flex-col gap-3.5">
+                  <div className="p-3 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                    原创角色提交后需管理员审核通过方可使用。审核期间，您可切换回「探索公开角色」选择一个公开模板领号继续引导。
+                  </div>
+
                   <div className="flex items-center gap-4">
                     <div className="relative shrink-0">
                       <img
@@ -671,14 +874,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     </div>
                     <div className="flex-1 min-w-0">
                       <label className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1">
-                        {t('persona.name')}
+                        {t('persona.name')} <span className="text-rose-500">*</span>
                       </label>
                       <input
                         type="text"
                         value={newPersonaName}
                         onChange={(e) => setNewPersonaName(e.target.value)}
                         placeholder={t('onboarding.personaNamePlaceholder')}
-                        className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-xs outline-none focus:ring-2 focus:ring-emerald-500"
                         required
                       />
                     </div>
@@ -686,14 +889,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
                   <div>
                     <label className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1">
-                      {t('onboarding.personaDescLabel')}
+                      {t('onboarding.personaDescLabel')} <span className="text-rose-500">*</span>
                     </label>
                     <textarea
                       value={newPersonaDesc}
                       onChange={(e) => setNewPersonaDesc(e.target.value)}
                       placeholder={t('onboarding.personaDescPlaceholder')}
                       rows={3}
-                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-xs outline-none focus:ring-2 focus:ring-emerald-500"
                       required
                     />
                   </div>
@@ -707,14 +910,38 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       value={newPersonaTags}
                       onChange={(e) => setNewPersonaTags(e.target.value)}
                       placeholder={t('onboarding.personaTagsPlaceholder')}
-                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-xs outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
 
                   {appliedPersona ? (
-                    <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold text-xs">
-                      <Check className="w-4 h-4 shrink-0" />
-                      <span>{appliedPersona.name}</span>
+                    <div
+                      className={`p-3 rounded-2xl border flex items-center justify-between gap-2 font-semibold text-xs ${
+                        appliedPersona.status === 'pending'
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-700/50 text-amber-700 dark:text-amber-300'
+                          : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {appliedPersona.status === 'pending' ? (
+                          <Clock className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <Check className="w-4 h-4 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {appliedPersona.name}
+                          {appliedPersona.status === 'pending' ? '（待管理员审核）' : '（已就绪）'}
+                        </span>
+                      </div>
+                      {appliedPersona.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => setPersonaTab('public')}
+                          className="px-2.5 py-1 rounded-lg bg-sky-500 text-white text-[11px] hover:bg-sky-600 transition shrink-0"
+                        >
+                          去领公开角色
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <button
@@ -722,7 +949,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       disabled={creatingPersona || uploadingAvatar}
                       className="w-full py-2.5 min-h-[42px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-semibold text-xs rounded-xl hover:opacity-95 transition disabled:opacity-60"
                     >
-                      {creatingPersona ? t('onboarding.creatingPersona') : t('onboarding.createAndUse')}
+                      {creatingPersona ? '提交审核中...' : '提交原创角色审核申请'}
                     </button>
                   )}
                 </form>
@@ -755,7 +982,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                   placeholder="OMNIGE-XXXX"
-                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-sm placeholder:text-slate-400 tracking-wider uppercase focus:ring-2 focus:ring-amber-500 outline-none transition font-mono"
+                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-base sm:text-sm placeholder:text-slate-400 tracking-wider uppercase focus:ring-2 focus:ring-amber-500 outline-none transition font-mono"
                 />
               </div>
             </motion.div>
@@ -767,8 +994,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {currentStep > 1 ? (
             <button
               type="button"
+              disabled={savingStep || submitting}
               onClick={() => setCurrentStep((prev) => (prev === 3 ? 2 : 1))}
-              className="px-4 py-2.5 min-h-[42px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap"
+              className="px-4 py-2.5 min-h-[42px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>{t('common.prev')}</span>
@@ -780,9 +1008,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {currentStep === 1 && (
             <button
               type="button"
-              onClick={handleStep1Next}
-              className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-semibold text-xs sm:text-sm rounded-xl hover:opacity-95 transition flex items-center gap-1.5 shadow-md shadow-sky-500/20 whitespace-nowrap"
+              onClick={() => void handleStep1Next()}
+              disabled={savingStep}
+              className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-semibold text-xs sm:text-sm rounded-xl hover:opacity-95 transition flex items-center gap-1.5 shadow-md shadow-sky-500/20 whitespace-nowrap disabled:opacity-60"
             >
+              {savingStep && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{t('onboarding.nextStep2')}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
@@ -791,9 +1021,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {currentStep === 2 && (
             <button
               type="button"
-              onClick={() => setCurrentStep(3)}
-              className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-semibold text-xs sm:text-sm rounded-xl hover:opacity-95 transition flex items-center gap-1.5 shadow-md shadow-sky-500/20 whitespace-nowrap"
+              onClick={() => void handleStep2Next()}
+              disabled={savingStep || !hasValidSelection}
+              className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-semibold text-xs sm:text-sm rounded-xl hover:opacity-95 transition flex items-center gap-1.5 shadow-md shadow-sky-500/20 whitespace-nowrap disabled:opacity-50"
             >
+              {savingStep && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{t('onboarding.nextStep3')}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
@@ -803,7 +1035,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleFinalSubmit(true)}
+                onClick={() => void handleFinalSubmit(true)}
                 disabled={submitting}
                 className="px-4 py-2.5 min-h-[42px] bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition whitespace-nowrap"
               >
@@ -811,9 +1043,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleFinalSubmit(false)}
+                onClick={() => void handleFinalSubmit(false)}
                 disabled={submitting}
-                className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-bold text-xs sm:text-sm rounded-xl hover:opacity-95 transition shadow-md shadow-emerald-500/20 whitespace-nowrap"
+                className="px-5 py-2.5 min-h-[42px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-bold text-xs sm:text-sm rounded-xl hover:opacity-95 transition shadow-md shadow-emerald-500/20 whitespace-nowrap disabled:opacity-60"
               >
                 {submitting ? t('onboarding.finishing') : t('onboarding.finishBtn')}
               </button>

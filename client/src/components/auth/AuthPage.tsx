@@ -178,6 +178,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         // ignore
       }
       const result = await signInWithOAuthProvider(provider);
+      if (result.cancelled) {
+        setOauthLoading(null);
+        return;
+      }
+      if (result.mode === 'native-token') {
+        setOauthLoading(null);
+        toast.success('登录成功，欢迎回到万物阁');
+        navigateAfterAuth('欢迎回到万物阁 ✨');
+        return;
+      }
       if (result.mode === 'popup') {
         setPendingPopupAuth({
           provider,
@@ -185,6 +195,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         });
         setOauthLoading(null);
         toast.success('已在新标签页打开授权窗口，完成后将自动同步登录状态');
+        return;
+      }
+      if (result.mode === 'native') {
+        setOauthLoading(null);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '第三方登录发起失败';

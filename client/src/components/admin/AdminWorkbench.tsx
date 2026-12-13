@@ -36,7 +36,7 @@ import {
   type LandingConfig,
 } from '../../services/portalConfig';
 import { supabase } from '../../lib/supabase';
-import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 import {
   canManageTargetUser,
@@ -240,14 +240,14 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         readSystemSetting<Partial<LandingConfig> | null>('portal_config', null),
         supabase
           .from('personas')
-          .select('id, name, avatar, description, personality')
+          .select('id, name, avatar_url, description, personality, category, linked_ai_persona_id')
           .eq('is_public', true)
           .eq('status', 'approved')
           .order('created_at', { ascending: false })
           .limit(30),
         supabase
           .from('ai_personas')
-          .select('id, name, avatar, description, personality')
+          .select('id, name, avatar_url, description, personality, is_default, linked_persona_id')
           .or('is_public.eq.true,is_default.eq.true')
           .order('created_at', { ascending: false })
           .limit(30),
@@ -270,7 +270,15 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
           source: 'ai',
           id: String(row.id),
           name: String(row.name || '未命名 AI'),
-          avatar: String(row.avatar || DEFAULT_AVATAR_URL),
+          avatar: resolvePersonaAvatar({
+            id: String(row.id),
+            linkedId: row.linked_persona_id ? String(row.linked_persona_id) : null,
+            name: row.name ? String(row.name) : null,
+            category: 'ai',
+            isAi: true,
+            isDefault: Boolean(row.is_default),
+            avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+          }),
           subtitle: String(row.personality || row.description || 'AI 共演伙伴'),
         });
       }
@@ -280,7 +288,13 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
           source: 'persona',
           id: String(row.id),
           name: String(row.name || '未命名角色'),
-          avatar: String(row.avatar || DEFAULT_AVATAR_URL),
+          avatar: resolvePersonaAvatar({
+            id: String(row.id),
+            linkedId: row.linked_ai_persona_id ? String(row.linked_ai_persona_id) : null,
+            name: row.name ? String(row.name) : null,
+            category: row.category ? String(row.category) : null,
+            avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+          }),
           subtitle: String(row.description || row.personality || '用户创作角色'),
         });
       }

@@ -1,6 +1,21 @@
 // client/src/services/musicApi.ts
 import { supabase } from '../lib/supabase';
-import { lyricsApi } from './lyricsApi';
+import { lyricsApi, type LyricsResponse } from './lyricsApi';
+import {
+  cleanTrackMetadataFallback,
+  normalizeMusicMetadataWithAi,
+  type NormalizedTrackMetadata,
+} from './musicAiService';
+
+export type MusicPlatform =
+  | 'youtube'
+  | 'bilibili'
+  | 'spotify'
+  | 'soundcloud'
+  | 'netease'
+  | 'qqmusic'
+  | 'audio'
+  | 'external';
 
 export interface MusicItem {
   id: string;
@@ -8,16 +23,20 @@ export interface MusicItem {
   artist: string;
   coverUrl: string;
   videoUrl: string;
-  platform: 'youtube' | 'bilibili';
+  platform: MusicPlatform;
   duration?: string;
   durationSeconds?: number;
   channelName?: string;
   publishDate?: string;
   playCount?: number;
   danmakuCount?: number;
+  normalizedTitle?: string;
+  normalizedArtist?: string;
+  cleanTitle?: string;
 }
 
 export interface VideoInfoResponse {
+  bvid?: string;
   title?: string;
   channelName?: string;
   channelId?: string;
@@ -29,31 +48,72 @@ export interface VideoInfoResponse {
   danmakuCount?: number;
 }
 
-export interface LyricsResponse {
-  success: boolean;
-  synced?: string;
-  plain?: string;
-  error?: string;
+export type { LyricsResponse };
+
+export interface MusicSearchResponse {
+  items: MusicItem[];
+  aiMeta: NormalizedTrackMetadata;
 }
 
 function formatDurationSeconds(sec?: number): string | undefined {
   if (!sec || !Number.isFinite(sec) || sec <= 0) return undefined;
   const total = Math.floor(sec);
-  const mins = Math.floor(total / 60);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
   const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  }
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
 export function extractYouTubeVideoId(input: string): string | null {
+  if (!input) return null;
   const match = input.match(
-    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|music\.youtube\.com\/watch\?(?:.*&)?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
   );
-  return match ? match[1] : null;
+  if (!match?.[1]) return null;
+  return match[1].split(/[?&#/]/)[0] || null;
 }
 
 export function extractBilibiliBvid(input: string): string | null {
+  if (!input) return null;
   const match = input.match(/BV[0-9A-Za-z]{6,}/);
   return match ? match[0] : null;
+}
+
+export function normalizeCanonicalVideoUrl(rawUrl: string, platform?: MusicPlatform): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (platform === 'youtube' || /youtu\.be|youtube\.com/i.test(trimmed)) {
+    const ytId = extractYouTubeVideoId(trimmed);
+    if (ytId) return `https://www.youtube.com/watch?v=${ytId}`;
+  }
+  if (platform === 'bilibili' || /bilibili\.com/i.test(trimmed)) {
+    const bvid = extractBilibiliBvid(trimmed);
+    if (bvid) return `https://www.bilibili.com/video/${bvid}`;
+  }
+  return trimmed;
+}
+
+async function invokeSearchProxy(
+  query: string,
+  platform: 'youtube' | 'bilibili'
+): Promise<MusicItem[]> {
+  const { data, error } = await supabase.functions.invoke('media-proxy', {
+    body: {
+      action: 'search_music',
+      platform,
+      query,
+    },
+  });
+
+  if (error) {
+    throw new Error(error.message || '音乐搜索服务暂不可用');
+  }
+
+  const items = Array.isArray(data?.items) ? (data.items as MusicItem[]) : [];
+  return items.filter((item) => item && item.id && item.videoUrl);
 }
 
 export const musicApi = {
@@ -61,29 +121,81 @@ export const musicApi = {
     query: string,
     platform: 'youtube' | 'bilibili' = 'youtube'
   ): Promise<MusicItem[]> {
-    const cleanQuery = query.trim();
-    if (!cleanQuery) return [];
+    const res = await this.searchMusicWithAi(query, platform);
+    return res.items;
+  },
 
-    // If user pasted a direct YouTube/Bilibili URL in the search box, resolve it immediately
-    const directMedia = await this.resolveMediaUrl(cleanQuery);
-    if (directMedia) {
-      return [directMedia];
+  async searchMusicWithAi(
+    query: string,
+    platform: 'youtube' | 'bilibili' = 'youtube'
+  ): Promise<MusicSearchResponse> {
+    const cleanQuery = query.trim();
+    const fallbackMeta = cleanTrackMetadataFallback({ rawQuery: cleanQuery, mode: 'search' });
+    if (!cleanQuery) {
+      return { items: [], aiMeta: fallbackMeta };
     }
 
-    const { data, error } = await supabase.functions.invoke('media-proxy', {
-      body: {
-        action: 'search_music',
-        platform,
-        query: cleanQuery,
-      },
+    // 若用户输入就是音视频或音乐平台链接，直接解析成可播放音乐卡片
+    if (/^https?:\/\//i.test(cleanQuery)) {
+      const directMedia = await this.resolveMediaUrl(cleanQuery);
+      if (directMedia) {
+        return { items: [directMedia], aiMeta: fallbackMeta };
+      }
+    }
+
+    // 同步触发 AI 识别标准歌名与原唱（超时或未配密钥无感降级）
+    const aiPromise = normalizeMusicMetadataWithAi(
+      { rawQuery: cleanQuery, mode: 'search' },
+      3200
+    );
+    const primarySearchPromise = invokeSearchProxy(cleanQuery, platform).catch((err) => {
+      return { error: err } as { error: unknown };
     });
 
-    if (error) {
-      throw new Error(error.message || '音乐搜索服务暂不可用');
+    const [aiMeta, primaryResult] = await Promise.all([aiPromise, primarySearchPromise]);
+
+    let primaryItems: MusicItem[] = [];
+    let primaryErr: unknown = null;
+    if (Array.isArray(primaryResult)) {
+      primaryItems = primaryResult;
+    } else {
+      primaryErr = primaryResult?.error;
     }
 
-    const items = Array.isArray(data?.items) ? (data.items as MusicItem[]) : [];
-    return items.filter((item) => item && item.id && item.videoUrl);
+    const aiQuery = (aiMeta.searchQuery || '').trim();
+    const shouldRunAiQuery =
+      Boolean(aiQuery) &&
+      aiQuery.toLowerCase() !== cleanQuery.toLowerCase() &&
+      (aiMeta.usedAi || primaryItems.length < 3);
+
+    let aiItems: MusicItem[] = [];
+    if (shouldRunAiQuery) {
+      try {
+        aiItems = await invokeSearchProxy(aiQuery, platform);
+      } catch {
+        // ignore secondary search failure
+      }
+    }
+
+    // 合并去重：若原始搜索失败且 AI 搜索有结果，仍可正常出歌
+    const seen = new Set<string>();
+    const merged: MusicItem[] = [];
+    for (const item of [...aiItems, ...primaryItems]) {
+      const key = `${item.platform}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        ...item,
+        normalizedTitle: aiMeta.standardTitle,
+        normalizedArtist: aiMeta.originalArtist || undefined,
+      });
+    }
+
+    if (merged.length === 0 && primaryErr) {
+      throw primaryErr instanceof Error ? primaryErr : new Error('音乐搜索服务暂不可用');
+    }
+
+    return { items: merged, aiMeta };
   },
 
   async getBilibiliInfo(videoId: string): Promise<VideoInfoResponse> {
@@ -143,16 +255,32 @@ export const musicApi = {
   },
 
   async resolveMediaUrl(rawUrl: string): Promise<MusicItem | null> {
-    const trimmed = rawUrl.trim();
+    const trimmed = (rawUrl || '').trim();
     if (!/^https?:\/\//i.test(trimmed)) return null;
 
+    // 1. 优先由云端代理执行短链展开 (b23.tv / 163cn.tv) 与全平台元数据解析
+    try {
+      const { data, error } = await supabase.functions.invoke('media-proxy', {
+        body: {
+          action: 'resolve_media',
+          url: trimmed,
+        },
+      });
+      if (!error && data?.item && data.item.videoUrl) {
+        return data.item as MusicItem;
+      }
+    } catch {
+      // fall through to client-side fallback
+    }
+
+    // 2. 客户端稳定兜底解析（防止 Edge 超时导致有效音视频链接退化）
     const ytId = extractYouTubeVideoId(trimmed);
     if (ytId) {
       const info = await this.getYouTubeInfo(ytId);
       const watchUrl = `https://www.youtube.com/watch?v=${ytId}`;
       return {
         id: ytId,
-        title: info.title || `YouTube (${ytId})`,
+        title: info.title || `YouTube 视频 (${ytId})`,
         artist: info.channelName || 'YouTube',
         channelName: info.channelName || 'YouTube',
         coverUrl: info.coverUrl || `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
@@ -169,7 +297,7 @@ export const musicApi = {
       const info = await this.getBilibiliInfo(bvid);
       return {
         id: bvid,
-        title: info.title || `Bilibili (${bvid})`,
+        title: info.title || `Bilibili 视频 (${bvid})`,
         artist: info.channelName || 'Bilibili UP主',
         channelName: info.channelName || 'Bilibili UP主',
         coverUrl: info.coverUrl || '',
@@ -183,10 +311,78 @@ export const musicApi = {
       };
     }
 
+    if (/\.(mp3|m4a|wav|ogg|flac|aac)(\?.*)?$/i.test(trimmed)) {
+      let host = '在线音频';
+      let title = '音频曲目';
+      try {
+        const u = new URL(trimmed);
+        host = u.hostname.replace(/^www\./, '');
+        title = decodeURIComponent((u.pathname.split('/').pop() || '音频曲目').replace(/\.[a-z0-9]+$/i, ''));
+      } catch {
+        // ignore
+      }
+      return {
+        id: trimmed,
+        title,
+        artist: host,
+        coverUrl: '',
+        videoUrl: trimmed,
+        platform: 'audio',
+      };
+    }
+
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.includes('b23.tv') ||
+      lower.includes('open.spotify.com') ||
+      lower.includes('soundcloud.com') ||
+      lower.includes('music.163.com') ||
+      lower.includes('163cn.tv') ||
+      lower.includes('y.qq.com') ||
+      lower.includes('music.apple.com')
+    ) {
+      const platform: MusicPlatform = lower.includes('b23.tv')
+        ? 'bilibili'
+        : lower.includes('open.spotify.com')
+        ? 'spotify'
+        : lower.includes('soundcloud.com')
+        ? 'soundcloud'
+        : lower.includes('music.163.com') || lower.includes('163cn.tv')
+        ? 'netease'
+        : lower.includes('y.qq.com')
+        ? 'qqmusic'
+        : 'external';
+      const defaultArtist =
+        platform === 'bilibili'
+          ? 'Bilibili'
+          : platform === 'spotify'
+          ? 'Spotify'
+          : platform === 'soundcloud'
+          ? 'SoundCloud'
+          : platform === 'netease'
+          ? '网易云音乐'
+          : platform === 'qqmusic'
+          ? 'QQ音乐'
+          : 'Apple Music';
+      return {
+        id: trimmed,
+        title: `${defaultArtist} 分享曲目`,
+        artist: defaultArtist,
+        coverUrl: '',
+        videoUrl: trimmed,
+        platform,
+      };
+    }
+
     return null;
   },
 
-  async fetchLyrics(title?: string, artist?: string): Promise<LyricsResponse> {
-    return lyricsApi.getLyrics(title, artist);
+  async fetchLyrics(
+    title?: string,
+    artist?: string,
+    durationSeconds?: number,
+    channelName?: string
+  ): Promise<LyricsResponse> {
+    return lyricsApi.getLyrics(title, artist, durationSeconds, channelName);
   },
 };

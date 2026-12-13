@@ -131,6 +131,9 @@ export const personaApi = {
 
     const friendCode = `OG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
+    const initialStatus: 'approved' | 'pending' =
+      category === 'original' ? 'pending' : 'approved';
+
     // 由数据库 BEFORE INSERT 触发器 trg_personas_assign_seq 原子分配 instance_number，
     // 原创角色与原创AI角色自动保持 instance_number = NULL
     const { data: inserted, error } = await supabase
@@ -147,7 +150,7 @@ export const personaApi = {
         base_character_key: baseCharacterKey,
         speech_style_config: speechStyleConfig,
         is_public: data.isPublic !== false,
-        status: 'approved',
+        status: initialStatus,
         tags: data.tags && data.tags.length > 0 ? data.tags : ['星海旅人'],
         friend_code: friendCode,
       })
@@ -203,7 +206,10 @@ export const personaApi = {
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));
 
     return {
-      message: '角色创建成功 ✨',
+      message:
+        initialStatus === 'pending'
+          ? '原创角色申请已提交，等待管理员审核'
+          : '角色创建成功 ✨',
       persona: mapDbPersona(finalRow),
     };
   },
@@ -240,11 +246,13 @@ export const personaApi = {
     q: string,
     page = 1,
     limit = 20,
-    _signal?: AbortSignal
+    _signal?: AbortSignal,
+    options?: { category?: 'public' | 'original' | 'ai' | 'all' }
   ): Promise<PersonaSearchResponse> => {
     const queryText = (q || '').trim();
     const from = (page - 1) * limit;
     const to = from + limit - 1;
+    const categoryFilter = options?.category ?? 'public';
 
     let builder = supabase
       .from('personas')
@@ -253,6 +261,10 @@ export const personaApi = {
       .eq('is_public', true)
       .order('created_at', { ascending: false })
       .range(from, to);
+
+    if (categoryFilter !== 'all') {
+      builder = builder.eq('category', categoryFilter);
+    }
 
     if (queryText) {
       builder = builder.or(
@@ -584,12 +596,19 @@ export const personaApi = {
 
   adoptTemplate: async (templateId: string) => {
     const source = await personaApi.getPersonaDetail(templateId);
+    if (source.category === 'original' || source.roleMode === 'oc') {
+      throw new Error('原创角色不支持作为公开模板领用');
+    }
     return personaApi.requestPersona({
       name: source.name,
       description: source.description,
       tags: source.tags,
       avatar: source.avatar,
       category: 'public',
+      roleMode: 'normal',
+      baseCharacterKey: source.baseCharacterKey || source.name,
+      speechStyleConfig: source.speechStyleConfig,
+      isPublic: true,
     });
   },
 
@@ -600,6 +619,7 @@ export const personaApi = {
       .update({ status: 'approved' })
       .eq('id', id)
       .eq('user_id', userId)
+      .neq('category', 'original')
       .select(PERSONA_SELECT)
       .single();
     if (error) throw error;

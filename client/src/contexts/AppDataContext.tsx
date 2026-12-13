@@ -79,6 +79,7 @@ export interface AppData {
   currentPersona: Persona | null;
   activePersonaId: string | null;
   rooms: Room[];
+  pendingRooms: Room[];
   unreadTotal: number;
   friends: Friend[];
   friendRequests: FriendRequest[];
@@ -96,7 +97,7 @@ export interface AppData {
 
 export interface AppDataContextType extends AppData {
   refreshAll: () => Promise<void>;
-  refreshRooms: () => Promise<void>;
+  refreshRooms: (uidOverride?: string) => Promise<void>;
   refreshFriends: () => Promise<void>;
   refreshPersonas: () => Promise<void>;
   refreshWallet: () => Promise<void>;
@@ -105,6 +106,7 @@ export interface AppDataContextType extends AppData {
   refreshQuickSync: () => Promise<any>;
   switchPersona: (persona: Persona) => Promise<boolean>;
   setRooms: React.Dispatch<React.SetStateAction<Room[]>>;
+  setPendingRooms: React.Dispatch<React.SetStateAction<Room[]>>;
   setUnreadTotal: React.Dispatch<React.SetStateAction<number>>;
   setFriendRequests: React.Dispatch<React.SetStateAction<FriendRequest[]>>;
   setCurrentPersona: React.Dispatch<React.SetStateAction<Persona | null>>;
@@ -134,6 +136,7 @@ const FALLBACK_APP_DATA: AppDataContextType = {
   currentPersona: null,
   activePersonaId: null,
   rooms: [],
+  pendingRooms: [],
   unreadTotal: 0,
   friends: [],
   friendRequests: [],
@@ -157,6 +160,7 @@ const FALLBACK_APP_DATA: AppDataContextType = {
   refreshQuickSync: noopAsync,
   switchPersona: async () => false,
   setRooms: noop as any,
+  setPendingRooms: noop as any,
   setUnreadTotal: noop as any,
   setFriendRequests: noop as any,
   setCurrentPersona: noop as any,
@@ -185,6 +189,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
   const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [pendingRooms, setPendingRooms] = useState<Room[]>([]);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [friends, setFriends] = useState<Friend[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
@@ -234,17 +239,77 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     [authSession?.user?.id]
   );
 
-  const refreshRooms = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
-    const { data } = await supabase
-      .from('rooms')
-      .select('*, room_members(id, status)')
-      .eq('is_active', true)
-      .order('updated_at', { ascending: false });
+  const refreshRooms = useCallback(
+    async (uidOverride?: string) => {
+      if (!isSupabaseConfigured) return;
+      const uid = uidOverride || authSession?.user?.id;
+      if (!uid) {
+        setRooms([]);
+        setPendingRooms([]);
+        return;
+      }
 
-    const mapped = (data || []).map((r) => mapDbRoom(r as Record<string, any>));
-    setRooms(mapped);
-  }, []);
+      const { data: myMemberships, error: memErr } = await supabase
+        .from('room_members')
+        .select('room_id, status, last_read_at')
+        .eq('user_id', uid)
+        .in('status', ['active', 'pending']);
+
+      if (memErr) {
+        console.error('[AppDataContext] load room_members failed:', memErr);
+        return;
+      }
+
+      const activeIdSet = new Set<string>();
+      const pendingIdSet = new Set<string>();
+      const lastReadByRoom = new Map<string, string>();
+      for (const m of myMemberships || []) {
+        const rid = String((m as any).room_id);
+        if ((m as any).status === 'pending') {
+          pendingIdSet.add(rid);
+        } else {
+          activeIdSet.add(rid);
+          if ((m as any).last_read_at) {
+            lastReadByRoom.set(rid, String((m as any).last_read_at));
+          }
+        }
+      }
+
+      const allRoomIds = Array.from(new Set([...activeIdSet, ...pendingIdSet]));
+      if (allRoomIds.length === 0) {
+        setRooms([]);
+        setPendingRooms([]);
+        return;
+      }
+
+      const { data: roomRows } = await supabase
+        .from('rooms')
+        .select('*, profiles:creator_user_id(id, username, display_name)')
+        .in('id', allRoomIds)
+        .eq('is_active', true)
+        .order('updated_at', { ascending: false });
+
+      const joined: Room[] = [];
+      const pending: Room[] = [];
+
+      for (const r of roomRows || []) {
+        const mapped = mapDbRoom(r as Record<string, any>);
+        const lastReadAt = lastReadByRoom.get(mapped._id);
+        if (lastReadAt) {
+          (mapped as any).lastReadAt = lastReadAt;
+        }
+        if (activeIdSet.has(mapped._id)) {
+          joined.push(mapped);
+        } else if (pendingIdSet.has(mapped._id)) {
+          pending.push(mapped);
+        }
+      }
+
+      setRooms(joined);
+      setPendingRooms(pending);
+    },
+    [authSession?.user?.id]
+  );
 
   const refreshFriends = useCallback(async () => {
     if (!isSupabaseConfigured || !authSession?.user?.id) {
@@ -318,6 +383,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setPersonas([]);
         setCurrentPersona(null);
         setActivePersonaId(null);
+        setRooms([]);
+        setPendingRooms([]);
         setFriends([]);
         setFriendRequests([]);
         setTransactions([]);
@@ -372,7 +439,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         await Promise.all([
           refreshPersonas(session.user.id, mappedUser.activePersonaId || null),
-          refreshRooms(),
+          refreshRooms(session.user.id),
           statsApi.getMyStats().then(setUserStats).catch(() => setUserStats(null)),
           supabase
             .from('notifications')
@@ -623,6 +690,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       currentPersona,
       activePersonaId,
       rooms,
+      pendingRooms,
       unreadTotal,
       friends,
       friendRequests,
@@ -646,6 +714,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       refreshQuickSync,
       switchPersona,
       setRooms,
+      setPendingRooms,
       setUnreadTotal,
       setFriendRequests,
       setCurrentPersona,
@@ -669,6 +738,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       currentPersona,
       activePersonaId,
       rooms,
+      pendingRooms,
       unreadTotal,
       friends,
       friendRequests,

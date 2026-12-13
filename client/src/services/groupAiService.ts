@@ -1,7 +1,7 @@
 // client/src/services/groupAiService.ts
 // 自定义 AI 角色 CRUD、入群审批管理与群聊 @AI 严格个人 BYOK 共演服务
 
-import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { resolvePersonaAvatar } from '../constants/assets';
 import { supabase } from '../lib/supabase';
 import { type AIPersona, type SpeechStyleConfig } from '../types/ai';
 import { invokeAiProxy } from '../utils/aiProxyClient';
@@ -49,7 +49,15 @@ export function mapDbAiPersona(row: Record<string, any>): AIPersona {
     _id: String(row.id),
     userId: row.user_id ? String(row.user_id) : null,
     name: String(row.name || 'AI 伙伴'),
-    avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+    avatar: resolvePersonaAvatar({
+      id: row.id ? String(row.id) : null,
+      linkedId: row.linked_persona_id ? String(row.linked_persona_id) : null,
+      name: row.name ? String(row.name) : null,
+      category: 'ai',
+      isAi: true,
+      isDefault: Boolean(row.is_default),
+      avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+    }),
     description: String(row.description || ''),
     personality: String(rawConfig.personality || row.personality || ''),
     occupation: String(rawConfig.occupation || row.occupation || ''),
@@ -570,7 +578,15 @@ export const groupAiService = {
             isAiReply: true,
             aiPersonaId: aiPersona._id,
             aiPersonaName: aiPersona.name,
-            aiPersonaAvatar: aiPersona.avatar || DEFAULT_AVATAR_URL,
+            aiPersonaAvatar: resolvePersonaAvatar({
+              id: aiPersona._id,
+              linkedId: aiPersona.linkedPersonaId,
+              name: aiPersona.name,
+              category: 'ai',
+              isAi: true,
+              isDefault: aiPersona.isDefault,
+              avatarUrl: aiPersona.avatar,
+            }),
             speakerMode: speakMode,
             replyToCallerMode: callerSpeakerMode,
           },

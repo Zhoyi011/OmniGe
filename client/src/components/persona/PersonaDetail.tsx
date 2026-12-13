@@ -80,6 +80,7 @@ const PersonaDetail = () => {
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editSignature, setEditSignature] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [adoptingTemplate, setAdoptingTemplate] = useState(false);
 
   const loadPersona = async () => {
     try {
@@ -280,6 +281,28 @@ const PersonaDetail = () => {
       return;
     }
     setShowAIChat(true);
+  };
+
+  const handleAdoptTemplate = async () => {
+    if (!persona || adoptingTemplate) return;
+    setAdoptingTemplate(true);
+    try {
+      const res = await personaApi.adoptTemplate(persona._id);
+      const adopted = res.persona;
+      await roomApi.setActivePersona(adopted._id).catch(() => {});
+      await switchPersona(adopted);
+      localStorage.setItem('lastUsedPersonaId', adopted._id);
+      toast.success(
+        adopted.instanceNumber
+          ? `已领用 ${adopted.displayName || adopted.name} #${adopted.instanceNumber}`
+          : `已领用 ${adopted.displayName || adopted.name}`
+      );
+      navigate(`/persona/${adopted._id}`);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '领用公开模板失败');
+    } finally {
+      setAdoptingTemplate(false);
+    }
   };
 
   if (loading) {
@@ -728,7 +751,7 @@ const PersonaDetail = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <motion.button
                 onClick={() => setShowCardPreview(true)}
                 whileHover={{ scale: 1.02 }}
@@ -746,6 +769,21 @@ const PersonaDetail = () => {
               >
                 {persona.category === 'ai' || !isCurrentUserPersona ? '发起私聊' : 'AI 灵感对话'}
               </motion.button>
+
+              {!isCurrentUserPersona &&
+                persona.category === 'public' &&
+                persona.status === 'approved' && (
+                  <motion.button
+                    type="button"
+                    onClick={handleAdoptTemplate}
+                    disabled={adoptingTemplate}
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.99 }}
+                    className="sm:col-span-2 min-h-[44px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white py-3 rounded-xl font-semibold shadow-md flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    {adoptingTemplate ? '正在领号...' : '领用同款公开角色（自动分配 #序号）'}
+                  </motion.button>
+                )}
             </div>
           </div>
         )}

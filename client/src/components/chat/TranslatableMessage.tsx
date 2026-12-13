@@ -189,16 +189,21 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
     handleTranslateRef.current = handleTranslate;
   }, [handleTranslate]);
 
-  // 🎵 如果是音乐消息，直接返回卡片
+  // 🎵 如果是音乐消息，直接返回紧凑卡片
   if (musicData) {
     return (
       <div className={className}>
         <MusicCard
+          id={musicData.id}
           title={musicData.title}
           artist={musicData.artist}
-          coverUrl={musicData.coverUrl}
+          channelName={musicData.channelName}
+          publishDate={musicData.publishDate}
+          coverUrl={musicData.coverUrl || ''}
           videoUrl={musicData.videoUrl}
           platform={musicData.platform || 'youtube'}
+          duration={musicData.duration}
+          durationSeconds={musicData.durationSeconds}
           isOwn={isOwn}
         />
       </div>

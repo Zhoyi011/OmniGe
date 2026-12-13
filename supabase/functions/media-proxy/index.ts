@@ -10,13 +10,23 @@ const corsHeaders = {
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+type MusicPlatform =
+  | 'youtube'
+  | 'bilibili'
+  | 'spotify'
+  | 'soundcloud'
+  | 'netease'
+  | 'qqmusic'
+  | 'audio'
+  | 'external';
+
 interface NormalizedMusicItem {
   id: string;
   title: string;
   artist: string;
   coverUrl: string;
   videoUrl: string;
-  platform: 'youtube' | 'bilibili';
+  platform: MusicPlatform;
   duration?: string;
   durationSeconds?: number;
   channelName?: string;
@@ -54,7 +64,7 @@ function decodeHtmlEntities(str: string): string {
         return _;
       }
     })
-    .replace(/&#(\d+);/g, (_, dec) => {
+    .replace(/&#(\d+);/gi, (_, dec) => {
       try {
         return String.fromCodePoint(parseInt(dec, 10));
       } catch {
@@ -86,11 +96,94 @@ function parseDurationToSeconds(durationStr?: string | number): number {
     return Number.isFinite(durationStr) && durationStr > 0 ? Math.floor(durationStr) : 0;
   }
   if (!durationStr || typeof durationStr !== 'string') return 0;
+  const isoMatch = durationStr.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+  if (isoMatch) {
+    const h = parseInt(isoMatch[1] || '0', 10);
+    const m = parseInt(isoMatch[2] || '0', 10);
+    const s = parseInt(isoMatch[3] || '0', 10);
+    return h * 3600 + m * 60 + s;
+  }
   const parts = durationStr.split(':').map((p) => parseInt(p, 10));
   if (parts.some((n) => Number.isNaN(n))) return 0;
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   return 0;
+}
+
+// =========================================================================
+// Pure TypeScript MD5 (for Bilibili WBI signing)
+// =========================================================================
+function md5Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const msgLen = bytes.length;
+  const bitLen = msgLen * 8;
+  const paddedLen = Math.ceil((msgLen + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[msgLen] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLen >>> 0, true);
+  view.setUint32(paddedLen - 4, Math.floor(bitLen / 0x100000000), true);
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+
+  const s = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) {
+    K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+  }
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    const M = new Uint32Array(16);
+    for (let j = 0; j < 16; j++) {
+      M[j] = view.getUint32(offset + j * 4, true);
+    }
+    let A = a0;
+    let B = b0;
+    let C = c0;
+    let D = d0;
+
+    for (let i = 0; i < 64; i++) {
+      let F = 0;
+      let g = 0;
+      if (i < 16) {
+        F = (B & C) | (~B & D);
+        g = i;
+      } else if (i < 32) {
+        F = (D & B) | (~D & C);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        F = B ^ C ^ D;
+        g = (3 * i + 5) % 16;
+      } else {
+        F = C ^ (B | ~D);
+        g = (7 * i) % 16;
+      }
+      F = (F + A + K[i] + M[g]) >>> 0;
+      A = D;
+      D = C;
+      C = B;
+      const rot = s[i];
+      B = (B + ((F << rot) | (F >>> (32 - rot)))) >>> 0;
+    }
+
+    a0 = (a0 + A) >>> 0;
+    b0 = (b0 + B) >>> 0;
+    c0 = (c0 + C) >>> 0;
+    d0 = (d0 + D) >>> 0;
+  }
+
+  const toHex = (n: number) =>
+    [0, 8, 16, 24].map((shift) => ((n >>> shift) & 0xff).toString(16).padStart(2, '0')).join('');
+  return toHex(a0) + toHex(b0) + toHex(c0) + toHex(d0);
 }
 
 // =========================================================================
@@ -113,21 +206,19 @@ function isBlockedHost(hostname: string): boolean {
     return true;
   }
 
-  // IPv4 literal check
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
     const [a, b, c, d] = ipv4Match.slice(1).map((n) => parseInt(n, 10));
     if ([a, b, c, d].some((octet) => octet < 0 || octet > 255)) return true;
     if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // link-local & cloud metadata
+    if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true; // multicast / reserved
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
     return false;
   }
 
-  // IPv6 literal check
   if (host.includes(':')) {
     if (
       host === '::' ||
@@ -141,7 +232,6 @@ function isBlockedHost(hostname: string): boolean {
     }
   }
 
-  // Must look like a public domain name (at least one dot)
   if (!host.includes('.')) return true;
 
   return false;
@@ -193,7 +283,7 @@ async function safeFetchExternalPage(targetUrl: string): Promise<{
   let currentUrl = targetUrl;
   let redirectCount = 0;
 
-  while (redirectCount <= 4) {
+  while (redirectCount <= 5) {
     const validated = validateSafeHttpUrl(currentUrl);
     if (!validated) {
       throw new Error('Blocked unsafe or private network URL');
@@ -270,60 +360,180 @@ async function readTextLimited(response: Response, maxBytes = 512 * 1024): Promi
 }
 
 // =========================================================================
-// Bilibili Search & Video Detail
+// Bilibili Session Cookie (spi) + WBI Signing & Search
 // =========================================================================
-async function searchBilibili(query: string): Promise<NormalizedMusicItem[]> {
-  const apiUrl = `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(
-    query
-  )}&page=1&page_size=12`;
+const MIXIN_KEY_ENC_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+];
 
-  const res = await fetchWithTimeout(
-    apiUrl,
-    {
-      headers: {
-        'User-Agent': USER_AGENT,
-        Referer: 'https://www.bilibili.com/',
-        Origin: 'https://www.bilibili.com',
-        Accept: 'application/json, text/plain, */*',
-        // Minimal buvid3 cookie helps Bilibili search API avoid -352 / empty throttling
-        Cookie: 'buvid3=OMNIGE-MEDIA-PROXY-0001infoc;',
-      },
-    },
-    8000
-  );
+let bilibiliSessionCache: {
+  cookie: string;
+  imgKey: string;
+  subKey: string;
+  expiresAt: number;
+} | null = null;
 
-  if (!res.ok) {
-    throw new Error(`Bilibili search HTTP ${res.status}`);
+async function getBilibiliSession(): Promise<{ cookie: string; imgKey: string; subKey: string }> {
+  const now = Date.now();
+  if (bilibiliSessionCache && bilibiliSessionCache.expiresAt > now) {
+    return bilibiliSessionCache;
   }
 
-  const json = await res.json();
-  const list = Array.isArray(json?.data?.result) ? json.data.result : [];
-  if (list.length === 0) {
-    // Fallback to search/all/v2 when typed endpoint is throttled
-    const altUrl = `https://api.bilibili.com/x/web-interface/search/all/v2?keyword=${encodeURIComponent(query)}`;
-    const altRes = await fetchWithTimeout(
-      altUrl,
+  let buvid3 = '';
+  let buvid4 = '';
+  let imgKey = '';
+  let subKey = '';
+
+  try {
+    const spiRes = await fetchWithTimeout(
+      'https://api.bilibili.com/x/frontend/finger/spi',
       {
         headers: {
           'User-Agent': USER_AGENT,
           Referer: 'https://www.bilibili.com/',
-          Cookie: 'buvid3=OMNIGE-MEDIA-PROXY-0001infoc;',
         },
       },
-      8000
+      5000
     );
-    if (altRes.ok) {
-      const altJson = await altRes.json();
-      const videoBlock = (altJson?.data?.result || []).find(
-        (b: any) => b?.result_type === 'video' && Array.isArray(b?.data)
-      );
-      if (videoBlock) {
-        return mapBilibiliItems(videoBlock.data.slice(0, 12));
+    if (spiRes.ok) {
+      const spiJson = await spiRes.json();
+      buvid3 = String(spiJson?.data?.b_3 || '');
+      buvid4 = String(spiJson?.data?.b_4 || '');
+    }
+  } catch {
+    // ignore spi failure
+  }
+
+  const cookieParts: string[] = [];
+  if (buvid3) cookieParts.push(`buvid3=${buvid3}`);
+  if (buvid4) cookieParts.push(`buvid4=${buvid4}`);
+  cookieParts.push(`b_nut=${Math.floor(now / 1000)}`);
+  const cookie = cookieParts.join('; ');
+
+  try {
+    const navRes = await fetchWithTimeout(
+      'https://api.bilibili.com/x/web-interface/nav',
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Referer: 'https://www.bilibili.com/',
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+      },
+      5000
+    );
+    if (navRes.ok) {
+      const navJson = await navRes.json();
+      const imgUrl = String(navJson?.data?.wbi_img?.img_url || '');
+      const subUrl = String(navJson?.data?.wbi_img?.sub_url || '');
+      imgKey = imgUrl.split('/').pop()?.split('.')[0] || '';
+      subKey = subUrl.split('/').pop()?.split('.')[0] || '';
+    }
+  } catch {
+    // ignore nav failure
+  }
+
+  bilibiliSessionCache = {
+    cookie,
+    imgKey,
+    subKey,
+    expiresAt: now + 20 * 60 * 1000,
+  };
+  return bilibiliSessionCache;
+}
+
+function signBilibiliWbi(
+  params: Record<string, string | number>,
+  imgKey: string,
+  subKey: string
+): string {
+  const rawKey = imgKey + subKey;
+  if (rawKey.length < 32) {
+    return new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)])
+    ).toString();
+  }
+  const mixinKey = MIXIN_KEY_ENC_TAB.map((i) => rawKey[i] || '').join('').slice(0, 32);
+  const wts = Math.floor(Date.now() / 1000);
+  const allParams: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params)) {
+    allParams[k] = String(v).replace(/[!'()*]/g, '');
+  }
+  allParams.wts = String(wts);
+
+  const query = Object.keys(allParams)
+    .sort()
+    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(allParams[k])}`)
+    .join('&');
+  const wRid = md5Hex(query + mixinKey);
+  return `${query}&w_rid=${wRid}`;
+}
+
+async function searchBilibili(query: string): Promise<NormalizedMusicItem[]> {
+  const session = await getBilibiliSession();
+  const headers: Record<string, string> = {
+    'User-Agent': USER_AGENT,
+    Referer: 'https://search.bilibili.com/',
+    Origin: 'https://search.bilibili.com',
+    Accept: 'application/json, text/plain, */*',
+  };
+  if (session.cookie) {
+    headers.Cookie = session.cookie;
+  }
+
+  const wbiQuery = signBilibiliWbi(
+    {
+      search_type: 'video',
+      keyword: query,
+      page: 1,
+      page_size: 15,
+    },
+    session.imgKey,
+    session.subKey
+  );
+
+  const candidateUrls = [
+    `https://api.bilibili.com/x/web-interface/wbi/search/type?${wbiQuery}`,
+    `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(
+      query
+    )}&page=1&page_size=15`,
+    `https://api.bilibili.com/x/web-interface/wbi/search/all/v2?${signBilibiliWbi(
+      { keyword: query, page: 1 },
+      session.imgKey,
+      session.subKey
+    )}`,
+  ];
+
+  for (const apiUrl of candidateUrls) {
+    try {
+      const res = await fetchWithTimeout(apiUrl, { headers }, 7000);
+      if (!res.ok) continue;
+      const json = await res.json();
+      if (json?.code !== 0) continue;
+
+      if (Array.isArray(json?.data?.result)) {
+        // search/type returns flat items; search/all/v2 returns typed blocks
+        const first = json.data.result[0];
+        if (first && typeof first === 'object' && 'result_type' in first) {
+          const videoBlock = json.data.result.find(
+            (b: any) => b?.result_type === 'video' && Array.isArray(b?.data)
+          );
+          if (videoBlock?.data?.length > 0) {
+            return mapBilibiliItems(videoBlock.data.slice(0, 12));
+          }
+        } else if (json.data.result.length > 0) {
+          return mapBilibiliItems(json.data.result.slice(0, 12));
+        }
       }
+    } catch {
+      // try next Bilibili endpoint
     }
   }
 
-  return mapBilibiliItems(list.slice(0, 12));
+  return [];
 }
 
 function mapBilibiliItems(rows: any[]): NormalizedMusicItem[] {
@@ -355,9 +565,15 @@ function mapBilibiliItems(rows: any[]): NormalizedMusicItem[] {
 
 async function getBilibiliVideoInfo(videoIdOrUrl: string) {
   const bvidMatch = videoIdOrUrl.match(/BV[0-9A-Za-z]+/);
-  const bvid = bvidMatch ? bvidMatch[0] : videoIdOrUrl.trim();
+  const aidMatch = !bvidMatch ? videoIdOrUrl.match(/(?:^|\/|av)(\d{4,})/i) : null;
+  const queryParam = bvidMatch
+    ? `bvid=${encodeURIComponent(bvidMatch[0])}`
+    : aidMatch
+    ? `aid=${encodeURIComponent(aidMatch[1])}`
+    : `bvid=${encodeURIComponent(videoIdOrUrl.trim())}`;
+
   const res = await fetchWithTimeout(
-    `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`,
+    `https://api.bilibili.com/x/web-interface/view?${queryParam}`,
     {
       headers: {
         'User-Agent': USER_AGENT,
@@ -378,7 +594,8 @@ async function getBilibiliVideoInfo(videoIdOrUrl: string) {
   }
 
   return {
-    title: String(data.title || bvid),
+    bvid: data.bvid ? String(data.bvid) : undefined,
+    title: String(data.title || bvidMatch?.[0] || 'Bilibili 视频'),
     channelName: String(data.owner?.name || 'Bilibili UP主'),
     channelId: data.owner?.mid ? String(data.owner.mid) : undefined,
     publishDate:
@@ -394,34 +611,9 @@ async function getBilibiliVideoInfo(videoIdOrUrl: string) {
 }
 
 // =========================================================================
-// YouTube Search & Video Detail
+// YouTube Search (InnerTube -> Piped/Invidious -> HTML -> iTunes Audio)
 // =========================================================================
-async function searchYouTubeViaHtml(query: string): Promise<NormalizedMusicItem[]> {
-  const res = await fetchWithTimeout(
-    `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
-    {
-      headers: {
-        'User-Agent': USER_AGENT,
-        'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
-      },
-    },
-    8000
-  );
-
-  if (!res.ok) {
-    throw new Error(`YouTube HTML HTTP ${res.status}`);
-  }
-
-  const html = await readTextLimited(res, 900 * 1024);
-  const marker = 'var ytInitialData = ';
-  const startIdx = html.indexOf(marker);
-  if (startIdx === -1) return [];
-
-  const jsonStart = startIdx + marker.length;
-  const endIdx = html.indexOf(';</script>', jsonStart);
-  if (endIdx === -1) return [];
-
-  const initialData = JSON.parse(html.slice(jsonStart, endIdx));
+function extractYouTubeItemsFromInitialData(initialData: any): NormalizedMusicItem[] {
   const sections =
     initialData?.contents?.twoColumnSearchResultsRenderer?.primaryContents
       ?.sectionListRenderer?.contents || [];
@@ -440,6 +632,7 @@ async function searchYouTubeViaHtml(query: string): Promise<NormalizedMusicItem[
         videoId;
       const artist =
         vr.ownerText?.runs?.[0]?.text ||
+        vr.longBylineText?.runs?.[0]?.text ||
         vr.shortBylineText?.runs?.[0]?.text ||
         'YouTube';
       const thumbs = vr.thumbnail?.thumbnails || [];
@@ -466,11 +659,83 @@ async function searchYouTubeViaHtml(query: string): Promise<NormalizedMusicItem[
   return items;
 }
 
+async function searchYouTubeViaInnerTube(query: string): Promise<NormalizedMusicItem[]> {
+  const res = await fetchWithTimeout(
+    'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+    {
+      method: 'POST',
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Content-Type': 'application/json',
+        Origin: 'https://www.youtube.com',
+        Referer: 'https://www.youtube.com/',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20241126.01.00',
+            hl: 'zh-CN',
+            gl: 'US',
+          },
+        },
+        query,
+      }),
+    },
+    7000
+  );
+
+  if (!res.ok) {
+    throw new Error(`YouTube InnerTube HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return extractYouTubeItemsFromInitialData(data);
+}
+
+async function searchYouTubeViaHtml(query: string): Promise<NormalizedMusicItem[]> {
+  const res = await fetchWithTimeout(
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+    {
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+678; SOCS=CAI',
+      },
+    },
+    7500
+  );
+
+  if (!res.ok) {
+    throw new Error(`YouTube HTML HTTP ${res.status}`);
+  }
+
+  const html = await readTextLimited(res, 950 * 1024);
+  const markers = ['var ytInitialData = ', 'window["ytInitialData"] = '];
+  for (const marker of markers) {
+    const startIdx = html.indexOf(marker);
+    if (startIdx === -1) continue;
+    const jsonStart = startIdx + marker.length;
+    const endIdx = html.indexOf(';</script>', jsonStart);
+    if (endIdx === -1) continue;
+    try {
+      const initialData = JSON.parse(html.slice(jsonStart, endIdx));
+      const parsed = extractYouTubeItemsFromInitialData(initialData);
+      if (parsed.length > 0) return parsed;
+    } catch {
+      // try next marker
+    }
+  }
+  return [];
+}
+
 async function searchYouTubeViaPiped(query: string): Promise<NormalizedMusicItem[]> {
   const endpoints = [
     `https://pipedapi.kavin.rocks/search?q=${encodeURIComponent(query)}&filter=videos`,
     `https://pipedapi.adminforge.de/search?q=${encodeURIComponent(query)}&filter=videos`,
+    `https://api.piped.private.coffee/search?q=${encodeURIComponent(query)}&filter=videos`,
     `https://inv.nadeko.net/api/v1/search?q=${encodeURIComponent(query)}&type=video`,
+    `https://invidious.nerdvpn.de/api/v1/search?q=${encodeURIComponent(query)}&type=video`,
   ];
 
   for (const endpoint of endpoints) {
@@ -478,17 +743,16 @@ async function searchYouTubeViaPiped(query: string): Promise<NormalizedMusicItem
       const res = await fetchWithTimeout(
         endpoint,
         { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
-        5500
+        4500
       );
       if (!res.ok) continue;
       const data = await res.json();
 
-      // Piped format
       if (Array.isArray(data?.items)) {
         const mapped: NormalizedMusicItem[] = [];
         for (const item of data.items) {
           const urlPath = String(item.url || '');
-          const match = urlPath.match(/[?&]v=([^&]+)/);
+          const match = urlPath.match(/[?&]v=([A-Za-z0-9_-]{6,})/);
           const videoId = match ? match[1] : '';
           if (!videoId) continue;
           const durSec = typeof item.duration === 'number' ? item.duration : 0;
@@ -510,7 +774,6 @@ async function searchYouTubeViaPiped(query: string): Promise<NormalizedMusicItem
         if (mapped.length > 0) return mapped;
       }
 
-      // Invidious format
       if (Array.isArray(data)) {
         const mapped: NormalizedMusicItem[] = [];
         for (const item of data) {
@@ -542,38 +805,164 @@ async function searchYouTubeViaPiped(query: string): Promise<NormalizedMusicItem
   return [];
 }
 
+async function searchItunesMusicFallback(query: string): Promise<NormalizedMusicItem[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=10`,
+      { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
+      6000
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const rows = Array.isArray(data?.results) ? data.results : [];
+    return rows
+      .filter((r: any) => r?.trackId && r?.trackName)
+      .map((r: any) => {
+        const durSec =
+          typeof r.trackTimeMillis === 'number' && r.trackTimeMillis > 0
+            ? Math.round(r.trackTimeMillis / 1000)
+            : undefined;
+        const rawArtwork = String(r.artworkUrl100 || r.artworkUrl60 || '');
+        const coverUrl = rawArtwork.replace('100x100bb', '400x400bb').replace('60x60bb', '400x400bb');
+        const audioOrViewUrl = String(r.previewUrl || r.trackViewUrl || '');
+        return {
+          id: `itunes-${r.trackId}`,
+          title: String(r.trackName),
+          artist: String(r.artistName || '未知歌手'),
+          channelName: String(r.collectionName || r.artistName || 'Apple Music'),
+          coverUrl,
+          videoUrl: audioOrViewUrl,
+          platform: r.previewUrl ? ('audio' as const) : ('external' as const),
+          duration: durSec ? formatDurationSeconds(durSec) : undefined,
+          durationSeconds: durSec,
+          publishDate: typeof r.releaseDate === 'string' ? r.releaseDate.slice(0, 10) : undefined,
+        };
+      })
+      .filter((item: NormalizedMusicItem) => Boolean(item.videoUrl));
+  } catch {
+    return [];
+  }
+}
+
 async function searchYouTube(query: string): Promise<NormalizedMusicItem[]> {
+  try {
+    const innerTubeResults = await searchYouTubeViaInnerTube(query);
+    if (innerTubeResults.length > 0) return innerTubeResults;
+  } catch {
+    // fallback to HTML / Piped
+  }
+
+  try {
+    const htmlResults = await searchYouTubeViaHtml(query);
+    if (htmlResults.length > 0) return htmlResults;
+  } catch {
+    // fallback to Piped
+  }
+
   try {
     const pipedResults = await searchYouTubeViaPiped(query);
     if (pipedResults.length > 0) return pipedResults;
   } catch {
-    // fallback to HTML parser
+    // fallback to iTunes
   }
-  return searchYouTubeViaHtml(query);
+
+  return searchItunesMusicFallback(query);
+}
+
+function extractCleanYouTubeId(input: string): string | null {
+  const match = input.match(
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|music\.youtube\.com\/watch\?(?:.*&)?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
+  );
+  if (!match?.[1]) return null;
+  return match[1].split(/[?&#/]/)[0] || null;
 }
 
 async function getYouTubeVideoInfo(videoIdOrUrl: string) {
-  const idMatch = videoIdOrUrl.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([^&/?]+)/);
-  const videoId = idMatch ? idMatch[1] : videoIdOrUrl.trim();
+  const extracted = extractCleanYouTubeId(videoIdOrUrl);
+  const videoId = extracted || videoIdOrUrl.trim().split(/[?&#/]/)[0];
   const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
-  const res = await fetchWithTimeout(
+
+  const oembedPromise = fetchWithTimeout(
     `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl)}`,
     { headers: { 'User-Agent': USER_AGENT } },
-    7000
+    6500
   );
-  if (!res.ok) {
-    throw new Error(`YouTube oEmbed HTTP ${res.status}`);
+
+  let title = '';
+  let channelName = '';
+  let coverUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  let duration: number | undefined;
+  let publishDate: string | undefined;
+
+  try {
+    const res = await oembedPromise;
+    if (res.ok) {
+      const data = await res.json();
+      title = data?.title ? String(data.title) : '';
+      channelName = data?.author_name ? String(data.author_name) : '';
+      if (data?.thumbnail_url) coverUrl = String(data.thumbnail_url);
+    }
+  } catch {
+    // try HTML page fallback below
   }
-  const data = await res.json();
+
+  // Try fetching lightweight metadata (duration / publishDate / fallback title)
+  try {
+    const pageRes = await fetchWithTimeout(
+      watchUrl,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+678; SOCS=CAI',
+        },
+      },
+      5500
+    );
+    if (pageRes.ok) {
+      const html = await readTextLimited(pageRes, 250 * 1024);
+      if (!title) title = extractTitle(html).replace(/\s*-\s*YouTube$/i, '');
+      const durMeta = extractMetaContent(html, 'itemprop', 'duration');
+      if (durMeta) {
+        const parsedSec = parseDurationToSeconds(durMeta);
+        if (parsedSec > 0) duration = parsedSec;
+      }
+      if (!duration) {
+        const lenMatch = html.match(/"lengthSeconds":"(\d+)"/);
+        if (lenMatch?.[1]) {
+          const sec = parseInt(lenMatch[1], 10);
+          if (sec > 0) duration = sec;
+        }
+      }
+      const dateMeta =
+        extractMetaContent(html, 'itemprop', 'datePublished') ||
+        extractMetaContent(html, 'itemprop', 'uploadDate');
+      if (dateMeta) publishDate = dateMeta.slice(0, 10);
+      if (!channelName) {
+        const authorMatch = html.match(/"author":"([^"]+)"/);
+        if (authorMatch?.[1]) channelName = authorMatch[1];
+      }
+    }
+  } catch {
+    // ignore metadata enrich error
+  }
+
+  if (!title) {
+    throw new Error('未能获取 YouTube 视频详情');
+  }
+
   return {
-    title: String(data.title || videoId),
-    channelName: String(data.author_name || 'YouTube'),
-    coverUrl: String(data.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`),
+    videoId,
+    title,
+    channelName: channelName || 'YouTube',
+    coverUrl,
+    duration,
+    publishDate,
   };
 }
 
 // =========================================================================
-// HTML Metadata Extraction & Link Preview
+// HTML Metadata Extraction, Media URL Resolver & Link Preview
 // =========================================================================
 function extractMetaContent(html: string, attrName: string, attrValue: string): string {
   const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -619,9 +1008,235 @@ function extractFavicon(html: string, baseUrl: string): string {
   }
 }
 
+async function resolveMediaByUrl(rawUrl: string): Promise<NormalizedMusicItem | null> {
+  const parsedInput = validateSafeHttpUrl(rawUrl);
+  if (!parsedInput) return null;
+
+  let expandedUrl = parsedInput.toString();
+  let html = '';
+
+  // Expand short links or fetch metadata for non-YT/Bili URLs
+  const needsExpand = /(b23\.tv|t\.cn|163cn\.tv|c\.y\.qq\.com|youtu\.be|spotify\.link|on\.soundcloud\.com)/i.test(
+    expandedUrl
+  );
+  const directYtId = extractCleanYouTubeId(expandedUrl);
+  const directBvidMatch = expandedUrl.match(/BV[0-9A-Za-z]+/);
+
+  if (!directYtId && !directBvidMatch) {
+    try {
+      const fetched = await safeFetchExternalPage(expandedUrl);
+      expandedUrl = fetched.finalUrl;
+      const ctype = (fetched.response.headers.get('content-type') || '').toLowerCase();
+      if (ctype.startsWith('audio/')) {
+        const fname = new URL(expandedUrl).pathname.split('/').pop() || '音频文件';
+        return {
+          id: md5Hex(expandedUrl).slice(0, 12),
+          title: decodeURIComponent(fname.replace(/\.[a-z0-9]+$/i, '')),
+          artist: new URL(expandedUrl).hostname.replace(/^www\./, ''),
+          coverUrl: '',
+          videoUrl: expandedUrl,
+          platform: 'audio',
+        };
+      }
+      if (ctype.includes('text/html') || ctype.includes('xhtml')) {
+        html = await readTextLimited(fetched.response, 400 * 1024);
+      }
+    } catch {
+      // keep expandedUrl as parsedInput if network fetch fails
+    }
+  } else if (needsExpand) {
+    try {
+      const fetched = await safeFetchExternalPage(expandedUrl);
+      expandedUrl = fetched.finalUrl;
+    } catch {
+      // ignore expand error
+    }
+  }
+
+  // 1. YouTube (youtube.com / youtu.be / music.youtube.com / shorts)
+  const ytId = extractCleanYouTubeId(expandedUrl);
+  if (ytId) {
+    try {
+      const info = await getYouTubeVideoInfo(ytId);
+      return {
+        id: ytId,
+        title: info.title,
+        artist: info.channelName,
+        channelName: info.channelName,
+        coverUrl: info.coverUrl,
+        videoUrl: `https://www.youtube.com/watch?v=${ytId}`,
+        platform: 'youtube',
+        duration: info.duration ? formatDurationSeconds(info.duration) : undefined,
+        durationSeconds: info.duration,
+        publishDate: info.publishDate,
+      };
+    } catch {
+      return {
+        id: ytId,
+        title: `YouTube (${ytId})`,
+        artist: 'YouTube',
+        channelName: 'YouTube',
+        coverUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+        videoUrl: `https://www.youtube.com/watch?v=${ytId}`,
+        platform: 'youtube',
+      };
+    }
+  }
+
+  // 2. Bilibili (bilibili.com / expanded b23.tv)
+  const bvidMatch = expandedUrl.match(/BV[0-9A-Za-z]+/);
+  const aidMatch = !bvidMatch ? expandedUrl.match(/bilibili\.com\/video\/av(\d+)/i) : null;
+  if (bvidMatch || aidMatch) {
+    const targetId = bvidMatch ? bvidMatch[0] : `av${aidMatch![1]}`;
+    try {
+      const info = await getBilibiliVideoInfo(targetId);
+      const resolvedBvid = info.bvid || targetId;
+      return {
+        id: resolvedBvid,
+        title: info.title,
+        artist: info.channelName,
+        channelName: info.channelName,
+        coverUrl: info.coverUrl,
+        videoUrl: `https://www.bilibili.com/video/${resolvedBvid}`,
+        platform: 'bilibili',
+        duration: info.duration ? formatDurationSeconds(info.duration) : undefined,
+        durationSeconds: info.duration,
+        publishDate: info.publishDate,
+        playCount: info.playCount,
+        danmakuCount: info.danmakuCount,
+      };
+    } catch {
+      return {
+        id: targetId,
+        title: `Bilibili (${targetId})`,
+        artist: 'Bilibili UP主',
+        channelName: 'Bilibili UP主',
+        coverUrl: '',
+        videoUrl: `https://www.bilibili.com/video/${targetId}`,
+        platform: 'bilibili',
+      };
+    }
+  }
+
+  // 3. Direct audio file link
+  if (/\.(mp3|m4a|wav|ogg|flac|aac)(\?.*)?$/i.test(expandedUrl)) {
+    const fname = new URL(expandedUrl).pathname.split('/').pop() || '在线音频';
+    return {
+      id: md5Hex(expandedUrl).slice(0, 12),
+      title: decodeURIComponent(fname.replace(/\.[a-z0-9]+$/i, '')),
+      artist: new URL(expandedUrl).hostname.replace(/^www\./, ''),
+      coverUrl: '',
+      videoUrl: expandedUrl,
+      platform: 'audio',
+    };
+  }
+
+  // 4. Music platforms (Spotify / SoundCloud / NetEase / QQ Music / Apple Music)
+  const lower = expandedUrl.toLowerCase();
+  const isSpotify = lower.includes('open.spotify.com');
+  const isSoundCloud = lower.includes('soundcloud.com');
+  const isNetease = lower.includes('music.163.com');
+  const isQqMusic = lower.includes('y.qq.com');
+  const isAppleMusic = lower.includes('music.apple.com');
+
+  if (isSpotify || isSoundCloud || isNetease || isQqMusic || isAppleMusic) {
+    let title = '';
+    let artist = '';
+    let coverUrl = '';
+
+    if (isSpotify || isSoundCloud) {
+      try {
+        const oembedEndpoint = isSpotify
+          ? `https://open.spotify.com/oembed?url=${encodeURIComponent(expandedUrl)}`
+          : `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(expandedUrl)}`;
+        const oeRes = await fetchWithTimeout(oembedEndpoint, { headers: { 'User-Agent': USER_AGENT } }, 5000);
+        if (oeRes.ok) {
+          const oe = await oeRes.json();
+          title = oe?.title ? String(oe.title) : '';
+          artist = oe?.author_name ? String(oe.author_name) : '';
+          coverUrl = oe?.thumbnail_url ? String(oe.thumbnail_url) : '';
+        }
+      } catch {
+        // fallback to HTML meta below
+      }
+    }
+
+    if (!html && !title) {
+      try {
+        const fetched = await safeFetchExternalPage(expandedUrl);
+        html = await readTextLimited(fetched.response, 400 * 1024);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (html) {
+      if (!title) title = extractTitle(html);
+      if (!coverUrl) {
+        coverUrl =
+          extractMetaContent(html, 'property', 'og:image') ||
+          extractMetaContent(html, 'name', 'twitter:image');
+      }
+      if (!artist) {
+        artist =
+          extractMetaContent(html, 'property', 'music:musician_description') ||
+          extractMetaContent(html, 'name', 'author') ||
+          '';
+      }
+      // Clean NetEase/QQ/Spotify suffixes
+      title = title
+        .replace(/\s*-\s*(单曲\s*-\s*网易云音乐|网易云音乐|QQ音乐.*|Spotify|Apple Music)$/i, '')
+        .trim();
+      if (!artist && title.includes(' - ')) {
+        const parts = title.split(' - ');
+        if (parts.length >= 2) {
+          title = parts[0].trim();
+          artist = parts[1].trim();
+        }
+      }
+    }
+
+    const platform: MusicPlatform = isSpotify
+      ? 'spotify'
+      : isSoundCloud
+      ? 'soundcloud'
+      : isNetease
+      ? 'netease'
+      : isQqMusic
+      ? 'qqmusic'
+      : 'external';
+
+    const songIdMatch = expandedUrl.match(/(?:id=|track\/|songDetail\/)([A-Za-z0-9]+)/i);
+    return {
+      id: songIdMatch?.[1] || md5Hex(expandedUrl).slice(0, 12),
+      title: title || new URL(expandedUrl).hostname.replace(/^www\./, ''),
+      artist:
+        artist ||
+        (isSpotify
+          ? 'Spotify'
+          : isSoundCloud
+          ? 'SoundCloud'
+          : isNetease
+          ? '网易云音乐'
+          : isQqMusic
+          ? 'QQ音乐'
+          : 'Apple Music'),
+      coverUrl: normalizeUrlProtocol(coverUrl),
+      videoUrl: expandedUrl,
+      platform,
+    };
+  }
+
+  return null;
+}
+
 function classifyLinkType(url: string): 'image' | 'video' | 'social' | 'github' | 'website' {
   if (/\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)(\?.*)?$/i.test(url)) return 'image';
-  if (/(youtube\.com|youtu\.be|bilibili\.com|vimeo\.com|tiktok\.com|douyin\.com)/i.test(url)) {
+  if (
+    /(youtube\.com|youtu\.be|music\.youtube\.com|bilibili\.com|b23\.tv|vimeo\.com|tiktok\.com|douyin\.com|open\.spotify\.com|soundcloud\.com|music\.163\.com|y\.qq\.com|music\.apple\.com)/i.test(
+      url
+    )
+  ) {
     return 'video';
   }
   if (/(twitter\.com|x\.com|facebook\.com|instagram\.com|t\.me|discord\.com|reddit\.com)/i.test(url)) {
@@ -645,6 +1260,7 @@ function assessRisk(url: string, domain: string): {
     'is.gd',
     'rb.gy',
     'shorturl.at',
+    '163cn.tv',
   ];
   const isShortUrl = shortDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
   const warnings: string[] = [];
@@ -676,7 +1292,6 @@ async function fetchLinkPreview(rawUrl: string) {
   const finalDomain = finalParsed.hostname.replace(/^www\./, '');
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
-  // Direct image URL
   if (contentType.startsWith('image/')) {
     return {
       originalUrl: rawUrl,
@@ -783,6 +1398,15 @@ Deno.serve(async (req) => {
           ? await getBilibiliVideoInfo(target)
           : await getYouTubeVideoInfo(target);
       return jsonResponse(info);
+    }
+
+    if (action === 'resolve_media') {
+      const targetUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+      if (!targetUrl) {
+        return jsonResponse({ error: '缺少媒体链接' }, 400);
+      }
+      const item = await resolveMediaByUrl(targetUrl);
+      return jsonResponse({ item });
     }
 
     if (action === 'link_preview') {

@@ -200,3 +200,61 @@ if (!highResIcon && !mediumResIcon && !foregroundIcon) {
   console.log(`✅ [configure-android] Synced ${copiedCount} mipmap PNGs and updated mipmap-anydpi-v26 adaptive icon XMLs`);
 }
 
+// 4. Configure native Google Auth plugin (server_client_id & synced capacitor.config.json)
+// 注意：向 Google 请求 idToken 时必须使用 Web Client ID，切勿使用 Android Client ID。
+const DEFAULT_GOOGLE_WEB_CLIENT_ID =
+  '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com';
+const googleWebClientId = (
+  process.env.VITE_GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID
+).trim();
+
+if (!googleWebClientId) {
+  console.warn('⚠️ [configure-android] Empty Google Web Client ID, skipping GoogleAuth injection.');
+} else {
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(valuesDir, { recursive: true });
+  const stringsXmlPath = path.join(valuesDir, 'strings.xml');
+  const serverClientIdRegex = /(<string\s+name="server_client_id"[^>]*>)([\s\S]*?)(<\/string>)/i;
+
+  if (fs.existsSync(stringsXmlPath)) {
+    let stringsXml = fs.readFileSync(stringsXmlPath, 'utf-8');
+    if (serverClientIdRegex.test(stringsXml)) {
+      stringsXml = stringsXml.replace(serverClientIdRegex, `$1${googleWebClientId}$3`);
+    } else if (/<\/resources>/i.test(stringsXml)) {
+      stringsXml = stringsXml.replace(
+        /<\/resources>/i,
+        `    <string name="server_client_id">${googleWebClientId}</string>\n</resources>`
+      );
+    } else {
+      stringsXml += `\n<resources>\n    <string name="server_client_id">${googleWebClientId}</string>\n</resources>\n`;
+    }
+    fs.writeFileSync(stringsXmlPath, stringsXml, 'utf-8');
+    console.log('✅ [configure-android] Updated values/strings.xml server_client_id');
+  } else {
+    const stringsXml = `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="server_client_id">${googleWebClientId}</string>\n</resources>\n`;
+    fs.writeFileSync(stringsXmlPath, stringsXml, 'utf-8');
+    console.log('✅ [configure-android] Created values/strings.xml with server_client_id');
+  }
+
+  // Sync effective GoogleAuth options into android/app/src/main/assets/capacitor.config.json
+  const syncedCapConfigPath = path.join(androidDir, 'app', 'src', 'main', 'assets', 'capacitor.config.json');
+  if (fs.existsSync(syncedCapConfigPath)) {
+    try {
+      const capConfig = JSON.parse(fs.readFileSync(syncedCapConfigPath, 'utf-8'));
+      capConfig.plugins = capConfig.plugins || {};
+      capConfig.plugins.GoogleAuth = {
+        ...(capConfig.plugins.GoogleAuth || {}),
+        scopes: ['profile', 'email'],
+        clientId: googleWebClientId,
+        serverClientId: googleWebClientId,
+        forceCodeForRefreshToken: false,
+      };
+      fs.writeFileSync(syncedCapConfigPath, `${JSON.stringify(capConfig, null, 2)}\n`, 'utf-8');
+      console.log('✅ [configure-android] Synced GoogleAuth Web Client ID into assets/capacitor.config.json');
+    } catch (err) {
+      console.warn('⚠️ [configure-android] Failed to update assets/capacitor.config.json:', err);
+    }
+  }
+}
+
+

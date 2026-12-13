@@ -11,7 +11,7 @@ import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
 import { mapDbAiPersona } from '../../services/groupAiService';
 import { invokeAiProxy, ByokRequiredError } from '../../utils/aiProxyClient';
 import { type AIPersona } from '../../types/ai';
-import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { resolvePersonaAvatar } from '../../constants/assets';
 import { formatDmRoomId } from '../../utils/chatHelpers';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
@@ -21,7 +21,9 @@ import MusicSearchModal, { type MusicResult } from './MusicSearchModal';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
 import { useI18n } from '../../i18n/I18nContext';
-import { extractUrls } from '../../utils/linkParser';
+import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
+import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
+import { musicApi } from '../../services/musicApi';
 import {
   Send,
   X,
@@ -166,7 +168,15 @@ const PrivateChat: React.FC<Props> = ({
   const isAiChat = Boolean(aiPersona || targetMeta?.category === 'ai');
 
   const displayTargetName = targetMeta?.name || aiPersona?.name || targetPersonaName;
-  const displayTargetAvatar = targetMeta?.avatar || aiPersona?.avatar || targetPersonaAvatar || DEFAULT_AVATAR_URL;
+  const displayTargetAvatar = resolvePersonaAvatar({
+    id: targetMeta?.id || targetPersonaId,
+    linkedId: targetMeta?.linkedAiPersonaId || aiPersona?._id,
+    name: displayTargetName,
+    category: targetMeta?.category || (aiPersona ? 'ai' : undefined),
+    isAi: isAiChat,
+    isDefault: aiPersona?.isDefault || targetPersonaId === OFFICIAL_WEIMING_PERSONA_ID,
+    avatarUrl: targetMeta?.avatar || aiPersona?.avatar || targetPersonaAvatar,
+  });
 
   const handleSpeakerModeChange = (mode: 'character' | 'self') => {
     setSpeakMode(mode);
@@ -253,7 +263,14 @@ const PrivateChat: React.FC<Props> = ({
           resolvedMeta = {
             id: String(personaRow.id),
             name: String(personaRow.display_name || personaRow.name || targetPersonaName),
-            avatar: personaRow.avatar_url || targetPersonaAvatar || DEFAULT_AVATAR_URL,
+            avatar: resolvePersonaAvatar({
+              id: String(personaRow.id),
+              linkedId: personaRow.linked_ai_persona_id ? String(personaRow.linked_ai_persona_id) : null,
+              name: personaRow.name ? String(personaRow.name) : targetPersonaName,
+              category: cat,
+              isAi: cat === 'ai',
+              avatarUrl: personaRow.avatar_url || targetPersonaAvatar,
+            }),
             category: cat,
             roleMode: cat === 'original' || personaRow.role_mode === 'oc' ? 'oc' : 'normal',
             aiOrigin: origin,
@@ -273,7 +290,15 @@ const PrivateChat: React.FC<Props> = ({
           resolvedMeta = {
             id: String(cachedFriend.id),
             name: String(cachedFriend.displayName || cachedFriend.name || targetPersonaName),
-            avatar: cachedFriend.avatar || targetPersonaAvatar || DEFAULT_AVATAR_URL,
+            avatar: resolvePersonaAvatar({
+              id: String(cachedFriend.id),
+              linkedId: cachedFriend.linkedAiPersonaId || null,
+              name: cachedFriend.name || targetPersonaName,
+              category: cachedFriend.category || 'public',
+              isAi: cachedFriend.category === 'ai',
+              isDefault: Boolean(cachedFriend.isDefaultPinnedAi),
+              avatarUrl: cachedFriend.avatar || targetPersonaAvatar,
+            }),
             category: cachedFriend.category || 'public',
             roleMode: cachedFriend.roleMode || 'normal',
             aiOrigin: cachedFriend.aiOrigin || null,
@@ -328,7 +353,15 @@ const PrivateChat: React.FC<Props> = ({
                 _id: targetPersonaId,
                 userId: resolvedMeta?.userId || null,
                 name: resolvedMeta?.name || targetPersonaName,
-                avatar: resolvedMeta?.avatar || DEFAULT_AVATAR_URL,
+                avatar: resolvePersonaAvatar({
+                  id: targetPersonaId,
+                  linkedId: resolvedMeta?.linkedAiPersonaId,
+                  name: resolvedMeta?.name || targetPersonaName,
+                  category: 'ai',
+                  isAi: true,
+                  isDefault: targetPersonaId === OFFICIAL_WEIMING_PERSONA_ID,
+                  avatarUrl: resolvedMeta?.avatar,
+                }),
                 description: resolvedMeta?.description || '',
                 personality: '',
                 speakingTone: '',
@@ -345,7 +378,15 @@ const PrivateChat: React.FC<Props> = ({
             resolvedMeta = {
               id: targetPersonaId,
               name: mappedAi.name,
-              avatar: mappedAi.avatar || DEFAULT_AVATAR_URL,
+              avatar: resolvePersonaAvatar({
+                id: targetPersonaId,
+                linkedId: mappedAi._id,
+                name: mappedAi.name,
+                category: 'ai',
+                isAi: true,
+                isDefault: mappedAi.isDefault,
+                avatarUrl: mappedAi.avatar,
+              }),
               category: 'ai',
               roleMode: mappedAi.aiOrigin === 'public' ? 'normal' : 'oc',
               aiOrigin: mappedAi.aiOrigin || 'original',
@@ -600,9 +641,47 @@ const PrivateChat: React.FC<Props> = ({
   }, [requestAiReply]);
 
   const sendMessage = useCallback(
-    async (overrideText?: string) => {
-      const content = (overrideText ?? inputValue).trim();
-      if (!content || !isFriend || isSending) return;
+    async (overrideText?: string, forcePlainLink = false) => {
+      const rawContent = (overrideText ?? inputValue).trim();
+      if (!rawContent || !isFriend || isSending) return;
+
+      let content = rawContent;
+      const standaloneMusicUrl = !forcePlainLink ? extractStandaloneMusicUrl(rawContent) : null;
+      if (standaloneMusicUrl) {
+        const resolved = await musicApi.resolveMediaUrl(standaloneMusicUrl).catch(() => null);
+        const fallbackPlatform =
+          standaloneMusicUrl.includes('b23.tv') || standaloneMusicUrl.includes('bilibili.com')
+            ? 'bilibili'
+            : standaloneMusicUrl.includes('youtu')
+            ? 'youtube'
+            : 'audio';
+        content = JSON.stringify(
+          resolved
+            ? {
+                type: 'music',
+                id: resolved.id,
+                title: resolved.title,
+                artist: resolved.artist,
+                channelName: resolved.channelName || resolved.artist,
+                publishDate: resolved.publishDate || null,
+                coverUrl: resolved.coverUrl,
+                videoUrl: resolved.videoUrl,
+                platform: resolved.platform,
+                duration: resolved.duration,
+                durationSeconds: resolved.durationSeconds,
+                cleanTitle: resolved.cleanTitle,
+              }
+            : {
+                type: 'music',
+                id: standaloneMusicUrl,
+                title: standaloneMusicUrl,
+                artist: fallbackPlatform === 'youtube' ? 'YouTube' : fallbackPlatform === 'bilibili' ? 'Bilibili' : '音乐链接',
+                coverUrl: '',
+                videoUrl: standaloneMusicUrl,
+                platform: fallbackPlatform,
+              }
+        );
+      }
 
       if (isAiChat && aiPersona) {
         const userEntry: AiChatEntry = {
@@ -706,6 +785,7 @@ const PrivateChat: React.FC<Props> = ({
   const handleShareMusic = async (music: MusicResult) => {
     const musicData = {
       type: 'music',
+      id: music.id,
       title: music.title,
       artist: music.artist,
       channelName: music.channelName || music.artist,
@@ -715,6 +795,7 @@ const PrivateChat: React.FC<Props> = ({
       platform: music.platform || 'youtube',
       duration: music.duration,
       durationSeconds: music.durationSeconds,
+      cleanTitle: music.cleanTitle,
     };
     await sendMessage(JSON.stringify(musicData));
     toast.success(`🎵 已分享：${music.title}`);
@@ -829,7 +910,18 @@ const PrivateChat: React.FC<Props> = ({
   }
 
   return wrapWithShell(
-    <>
+    <ChatOriginProvider
+      value={
+        targetPersonaId
+          ? {
+              route: `/private-chat/${targetPersonaId}`,
+              label: displayTargetName,
+              type: isAiChat ? 'ai' : 'private',
+              targetPersonaId,
+            }
+          : null
+      }
+    >
       {/* 头部 */}
       <div className="flex items-center gap-2 sm:gap-2.5 px-2.5 sm:px-3.5 py-2 sm:py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl flex-shrink-0 relative z-20">
         <button
@@ -1069,11 +1161,15 @@ const PrivateChat: React.FC<Props> = ({
                         {!isSelf && <SpeakModeTag isAi />}
                       </div>
                       <div
-                        className={`max-w-full px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                          isSelf
-                            ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
-                            : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
-                        }`}
+                        className={
+                          isMusicMsg
+                            ? 'max-w-full'
+                            : `max-w-full px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                                isSelf
+                                  ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
+                                  : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
+                              }`
+                        }
                       >
                         <TranslatableMessage content={msg.content} isOwn={isSelf} className="break-words whitespace-pre-wrap max-w-full" />
                         {urls.length > 0 && (
@@ -1083,7 +1179,7 @@ const PrivateChat: React.FC<Props> = ({
                         )}
                         <div
                           className={`text-[10px] mt-1 ${
-                            isSelf ? 'text-sky-100' : 'text-slate-400'
+                            isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
                           }`}
                         >
                           {new Date(msg.createdAt).toLocaleTimeString([], {
@@ -1148,11 +1244,15 @@ const PrivateChat: React.FC<Props> = ({
                       </div>
                     )}
                     <div
-                      className={`max-w-full px-3.5 py-2.5 rounded-2xl ${
-                        isSelf
-                          ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
-                          : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
-                      }`}
+                      className={
+                        isMusicMsg
+                          ? 'max-w-full'
+                          : `max-w-full px-3.5 py-2.5 rounded-2xl ${
+                              isSelf
+                                ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
+                                : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
+                            }`
+                      }
                     >
                       <TranslatableMessage
                         content={msg.content}
@@ -1166,7 +1266,7 @@ const PrivateChat: React.FC<Props> = ({
                       )}
                       <div
                         className={`text-[10px] mt-1 ${
-                          isSelf ? 'text-sky-100' : 'text-slate-400'
+                          isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
                         }`}
                       >
                         {new Date(msg.createdAt).toLocaleTimeString([], {
@@ -1385,7 +1485,7 @@ const PrivateChat: React.FC<Props> = ({
         isOpen={showShareModal}
         onClose={() => setShowShareModal(false)}
         onSelect={(music) => void handleShareMusic(music)}
-        onSendLink={(url) => sendMessage(url)}
+        onSendLink={(url, opts) => sendMessage(url, opts?.forcePlainLink)}
       />
 
       {showAiSettings && aiPersona && (
@@ -1407,7 +1507,7 @@ const PrivateChat: React.FC<Props> = ({
           }}
         />
       )}
-    </>
+    </ChatOriginProvider>
   );
 };
 

@@ -3,7 +3,7 @@ import React, { useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ThemeProvider } from './contexts/ThemeContext';
-import { AFKProvider } from './contexts/AFKContext';
+import { AFKProvider, useAFK } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';
 import { AIChatProvider } from './contexts/AIChatContext';
 import { LogoutProvider } from './contexts/LogoutContext';
@@ -15,6 +15,8 @@ import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider, useAppData } from './contexts/AppDataContext';
 import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
+import { MusicPlayerProvider } from './contexts/MusicPlayerContext';
+import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import { isCapacitorNative } from './lib/supabase';
 import { isTauriDesktop } from './utils/platform';
 import { useI18n } from './i18n/I18nContext';
@@ -55,6 +57,7 @@ import GroupDetail from './components/chat/GroupDetail';
 import GroupSettings from './components/chat/GroupSettings';
 import RoomMembers from './components/chat/RoomMembers';
 import PendingRequests from './components/chat/PendingRequests';
+import JoinRoom from './components/chat/JoinRoom';
 import AdminDashboard from './pages/admin/AdminDashboard';
 
 // ============================================================
@@ -80,12 +83,12 @@ const LazyLoadingFallback: React.FC = () => {
   );
 };
 
-// 严格路由守卫：未登录自动携带 redirect 参数跳转至 /login
+// 严格路由守卫：未登录自动携带 redirect 参数跳转至 /login；未完成新手引导强制跳转至 /onboarding
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isInitialized, isAuthenticated } = useAppData();
+  const { isInitialized, isAuthenticated, userInfo } = useAppData();
   const location = useLocation();
 
-  if (!isInitialized) {
+  if (!isInitialized || (isAuthenticated && !userInfo)) {
     return <LazyLoadingFallback />;
   }
 
@@ -94,12 +97,31 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
     return <Navigate to={`/login?redirect=${encodeURIComponent(redirectTarget)}`} replace />;
   }
 
+  const onboardingExempt =
+    location.pathname.startsWith('/onboarding') ||
+    location.pathname.startsWith('/crop') ||
+    location.pathname.startsWith('/privacy') ||
+    location.pathname.startsWith('/terms') ||
+    location.pathname.startsWith('/auth/callback');
+
+  if (userInfo?.onboarded === false && !onboardingExempt) {
+    return <Navigate to="/onboarding" replace />;
+  }
+
   return <>{children}</>;
 };
 
 function AppContent() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { isInitialized, isAuthenticated } = useAppData();
+  const { setAFKEligible } = useAFK();
+  const isAppReadyForAFK = Boolean(isInitialized && isAuthenticated);
+
+  useEffect(() => {
+    setAFKEligible(isAppReadyForAFK);
+  }, [isAppReadyForAFK, setAFKEligible]);
+
   const [theme] = React.useState(() => {
     const saved = localStorage.getItem('theme');
     return saved || 'light';
@@ -165,9 +187,10 @@ function AppContent() {
   }, [navigate]);
 
   return (
-    <AFKScreen>
+    <AFKScreen enabled={isAppReadyForAFK}>
       <NavigationTracker />
       <PWAStatusPrompt />
+      <GlobalMusicPlayerBar />
 
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
@@ -224,6 +247,7 @@ function AppContent() {
             <Route path="/group/:roomId/settings" element={<ProtectedRoute><GroupSettings /></ProtectedRoute>} />
             <Route path="/room/:roomId/members" element={<ProtectedRoute><RoomMembers /></ProtectedRoute>} />
             <Route path="/room/:roomId/pending" element={<ProtectedRoute><PendingRequests /></ProtectedRoute>} />
+            <Route path="/join/:roomId" element={<ProtectedRoute><JoinRoom /></ProtectedRoute>} />
             <Route path="/crop" element={<ProtectedRoute><CropStudioPage /></ProtectedRoute>} />
 
             {/* 404 重定向 */}
@@ -295,7 +319,9 @@ function App() {
                   <Router>
                     <WaveTransitionProvider>
                       <LogoutProvider>
-                        <AppContent />
+                        <MusicPlayerProvider>
+                          <AppContent />
+                        </MusicPlayerProvider>
                       </LogoutProvider>
                     </WaveTransitionProvider>
                   </Router>

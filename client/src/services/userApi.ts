@@ -12,6 +12,7 @@ export interface UpdateProfilePayload {
   zodiac?: string;
   avatar?: string;
   onboarded?: boolean;
+  onboardingStep?: number;
   isTourCompleted?: boolean;
   groupTourCompleted?: boolean;
 }
@@ -187,15 +188,45 @@ export const userApi = {
     if (payload.zodiac !== undefined) updates.zodiac = payload.zodiac;
     if (payload.avatar !== undefined) updates.avatar_url = payload.avatar;
     if (payload.onboarded !== undefined) updates.onboarded = payload.onboarded;
+    if (payload.onboardingStep !== undefined) updates.onboarding_step = payload.onboardingStep;
     if (payload.isTourCompleted !== undefined) updates.is_tour_completed = payload.isTourCompleted;
     if (payload.groupTourCompleted !== undefined) updates.group_tour_completed = payload.groupTourCompleted;
 
-    const { data: updatedRow, error } = await supabase
+    let { data: updatedRow, error } = await supabase
       .from('profiles')
       .update(updates)
       .eq('id', authUser.id)
       .select('*')
       .single();
+
+    if (
+      error &&
+      updates.onboarding_step !== undefined &&
+      (error.code === 'PGRST204' ||
+        error.code === '42703' ||
+        String(error.message || '').toLowerCase().includes('onboarding_step'))
+    ) {
+      const fallbackUpdates = { ...updates };
+      delete fallbackUpdates.onboarding_step;
+      if (Object.keys(fallbackUpdates).length > 0) {
+        const retryRes = await supabase
+          .from('profiles')
+          .update(fallbackUpdates)
+          .eq('id', authUser.id)
+          .select('*')
+          .single();
+        updatedRow = retryRes.data;
+        error = retryRes.error;
+      } else {
+        const selectRes = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', authUser.id)
+          .single();
+        updatedRow = selectRes.data;
+        error = selectRes.error;
+      }
+    }
 
     if (error) throw error;
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'user' } }));
@@ -255,14 +286,32 @@ export const userApi = {
       }
     }
 
-    const { data, error } = await supabase
+    let data: Record<string, any> | null = null;
+    const fullRes = await supabase
       .from('user_secrets')
-      .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
+      .select('gemini_api_key, gemini_api_keys, ai_provider, ai_base_url, ai_model')
       .eq('user_id', authUser.id)
       .maybeSingle();
 
-    if (error) throw error;
-    const rawKey = typeof data?.gemini_api_key === 'string' ? data.gemini_api_key.trim() : '';
+    if (!fullRes.error) {
+      data = fullRes.data as Record<string, any> | null;
+    } else {
+      const minRes = await supabase
+        .from('user_secrets')
+        .select('gemini_api_key, gemini_api_keys')
+        .eq('user_id', authUser.id)
+        .maybeSingle();
+      if (minRes.error) throw minRes.error;
+      data = minRes.data as Record<string, any> | null;
+    }
+
+    const primaryKey = typeof data?.gemini_api_key === 'string' ? data.gemini_api_key.trim() : '';
+    const arrayKey = Array.isArray(data?.gemini_api_keys)
+      ? data.gemini_api_keys.find(
+          (k: unknown): k is string => typeof k === 'string' && k.trim().length > 0
+        )?.trim() || ''
+      : '';
+    const rawKey = primaryKey || arrayKey;
     const status: ByokConfigStatus = {
       hasKey: Boolean(rawKey),
       maskedKey: maskSecretKey(rawKey),
@@ -278,15 +327,21 @@ export const userApi = {
     const authUser = await requireAuthUser();
     const existing = await supabase
       .from('user_secrets')
-      .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
+      .select('gemini_api_key, gemini_api_keys, ai_provider, ai_base_url, ai_model')
       .eq('user_id', authUser.id)
       .maybeSingle();
 
     const cleanKey = payload.apiKey !== undefined ? payload.apiKey.trim() : '';
-    const existingKey =
+    const existingPrimary =
       typeof existing.data?.gemini_api_key === 'string' ? existing.data.gemini_api_key.trim() : '';
+    const existingArray = Array.isArray(existing.data?.gemini_api_keys)
+      ? existing.data.gemini_api_keys.find(
+          (k: unknown): k is string => typeof k === 'string' && k.trim().length > 0
+        )?.trim() || ''
+      : '';
+    const existingKey = existingPrimary || existingArray;
 
-    if (payload.apiKey !== undefined && (!cleanKey || cleanKey.length < 10)) {
+    if (cleanKey && cleanKey.length < 10) {
       throw new Error('请输入有效的 AI API Key');
     }
     if (!cleanKey && !existingKey) {
@@ -301,10 +356,12 @@ export const userApi = {
       payload.provider ||
       (finalBaseUrl ? 'openai_compatible' : existing.data?.ai_provider || 'gemini');
 
+    const finalKey = cleanKey || existingKey;
     const { error } = await supabase.from('user_secrets').upsert(
       {
         user_id: authUser.id,
-        gemini_api_key: cleanKey || existingKey,
+        gemini_api_key: finalKey,
+        gemini_api_keys: finalKey ? [finalKey] : [],
         ai_provider: inferredProvider,
         ai_base_url: finalBaseUrl || null,
         ai_model: finalModel || null,
@@ -314,7 +371,6 @@ export const userApi = {
     );
     if (error) throw error;
 
-    const finalKey = cleanKey || existingKey;
     const status: ByokConfigStatus = {
       hasKey: Boolean(finalKey),
       maskedKey: maskSecretKey(finalKey),
@@ -332,6 +388,7 @@ export const userApi = {
       {
         user_id: authUser.id,
         gemini_api_key: null,
+        gemini_api_keys: [],
         ai_provider: 'gemini',
         ai_base_url: null,
         ai_model: null,

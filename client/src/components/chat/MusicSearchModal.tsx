@@ -1,5 +1,5 @@
 // client/src/components/chat/MusicSearchModal.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import {
@@ -13,6 +13,7 @@ import {
   ExternalLink,
   AlertCircle,
   Disc3,
+  Sparkles,
 } from 'lucide-react';
 import {
   musicApi,
@@ -20,8 +21,9 @@ import {
   extractBilibiliBvid,
   type MusicItem,
 } from '../../services/musicApi';
+import { type NormalizedTrackMetadata } from '../../services/musicAiService';
 import { linkPreviewApi, type LinkPreview } from '../../services/linkPreviewApi';
-import { extractUrls, isValidUrl } from '../../utils/linkParser';
+import { extractUrls, isMusicShareUrl, isValidUrl } from '../../utils/linkParser';
 
 export type MusicResult = MusicItem;
 
@@ -29,7 +31,7 @@ interface MusicSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelect: (music: MusicResult) => void;
-  onSendLink?: (url: string) => void | Promise<void>;
+  onSendLink?: (url: string, options?: { forcePlainLink?: boolean }) => void | Promise<void>;
   initialTab?: 'music' | 'link';
 }
 
@@ -45,6 +47,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
   // Music search state
   const [searchQuery, setSearchQuery] = useState('');
   const [results, setResults] = useState<MusicResult[]>([]);
+  const [aiMeta, setAiMeta] = useState<NormalizedTrackMetadata | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
@@ -69,6 +72,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
   const resetAndClose = () => {
     setSearchQuery('');
     setResults([]);
+    setAiMeta(null);
     setSearchError(null);
     setHasSearched(false);
     setSelectedId(null);
@@ -92,18 +96,23 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
     setHasSearched(true);
 
     try {
-      const items = await musicApi.searchMusic(trimmed, activePlatform);
+      const { items, aiMeta: resolvedMeta } = await musicApi.searchMusicWithAi(
+        trimmed,
+        activePlatform
+      );
+      setAiMeta(resolvedMeta);
       setResults(items);
       if (items.length === 0) {
         setSearchError(
-          `暂未检索到「${trimmed}」，你也可以切换到上方「贴链接」直接粘贴网页或歌曲地址。`
+          `暂未检索到「${trimmed}」，可尝试切换平台或使用上方「贴链接」直接分享歌曲/视频链接。`
         );
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('搜索失败:', error);
       setResults([]);
       setSearchError(
-        error?.message || '在线曲库搜索暂不可用，请切换到「贴链接」直接粘贴链接发送。'
+        (error instanceof Error ? error.message : '') ||
+          '在线曲库搜索暂不可用，请切换到「贴链接」直接粘贴链接发送。'
       );
     } finally {
       setIsLoading(false);
@@ -115,7 +124,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
     const enriched = { ...music };
 
     try {
-      if (music.platform === 'youtube') {
+      if (music.platform === 'youtube' && !enriched.durationSeconds) {
         const videoInfo = await musicApi.getYouTubeInfo(music.id);
         if (videoInfo.channelName) enriched.channelName = videoInfo.channelName;
         if (videoInfo.publishDate) enriched.publishDate = videoInfo.publishDate;
@@ -125,7 +134,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
           const secs = videoInfo.duration % 60;
           enriched.duration = `${mins}:${secs.toString().padStart(2, '0')}`;
         }
-      } else if (music.platform === 'bilibili') {
+      } else if (music.platform === 'bilibili' && !enriched.durationSeconds) {
         const videoInfo = await musicApi.getBilibiliInfo(music.id);
         if (videoInfo.channelName) enriched.channelName = videoInfo.channelName;
         if (videoInfo.publishDate) enriched.publishDate = videoInfo.publishDate;
@@ -146,8 +155,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
     resetAndClose();
   };
 
-  const handleAnalyzeLink = async () => {
-    const raw = linkInput.trim();
+  const analyzeUrlTarget = useCallback(async (rawInputText: string) => {
+    const raw = rawInputText.trim();
     if (!raw) {
       setLinkError('请粘贴要分享的网址链接');
       return;
@@ -169,19 +178,52 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
 
     try {
       const isMediaPlatform = Boolean(
-        extractYouTubeVideoId(targetUrl) || extractBilibiliBvid(targetUrl)
+        isMusicShareUrl(targetUrl) ||
+          extractYouTubeVideoId(targetUrl) ||
+          extractBilibiliBvid(targetUrl)
       );
-      const [previewRes, mediaRes] = await Promise.all([
-        linkPreviewApi.getSinglePreview(targetUrl),
-        isMediaPlatform ? musicApi.resolveMediaUrl(targetUrl) : Promise.resolve(null),
-      ]);
-      setLinkPreview(previewRes);
-      setResolvedMediaLink(mediaRes);
-    } catch (err: any) {
-      setLinkError(err?.message || '解析链接预览失败，仍可直接发送链接');
+
+      if (isMediaPlatform) {
+        const [mediaRes, previewRes] = await Promise.all([
+          musicApi.resolveMediaUrl(targetUrl),
+          linkPreviewApi.getSinglePreview(targetUrl).catch(() => null),
+        ]);
+        setResolvedMediaLink(mediaRes);
+        setLinkPreview(previewRes);
+      } else {
+        const previewRes = await linkPreviewApi.getSinglePreview(targetUrl);
+        setLinkPreview(previewRes);
+        // If preview expanded a short URL into a media platform, resolve as media card too
+        const expanded = previewRes?.expandedUrl || previewRes?.url;
+        if (expanded && isMusicShareUrl(expanded)) {
+          const mediaRes = await musicApi.resolveMediaUrl(expanded);
+          setResolvedMediaLink(mediaRes);
+        }
+      }
+    } catch (err: unknown) {
+      setLinkError(
+        (err instanceof Error ? err.message : '') || '解析链接预览失败，仍可直接发送链接'
+      );
     } finally {
       setIsFetchingPreview(false);
     }
+  }, []);
+
+  // Auto-analyze when user pastes a valid URL in "贴链接"
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'link') return;
+    const trimmed = linkInput.trim();
+    if (!/^https?:\/\/\S+\.\S+/i.test(trimmed)) return;
+    if (trimmed === normalizedLinkUrl) return;
+
+    const timer = setTimeout(() => {
+      void analyzeUrlTarget(trimmed);
+    }, 380);
+    return () => clearTimeout(timer);
+  }, [activeTab, analyzeUrlTarget, isOpen, linkInput, normalizedLinkUrl]);
+
+  const handleAnalyzeLink = async () => {
+    await analyzeUrlTarget(linkInput);
   };
 
   const handleSendPlainLink = async () => {
@@ -197,6 +239,20 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
       return;
     }
 
+    // If user pasted a music/video link and pressed primary send without waiting for preview, auto-resolve to MusicCard!
+    if (isMusicShareUrl(finalUrl) && !resolvedMediaLink) {
+      setIsSendingLink(true);
+      try {
+        const resolved = await musicApi.resolveMediaUrl(finalUrl);
+        if (resolved) {
+          await handleSelectMusic(resolved);
+          return;
+        }
+      } finally {
+        setIsSendingLink(false);
+      }
+    }
+
     if (!onSendLink) {
       toast.error('当前会话不支持直接发送链接');
       return;
@@ -204,10 +260,10 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
 
     setIsSendingLink(true);
     try {
-      await onSendLink(finalUrl);
+      await onSendLink(finalUrl, { forcePlainLink: Boolean(resolvedMediaLink) });
       resetAndClose();
-    } catch (err: any) {
-      toast.error(err?.message || '发送链接失败');
+    } catch (err: unknown) {
+      toast.error((err instanceof Error ? err.message : '') || '发送链接失败');
     } finally {
       setIsSendingLink(false);
     }
@@ -300,7 +356,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                       <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z" />
                       <path fill="white" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
                     </svg>
-                    <span>YouTube</span>
+                    <span>YouTube / 曲库</span>
                     {activePlatform === 'youtube' && (
                       <div className="absolute bottom-0 left-6 right-6 h-0.5 bg-rose-500 rounded-full" />
                     )}
@@ -330,7 +386,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                 </div>
 
                 {/* Search Input */}
-                <div className="p-4 pb-2">
+                <div className="p-4 pb-2 space-y-2">
                   <div className="flex items-center gap-2">
                     <div className="flex-1 relative min-w-0">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -344,7 +400,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                             void searchMusic();
                           }
                         }}
-                        placeholder={`搜索 ${activePlatform === 'youtube' ? 'YouTube' : 'Bilibili'} 歌曲或粘贴链接...`}
+                        placeholder={`搜索 ${activePlatform === 'youtube' ? 'YouTube / 曲库' : 'Bilibili'} 歌曲或粘贴链接...`}
                         className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-xs outline-none focus:ring-2 focus:ring-sky-500"
                         autoFocus
                       />
@@ -363,6 +419,15 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                       <span>{isLoading ? '搜索中' : '搜索'}</span>
                     </button>
                   </div>
+
+                  {aiMeta?.usedAi && (aiMeta.originalArtist || aiMeta.standardTitle) && (
+                    <div className="flex items-center gap-1.5 px-2 text-[11px] text-sky-600 dark:text-sky-400">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        AI 识别：{[aiMeta.originalArtist, aiMeta.standardTitle].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Search Results */}
@@ -370,7 +435,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                   {isLoading && (
                     <div className="flex flex-col items-center justify-center py-8 gap-2 text-xs text-slate-400">
                       <Loader2 className="w-6 h-6 animate-spin text-sky-500" />
-                      <span>正在从 {activePlatform === 'youtube' ? 'YouTube' : 'Bilibili'} 检索...</span>
+                      <span>正在智能识别歌曲并检索 {activePlatform === 'youtube' ? 'YouTube / 曲库' : 'Bilibili'}...</span>
                     </div>
                   )}
 
@@ -393,8 +458,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                   {!isLoading && !hasSearched && results.length === 0 && (
                     <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 space-y-1">
                       <Disc3 className="w-7 h-7 mx-auto text-sky-400/80 mb-2" />
-                      <p>输入歌名、UP主/歌手，或直接粘贴 YouTube / Bilibili 链接</p>
-                      <p className="text-[11px]">点击结果即可生成可播放音乐卡片</p>
+                      <p>输入歌名、歌词、歌手，或直接粘贴 YouTube / Bilibili / b23.tv 链接</p>
+                      <p className="text-[11px]">支持 AI 自动补全原唱与标准歌名</p>
                     </div>
                   )}
 
@@ -440,7 +505,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
               <div className="p-4 space-y-4">
                 <div className="space-y-2">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    粘贴任意网页 / 视频 / 图片链接
+                    粘贴任意音乐 / 视频 / 网页链接
                   </label>
                   <div className="flex items-center gap-2">
                     <input
@@ -456,7 +521,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                           void handleAnalyzeLink();
                         }
                       }}
-                      placeholder="https://www.bilibili.com/video/BV..."
+                      placeholder="https://youtu.be/... 或 https://b23.tv/..."
                       className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-xs outline-none focus:ring-2 focus:ring-sky-500"
                       autoFocus
                     />
@@ -471,7 +536,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                       ) : (
                         <ExternalLink className="w-3.5 h-3.5" />
                       )}
-                      <span>{isFetchingPreview ? '解析中' : '抓取预览'}</span>
+                      <span>{isFetchingPreview ? '解析中' : '识别'}</span>
                     </button>
                   </div>
                   {linkError && (
@@ -479,8 +544,29 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                   )}
                 </div>
 
-                {/* Live Metadata Preview */}
-                {linkPreview && (
+                {/* Resolved Playable Music Preview */}
+                {resolvedMediaLink && (
+                  <div className="rounded-2xl border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-3 flex items-center gap-3">
+                    <img
+                      src={resolvedMediaLink.coverUrl || '/favicon.svg'}
+                      alt={resolvedMediaLink.title}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {resolvedMediaLink.title}
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                        {resolvedMediaLink.artist}
+                        {resolvedMediaLink.duration ? ` · ${resolvedMediaLink.duration}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Fallback Generic Web Metadata Preview */}
+                {!resolvedMediaLink && linkPreview && (
                   <div className="rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/70 overflow-hidden">
                     {linkPreview.image && (
                       <div className="w-full h-32 bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -530,14 +616,14 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                       className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Music2 className="w-4 h-4 shrink-0" />
-                      <span>作为可播放音乐/视频卡片发送</span>
+                      <span>作为瘦身音乐卡片发送</span>
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={() => void handleSendPlainLink()}
-                    disabled={!linkInput.trim() || isSendingLink || !onSendLink}
+                    disabled={!linkInput.trim() || isSendingLink || (!onSendLink && !isMusicShareUrl(linkInput.trim()))}
                     className={`w-full min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                       resolvedMediaLink
                         ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
@@ -549,7 +635,13 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                     ) : (
                       <Send className="w-4 h-4 shrink-0" />
                     )}
-                    <span>{resolvedMediaLink ? '仅以链接预览发送' : '发送链接卡片'}</span>
+                    <span>
+                      {resolvedMediaLink
+                        ? '仅以普通链接预览发送'
+                        : isMusicShareUrl(linkInput.trim())
+                        ? '自动识别并作为音乐卡片发送'
+                        : '发送链接卡片'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -557,8 +649,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
 
             <div className="px-4 py-2.5 border-t border-slate-200/70 dark:border-slate-800 text-center text-[11px] text-slate-400 dark:text-slate-500">
               {activeTab === 'music'
-                ? `通过云端代理实时检索 ${activePlatform === 'youtube' ? 'YouTube' : 'Bilibili'} 曲目`
-                : '支持 YouTube / Bilibili / GitHub 及常见图文网站安全预览'}
+                ? 'AI 自动识别原唱与标准歌名 · 全局悬浮播放与 LRCLIB 动态歌词'
+                : '支持 YouTube / youtu.be / Bilibili / b23.tv / 网易云 / Spotify 等链接'}
             </div>
           </motion.div>
         </motion.div>

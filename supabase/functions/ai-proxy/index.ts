@@ -310,23 +310,74 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 严格读取【当前触发请求用户本人】的 BYOK 密钥与自定义端点
-    const { data: secretRow } = await supabaseClient
+    // 严格读取【当前触发请求用户本人】的 BYOK 密钥与自定义端点（兼容旧版 gemini_api_keys 与缺列兜底）
+    let secretRow: Record<string, unknown> | null = null;
+    let secretLookupError: { message?: string } | null = null;
+
+    const fullRes = await supabaseClient
       .from('user_secrets')
-      .select('gemini_api_key, ai_provider, ai_base_url, ai_model')
+      .select('gemini_api_key, gemini_api_keys, ai_provider, ai_base_url, ai_model')
       .eq('user_id', user.id)
       .maybeSingle();
 
-    const byokKey = secretRow?.gemini_api_key?.trim() || '';
-    const byokBaseUrl = secretRow?.ai_base_url?.trim() || '';
-    const byokModel = secretRow?.ai_model?.trim() || '';
-    const byokProvider = secretRow?.ai_provider?.trim() || (byokBaseUrl ? 'openai_compatible' : 'gemini');
+    if (!fullRes.error) {
+      secretRow = fullRes.data as Record<string, unknown> | null;
+    } else {
+      const legacyRes = await supabaseClient
+        .from('user_secrets')
+        .select('gemini_api_key, gemini_api_keys')
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (!legacyRes.error) {
+        secretRow = legacyRes.data as Record<string, unknown> | null;
+      } else {
+        const minRes = await supabaseClient
+          .from('user_secrets')
+          .select('gemini_api_key')
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (!minRes.error) {
+          secretRow = minRes.data as Record<string, unknown> | null;
+        } else {
+          secretLookupError = minRes.error;
+        }
+      }
+    }
+
+    if (secretLookupError) {
+      console.error('[ai-proxy] user_secrets lookup failed:', secretLookupError);
+      return new Response(
+        JSON.stringify({
+          code: 'SECRET_LOOKUP_FAILED',
+          error: '读取个人密钥配置失败，请稍后重试',
+          detail: secretLookupError.message || 'Database query error',
+        }),
+        {
+          status: 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
+    }
+
+    const primaryKey =
+      typeof secretRow?.gemini_api_key === 'string' ? secretRow.gemini_api_key.trim() : '';
+    const arrayKey = Array.isArray(secretRow?.gemini_api_keys)
+      ? secretRow.gemini_api_keys.find(
+          (k): k is string => typeof k === 'string' && k.trim().length > 0
+        )?.trim() || ''
+      : '';
+    const byokKey = primaryKey || arrayKey;
+    const byokBaseUrl = typeof secretRow?.ai_base_url === 'string' ? secretRow.ai_base_url.trim() : '';
+    const byokModel = typeof secretRow?.ai_model === 'string' ? secretRow.ai_model.trim() : '';
+    const byokProvider =
+      (typeof secretRow?.ai_provider === 'string' && secretRow.ai_provider.trim()) ||
+      (byokBaseUrl ? 'openai_compatible' : 'gemini');
 
     if (byokOnly && !byokKey) {
       return new Response(
         JSON.stringify({
           code: 'BYOK_REQUIRED',
-          error: '未配置个人 BYOK API Key，请先填写您自己的密钥后继续使用 AI 功能',
+          error: '未配置个人 API Key，请先填写您自己的密钥后继续使用 AI 功能',
         }),
         {
           status: 428,
@@ -376,10 +427,18 @@ Deno.serve(async (req) => {
 
       const customErrMsg =
         customRes.data?.error?.message || customRes.data?.message || `HTTP ${customRes.status}`;
+      const isCustomAuthErr = customRes.status === 401 || customRes.status === 403;
+      const customCode = isCustomAuthErr
+        ? 'BYOK_INVALID'
+        : customRes.status === 429
+        ? 'AI_RATE_LIMITED'
+        : 'AI_UPSTREAM_ERROR';
       return new Response(
         JSON.stringify({
-          code: customRes.status === 401 || customRes.status === 403 ? 'BYOK_INVALID' : 'BYOK_UPSTREAM_ERROR',
-          error: `您的自定义 BYOK 接口调用失败: ${customErrMsg}`,
+          code: customCode,
+          error: isCustomAuthErr
+            ? `您的个人密钥鉴权失败 (${customRes.status})：${customErrMsg}`
+            : `自定义模型接口调用失败 (${customRes.status})：${customErrMsg}`,
         }),
         {
           status: customRes.status >= 400 ? customRes.status : 502,
@@ -411,7 +470,7 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({
           code: byokOnly ? 'BYOK_REQUIRED' : 'NO_KEYS',
-          error: byokOnly ? '请先配置个人 BYOK API Key' : 'No Gemini API keys configured',
+          error: byokOnly ? '请先配置个人 API Key' : 'No Gemini API keys configured',
         }),
         {
           status: byokOnly ? 428 : 503,
@@ -484,16 +543,27 @@ Deno.serve(async (req) => {
       }
     }
 
+    const isGeminiAuthErr = lastStatus === 401 || lastStatus === 403;
+    const isGeminiRateLimit = lastStatus === 429;
     return new Response(
       JSON.stringify({
-        code: byokOnly && (lastStatus === 401 || lastStatus === 403) ? 'BYOK_INVALID' : 'AI_UNAVAILABLE',
+        code:
+          byokOnly && isGeminiAuthErr
+            ? 'BYOK_INVALID'
+            : isGeminiRateLimit
+            ? 'AI_RATE_LIMITED'
+            : 'AI_UNAVAILABLE',
         error: byokOnly
-          ? `个人 BYOK 密钥调用失败：${lastErrorMessage}`
+          ? isGeminiAuthErr
+            ? `个人 API 密钥无效或无权限：${lastErrorMessage}`
+            : isGeminiRateLimit
+            ? `个人 API 密钥触发速率或配额限制，请稍后重试：${lastErrorMessage}`
+            : `模型服务暂不可用，请稍后重试或检查模型配置：${lastErrorMessage}`
           : 'AI 服务当前繁忙，已尝试所有备用线路仍未响应，请稍后再试',
         detail: lastErrorMessage,
       }),
       {
-        status: lastStatus === 429 ? 429 : lastStatus === 401 || lastStatus === 403 ? lastStatus : 503,
+        status: isGeminiRateLimit ? 429 : isGeminiAuthErr ? lastStatus : 503,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       }
     );

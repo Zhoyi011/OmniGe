@@ -79,6 +79,7 @@ jobs:
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
         run: npm run build
 
@@ -132,6 +133,7 @@ jobs:
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
         run: npm run build
 
@@ -139,6 +141,7 @@ jobs:
         working-directory: client
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -263,6 +266,7 @@ jobs:
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npx tauri build

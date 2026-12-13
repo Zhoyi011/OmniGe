@@ -8,7 +8,12 @@ import { DraggableAFKStatus } from './DraggableAFKStatus';
 
 interface AFKScreenProps {
   children: React.ReactNode;
+  enabled?: boolean;
 }
+
+// 1x1 透明占位海报，彻底阻止 Android WebView 在首帧解码前或退出清理时绘制系统默认巨大播放三角图标
+const TRANSPARENT_VIDEO_POSTER =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 // z-index 常量
 const Z_INDEX = {
@@ -94,8 +99,8 @@ const iosPlayButtonVariants: Variants = {
   exit: { opacity: 0, y: 20, transition: { duration: 0.2 } }
 };
 
-export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
-  const { isAFK, afkDuration, unlockAFK, afkPasswordEnabled, showIOSPlayButton, requestIOSPlayback } = useAFK();
+export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }) => {
+  const { isAFK, isReady, afkEligible, afkDuration, unlockAFK, afkPasswordEnabled, showIOSPlayButton, requestIOSPlayback } = useAFK();
   const { isMobile, isTablet } = useResponsive();
   const [password, setPassword] = useState('');
   const [error, setError] = useState(false);
@@ -106,12 +111,15 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
   
   const [isVideoPaused, setIsVideoPaused] = useState(false);
   const [isRepeating, setIsRepeating] = useState(false);
+  const [activeLayer, setActiveLayer] = useState<'A' | 'B'>('A');
+  const [layerReady, setLayerReady] = useState<{ A: boolean; B: boolean }>({ A: false, B: false });
   
   const isVideoPausedRef = useRef(false);
   const isInitializedRef = useRef(false);
   
   const wallpapers = (isMobile && !isTablet) ? MOBILE_WALLPAPERS : DESKTOP_WALLPAPERS;
   const totalCount = wallpapers.length;
+  const shouldRenderAFK = Boolean(enabled && isReady && afkEligible && isAFK && totalCount > 0);
   
   const [currentIndex, setCurrentIndex] = useState(0);
   const [nextIndex, setNextIndex] = useState(1);
@@ -214,8 +222,21 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
     };
   }, []);
 
+  const releaseVideoResources = useCallback(() => {
+    if (videoASrc.current) {
+      videoASrc.current.pause();
+      videoASrc.current.removeAttribute('src');
+      videoASrc.current.load();
+    }
+    if (videoBSrc.current) {
+      videoBSrc.current.pause();
+      videoBSrc.current.removeAttribute('src');
+      videoBSrc.current.load();
+    }
+  }, []);
+
   useEffect(() => {
-    if (!isAFK) {
+    if (!shouldRenderAFK) {
       setShowUI(false);
       setShowPasswordField(false);
       setPassword('');
@@ -225,21 +246,18 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
       setIsRepeating(false);
       retryCountRef.current = 0;
       setVideoLoadError(false);
+      setLayerReady({ A: false, B: false });
       isInitializedRef.current = false;
       
-      // 退出 AFK 时释放视频资源
+      // 退出动画期间仅暂停而不清空 src，防止 Android WebView 在淡出帧绘制默认巨大三角图标
       if (videoASrc.current) {
         videoASrc.current.pause();
-        videoASrc.current.src = '';
-        videoASrc.current.load();
       }
       if (videoBSrc.current) {
         videoBSrc.current.pause();
-        videoBSrc.current.src = '';
-        videoBSrc.current.load();
       }
     }
-  }, [isAFK]);
+  }, [shouldRenderAFK]);
 
   const forcePlayVideo = useCallback((video: HTMLVideoElement, retry = 0) => {
     if (!video) return;
@@ -301,28 +319,39 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
     const isSameVideo = currentSrc === videoUrl && video.readyState >= 1;
 
     if (!isSameVideo) {
+      setLayerReady(prev => ({ ...prev, [layer]: false }));
       video.pause();
+      video.poster = TRANSPARENT_VIDEO_POSTER;
       video.src = videoUrl;
       video.load();
+    } else if (video.readyState >= 2) {
+      setLayerReady(prev => ({ ...prev, [layer]: true }));
     }
     video.loop = isRepeating;
-    video.style.opacity = layer === activeLayerRef.current ? '1' : '0';
     video.onerror = () => handleVideoError();
     
     if (shouldPlay && !isVideoPaused) {
       const handleCanPlay = () => {
         video.removeEventListener('canplay', handleCanPlay);
+        if (video.readyState >= 2) {
+          setLayerReady(prev => ({ ...prev, [layer]: true }));
+        }
         if (!isVideoPaused) {
           video.play().catch(e => console.log('播放失败:', e));
         }
       };
-      video.addEventListener('canplay', handleCanPlay);
-      setTimeout(() => {
-        video.removeEventListener('canplay', handleCanPlay);
-        if (!isVideoPaused) {
-          video.play().catch(e => console.log('播放失败:', e));
-        }
-      }, 1000);
+      if (video.readyState >= 2) {
+        setLayerReady(prev => ({ ...prev, [layer]: true }));
+        video.play().catch(e => console.log('播放失败:', e));
+      } else {
+        video.addEventListener('canplay', handleCanPlay);
+        setTimeout(() => {
+          video.removeEventListener('canplay', handleCanPlay);
+          if (!isVideoPaused) {
+            video.play().catch(e => console.log('播放失败:', e));
+          }
+        }, 1000);
+      }
     }
   }, [getVideoByLayer, handleVideoError, isRepeating, isVideoPaused]);
 
@@ -335,9 +364,9 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
   }, []);
 
   const forceSwitchVideo = useCallback(() => {
-    if (isTransitioning || !isAFK || isRepeating || isVideoPaused) return;
+    if (isTransitioning || !shouldRenderAFK || isRepeating || isVideoPaused) return;
     performSmoothTransition();
-  }, [isTransitioning, isAFK, isRepeating, isVideoPaused]);
+  }, [isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
 
   const startMainLoop = useCallback(() => {
     if (mainLoopTimerRef.current) clearInterval(mainLoopTimerRef.current);
@@ -379,14 +408,14 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
     }
     
     newVideo.currentTime = 0;
-    newVideo.style.opacity = '1';
+    setLayerReady(prev => ({ ...prev, [newLayer]: true }));
     if (!isVideoPaused) newVideo.play().catch(e => console.log('播放失败:', e));
     if (oldVideo) {
-      oldVideo.style.opacity = '0';
       setTimeout(() => oldVideo.pause(), 500);
     }
     
     activeLayerRef.current = newLayer;
+    setActiveLayer(newLayer);
     
     if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
     transitionTimerRef.current = setTimeout(() => {
@@ -398,17 +427,17 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
       if (nextVideoUrl && !isRepeating) loadVideoToLayer(backupLayer, nextVideoUrl);
       setIsTransitioning(false);
       const currentVideo = getVideoByLayer(activeLayerRef.current);
-      if (currentVideo && !currentVideo.paused && isAFK && !isVideoPaused) {
+      if (currentVideo && !currentVideo.paused && shouldRenderAFK && !isVideoPaused) {
         videoStartTimeRef.current = Date.now();
       }
     }, 500);
-  }, [currentIndex, nextIndex, totalCount, wallpapers, getVideoByLayer, loadVideoToLayer, isTransitioning, isAFK, isRepeating, isVideoPaused]);
+  }, [currentIndex, nextIndex, totalCount, wallpapers, getVideoByLayer, loadVideoToLayer, isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
 
   const startProgressCheck = useCallback((video: HTMLVideoElement) => {
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);
     if (forceTransitionTimerRef.current) clearTimeout(forceTransitionTimerRef.current);
     forceTransitionTimerRef.current = setTimeout(() => {
-      if (!isTransitioning && isAFK && !isRepeating && !isVideoPaused) {
+      if (!isTransitioning && shouldRenderAFK && !isRepeating && !isVideoPaused) {
         performSmoothTransition();
       }
     }, 35000);
@@ -423,7 +452,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
       if (remaining <= 3 && remaining > 0 && !isTransitioning && !isRepeating) preloadNextVideo();
       if (remaining <= 0.3 && remaining > -0.5 && !isTransitioning && !isRepeating) performSmoothTransition();
     }, 200);
-  }, [getVideoByLayer, isTransitioning, isAFK, isRepeating, isVideoPaused, performSmoothTransition, preloadNextVideo]);
+  }, [getVideoByLayer, isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused, performSmoothTransition, preloadNextVideo]);
 
   const stopProgressCheck = useCallback(() => {
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);
@@ -434,7 +463,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
     if (healthCheckRef.current) clearInterval(healthCheckRef.current);
     healthCheckRef.current = setInterval(() => {
       const currentVideo = getVideoByLayer(activeLayerRef.current);
-      if (!currentVideo || !isAFK || isTransitioning || isVideoPaused) return;
+      if (!currentVideo || !shouldRenderAFK || isTransitioning || isVideoPaused) return;
       if (!currentVideo.paused && !currentVideo.ended) {
         if (lastCurrentTimeRef.current === currentVideo.currentTime && currentVideo.currentTime > 0) {
           currentVideo.play().catch(e => console.log('恢复播放失败:', e));
@@ -444,7 +473,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
         currentVideo.play().catch(e => console.log('恢复播放失败:', e));
       }
     }, 5000);
-  }, [getVideoByLayer, isAFK, isTransitioning, isVideoPaused]);
+  }, [getVideoByLayer, shouldRenderAFK, isTransitioning, isVideoPaused]);
 
   const stopHealthCheck = useCallback(() => {
     if (healthCheckRef.current) clearInterval(healthCheckRef.current);
@@ -485,11 +514,13 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
   }, [getVideoByLayer, isTransitioning, isRepeating, performSmoothTransition, startProgressCheck, startHealthCheck, stopProgressCheck, stopHealthCheck]);
 
   useEffect(() => {
-    if (isAFK && totalCount > 0) {
+    if (shouldRenderAFK) {
       if (isInitializedRef.current) return;
       isInitializedRef.current = true;
       
       activeLayerRef.current = 'A';
+      setActiveLayer('A');
+      setLayerReady({ A: false, B: false });
       setIsTransitioning(false);
       setCurrentIndex(0);
       setNextIndex(1);
@@ -502,11 +533,11 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
       loadVideoToLayer('A', wallpapers[0], true);
       if (totalCount > 1) loadVideoToLayer('B', wallpapers[1]);
       startMainLoop();
-    } else if (!isAFK) {
+    } else {
       isInitializedRef.current = false;
       clearAllTimers();
     }
-  }, [isAFK, totalCount, wallpapers, loadVideoToLayer, startMainLoop, clearAllTimers]);
+  }, [shouldRenderAFK, totalCount, wallpapers, loadVideoToLayer, startMainLoop, clearAllTimers]);
 
   useEffect(() => {
     return () => clearAllTimers();
@@ -546,7 +577,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isAFK && e.key === 'Escape') {
+      if (shouldRenderAFK && e.key === 'Escape') {
         if (showUI && afkPasswordEnabled) {
           e.preventDefault();
           setShowUI(false);
@@ -562,7 +593,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAFK, showUI, afkPasswordEnabled, unlockAFK]);
+  }, [shouldRenderAFK, showUI, afkPasswordEnabled, unlockAFK]);
 
   const handleUnlockLocal = () => {
     if (afkPasswordEnabled) {
@@ -589,6 +620,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
       {children}
       
       <DraggableAFKStatus 
+        enabled={enabled && isReady && afkEligible}
         size="md"
         onPauseToggle={handlePauseToggle}
         onRepeatToggle={handleRepeatToggle}
@@ -598,41 +630,55 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children }) => {
         isRepeating={isRepeating}
       />
       
-      <AnimatePresence>
-        {isAFK && wallpapers.length > 0 && (
+      <AnimatePresence onExitComplete={releaseVideoResources}>
+        {shouldRenderAFK && (
           <motion.div
             variants={containerVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="fixed inset-0"
+            className="fixed inset-0 bg-slate-950"
             style={{ zIndex: Z_INDEX.WALLPAPER }}
           >
-            {/* 视频元素 - 优化以确保在 Android、iOS 和 PC 上的完美运行，低能耗及本地缓存 */}
+            {/* 视频元素 - 绑定透明 poster 并在首帧就绪前隐藏，避免 Android WebView 闪现巨大默认播放三角 */}
             <video
               ref={videoASrc}
+              poster={TRANSPARENT_VIDEO_POSTER}
               muted
               playsInline
               webkitplaysinline="true"
-              autoPlay
-              preload="metadata"
+              preload="auto"
               controls={false}
+              disablePictureInPicture
+              disableRemotePlayback
               loop={false}
-              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
-              style={{ opacity: 0 }}
+              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500 pointer-events-none"
+              style={{
+                opacity: activeLayer === 'A' && layerReady.A ? 1 : 0,
+                visibility: (activeLayer === 'A' || isTransitioning) && layerReady.A ? 'visible' : 'hidden',
+              }}
+              onLoadedData={() => setLayerReady(prev => (prev.A ? prev : { ...prev, A: true }))}
+              onPlaying={() => setLayerReady(prev => (prev.A ? prev : { ...prev, A: true }))}
               onError={handleVideoError}
             />
             <video
               ref={videoBSrc}
+              poster={TRANSPARENT_VIDEO_POSTER}
               muted
               playsInline
               webkitplaysinline="true"
-              autoPlay
-              preload="metadata"
+              preload="auto"
               controls={false}
+              disablePictureInPicture
+              disableRemotePlayback
               loop={false}
-              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
-              style={{ opacity: 0 }}
+              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500 pointer-events-none"
+              style={{
+                opacity: activeLayer === 'B' && layerReady.B ? 1 : 0,
+                visibility: (activeLayer === 'B' || isTransitioning) && layerReady.B ? 'visible' : 'hidden',
+              }}
+              onLoadedData={() => setLayerReady(prev => (prev.B ? prev : { ...prev, B: true }))}
+              onPlaying={() => setLayerReady(prev => (prev.B ? prev : { ...prev, B: true }))}
               onError={handleVideoError}
             />
             {videoLoadError && (

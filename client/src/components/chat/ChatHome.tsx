@@ -18,14 +18,16 @@ import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
 import { socketService } from '../../services/socket';
-import { extractUrls } from '../../utils/linkParser';
+import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
 import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import TranslatableMessage from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Plus, Search, X, Bot } from 'lucide-react';
+import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass } from 'lucide-react';
 import MusicSearchModal from './MusicSearchModal';
+import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
+import { musicApi } from '../../services/musicApi';
 import { EmojiMessage } from '../emoji/EmojiMessage';
 import { GiftMessage } from '../gift/GiftMessage';
 import { RedPacketMessage } from '../redpacket/RedPacketMessage';
@@ -41,7 +43,7 @@ import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { supabase } from '../../lib/supabase';
 import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
-import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
 import { useI18n } from '../../i18n/I18nContext';
 
@@ -315,12 +317,15 @@ const MessageBubble: React.FC<{
   }, [swipeOffset, onReply, message, getSenderDisplayName]);
 
   const getBubbleClasses = useCallback(() => {
+    if (musicCheck) {
+      return "relative p-0 rounded-xl max-w-full transition-all duration-200 select-text";
+    }
     const baseClasses = "relative px-4 py-2.5 rounded-2xl max-w-full transition-all duration-200 select-text";
     if (isSelf) {
       return `${baseClasses} bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-br-md shadow-md`;
     }
     return `${baseClasses} bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-md shadow-sm hover:shadow-md`;
-  }, [isSelf]);
+  }, [isSelf, musicCheck]);
 
   const getBubbleStyle = useCallback((): React.CSSProperties => {
     if (swipeOffset !== 0) {
@@ -447,7 +452,7 @@ const MessageBubble: React.FC<{
             {!musicCheck && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
             
             <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-              <span className={`text-[10px] ${isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
+              <span className={`text-[10px] ${musicCheck ? 'text-gray-400 dark:text-gray-500 px-1' : isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
                 {formatBubbleTime(new Date(message.createdAt))}
               </span>
             </div>
@@ -1001,6 +1006,7 @@ const ChatHome = () => {
   // 🔥 从全局获取数据（自动轮询）
   const {
     rooms,
+    pendingRooms,
     unreadTotal,
     switchPersona,
     friends,
@@ -1008,6 +1014,7 @@ const ChatHome = () => {
     refreshRooms,
     isInitialized,
     isAuthenticated,
+    isLoading: appLoading,
     refreshUserInfo,
   } = useAppData();
   
@@ -1422,10 +1429,10 @@ const ChatHome = () => {
     setRunRoomTour(true);
   }, [filterVisibleJoyrideSteps, roomTourSteps]);
 
-  // 0. 检查账号是否需要触发统一 Onboarding 弹窗（支持手机 / 平板 / 电脑）
+  // 0. 检查账号是否需要触发统一 Onboarding 弹窗（未完成引导不允许跳过）
   useEffect(() => {
     if (!isInitialized || !isAuthenticated || !userInfo || userInfo._id === 'guest') return;
-    if (userInfo.onboarded === false && onboardingTriggeredRef.current !== userInfo._id) {
+    if (userInfo.onboarded === false) {
       onboardingTriggeredRef.current = userInfo._id;
       setRunLobbyTour(false);
       setRunRoomTour(false);
@@ -1433,8 +1440,9 @@ const ChatHome = () => {
     }
   }, [isInitialized, isAuthenticated, userInfo]);
 
-  // 1. 大厅/导航引导（仅在 Onboarding 完成后触发）
+  // 1. 大厅/导航引导（仅在认证与数据就绪且 Onboarding 完成后触发）
   useEffect(() => {
+    if (!isInitialized || !isAuthenticated || loading) return;
     if (showOnboardingModal) return;
     if (userInfo && userInfo.onboarded === false) return;
     if (!roomId && uKey && uKey !== 'guest') {
@@ -1451,10 +1459,11 @@ const ChatHome = () => {
         return () => clearTimeout(timer);
       }
     }
-  }, [roomId, uKey, userInfo, showOnboardingModal, startAdaptiveLobbyTour]);
+  }, [isInitialized, isAuthenticated, loading, roomId, uKey, userInfo, showOnboardingModal, startAdaptiveLobbyTour]);
 
-  // 2. 群内功能引导（当进入具体聊群时触发）
+  // 2. 群内功能引导（当认证就绪且进入具体聊群时触发）
   useEffect(() => {
+    if (!isInitialized || !isAuthenticated || loading) return;
     if (showOnboardingModal) return;
     if (userInfo && userInfo.onboarded === false) return;
     if (roomId && selectedRoom && uKey && uKey !== 'guest') {
@@ -1472,7 +1481,7 @@ const ChatHome = () => {
         return () => clearTimeout(timer);
       }
     }
-  }, [roomId, selectedRoom, uKey, userInfo, showOnboardingModal, startAdaptiveRoomTour]);
+  }, [isInitialized, isAuthenticated, loading, roomId, selectedRoom, uKey, userInfo, showOnboardingModal, startAdaptiveRoomTour]);
 
   // 3. 监听三端「重温新手导览」自定义事件
   useEffect(() => {
@@ -1904,7 +1913,8 @@ const ChatHome = () => {
     personaId?: string,
     isEmoji = false,
     _emojiId?: string,
-    msgSpeakerMode?: 'character' | 'self'
+    msgSpeakerMode?: 'character' | 'self',
+    forcePlainLink = false
   ) => {
     if (!selectedRoom || !user) {
       toast.error('请先选择聊天室');
@@ -1925,6 +1935,44 @@ const ChatHome = () => {
       messageContent = `/me ${content}`;
     } else {
       messageContent = content;
+    }
+
+    const standaloneMusicUrl =
+      !isEmoji && !isAction && !forcePlainLink ? extractStandaloneMusicUrl(content) : null;
+    if (standaloneMusicUrl) {
+      const resolved = await musicApi.resolveMediaUrl(standaloneMusicUrl).catch(() => null);
+      const fallbackPlatform =
+        standaloneMusicUrl.includes('b23.tv') || standaloneMusicUrl.includes('bilibili.com')
+          ? 'bilibili'
+          : standaloneMusicUrl.includes('youtu')
+          ? 'youtube'
+          : 'audio';
+      messageContent = JSON.stringify(
+        resolved
+          ? {
+              type: 'music',
+              id: resolved.id,
+              title: resolved.title,
+              artist: resolved.artist,
+              channelName: resolved.channelName || resolved.artist,
+              publishDate: resolved.publishDate || null,
+              coverUrl: resolved.coverUrl,
+              videoUrl: resolved.videoUrl,
+              platform: resolved.platform,
+              duration: resolved.duration,
+              durationSeconds: resolved.durationSeconds,
+              cleanTitle: resolved.cleanTitle,
+            }
+          : {
+              type: 'music',
+              id: standaloneMusicUrl,
+              title: standaloneMusicUrl,
+              artist: fallbackPlatform === 'youtube' ? 'YouTube' : fallbackPlatform === 'bilibili' ? 'Bilibili' : '音乐链接',
+              coverUrl: '',
+              videoUrl: standaloneMusicUrl,
+              platform: fallbackPlatform,
+            }
+      );
     }
     
     const currentReplyId = replyToMessage?._id;
@@ -2062,6 +2110,7 @@ const ChatHome = () => {
     
     const musicData = {
       type: 'music',
+      id: music.id,
       title: music.title,
       artist: music.artist,
       channelName: music.channelName || music.artist,
@@ -2324,9 +2373,9 @@ const ChatHome = () => {
     return () => window.removeEventListener('personaChanged', handlePersonaChanged as EventListener);
   }, []);
 
-  // 监听 URL 参数 roomId，自动选择对应的群聊房间
+  // 监听 URL 参数 roomId，自动选择对应的已加入群聊房间
   useEffect(() => {
-    if (!rooms) return;
+    if (!isInitialized || appLoading || !rooms) return;
     if (roomId) {
       const room = rooms.find(r => r._id === roomId);
       if (room) {
@@ -2345,15 +2394,16 @@ const ChatHome = () => {
           setAiSuggestion(null);
           if (isMobile) setShowChatWindow(true);
         }
-      } else if (rooms.length > 0) {
-        // 如果房间在用户房间列表中已不存在（例如退群了），清空选中房间并强行调至 /chat 避免重复 load
+      } else {
+        // 未加入或已退出该群：若是待审批群跳转入群状态页，否则返回大厅避免越权拉取消息
         currentRoomIdRef.current = null;
         setSelectedRoom(null);
         setMessages([]);
-        navigate('/chat', { replace: true });
+        const isPending = (pendingRooms || []).some((pr) => pr._id === roomId);
+        navigate(isPending ? `/join/${roomId}` : '/chat', { replace: true });
       }
     }
-  }, [roomId, rooms, isMobile, selectedRoom?._id, navigate]);
+  }, [isInitialized, appLoading, roomId, rooms, pendingRooms, isMobile, selectedRoom?._id, navigate]);
 
   // 监听 URL 参数 targetPersonaId，自动加载/选择对应的私聊
   useEffect(() => {
@@ -2394,14 +2444,22 @@ const ChatHome = () => {
             } catch {
               const aiRes = await supabase
                 .from('ai_personas')
-                .select('id, name, avatar_url, instance_number')
+                .select('id, name, avatar_url, instance_number, is_default, linked_persona_id')
                 .eq('id', targetPersonaId)
                 .maybeSingle();
               if (aiRes.data) {
                 setSelectedPrivateChat({
                   id: aiRes.data.id,
                   name: aiRes.data.name,
-                  avatar: aiRes.data.avatar_url || DEFAULT_AVATAR_URL,
+                  avatar: resolvePersonaAvatar({
+                    id: aiRes.data.id,
+                    linkedId: aiRes.data.linked_persona_id,
+                    name: aiRes.data.name,
+                    category: 'ai',
+                    isAi: true,
+                    isDefault: Boolean(aiRes.data.is_default),
+                    avatarUrl: aiRes.data.avatar_url,
+                  }),
                   number: aiRes.data.instance_number ?? undefined
                 });
                 setSelectedRoom(null);
@@ -2880,6 +2938,7 @@ const ChatHome = () => {
   const renderChatList = () => {
     const q = sidebarSearch.trim().toLowerCase();
     const roomList = (rooms || []).filter((r) => !q || r.name.toLowerCase().includes(q));
+    const pendingRoomList = (pendingRooms || []).filter((r) => !q || r.name.toLowerCase().includes(q));
     const friendList = (friends || []).filter((f) => {
       const name = (f.friend?.displayName || f.friend?.name || '').toLowerCase();
       return !q || name.includes(q);
@@ -2900,7 +2959,7 @@ const ChatHome = () => {
               type="text"
               value={sidebarSearch}
               onChange={(e) => setSidebarSearch(e.target.value)}
-              placeholder={showUserList ? '搜索 AI 伙伴或好友' : '搜索群聊'}
+              placeholder={showUserList ? '搜索 AI 伙伴或好友' : '搜索已加入的群聊'}
               className="bg-transparent flex-1 min-w-0 outline-none text-gray-600 dark:text-gray-300 placeholder-gray-400 text-base sm:text-sm"
             />
             {sidebarSearch && (
@@ -2916,10 +2975,19 @@ const ChatHome = () => {
           </div>
         </div>
         {!showUserList ? (
-          <div className="px-4 py-2 flex-shrink-0">
-            <button onClick={() => setShowCreateRoom(true)} className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 text-white py-2.5 rounded-xl hover:from-blue-600 hover:to-cyan-600 transition flex items-center justify-center gap-2 shadow-md text-sm font-medium">
-              <Plus className="w-5 h-5" />
-              创建新聊天室
+          <div className="px-4 py-2 flex items-center gap-2 flex-shrink-0">
+            <button onClick={() => setShowCreateRoom(true)} className="flex-1 min-h-[40px] bg-gradient-to-r from-blue-500 to-cyan-500 text-white py-2 px-3 rounded-xl hover:from-blue-600 hover:to-cyan-600 transition flex items-center justify-center gap-1.5 shadow-md text-xs sm:text-sm font-medium whitespace-nowrap">
+              <Plus className="w-4 h-4" />
+              创建聊天室
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/search?tab=room')}
+              className="min-h-[40px] px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium whitespace-nowrap"
+              title="搜索并加入公开群聊"
+            >
+              <Compass className="w-4 h-4 text-sky-500" />
+              发现公开群
             </button>
           </div>
         ) : isMobile ? (
@@ -2970,12 +3038,21 @@ const ChatHome = () => {
         </div>
         
         <div className="tour-room-list flex-1 min-h-0 overflow-y-auto">
-          {!showUserList && !loading && roomList.length === 0 && (
+          {!showUserList && !loading && roomList.length === 0 && pendingRoomList.length === 0 && (
             <div className="text-center py-12 flex flex-col items-center gap-3 px-4">
               <svg className="w-20 h-20 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
-              <p className="text-gray-400 dark:text-gray-500">{q ? '未找到匹配群聊' : '还没有加入任何聊天室'}</p>
+              <p className="text-gray-400 dark:text-gray-500 text-sm">{q ? '未找到匹配群聊' : '还没有加入任何聊天室'}</p>
               {!q && (
-                <button onClick={() => setShowCreateRoom(true)} className="mt-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-2 rounded-xl text-sm font-medium hover:shadow-lg transition shadow-md">创建新聊天室 →</button>
+                <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/search?tab=room')}
+                    className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-4 py-2 rounded-xl text-sm font-medium hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+                  >
+                    去搜索发现公开群
+                  </button>
+                  <button onClick={() => setShowCreateRoom(true)} className="bg-gradient-to-r from-blue-500 to-cyan-500 text-white px-4 py-2 rounded-xl text-sm font-medium hover:shadow-lg transition shadow-md">创建新聊天室 →</button>
+                </div>
               )}
             </div>
           )}
@@ -3042,6 +3119,53 @@ const ChatHome = () => {
                 </div>
               </div>
             ))
+          )}
+
+          {!showUserList && pendingRoomList.length > 0 && (
+            <div className="border-t border-gray-100 dark:border-gray-800 bg-amber-50/40 dark:bg-amber-950/10">
+              <div className="px-4 py-2 flex items-center justify-between text-xs font-semibold text-amber-700 dark:text-amber-300">
+                <span className="flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  待审批加入的群聊
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/40 text-[11px]">
+                  {pendingRoomList.length}
+                </span>
+              </div>
+              {pendingRoomList.map((room) => (
+                <div
+                  key={`pending-${room._id}`}
+                  onClick={() => navigate(`/join/${room._id}`)}
+                  className="px-4 py-3 hover:bg-amber-50/80 dark:hover:bg-amber-950/25 cursor-pointer border-t border-amber-100/70 dark:border-amber-900/30 transition flex items-center gap-3"
+                >
+                  {room.avatar ? (
+                    <img
+                      src={room.avatar}
+                      alt={room.name}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-full object-cover shrink-0 border border-amber-200 dark:border-amber-800"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white font-bold text-sm shrink-0">
+                      {room?.name?.charAt(0) || '?'}
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">
+                        {room.name}
+                      </span>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 shrink-0">
+                        待审核
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
+                      点击查看申请进度或撤回申请
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
 
           {showUserList && (
@@ -3388,27 +3512,40 @@ const ChatHome = () => {
             ref={messagesContainerRef}
             className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-3 sm:p-4 space-y-4 bg-inherit"
           >
-            <MessageList 
-              messages={filteredMessages} 
-              user={user} 
-              selectedPersona={selectedPersona} 
-              isMobile={isMobile} 
-              navigate={navigate}
-              onMessagesChange={handleMessagesChange}
-              onReply={handleReply}
-              onRecall={handleRecall}
-              onDeleteSelf={handleDeleteSelf}
-              onOpenRedPacket={handleOpenRedPacket}
-              lastSeenAt={lastSeenAt}
-              roomId={selectedRoom?._id}
-              initialUnreadCount={initialUnreadCount}
-              messagesContainerRef={messagesContainerRef}
-              pinnedMessages={pinnedMessages}
-              onPinMessage={handlePinMessage}
-              onUnpinMessage={handleUnpinMessage}
-              isRoomAdmin={isRoomAdmin}
-              isRoomOwner={isRoomOwner}
-            />
+            <ChatOriginProvider
+              value={
+                selectedRoom
+                  ? {
+                      route: `/chat/${selectedRoom._id}`,
+                      label: selectedRoom.name,
+                      type: 'room',
+                      roomId: selectedRoom._id,
+                    }
+                  : null
+              }
+            >
+              <MessageList 
+                messages={filteredMessages} 
+                user={user} 
+                selectedPersona={selectedPersona} 
+                isMobile={isMobile} 
+                navigate={navigate}
+                onMessagesChange={handleMessagesChange}
+                onReply={handleReply}
+                onRecall={handleRecall}
+                onDeleteSelf={handleDeleteSelf}
+                onOpenRedPacket={handleOpenRedPacket}
+                lastSeenAt={lastSeenAt}
+                roomId={selectedRoom?._id}
+                initialUnreadCount={initialUnreadCount}
+                messagesContainerRef={messagesContainerRef}
+                pinnedMessages={pinnedMessages}
+                onPinMessage={handlePinMessage}
+                onUnpinMessage={handleUnpinMessage}
+                isRoomAdmin={isRoomAdmin}
+                isRoomOwner={isRoomOwner}
+              />
+            </ChatOriginProvider>
             {isLoadingMore && (
               <div className="text-center py-2">
                 <span className="text-xs text-gray-400">加载更早的消息...</span>
@@ -3511,7 +3648,9 @@ const ChatHome = () => {
           isOpen={showMusicSearch}
           onClose={() => setShowMusicSearch(false)}
           onSelect={handleShareMusic}
-          onSendLink={(url) => handleSendMessage(url, false)}
+          onSendLink={(url, opts) =>
+            handleSendMessage(url, false, undefined, false, undefined, undefined, opts?.forcePlainLink)
+          }
         />
 
         <RedPacketModal
@@ -3648,74 +3787,80 @@ const ChatHome = () => {
       <OnboardingModal
         isOpen={showOnboardingModal}
         onClose={() => {
-          clearDraft(ONBOARDING_DRAFT_KEY);
-          setShowOnboardingModal(false);
+          if (userInfo?.onboarded) {
+            clearDraft(ONBOARDING_DRAFT_KEY);
+            setShowOnboardingModal(false);
+          }
         }}
         onComplete={handleOnboardingComplete}
-        allowSkip={true}
+        allowSkip={false}
       />
 
       {/* 阶段 1：自适应大厅/导航引导 */}
-      <Joyride
-        steps={activeLobbySteps.length > 0 ? activeLobbySteps : lobbyTourSteps}
-        run={runLobbyTour && !showOnboardingModal}
-        continuous={true}
-        scrollToFirstStep={true}
-        onEvent={handleLobbyTourCallback}
-        options={{
-          buttons: ['back', 'close', 'primary', 'skip'],
-          closeButtonAction: 'skip',
-          showProgress: true,
-          primaryColor: '#0284c7',
-          backgroundColor: '#ffffff',
-          arrowColor: '#ffffff',
-          textColor: '#0f172a',
-          overlayColor: 'rgba(15, 23, 42, 0.5)',
-          zIndex: 10000,
-        }}
-        styles={{
-          buttonClose: { display: 'none' },
-          tooltipContainer: { textAlign: 'left' },
-        }}
-        locale={{
-          back: '上一步',
-          close: '我知道了',
-          last: '完成大厅引导',
-          next: '下一步',
-          skip: '跳过',
-        }}
-      />
+      {runLobbyTour && !showOnboardingModal && (
+        <Joyride
+          steps={activeLobbySteps.length > 0 ? activeLobbySteps : lobbyTourSteps}
+          run={true}
+          continuous={true}
+          scrollToFirstStep={true}
+          onEvent={handleLobbyTourCallback}
+          options={{
+            buttons: ['back', 'close', 'primary', 'skip'],
+            closeButtonAction: 'skip',
+            showProgress: true,
+            primaryColor: '#0284c7',
+            backgroundColor: '#ffffff',
+            arrowColor: '#ffffff',
+            textColor: '#0f172a',
+            overlayColor: 'rgba(15, 23, 42, 0.5)',
+            zIndex: 10000,
+          }}
+          styles={{
+            buttonClose: { display: 'none' },
+            tooltipContainer: { textAlign: 'left' },
+          }}
+          locale={{
+            back: '上一步',
+            close: '我知道了',
+            last: '完成大厅引导',
+            next: '下一步',
+            skip: '跳过',
+          }}
+        />
+      )}
 
       {/* 阶段 2：自适应群内功能引导 */}
-      <Joyride
-        steps={activeRoomSteps.length > 0 ? activeRoomSteps : roomTourSteps}
-        run={runRoomTour && !showOnboardingModal}
-        continuous={true}
-        scrollToFirstStep={true}
-        onEvent={handleRoomTourCallback}
-        options={{
-          buttons: ['back', 'close', 'primary', 'skip'],
-          closeButtonAction: 'skip',
-          showProgress: true,
-          primaryColor: '#0284c7',
-          backgroundColor: '#ffffff',
-          arrowColor: '#ffffff',
-          textColor: '#0f172a',
-          overlayColor: 'rgba(15, 23, 42, 0.5)',
-          zIndex: 10000,
-        }}
-        styles={{
-          buttonClose: { display: 'none' },
-          tooltipContainer: { textAlign: 'left' },
-        }}
-        locale={{
-          back: '上一步',
-          close: '我知道了',
-          last: '完成全套引导',
-          next: '下一步',
-          skip: '跳过',
-        }}
-      />
+      {runRoomTour && !showOnboardingModal && (
+        <Joyride
+          steps={activeRoomSteps.length > 0 ? activeRoomSteps : roomTourSteps}
+          run={true}
+          continuous={true}
+          scrollToFirstStep={true}
+          onEvent={handleRoomTourCallback}
+          options={{
+            buttons: ['back', 'close', 'primary', 'skip'],
+            closeButtonAction: 'skip',
+            showProgress: true,
+            primaryColor: '#0284c7',
+            backgroundColor: '#ffffff',
+            arrowColor: '#ffffff',
+            textColor: '#0f172a',
+            overlayColor: 'rgba(15, 23, 42, 0.5)',
+            zIndex: 10000,
+          }}
+          styles={{
+            buttonClose: { display: 'none' },
+            tooltipContainer: { textAlign: 'left' },
+          }}
+          locale={{
+            back: '上一步',
+            close: '我知道了',
+            last: '完成全套引导',
+            next: '下一步',
+            skip: '跳过',
+          }}
+        />
+      )}
 
     </div>
   );

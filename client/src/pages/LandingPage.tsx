@@ -11,7 +11,7 @@ import {
   type LandingConfig,
 } from '../services/portalConfig';
 import { supabase } from '../lib/supabase';
-import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { resolvePersonaAvatar } from '../constants/assets';
 import { PortalNavbar } from '../components/portal/PortalNavbar';
 import { HeroSection, type HeroFeaturedPersona } from '../components/portal/HeroSection';
 import { FeaturesBento } from '../components/portal/FeaturesBento';
@@ -130,7 +130,14 @@ export const LandingPage: React.FC = () => {
             id,
             source: 'ai',
             name: String(ai.name || 'AI 伙伴'),
-            avatar: ai.avatar_url || DEFAULT_AVATAR_URL,
+            avatar: resolvePersonaAvatar({
+              id,
+              name: ai.name ? String(ai.name) : null,
+              category: 'ai',
+              isAi: true,
+              isDefault: Boolean(ai.is_default),
+              avatarUrl: ai.avatar_url ? String(ai.avatar_url) : null,
+            }),
             categoryLabel: ai.is_default
               ? '官方 AI 伙伴'
               : ai.ai_origin === 'public'
@@ -149,7 +156,12 @@ export const LandingPage: React.FC = () => {
             id,
             source: 'persona',
             name: String(p.display_name || p.name || '公开角色'),
-            avatar: p.avatar_url || DEFAULT_AVATAR_URL,
+            avatar: resolvePersonaAvatar({
+              id,
+              name: p.name ? String(p.name) : null,
+              category: p.category ? String(p.category) : null,
+              avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+            }),
             categoryLabel:
               p.category === 'original' || p.role_mode === 'oc' ? '原创角色 OC' : '公开共享角色',
             description: String(p.description || ''),

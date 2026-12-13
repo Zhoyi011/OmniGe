@@ -1,7 +1,7 @@
 // client/src/services/mappers.ts
 // 将 Supabase PostgreSQL 数据行映射为前端既有业务模型（零 Mock 依赖）
 
-import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../constants/assets';
 import type { Message, Persona, Post, Room, VoiceRoom, Feedback } from './api';
 
 export function mapDbPersona(row: Record<string, any>): Persona {
@@ -42,7 +42,13 @@ export function mapDbPersona(row: Record<string, any>): Persona {
     name: String(row.name || '未命名角色'),
     displayName: String(row.display_name || row.name || '未命名角色'),
     description: String(row.description || ''),
-    avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+    avatar: resolvePersonaAvatar({
+      id: row.id ? String(row.id) : null,
+      linkedId: row.linked_ai_persona_id ? String(row.linked_ai_persona_id) : null,
+      name: row.name ? String(row.name) : null,
+      category,
+      avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+    }),
     tags: Array.isArray(row.tags) ? row.tags : [],
     status: (row.status as Persona['status']) || 'approved',
     roleMode,
@@ -180,7 +186,17 @@ export function mapDbMessage(row: Record<string, any>): Message {
           _id: String(row.ai_persona_id || metadata.aiPersonaId || `ai-${row.id}`),
           name: String(metadata.aiPersonaName || 'AI 伙伴'),
           displayName: String(metadata.aiPersonaName || 'AI 伙伴'),
-          avatar: String(metadata.aiPersonaAvatar || DEFAULT_AVATAR_URL),
+          avatar: resolvePersonaAvatar({
+            id: row.ai_persona_id
+              ? String(row.ai_persona_id)
+              : metadata.aiPersonaId
+              ? String(metadata.aiPersonaId)
+              : null,
+            name: metadata.aiPersonaName ? String(metadata.aiPersonaName) : null,
+            category: 'ai',
+            isAi: true,
+            avatarUrl: metadata.aiPersonaAvatar ? String(metadata.aiPersonaAvatar) : null,
+          }),
           category: 'ai',
           isAi: true,
           sameNameNumber: undefined,
@@ -193,7 +209,18 @@ export function mapDbMessage(row: Record<string, any>): Message {
           _id: String(persona?.id || row.persona_id || ''),
           name: String(persona?.name || '旅人'),
           displayName: String(persona?.display_name || persona?.name || '旅人'),
-          avatar: persona?.avatar_url || DEFAULT_AVATAR_URL,
+          avatar: resolvePersonaAvatar({
+            id: persona?.id ? String(persona.id) : row.persona_id ? String(row.persona_id) : null,
+            linkedId: row.ai_persona_id
+              ? String(row.ai_persona_id)
+              : metadata.aiPersonaId
+              ? String(metadata.aiPersonaId)
+              : null,
+            name: persona?.name ? String(persona.name) : null,
+            category: pCategory,
+            isAi: isAiReply,
+            avatarUrl: persona?.avatar_url ? String(persona.avatar_url) : null,
+          }),
           category: pCategory,
           roleMode: persona?.role_mode === 'oc' ? 'oc' : 'normal',
           aiOrigin: pAiOrigin,

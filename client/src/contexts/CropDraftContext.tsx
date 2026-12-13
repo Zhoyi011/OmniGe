@@ -111,10 +111,15 @@ export const CropDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const saveDraft = useCallback(<T,>(key: string, data: T, options?: { persist?: boolean }) => {
     memoryDraftsRef.current.set(key, data);
     if (options?.persist !== false) {
+      const serialized = JSON.stringify(data);
       try {
-        sessionStorage.setItem(`${STORAGE_PREFIX}${key}`, JSON.stringify(data));
+        localStorage.setItem(`${STORAGE_PREFIX}${key}`, serialized);
       } catch {
-        // Ignore sessionStorage quota issues; in-memory draft remains intact
+        try {
+          sessionStorage.setItem(`${STORAGE_PREFIX}${key}`, serialized);
+        } catch {
+          // Ignore storage quota issues; in-memory draft remains intact
+        }
       }
     }
   }, []);
@@ -124,7 +129,8 @@ export const CropDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return memoryDraftsRef.current.get(key) as T;
     }
     try {
-      const raw = sessionStorage.getItem(`${STORAGE_PREFIX}${key}`);
+      const storageKey = `${STORAGE_PREFIX}${key}`;
+      const raw = localStorage.getItem(storageKey) ?? sessionStorage.getItem(storageKey);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as T;
       memoryDraftsRef.current.set(key, parsed);
@@ -136,8 +142,14 @@ export const CropDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearDraft = useCallback((key: string) => {
     memoryDraftsRef.current.delete(key);
+    const storageKey = `${STORAGE_PREFIX}${key}`;
     try {
-      sessionStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+      localStorage.removeItem(storageKey);
+    } catch {
+      // ignore
+    }
+    try {
+      sessionStorage.removeItem(storageKey);
     } catch {
       // ignore
     }

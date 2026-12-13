@@ -858,7 +858,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'settings.afkPassHint': '設定解鎖密碼，預設 1234',
     'settings.afkPassDefault': '預設: 1234',
     'settings.afkActiveBanner': '目前處於掛機模式 (已持續 {m} 分 {s} 秒)',
-    'settings.onboardingTitle': '新手引導 (Onboarding)',
+    'settings.onboardingTitle': '新手引導',
     'settings.onboardingDesc': '重設新手檔案與導覽狀態，可在全端重新體驗引導',
     'settings.resetOnboarding': '重設引導',
     'settings.saveSettings': '儲存設定',

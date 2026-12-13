@@ -5,6 +5,7 @@ import type { Variants } from 'framer-motion';
 import { useAFK } from '../../contexts/AFKContext';
 
 interface DraggableAFKStatusProps {
+  enabled?: boolean;
   size?: 'sm' | 'md' | 'lg';
   onPauseToggle?: (paused: boolean) => void;
   onRepeatToggle?: (repeating: boolean) => void;
@@ -67,6 +68,7 @@ const menuItemVariants: Variants = {
 };
 
 export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({ 
+  enabled = true,
   size = 'md',
   onPauseToggle,
   onRepeatToggle,
@@ -75,7 +77,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
   isVideoPaused = false,
   isRepeating = false
 }) => {
-  const { isAFK, afkDuration } = useAFK();
+  const { isAFK, isReady, afkEligible, afkDuration } = useAFK();
   const [showTooltip, setShowTooltip] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -290,7 +292,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     return () => document.removeEventListener('click', handleClickOutside);
   }, [showMenu]);
 
-  if (!isAFK || !initialized) return null;
+  if (!enabled || !isReady || !afkEligible || !isAFK || !initialized) return null;
 
   const dragConstraints = {
     left: 8,

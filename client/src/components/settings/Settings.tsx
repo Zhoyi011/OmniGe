@@ -243,9 +243,13 @@ const Settings: React.FC = () => {
     
     const savedAFKTimeout = localStorage.getItem('afkTimeout');
     if (savedAFKTimeout) {
-      const timeout = parseInt(savedAFKTimeout, 10);
-      setAfkTimeout(timeout);
-      setCustomTimeout(timeout * 60);
+      const parsed = Number(savedAFKTimeout);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const minutes = parsed > 120 ? Math.round(parsed / 60) : Math.round(parsed);
+        const clamped = Math.max(1, Math.min(120, minutes));
+        setAfkTimeout(clamped);
+        setCustomTimeout(clamped * 60);
+      }
     }
     setLocalAfkPassword(afkPassword);
     setLocalAfkPasswordEnabled(afkPasswordEnabled);
@@ -1003,20 +1007,26 @@ const Settings: React.FC = () => {
                       type="button"
                       onClick={async () => {
                         try {
-                          await userApi.updateProfile({ onboarded: false, isTourCompleted: false });
+                          await userApi.updateProfile({
+                            onboarded: false,
+                            onboardingStep: 1,
+                            isTourCompleted: false,
+                          });
                           const uid = userInfo?._id;
                           localStorage.removeItem('hasSeenLobbyTour');
                           localStorage.removeItem('hasSeenRoomTour');
                           localStorage.removeItem('hasSeenChatTour');
                           localStorage.removeItem('has_seen_guide_v1');
                           localStorage.removeItem('hasCompletedDesktopTour_v1');
+                          localStorage.removeItem('omnige_form_draft_v1:onboarding_modal');
                           if (uid) {
                             localStorage.removeItem(`hasSeenLobbyTour_${uid}`);
                             localStorage.removeItem(`hasSeenRoomTour_${uid}`);
+                            localStorage.removeItem(`omnige_form_draft_v1:onboarding_modal:${uid}`);
                           }
                           await refreshUserInfo();
                           toast.success(t('common.success'));
-                          navigate('/chat');
+                          navigate('/onboarding');
                         } catch {
                           toast.error(t('common.error'));
                         }

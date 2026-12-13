@@ -208,6 +208,7 @@ export interface User {
   birthday?: string | null;
   zodiac?: string;
   onboarded?: boolean;
+  onboardingStep?: number;
   isTourCompleted?: boolean;
   groupTourCompleted?: boolean;
   activePersonaId?: string;
@@ -583,14 +584,29 @@ const MESSAGE_SELECT =
 export const roomApi = {
   getRooms: async (_signal?: AbortSignal) => {
     const user = await requireAuthUser();
-    const { data: roomRows, error } = await supabase
-      .from('rooms')
-      .select('*, room_members(id, user_id, role, status, last_read_at, personas:persona_id(name, display_name))')
-      .eq('is_active', true)
-      .order('updated_at', { ascending: false });
+    const { data: myMemberships, error: memErr } = await supabase
+      .from('room_members')
+      .select('room_id')
+      .eq('user_id', user.id)
+      .eq('status', 'active');
 
-    if (error) throw error;
-    const rawRooms = roomRows || [];
+    if (memErr) throw memErr;
+    const activeIds = Array.from(
+      new Set((myMemberships || []).map((m: any) => String(m.room_id)).filter(Boolean))
+    );
+
+    let rawRooms: any[] = [];
+    if (activeIds.length > 0) {
+      const { data: roomRows, error } = await supabase
+        .from('rooms')
+        .select('*, room_members(id, user_id, role, status, last_read_at, personas:persona_id(name, display_name))')
+        .in('id', activeIds)
+        .eq('is_active', true)
+        .order('updated_at', { ascending: false });
+      if (error) throw error;
+      rawRooms = roomRows || [];
+    }
+
     const rooms = rawRooms.map((row) => mapDbRoom(row as Record<string, any>));
 
     // 批量查询群主与房主成员资料，彻底解决“群主: ?”问题

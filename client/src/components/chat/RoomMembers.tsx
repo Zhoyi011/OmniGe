@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useTheme } from '../../contexts/ThemeContext';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
-import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { useAppData } from '../../contexts/AppDataContext';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
@@ -97,7 +97,14 @@ const RoomMembers = () => {
                 _id: String(p.id),
                 name: String(p.name || '旅人'),
                 displayName: String(p.display_name || p.name || '旅人'),
-                avatar: p.avatar_url || DEFAULT_AVATAR_URL,
+                avatar: resolvePersonaAvatar({
+                  id: p.id ? String(p.id) : null,
+                  linkedId: p.linked_ai_persona_id ? String(p.linked_ai_persona_id) : null,
+                  name: p.name ? String(p.name) : null,
+                  category,
+                  isAi: category === 'ai',
+                  avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+                }),
                 category,
                 roleMode: category === 'original' || p.role_mode === 'oc' ? 'oc' : 'normal',
                 aiOrigin,

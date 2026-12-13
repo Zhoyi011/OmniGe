@@ -9,23 +9,36 @@ export class ByokRequiredError extends Error {
   }
 }
 
-export function isByokConfigurationError(message: string, code?: string): boolean {
+export function isByokConfigurationError(message: string, code?: string, status?: number): boolean {
+  if (
+    code === 'AI_RATE_LIMITED' ||
+    code === 'AI_UNAVAILABLE' ||
+    code === 'AI_UPSTREAM_ERROR' ||
+    code === 'BYOK_UPSTREAM_ERROR' ||
+    code === 'SECRET_LOOKUP_FAILED' ||
+    code === 'NO_KEYS'
+  ) {
+    return false;
+  }
   if (code === 'BYOK_REQUIRED' || code === 'INVALID_API_KEY' || code === 'BYOK_INVALID') {
+    return true;
+  }
+  if (status === 428) {
     return true;
   }
   const normalized = (message || '').toLowerCase();
   if (!normalized) return false;
   return (
-    normalized.includes('byok') ||
-    normalized.includes('428') ||
     normalized.includes('api_key_invalid') ||
     normalized.includes('api key not valid') ||
     normalized.includes('invalid api key') ||
     normalized.includes('invalid_api_key') ||
     normalized.includes('incorrect api key') ||
-    normalized.includes('未配置') && normalized.includes('key') ||
+    ((normalized.includes('未配置') || normalized.includes('请先配置') || normalized.includes('missing')) &&
+      (normalized.includes('key') || normalized.includes('密钥'))) ||
     normalized.includes('密钥无效') ||
-    normalized.includes('密钥已过期')
+    normalized.includes('密钥已过期') ||
+    normalized.includes('密钥鉴权失败')
   );
 }
 
@@ -109,8 +122,19 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
 
   if (error) {
     let parsedBody: { code?: string; error?: string } | null = null;
+    let httpStatus: number | undefined;
     try {
-      const ctx = (error as { context?: { json?: () => Promise<{ code?: string; error?: string }> } }).context;
+      const ctx = (
+        error as {
+          context?: {
+            status?: number;
+            json?: () => Promise<{ code?: string; error?: string }>;
+          };
+        }
+      ).context;
+      if (typeof ctx?.status === 'number') {
+        httpStatus = ctx.status;
+      }
       if (ctx && typeof ctx.json === 'function') {
         parsedBody = await ctx.json();
       }
@@ -118,12 +142,10 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
       // ignore json parse failure
     }
 
-    if (parsedBody?.code === 'BYOK_REQUIRED' || data?.code === 'BYOK_REQUIRED') {
-      throw new ByokRequiredError(parsedBody?.error || data?.error);
-    }
-
+    const resolvedCode = parsedBody?.code || data?.code;
     const msg = parsedBody?.error || data?.error || error.message || 'AI 服务调用失败';
-    if (isByokConfigurationError(msg, parsedBody?.code || data?.code)) {
+
+    if (isByokConfigurationError(msg, resolvedCode, httpStatus)) {
       throw new ByokRequiredError(msg);
     }
     throw new Error(msg);

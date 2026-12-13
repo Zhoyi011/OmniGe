@@ -11,5 +11,16 @@
   },
   "android": {
     "allowMixedContent": false
+  },
+  "plugins": {
+    "GoogleAuth": {
+      "scopes": [
+        "profile",
+        "email"
+      ],
+      "clientId": "40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com",
+      "serverClientId": "40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com",
+      "forceCodeForRefreshToken": false
+    }
   }
 }

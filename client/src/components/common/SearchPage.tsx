@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../../hooks/useDebounce';
 import { personaApi } from '../../services/personaApi';
 import { supabase } from '../../lib/supabase';
@@ -27,8 +27,10 @@ interface SearchResult {
 }
 
 const SearchPage = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'room' ? 'room' : 'persona';
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState<'persona' | 'room'>('persona');
+  const [activeTab, setActiveTab] = useState<'persona' | 'room'>(initialTab);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
@@ -36,13 +38,22 @@ const SearchPage = () => {
   const navigate = useNavigate();
   const { t } = useI18n();
 
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'room' || tabParam === 'persona') {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
+
   const search = useCallback(async () => {
     setLoading(true);
     setHasSearched(true);
     const q = debouncedSearch.trim();
     try {
       if (activeTab === 'persona') {
-        const { personas } = await personaApi.searchPersonas(q, 1, 30);
+        const { personas } = await personaApi.searchPersonas(q, 1, 30, undefined, {
+          category: 'public',
+        });
         setResults(
           (personas || []).map((p) => ({
             ...p,
@@ -55,13 +66,19 @@ const SearchPage = () => {
           }))
         );
       } else {
-        const { data, error } = await supabase
+        let query = supabase
           .from('rooms')
-          .select('id, name, description, avatar_url, room_members(id)')
+          .select('id, name, description, avatar_url, member_count')
           .eq('is_active', true)
           .eq('is_public', true)
-          .or(`name.ilike.%${q}%,description.ilike.%${q}%`)
+          .order('member_count', { ascending: false })
           .limit(30);
+
+        if (q) {
+          query = query.or(`name.ilike.%${q}%,description.ilike.%${q}%`);
+        }
+
+        const { data, error } = await query;
         if (error) throw error;
         setResults(
           (data || []).map((r: any) => ({
@@ -70,7 +87,7 @@ const SearchPage = () => {
             name: String(r.name || '未命名群组'),
             description: String(r.description || ''),
             avatar: r.avatar_url || undefined,
-            memberCount: Array.isArray(r.room_members) ? r.room_members.length : 0,
+            memberCount: Number(r.member_count ?? 0),
           }))
         );
       }
@@ -83,7 +100,7 @@ const SearchPage = () => {
   }, [debouncedSearch, activeTab]);
 
   useEffect(() => {
-    if (debouncedSearch.length >= 1) {
+    if (debouncedSearch.length >= 1 || activeTab === 'room') {
       void search();
     } else {
       setResults([]);
@@ -140,7 +157,10 @@ const SearchPage = () => {
         <div className="max-w-3xl mx-auto flex gap-2 mt-3">
           <button
             type="button"
-            onClick={() => setActiveTab('persona')}
+            onClick={() => {
+              setActiveTab('persona');
+              setSearchParams({ tab: 'persona' }, { replace: true });
+            }}
             className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${
               activeTab === 'persona'
                 ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-500/20'
@@ -152,7 +172,10 @@ const SearchPage = () => {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('room')}
+            onClick={() => {
+              setActiveTab('room');
+              setSearchParams({ tab: 'room' }, { replace: true });
+            }}
             className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${
               activeTab === 'room'
                 ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-500/20'

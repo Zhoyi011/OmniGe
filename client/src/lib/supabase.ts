@@ -41,10 +41,14 @@ export type SupportedOAuthProvider = 'github' | 'discord' | 'google';
 export type { UserIdentity };
 
 export interface OAuthStartResult {
-  mode: 'redirect' | 'popup' | 'native';
+  mode: 'redirect' | 'popup' | 'native' | 'native-token';
   url?: string;
   popupBlocked?: boolean;
+  cancelled?: boolean;
 }
+
+export const DEFAULT_GOOGLE_WEB_CLIENT_ID =
+  '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com';
 
 export const SUPABASE_AUTH_STORAGE_KEY = 'omnige-supabase-auth';
 
@@ -128,8 +132,57 @@ async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIfra
   return { mode: 'redirect', url };
 }
 
+let googleAuthInitialized = false;
+
+export function getGoogleWebClientId(): string {
+  const configured = env.VITE_GOOGLE_WEB_CLIENT_ID?.trim();
+  return configured || DEFAULT_GOOGLE_WEB_CLIENT_ID;
+}
+
+function isNativeGoogleCancelError(err: unknown): boolean {
+  if (typeof err === 'string') {
+    const lower = err.toLowerCase();
+    return lower.includes('cancel') || lower.includes('12501');
+  }
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { code?: string | number; message?: string; errorMessage?: string };
+  const code = String(candidate.code ?? '').trim().toLowerCase();
+  const msg = String(candidate.message ?? candidate.errorMessage ?? '').toLowerCase();
+
+  // GoogleSignInStatusCodes.SIGN_IN_CANCELLED (12501) / CommonStatusCodes.CANCELED (16)
+  if (code === '12501' || code === '16') return true;
+  if (code.includes('cancel')) return true;
+  return (
+    msg.includes('user canceled') ||
+    msg.includes('user cancelled') ||
+    msg.includes('sign-in was cancelled') ||
+    msg.includes('sign in was cancelled')
+  );
+}
+
+async function signInWithNativeGoogle(): Promise<{ idToken?: string; cancelled?: boolean }> {
+  const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
+  if (!googleAuthInitialized) {
+    await GoogleAuth.initialize({
+      clientId: getGoogleWebClientId(),
+      scopes: ['profile', 'email'],
+      grantOfflineAccess: false,
+    });
+    googleAuthInitialized = true;
+  }
+
+  const googleUser = await GoogleAuth.signIn();
+  const idToken =
+    googleUser?.authentication?.idToken ||
+    (googleUser as unknown as { idToken?: string })?.idToken;
+  return { idToken };
+}
+
 /**
  * 发起第三方 OAuth 登录 (GitHub / Discord / Google)
+ * - Capacitor 原生端 + Google：优先使用原生 Google 账号选择获取 idToken 并调用 signInWithIdToken
+ * - 用户主动取消弹窗：返回 { mode: 'native-token', cancelled: true }
+ * - 原生插件不可用或 GMS 缺失（如 FydeOS / 部分模拟器）：平滑回退至现有浏览器 OAuth 流程
  */
 export async function signInWithOAuthProvider(
   provider: SupportedOAuthProvider
@@ -137,6 +190,34 @@ export async function signInWithOAuthProvider(
   assertSupabaseConfigured();
 
   const native = isCapacitorNative();
+
+  if (native && provider === 'google') {
+    let nativeResult: { idToken?: string; cancelled?: boolean } | null = null;
+    try {
+      nativeResult = await signInWithNativeGoogle();
+    } catch (err: unknown) {
+      if (isNativeGoogleCancelError(err)) {
+        return { mode: 'native-token', cancelled: true };
+      }
+      console.warn('[Auth] 原生 Google 登录不可用，回退至浏览器 OAuth 流程:', err);
+    }
+
+    if (nativeResult?.cancelled) {
+      return { mode: 'native-token', cancelled: true };
+    }
+
+    if (nativeResult?.idToken) {
+      const { error } = await supabase.auth.signInWithIdToken({
+        provider: 'google',
+        token: nativeResult.idToken,
+      });
+      if (error) {
+        throw error;
+      }
+      return { mode: 'native-token' };
+    }
+  }
+
   const inIframe = !native && isEmbeddedIframe();
   const redirectTo = getAuthRedirectUrl({ isNative: native });
   const skipBrowserRedirect = native || inIframe;
@@ -286,6 +367,14 @@ export async function unlinkOAuthIdentity(identity: UserIdentity): Promise<void>
  * 退出 Supabase 登录态
  */
 export async function signOutSupabase(): Promise<void> {
+  if (isCapacitorNative() && googleAuthInitialized) {
+    try {
+      const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
+      await GoogleAuth.signOut();
+    } catch {
+      // ignore native Google signOut errors when GMS is unavailable
+    }
+  }
   if (!isSupabaseConfigured) return;
   const { error } = await supabase.auth.signOut();
   if (error) throw error;
@@ -362,6 +451,10 @@ export function mapSupabaseUserToAppUser(
     birthday: typeof profile?.birthday === 'string' ? profile.birthday : undefined,
     zodiac: typeof profile?.zodiac === 'string' ? profile.zodiac : undefined,
     onboarded: profile ? Boolean(profile.onboarded ?? false) : false,
+    onboardingStep:
+      typeof profile?.onboarding_step === 'number'
+        ? Math.max(1, Math.min(3, Math.trunc(profile.onboarding_step)))
+        : undefined,
     isTourCompleted: profile ? Boolean(profile.is_tour_completed ?? false) : false,
     groupTourCompleted: profile ? Boolean(profile.group_tour_completed ?? false) : false,
     activePersonaId:

@@ -1,5 +1,5 @@
 // client/src/components/persona/PersonaCreate.tsx
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import { Bot, Drama, Sparkles, Wand2, Loader2 } from 'lucide-react';
@@ -236,7 +236,7 @@ const PersonaCreate = () => {
         sampleLine: formData.sampleLine.trim(),
       };
 
-      await personaApi.createRequest({
+      const result = await personaApi.createRequest({
         name: formData.name.trim(),
         description: formData.description.trim(),
         tags: tagValidation.tags,
@@ -255,7 +255,11 @@ const PersonaCreate = () => {
       });
 
       clearDraft(PERSONA_CREATE_DRAFT_KEY);
-      toast.success('角色创建成功 ✨');
+      toast.success(
+        result.persona?.status === 'pending'
+          ? '原创角色申请已提交，等待管理员审核'
+          : result.message || '角色创建成功 ✨'
+      );
       navigate('/persona');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '创建失败，请稍后重试';
@@ -289,7 +293,7 @@ const PersonaCreate = () => {
     {
       value: 'original',
       title: '原创角色',
-      desc: '自主原创设定，不分配编号，独有橙金原创标识',
+      desc: '自主原创设定，提交后需管理员审核，不分配编号，独有橙金原创标识',
       icon: <Sparkles className="w-4 h-4 text-amber-500" />,
       activeClass: 'bg-amber-50/90 dark:bg-amber-900/30 border-amber-500 ring-2 ring-amber-500/25',
     },
@@ -679,7 +683,11 @@ const PersonaCreate = () => {
                   disabled={loading}
                   className="flex-1 min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-600 text-white px-4 py-3 rounded-xl font-semibold hover:from-sky-600 hover:to-cyan-700 transition disabled:opacity-50 shadow-md"
                 >
-                  {loading ? '创建中...' : '创建角色'}
+                  {loading
+                    ? '提交中...'
+                    : formData.category === 'original'
+                    ? '提交原创审核'
+                    : '创建角色'}
                 </button>
               </div>
             </form>

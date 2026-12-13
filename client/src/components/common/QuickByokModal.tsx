@@ -27,16 +27,21 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
     Boolean(initialCached?.baseUrl || initialCached?.model)
   );
   const [loadingExisting, setLoadingExisting] = useState(false);
+  const [hasExistingKey, setHasExistingKey] = useState(() => Boolean(initialCached?.hasKey));
+  const [maskedKey, setMaskedKey] = useState(() => initialCached?.maskedKey || '');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
+    setLoadingExisting(true);
 
     userApi
-      .getByokConfig()
+      .getByokConfig({ forceRefresh: true })
       .then((cfg) => {
         if (!active) return;
+        setHasExistingKey(cfg.hasKey);
+        setMaskedKey(cfg.maskedKey || '');
         setBaseUrl(cfg.baseUrl || '');
         setModel(cfg.model || '');
         if (cfg.baseUrl || cfg.model) setShowAdvanced(true);
@@ -61,19 +66,20 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!apiKey.trim()) {
+    const cleanKey = apiKey.trim();
+    if (!cleanKey && !hasExistingKey) {
       toast.error('请先粘贴您的个人 API Key');
       return;
     }
     setSaving(true);
     try {
       await userApi.saveByokConfig({
-        apiKey: apiKey.trim(),
+        ...(cleanKey ? { apiKey: cleanKey } : {}),
         baseUrl: baseUrl.trim(),
         model: model.trim(),
         provider: baseUrl.trim() ? 'openai_compatible' : 'gemini',
       });
-      toast.success('个人 BYOK 密钥已保存，正在继续执行...');
+      toast.success('个人 BYOK 配置已保存，正在继续执行...');
       setApiKey('');
       onClose();
       if (onSuccess) {
@@ -147,18 +153,29 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
                 </button>
               </div>
 
+              {hasExistingKey && maskedKey && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+                  <span>云端已存密钥</span>
+                  <span className="font-mono tabular-nums font-semibold">{maskedKey}</span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  个人 API Key <span className="text-rose-500">*</span>
+                  个人 API Key {!hasExistingKey && <span className="text-rose-500">*</span>}
                 </label>
                 <input
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="粘贴 Gemini Key (AIza...) 或 OpenAI 兼容 Key (sk-...)"
+                  placeholder={
+                    hasExistingKey
+                      ? '留空沿用当前云端密钥，或粘贴新 Key 进行替换'
+                      : '粘贴 Gemini Key (AIza...) 或 OpenAI 兼容 Key (sk-...)'
+                  }
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-sky-200/80 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40"
                   autoComplete="off"
-                  required
+                  required={!hasExistingKey}
                 />
               </div>
 
@@ -211,7 +228,7 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || loadingExisting || !apiKey.trim()}
+                  disabled={saving || loadingExisting || (!apiKey.trim() && !hasExistingKey)}
                   className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:brightness-105 text-white text-xs sm:text-sm font-bold shadow-md shadow-sky-500/20 disabled:opacity-50 flex items-center justify-center gap-1.5 transition"
                 >
                   {saving ? (

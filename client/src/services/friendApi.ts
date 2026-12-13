@@ -1,11 +1,11 @@
 // client/src/services/friendApi.ts
 // 角色好友关系与好友动态流 Supabase 原生接口
 
-import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import { OFFICIAL_WEIMING_PERSONA_ID, resolvePersonaAvatar } from '../constants/assets';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { SpeechStyleConfig } from '../types/ai';
 
-export const OFFICIAL_WEIMING_PERSONA_ID = '22222222-2222-4222-8222-222222222299';
+export { OFFICIAL_WEIMING_PERSONA_ID };
 
 export interface FriendPersona {
   id: string;
@@ -160,7 +160,13 @@ function mapFriendPersona(p: Record<string, any>): FriendPersona {
     userId: p.user_id ? String(p.user_id) : undefined,
     name: String(p.name || '旅人'),
     displayName: String(p.display_name || p.name || '旅人'),
-    avatar: p.avatar_url || DEFAULT_AVATAR_URL,
+    avatar: resolvePersonaAvatar({
+      id: p.id ? String(p.id) : null,
+      linkedId: p.linked_ai_persona_id ? String(p.linked_ai_persona_id) : null,
+      name: p.name ? String(p.name) : null,
+      category,
+      avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+    }),
     avatarFrame:
       typeof rawFrame === 'string'
         ? rawFrame
@@ -525,7 +531,14 @@ export const friendApi = {
               _id: String(persona.id),
               name: String(persona.name || '旅人'),
               displayName: String(persona.display_name || persona.name || '旅人'),
-              avatar: persona.avatar_url || DEFAULT_AVATAR_URL,
+              avatar: resolvePersonaAvatar({
+                id: persona.id ? String(persona.id) : null,
+                linkedId: persona.linked_ai_persona_id ? String(persona.linked_ai_persona_id) : null,
+                name: persona.name ? String(persona.name) : null,
+                category: pCategory,
+                isAi: pCategory === 'ai',
+                avatarUrl: persona.avatar_url ? String(persona.avatar_url) : null,
+              }),
               avatarFrame:
                 typeof frame === 'string'
                   ? frame
