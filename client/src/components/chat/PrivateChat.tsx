@@ -1,13 +1,18 @@
 // client/src/components/chat/PrivateChat.tsx
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { roomApi, type Message } from '../../services/api';
+import { useNavigate } from 'react-router-dom';
+import { type Message } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { supabase } from '../../lib/supabase';
 import { useFriend } from '../../contexts/FriendContext';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useByokPrompt } from '../../contexts/ByokPromptContext';
 import { useCropDraft } from '../../contexts/CropDraftContext';
-import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
+import {
+  friendApi,
+  OFFICIAL_WEIMING_PERSONA_ID,
+  type RelationshipDetails,
+} from '../../services/friendApi';
 import { mapDbAiPersona } from '../../services/groupAiService';
 import { invokeAiProxy, ByokRequiredError } from '../../utils/aiProxyClient';
 import { type AIPersona } from '../../types/ai';
@@ -42,6 +47,11 @@ import {
   SlidersHorizontal,
   ArrowLeft,
   MoreVertical,
+  Check,
+  Undo2,
+  UserMinus,
+  RefreshCw,
+  ExternalLink,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
@@ -60,16 +70,34 @@ interface ResolvedTargetMeta {
   id: string;
   name: string;
   avatar: string;
+  avatarFrame?: string | null;
   category: 'public' | 'original' | 'ai';
   roleMode: 'normal' | 'oc';
   aiOrigin: 'public' | 'original' | null;
   instanceNumber: number | null;
   sameNameNumber?: number | null;
   isPublic: boolean;
+  status?: string;
   userId?: string;
   linkedAiPersonaId?: string | null;
   description?: string;
 }
+
+const getFrameNameFromUrl = (url: unknown): string | null => {
+  if (!url) return null;
+  let urlStr = '';
+  if (typeof url === 'string') {
+    urlStr = url;
+  } else if (typeof url === 'object') {
+    const obj = url as { image?: string; name?: string };
+    urlStr = obj.image || obj.name || '';
+  }
+  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (urlStr.includes('/') || urlStr.includes('http')) {
+    return urlStr;
+  }
+  return urlStr.toLowerCase();
+};
 
 interface AiChatEntry {
   id: string;
@@ -126,6 +154,7 @@ const PrivateChat: React.FC<Props> = ({
   onClose,
 }) => {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [messages, setMessages] = useState<Message[]>([]);
   const [aiMessages, setAiMessages] = useState<AiChatEntry[]>([]);
   const [inputValue, setInputValue] = useState('');
@@ -136,6 +165,13 @@ const PrivateChat: React.FC<Props> = ({
   const [isSending, setIsSending] = useState(false);
   const [isFriend, setIsFriend] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
+  const [relationship, setRelationship] = useState<RelationshipDetails>({ status: 'none' });
+  const [relVersion, setRelVersion] = useState(0);
+  const [relActionLoading, setRelActionLoading] = useState(false);
+  const [selectedFromPersonaId, setSelectedFromPersonaId] = useState('');
+  const [customRequestMsg, setCustomRequestMsg] = useState('');
+  const [showUnfriendConfirm, setShowUnfriendConfirm] = useState(false);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const [targetMeta, setTargetMeta] = useState<ResolvedTargetMeta | null>(null);
   const [aiPersona, setAiPersona] = useState<AIPersona | null>(null);
   const [speakMode, setSpeakMode] = useState<'character' | 'self'>(() => {
@@ -155,7 +191,12 @@ const PrivateChat: React.FC<Props> = ({
   }>({ open: false, type: null });
   const [actionPromptText, setActionPromptText] = useState('');
 
-  const { currentPersona: appPersona, userInfo } = useAppData();
+  const {
+    currentPersona: appPersona,
+    userInfo,
+    personas: myPersonas,
+    switchPersona,
+  } = useAppData();
   const [currentPersona, setCurrentPersona] = useState<any>(appPersona || null);
   const { openQuickByok } = useByokPrompt();
   const { getDraft, hasCropResult, clearDraft } = useCropDraft();
@@ -163,7 +204,35 @@ const PrivateChat: React.FC<Props> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const userId = userInfo?._id || '';
-  const { friends, sendRequest, fetchFriends } = useFriend();
+  const {
+    friends,
+    sendRequest,
+    acceptRequest,
+    cancelRequest,
+    removeFriend,
+    fetchFriends,
+    markDmConversationRead,
+    getRelationshipWithPersona,
+  } = useFriend();
+
+  const approvedMyPersonas = useMemo(
+    () => (myPersonas || []).filter((p: any) => !p.status || p.status === 'approved'),
+    [myPersonas]
+  );
+
+  useEffect(() => {
+    if (selectedFromPersonaId && approvedMyPersonas.some((p: any) => p._id === selectedFromPersonaId)) {
+      return;
+    }
+    const curId = currentPersona?._id || currentPersona?.id;
+    if (curId && approvedMyPersonas.some((p: any) => p._id === curId)) {
+      setSelectedFromPersonaId(String(curId));
+    } else if (approvedMyPersonas[0]?._id) {
+      setSelectedFromPersonaId(String(approvedMyPersonas[0]._id));
+    } else if (curId) {
+      setSelectedFromPersonaId(String(curId));
+    }
+  }, [approvedMyPersonas, currentPersona, selectedFromPersonaId]);
 
   const isAiChat = Boolean(aiPersona || targetMeta?.category === 'ai');
 
@@ -252,6 +321,7 @@ const PrivateChat: React.FC<Props> = ({
 
         let resolvedMeta: ResolvedTargetMeta | null = null;
         if (personaRow) {
+          socketService.cachePersonaSummary(personaRow as Record<string, any>);
           const cat: 'public' | 'original' | 'ai' =
             personaRow.category === 'ai' || personaRow.category === 'original' || personaRow.category === 'public'
               ? personaRow.category
@@ -271,6 +341,7 @@ const PrivateChat: React.FC<Props> = ({
               isAi: cat === 'ai',
               avatarUrl: personaRow.avatar_url || targetPersonaAvatar,
             }),
+            avatarFrame: getFrameNameFromUrl(personaRow.equipped?.avatarFrame || cachedFriend?.avatarFrame),
             category: cat,
             roleMode: cat === 'original' || personaRow.role_mode === 'oc' ? 'oc' : 'normal',
             aiOrigin: origin,
@@ -280,6 +351,7 @@ const PrivateChat: React.FC<Props> = ({
                 : personaRow.instance_number ?? personaRow.same_name_number ?? null,
             sameNameNumber: personaRow.same_name_number ?? null,
             isPublic: personaRow.is_public !== false,
+            status: personaRow.status ? String(personaRow.status) : 'approved',
             userId: personaRow.user_id ? String(personaRow.user_id) : undefined,
             linkedAiPersonaId: personaRow.linked_ai_persona_id
               ? String(personaRow.linked_ai_persona_id)
@@ -299,12 +371,14 @@ const PrivateChat: React.FC<Props> = ({
               isDefault: Boolean(cachedFriend.isDefaultPinnedAi),
               avatarUrl: cachedFriend.avatar || targetPersonaAvatar,
             }),
+            avatarFrame: getFrameNameFromUrl(cachedFriend.avatarFrame || cachedFriend.equipped?.avatarFrame),
             category: cachedFriend.category || 'public',
             roleMode: cachedFriend.roleMode || 'normal',
             aiOrigin: cachedFriend.aiOrigin || null,
             instanceNumber: cachedFriend.instanceNumber ?? cachedFriend.sameNameNumber ?? null,
             sameNameNumber: cachedFriend.sameNameNumber ?? null,
             isPublic: cachedFriend.isPublic !== false,
+            status: cachedFriend.status || 'approved',
             userId: cachedFriend.userId,
             linkedAiPersonaId: cachedFriend.linkedAiPersonaId || null,
             description: cachedFriend.signature,
@@ -434,32 +508,28 @@ const PrivateChat: React.FC<Props> = ({
           return;
         }
 
-        // 3. 人类角色私聊分支：验证好友关系
+        // 3. 人类角色私聊分支：全量检查双向好友关系与私聊历史（public.private_messages）
         setTargetMeta(resolvedMeta);
-        const myId = currentPersona?._id || currentPersona?.id;
-        let friendMatched = Boolean(cachedFriend);
-
-        if (!friendMatched && myId) {
-          const { data } = await supabase
-            .from('friendships')
-            .select('id')
-            .eq('status', 'accepted')
-            .or(
-              `and(persona_id.eq.${myId},friend_persona_id.eq.${targetPersonaId}),and(persona_id.eq.${targetPersonaId},friend_persona_id.eq.${myId})`
-            )
-            .limit(1);
-          friendMatched = Boolean(data && data.length > 0);
-        }
-
+        const rel = await getRelationshipWithPersona(targetPersonaId);
         if (cancelled) return;
-        setIsFriend(friendMatched);
+
+        setRelationship(rel);
+        const myId = currentPersona?._id || currentPersona?.id;
+        const matchedMyId = rel.matchedMyPersonaId ? String(rel.matchedMyPersonaId) : undefined;
+        const isMatchedCurrent =
+          rel.status === 'friend' &&
+          (!matchedMyId || !myId || String(matchedMyId) === String(myId));
+
+        setIsFriend(isMatchedCurrent);
         setIsChecking(false);
 
-        if (friendMatched && myId) {
-          const dmRoomId = formatDmRoomId(String(myId), String(targetPersonaId));
-          const { messages: history } = await roomApi.getMessagesWithLimit(dmRoomId, 50);
+        const effectiveMyId = myId ? String(myId) : matchedMyId;
+        if (isMatchedCurrent && effectiveMyId) {
+          const dmRoomId = formatDmRoomId(effectiveMyId, String(targetPersonaId));
+          const history = await friendApi.getPrivateMessages(dmRoomId, 60);
           if (!cancelled) {
             setMessages(history);
+            void markDmConversationRead(dmRoomId, targetPersonaId);
           }
         } else {
           setMessages([]);
@@ -478,20 +548,62 @@ const PrivateChat: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, targetPersonaId, friends, currentPersona, userId, targetPersonaName, targetPersonaAvatar]);
+  }, [
+    isOpen,
+    targetPersonaId,
+    friends,
+    currentPersona,
+    userId,
+    targetPersonaName,
+    targetPersonaAvatar,
+    relVersion,
+    getRelationshipWithPersona,
+    markDmConversationRead,
+  ]);
 
-  // 人类好友私聊 Realtime 订阅
+  // 人类好友私聊 Realtime 订阅（独立 dm-* 通道）
   useEffect(() => {
     if (!isOpen || isAiChat || !isFriend || !privateRoomId || !currentPersona || !userId) return;
 
     notificationService.clearRoomUnread(privateRoomId);
-    socketService.joinRoom(privateRoomId, userId, currentPersona._id);
+    const myPid = String(currentPersona._id || currentPersona.id);
+    socketService.joinDmRoom(privateRoomId, userId, myPid);
 
-    const handleNewMessage = (message: Message) => {
-      const msgRoomId = typeof message.roomId === 'string' ? message.roomId : (message.roomId as any)?._id;
-      if (msgRoomId && msgRoomId !== privateRoomId) return;
+    const handleNewDm = (message: Message & { dmKey?: string; senderPersonaId?: string }) => {
+      const msgKey = message.dmKey || (typeof message.roomId === 'string' ? message.roomId : '');
+      if (msgKey && msgKey !== privateRoomId) return;
       setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
       notificationService.clearRoomUnread(privateRoomId);
+      if (String(message.senderPersonaId || '') !== myPid) {
+        void markDmConversationRead(privateRoomId, targetPersonaId);
+      }
+    };
+
+    const handleDmRecalled = (data: { messageId: string; dmKey?: string }) => {
+      if (data.dmKey && data.dmKey !== privateRoomId) return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m._id === data.messageId ? { ...m, isRecalled: true, content: '消息已撤回' } : m
+        )
+      );
+    };
+
+    const handleDmUpdated = (updated: Record<string, any>) => {
+      if (updated.dm_key && updated.dm_key !== privateRoomId) return;
+      const hiddenForMe =
+        (String(updated.sender_user_id) === userId && updated.is_deleted_by_sender) ||
+        (String(updated.receiver_user_id) === userId && updated.is_deleted_by_receiver);
+      if (hiddenForMe) {
+        setMessages((prev) => prev.filter((m) => m._id !== String(updated.id)));
+        return;
+      }
+      if (updated.is_recalled) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m._id === String(updated.id) ? { ...m, isRecalled: true, content: '消息已撤回' } : m
+          )
+        );
+      }
     };
 
     const handleTyping = (data: any) => {
@@ -500,15 +612,28 @@ const PrivateChat: React.FC<Props> = ({
       }
     };
 
-    socketService.onNewMessage(handleNewMessage);
-    socketService.on('user-typing', handleTyping);
+    socketService.on('dm-message', handleNewDm);
+    socketService.on('dm-recalled', handleDmRecalled);
+    socketService.on('dm-updated', handleDmUpdated);
+    socketService.on('dm-typing', handleTyping);
 
     return () => {
-      socketService.leaveRoom(privateRoomId);
-      socketService.offNewMessage(handleNewMessage);
-      socketService.off('user-typing', handleTyping);
+      socketService.leaveDmRoom(privateRoomId);
+      socketService.off('dm-message', handleNewDm);
+      socketService.off('dm-recalled', handleDmRecalled);
+      socketService.off('dm-updated', handleDmUpdated);
+      socketService.off('dm-typing', handleTyping);
     };
-  }, [isOpen, isAiChat, isFriend, privateRoomId, targetPersonaId, userId, currentPersona]);
+  }, [
+    isOpen,
+    isAiChat,
+    isFriend,
+    privateRoomId,
+    targetPersonaId,
+    userId,
+    currentPersona,
+    markDmConversationRead,
+  ]);
 
   // 输入中广播（仅人类好友私聊）
   useEffect(() => {
@@ -715,19 +840,22 @@ const PrivateChat: React.FC<Props> = ({
       if (!currentPersona || !privateRoomId) return;
       setIsSending(true);
       try {
-        const { message } = await roomApi.sendMessageWithReply(
-          privateRoomId,
+        const senderPid = String(currentPersona._id || currentPersona.id);
+        const message = await friendApi.sendPrivateMessage({
+          senderPersonaId: senderPid,
+          receiverPersonaId: targetPersonaId,
           content,
-          currentPersona._id,
-          { metadata: { speakerMode: speakMode } }
-        );
+          speakMode,
+          metadata: { speakerMode: speakMode },
+        });
         setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
         if (!overrideText) setInputValue('');
         socketService.sendTyping(privateRoomId, {
-          personaId: currentPersona._id,
+          personaId: senderPid,
           personaName: currentPersona.displayName || currentPersona.name,
           isTyping: false,
         });
+        void markDmConversationRead(privateRoomId, targetPersonaId);
       } catch (error: any) {
         toast.error(error?.message || '发送私聊消息失败');
       } finally {
@@ -742,12 +870,22 @@ const PrivateChat: React.FC<Props> = ({
       isAiChat,
       isFriend,
       isSending,
+      markDmConversationRead,
       privateRoomId,
       requestAiReply,
       speakMode,
+      targetPersonaId,
       userId,
     ]
   );
+
+  useEffect(() => {
+    if (!isOpen || isAiChat) return;
+    const timer = setInterval(() => {
+      setNowTs(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [isOpen, isAiChat]);
 
   const handleAiRoleplayAction = async (
     actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene',
@@ -802,8 +940,121 @@ const PrivateChat: React.FC<Props> = ({
   };
 
   const handleSendRequest = async () => {
-    const name = currentPersona?.displayName || currentPersona?.name || '旅人';
-    await sendRequest(targetPersonaId, `你好，我是 ${name}，想和你成为好友`);
+    if (relActionLoading) return;
+    setRelActionLoading(true);
+    try {
+      const fromPersona =
+        approvedMyPersonas.find((p: any) => p._id === selectedFromPersonaId) || currentPersona;
+      const name = fromPersona?.displayName || fromPersona?.name || '旅人';
+      const defaultMsg = `你好，我是 ${name}，想和你成为好友`;
+      const ok = await sendRequest(
+        targetPersonaId,
+        customRequestMsg.trim() || defaultMsg,
+        selectedFromPersonaId || undefined
+      );
+      if (ok) {
+        setCustomRequestMsg('');
+        setRelVersion((v) => v + 1);
+      }
+    } finally {
+      setRelActionLoading(false);
+    }
+  };
+
+  const handleAcceptIncoming = async () => {
+    if (!relationship.incomingRequestId || relActionLoading) return;
+    setRelActionLoading(true);
+    try {
+      const ok = await acceptRequest(relationship.incomingRequestId);
+      if (ok) {
+        const matchedPersona = (myPersonas || []).find(
+          (p: any) => p._id === relationship.matchedMyPersonaId
+        );
+        if (matchedPersona && (!currentPersona || currentPersona._id !== matchedPersona._id)) {
+          await switchPersona(matchedPersona);
+        }
+        setRelVersion((v) => v + 1);
+      }
+    } finally {
+      setRelActionLoading(false);
+    }
+  };
+
+  const handleCancelOutgoing = async () => {
+    if (!relationship.outgoingRequestId || relActionLoading) return;
+    setRelActionLoading(true);
+    try {
+      const ok = await cancelRequest(relationship.outgoingRequestId);
+      if (ok) setRelVersion((v) => v + 1);
+    } finally {
+      setRelActionLoading(false);
+    }
+  };
+
+  const handleSwitchMatchedPersona = async () => {
+    if (!relationship.matchedMyPersonaId || relActionLoading) return;
+    const matched = (myPersonas || []).find(
+      (p: any) => String(p._id) === String(relationship.matchedMyPersonaId)
+    );
+    if (!matched) {
+      toast.error('未找到对应角色卡，请刷新后重试');
+      return;
+    }
+    setRelActionLoading(true);
+    try {
+      const ok = await switchPersona(matched);
+      if (ok) {
+        toast.success(`已切换至 ${matched.displayName || matched.name}`);
+        setRelVersion((v) => v + 1);
+      }
+    } finally {
+      setRelActionLoading(false);
+    }
+  };
+
+  const handleUnfriend = async () => {
+    if (relActionLoading) return;
+    setRelActionLoading(true);
+    try {
+      const myPid = currentPersona?._id || currentPersona?.id;
+      const ok = await removeFriend(targetPersonaId, myPid);
+      if (ok) {
+        setShowUnfriendConfirm(false);
+        setMessages([]);
+        setIsFriend(false);
+        setRelVersion((v) => v + 1);
+      }
+    } finally {
+      setRelActionLoading(false);
+    }
+  };
+
+  const handleRecallHumanMessage = async (msg: Message) => {
+    try {
+      await friendApi.recallPrivateMessage(msg._id);
+      setMessages((prev) =>
+        prev.map((m) => (m._id === msg._id ? { ...m, isRecalled: true, content: '消息已撤回' } : m))
+      );
+      toast.success('消息已撤回');
+    } catch (err: any) {
+      toast.error(err?.message || '撤回失败');
+    }
+  };
+
+  const handleDeleteHumanMessage = async (msg: Message) => {
+    try {
+      await friendApi.deletePrivateMessage(msg._id);
+      setMessages((prev) => prev.filter((m) => m._id !== msg._id));
+      toast.success('消息已删除');
+    } catch (err: any) {
+      toast.error(err?.message || '删除失败');
+    }
+  };
+
+  const handleOpenTargetProfile = () => {
+    if (!targetPersonaId) return;
+    if (!embedded) onClose();
+    navigate(`/persona/${targetPersonaId}`);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -856,6 +1107,14 @@ const PrivateChat: React.FC<Props> = ({
   }
 
   if (!isFriend) {
+    const matchedPersonaObj = relationship.matchedMyPersonaId
+      ? (myPersonas || []).find(
+          (p: any) => String(p._id) === String(relationship.matchedMyPersonaId)
+        )
+      : null;
+    const matchedPersonaName =
+      matchedPersonaObj?.displayName || matchedPersonaObj?.name || '已绑定的角色卡';
+
     return wrapWithShell(
       <>
         <div className="flex items-center gap-2 sm:gap-3 px-2.5 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0 overflow-hidden">
@@ -867,8 +1126,18 @@ const PrivateChat: React.FC<Props> = ({
           >
             {embedded ? <ArrowLeft className="w-5 h-5 text-slate-500" /> : <X className="w-5 h-5 text-slate-500" />}
           </button>
-          <AvatarFrame avatarUrl={displayTargetAvatar} frameName={null} size="sm" className="sm:hidden shrink-0" />
-          <AvatarFrame avatarUrl={displayTargetAvatar} frameName={null} size="md" className="hidden sm:block shrink-0" />
+          <AvatarFrame
+            avatarUrl={displayTargetAvatar}
+            frameName={targetMeta?.avatarFrame || null}
+            size="sm"
+            className="sm:hidden shrink-0"
+          />
+          <AvatarFrame
+            avatarUrl={displayTargetAvatar}
+            frameName={targetMeta?.avatarFrame || null}
+            size="md"
+            className="hidden sm:block shrink-0"
+          />
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h2 className="font-semibold text-sm sm:text-base text-slate-900 dark:text-white truncate max-w-full">
@@ -888,22 +1157,156 @@ const PrivateChat: React.FC<Props> = ({
                 )
               )}
             </div>
-            <p className="text-xs text-slate-400 truncate">尚未成为好友</p>
+            <p className="text-xs text-slate-400 truncate">
+              {relationship.status === 'self'
+                ? '这是你自己的角色卡'
+                : relationship.status === 'friend'
+                ? `已与你的角色「${matchedPersonaName}」成为好友`
+                : relationship.status === 'received'
+                ? '对方已向你发送好友申请'
+                : relationship.status === 'sent'
+                ? '好友申请已发送 · 等待确认'
+                : '尚未成为好友'}
+            </p>
           </div>
-        </div>
-        <div className="flex-1 min-h-0 overflow-y-auto p-8 text-center flex flex-col items-center justify-center">
-          <Lock className="w-14 h-14 text-slate-400 mx-auto mb-4" />
-          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-            需要先添加 {displayTargetName} 为好友才能开始私聊
-          </p>
           <button
             type="button"
-            onClick={() => void handleSendRequest()}
-            className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-cyan-500 text-white font-semibold text-sm rounded-xl hover:shadow-lg transition-all inline-flex items-center justify-center gap-2"
+            onClick={handleOpenTargetProfile}
+            className="min-w-[38px] min-h-[38px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 text-slate-600 dark:text-slate-300 text-xs font-medium inline-flex items-center gap-1 shrink-0"
+            title="查看角色主页"
           >
-            <UserPlus className="w-4 h-4" />
-            发送好友申请
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">主页</span>
           </button>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-6 sm:p-8 text-center flex flex-col items-center justify-center">
+          <div className="w-16 h-16 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-800/40 flex items-center justify-center mb-4">
+            <Lock className="w-8 h-8 text-sky-500" />
+          </div>
+
+          {relationship.status === 'self' ? (
+            <div className="max-w-sm space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                「{displayTargetName}」属于你当前账号下的真人角色卡，不能与自己账号下的真人角色建立好友私聊。
+              </p>
+              <button
+                type="button"
+                onClick={handleOpenTargetProfile}
+                className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-cyan-500 text-white font-semibold text-sm rounded-xl hover:shadow-lg transition-all inline-flex items-center justify-center gap-2"
+              >
+                前往角色主页
+              </button>
+            </div>
+          ) : relationship.status === 'friend' && relationship.matchedMyPersonaId ? (
+            <div className="max-w-sm space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                你账号下的角色 <span className="font-semibold text-sky-600 dark:text-sky-400">「{matchedPersonaName}」</span> 已与 {displayTargetName} 互为好友，一键切换即可开始私聊。
+              </p>
+              <button
+                type="button"
+                disabled={relActionLoading}
+                onClick={() => void handleSwitchMatchedPersona()}
+                className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-cyan-500 text-white font-semibold text-sm rounded-xl hover:shadow-lg transition-all inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${relActionLoading ? 'animate-spin' : ''}`} />
+                <span>切换至「{matchedPersonaName}」并进入私聊</span>
+              </button>
+            </div>
+          ) : relationship.status === 'received' ? (
+            <div className="max-w-sm space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {displayTargetName} 已向你的角色 <span className="font-semibold text-sky-600 dark:text-sky-400">「{matchedPersonaName}」</span> 发送了好友申请。
+              </p>
+              <button
+                type="button"
+                disabled={relActionLoading}
+                onClick={() => void handleAcceptIncoming()}
+                className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-semibold text-sm rounded-xl hover:shadow-lg transition-all inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <Check className="w-4 h-4" />
+                <span>同意申请并立即私聊</span>
+              </button>
+            </div>
+          ) : relationship.status === 'sent' ? (
+            <div className="max-w-sm space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                已使用角色 <span className="font-semibold text-sky-600 dark:text-sky-400">「{matchedPersonaName}」</span> 向 {displayTargetName} 发送好友申请，正在等待对方确认。
+              </p>
+              <button
+                type="button"
+                disabled={relActionLoading}
+                onClick={() => void handleCancelOutgoing()}
+                className="min-h-[42px] px-5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-600 dark:text-slate-300 hover:text-rose-600 font-semibold text-sm rounded-xl border border-slate-200 dark:border-slate-700 transition-all inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <Undo2 className="w-4 h-4" />
+                <span>撤回好友申请</span>
+              </button>
+            </div>
+          ) : approvedMyPersonas.length === 0 ? (
+            <div className="max-w-sm space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                你目前还没有已通过审核的可用角色卡。真人好友私聊需使用已过审角色发起申请。
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!embedded) onClose();
+                  navigate('/persona');
+                }}
+                className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-cyan-500 text-white font-semibold text-sm rounded-xl hover:shadow-lg transition-all inline-flex items-center justify-center gap-2"
+              >
+                前往角色阁创建或领用角色
+              </button>
+            </div>
+          ) : (
+            <div className="w-full max-w-sm space-y-3 text-left">
+              <p className="text-sm text-slate-500 dark:text-slate-400 text-center mb-2">
+                需要先添加 <span className="font-semibold text-slate-700 dark:text-slate-200">{displayTargetName}</span> 为好友才能开始私聊
+              </p>
+              {approvedMyPersonas.length > 1 && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    选择发起申请的角色卡
+                  </label>
+                  <select
+                    value={selectedFromPersonaId}
+                    onChange={(e) => setSelectedFromPersonaId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  >
+                    {approvedMyPersonas.map((p: any) => (
+                      <option key={p._id} value={p._id}>
+                        {p.displayName || p.name}
+                        {p.instanceNumber ? ` #${p.instanceNumber}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  申请附言（可选）
+                </label>
+                <input
+                  type="text"
+                  value={customRequestMsg}
+                  onChange={(e) => setCustomRequestMsg(e.target.value)}
+                  maxLength={80}
+                  placeholder="打个招呼吧..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-base sm:text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={relActionLoading}
+                onClick={() => void handleSendRequest()}
+                className="w-full min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-cyan-500 text-white font-semibold text-sm rounded-xl hover:shadow-lg transition-all inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{relActionLoading ? '发送中...' : '发送好友申请'}</span>
+              </button>
+            </div>
+          )}
         </div>
       </>
     );
@@ -937,34 +1340,51 @@ const PrivateChat: React.FC<Props> = ({
           )}
         </button>
 
-        <AvatarFrame avatarUrl={displayTargetAvatar} frameName={null} size="sm" className="sm:hidden shrink-0" />
-        <AvatarFrame avatarUrl={displayTargetAvatar} frameName={null} size="md" className="hidden sm:block shrink-0" />
+        <button
+          type="button"
+          onClick={handleOpenTargetProfile}
+          className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0 text-left hover:opacity-90 transition"
+          title="查看角色主页"
+        >
+          <AvatarFrame
+            avatarUrl={displayTargetAvatar}
+            frameName={targetMeta?.avatarFrame || null}
+            size="sm"
+            className="sm:hidden shrink-0"
+          />
+          <AvatarFrame
+            avatarUrl={displayTargetAvatar}
+            frameName={targetMeta?.avatarFrame || null}
+            size="md"
+            className="hidden sm:block shrink-0"
+          />
 
-        <div className="flex-1 min-w-0 overflow-hidden pr-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <h2 className="font-semibold text-sm sm:text-base text-slate-900 dark:text-white truncate max-w-full">
-              {displayTargetName}
-            </h2>
-            {targetMeta ? (
-              <RoleIdentityBadges
-                category={targetMeta.category}
-                roleMode={targetMeta.roleMode}
-                aiOrigin={targetMeta.aiOrigin}
-                instanceNumber={targetMeta.instanceNumber}
-                sameNameNumber={targetMeta.sameNameNumber}
-              />
-            ) : (
-              targetPersonaNumber && (
-                <span className="text-xs text-slate-400 shrink-0">#{targetPersonaNumber}</span>
-              )
-            )}
+          <div className="flex-1 min-w-0 overflow-hidden pr-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h2 className="font-semibold text-sm sm:text-base text-slate-900 dark:text-white truncate max-w-full">
+                {displayTargetName}
+              </h2>
+              {targetMeta ? (
+                <RoleIdentityBadges
+                  category={targetMeta.category}
+                  roleMode={targetMeta.roleMode}
+                  aiOrigin={targetMeta.aiOrigin}
+                  instanceNumber={targetMeta.instanceNumber}
+                  sameNameNumber={targetMeta.sameNameNumber}
+                />
+              ) : (
+                targetPersonaNumber && (
+                  <span className="text-xs text-slate-400 shrink-0">#{targetPersonaNumber}</span>
+                )
+              )}
+            </div>
+            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              {isAiChat
+                ? aiPersona?.occupation || aiPersona?.personality || 'AI 专属伙伴 · 云端持久对话'
+                : '角色好友 · 专属私聊频道'}
+            </p>
           </div>
-          <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-            {isAiChat
-              ? aiPersona?.occupation || aiPersona?.personality || 'AI 专属伙伴 · 云端持久对话'
-              : '角色好友 · 私密对话'}
-          </p>
-        </div>
+        </button>
 
         {/* 右侧操作按钮组：桌面全展开，窄屏仅保留独立点歌按钮与紧凑“更多”菜单，严禁挤压或遮挡角色徽章 */}
         <div className="flex items-center gap-1.5 shrink-0 ml-1">
@@ -1017,84 +1437,129 @@ const PrivateChat: React.FC<Props> = ({
             >
               <Search className="w-4 h-4" />
             </button>
+            {!isAiChat && !relationship.isAiAuto && (
+              <button
+                type="button"
+                onClick={() => setShowUnfriendConfirm(true)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition"
+                title="解除好友关系"
+              >
+                <UserMinus className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
-          {/* 手机端紧凑入口：非 AI 聊天直接展示搜索，AI 聊天收纳进独立下拉菜单 */}
-          {!isAiChat ? (
+          {/* 手机端紧凑入口：收纳更多操作到独立菜单 */}
+          <div className="relative sm:hidden" ref={mobileActionsRef}>
             <button
               type="button"
-              onClick={() => {
-                setShowSearchBar(!showSearchBar);
-                if (showSearchBar) setSearchQuery('');
-              }}
-              className={`sm:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition ${
-                showSearchBar
+              onClick={() => setShowMobileActions((prev) => !prev)}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition ${
+                showMobileActions
                   ? 'bg-sky-100 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400'
                   : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400'
               }`}
-              title="搜索历史消息"
-              aria-label="搜索历史消息"
+              title="更多会话操作"
+              aria-label="更多会话操作"
             >
-              <Search className="w-4 h-4" />
+              <MoreVertical className="w-4 h-4" />
             </button>
-          ) : (
-            <div className="relative sm:hidden" ref={mobileActionsRef}>
-              <button
-                type="button"
-                onClick={() => setShowMobileActions((prev) => !prev)}
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition ${
-                  showMobileActions
-                    ? 'bg-sky-100 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400'
-                    : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400'
-                }`}
-                title="更多会话操作"
-                aria-label="更多会话操作"
-              >
-                <MoreVertical className="w-4 h-4" />
-              </button>
 
-              {showMobileActions && (
-                <div className="absolute right-0 top-full mt-1.5 w-44 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileActions(false);
-                      setShowSearchBar((prev) => !prev);
-                      if (showSearchBar) setSearchQuery('');
-                    }}
-                    className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                  >
-                    <Search className="w-4 h-4 text-sky-500 shrink-0" />
-                    <span>{showSearchBar ? '收起消息搜索' : '搜索历史消息'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileActions(false);
-                      setShowAiSettings(true);
-                    }}
-                    className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                  >
-                    <SlidersHorizontal className="w-4 h-4 text-slate-500 shrink-0" />
-                    <span>AI 角色设定</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileActions(false);
-                      void handleClearAiHistory();
-                    }}
-                    className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5"
-                  >
-                    <Trash2 className="w-4 h-4 shrink-0" />
-                    <span>开启新篇章</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+            {showMobileActions && (
+              <div className="absolute right-0 top-full mt-1.5 w-44 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileActions(false);
+                    handleOpenTargetProfile();
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <ExternalLink className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>查看角色主页</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileActions(false);
+                    setShowSearchBar((prev) => !prev);
+                    if (showSearchBar) setSearchQuery('');
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Search className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>{showSearchBar ? '收起消息搜索' : '搜索历史消息'}</span>
+                </button>
+                {isAiChat ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMobileActions(false);
+                        setShowAiSettings(true);
+                      }}
+                      className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span>AI 角色设定</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMobileActions(false);
+                        void handleClearAiHistory();
+                      }}
+                      className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>开启新篇章</span>
+                    </button>
+                  </>
+                ) : (
+                  !relationship.isAiAuto && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMobileActions(false);
+                        setShowUnfriendConfirm(true);
+                      }}
+                      className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5"
+                    >
+                      <UserMinus className="w-4 h-4 shrink-0" />
+                      <span>解除好友关系</span>
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {showUnfriendConfirm && (
+        <div className="px-3.5 py-2.5 bg-rose-50/90 dark:bg-rose-950/40 border-b border-rose-200/80 dark:border-rose-800/50 flex items-center justify-between gap-2 text-xs shrink-0">
+          <span className="text-rose-700 dark:text-rose-300 font-medium">
+            确认解除与「{displayTargetName}」的好友关系？
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowUnfriendConfirm(false)}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={relActionLoading}
+              onClick={() => void handleUnfriend()}
+              className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-semibold disabled:opacity-60"
+            >
+              确认解除
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 局部搜索栏 */}
       {showSearchBar && (
@@ -1229,50 +1694,85 @@ const PrivateChat: React.FC<Props> = ({
                 }
               })();
               const urls =
-                !isMusicMsg && msg.content && typeof msg.content === 'string'
+                !isMusicMsg && msg.content && typeof msg.content === 'string' && !msg.isRecalled
                   ? extractUrls(msg.content)
                   : [];
               const msgIsSelfMode =
                 msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self';
+              const canRecall =
+                isSelf &&
+                !msg.isRecalled &&
+                nowTs - new Date(msg.createdAt).getTime() <= 5 * 60 * 1000;
 
               return (
-                <div key={msg._id} className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+                <div key={msg._id} className={`group flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
                   <div className={`max-w-[85%] sm:max-w-[78%] min-w-0 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
-                    {msgIsSelfMode && (
+                    {msgIsSelfMode && !msg.isRecalled && (
                       <div className="mb-1 px-1">
                         <SpeakModeTag mode="self" />
                       </div>
                     )}
-                    <div
-                      className={
-                        isMusicMsg
-                          ? 'max-w-full'
-                          : `max-w-full px-3.5 py-2.5 rounded-2xl ${
-                              isSelf
-                                ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
-                                : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
-                            }`
-                      }
-                    >
-                      <TranslatableMessage
-                        content={msg.content}
-                        isOwn={isSelf}
-                        className="text-sm whitespace-pre-wrap break-words max-w-full"
-                      />
-                      {urls.length > 0 && (
-                        <div className="mt-1">
-                          <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+                    <div className={`flex items-end gap-1.5 max-w-full ${isSelf ? 'flex-row-reverse' : 'flex-row'}`}>
+                      {msg.isRecalled ? (
+                        <div className="px-3.5 py-2 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 text-xs italic border border-slate-200/60 dark:border-slate-700/60">
+                          {isSelf ? '你撤回了一条消息' : `${displayTargetName} 撤回了一条消息`}
+                        </div>
+                      ) : (
+                        <div
+                          className={
+                            isMusicMsg
+                              ? 'max-w-full'
+                              : `max-w-full px-3.5 py-2.5 rounded-2xl ${
+                                  isSelf
+                                    ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
+                                    : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
+                                }`
+                          }
+                        >
+                          <TranslatableMessage
+                            content={msg.content}
+                            isOwn={isSelf}
+                            className="text-sm whitespace-pre-wrap break-words max-w-full"
+                          />
+                          {urls.length > 0 && (
+                            <div className="mt-1">
+                              <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+                            </div>
+                          )}
+                          <div
+                            className={`text-[10px] mt-1 ${
+                              isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
+                            }`}
+                          >
+                            {new Date(msg.createdAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
                         </div>
                       )}
-                      <div
-                        className={`text-[10px] mt-1 ${
-                          isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
-                        }`}
-                      >
-                        {new Date(msg.createdAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+
+                      <div className="flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
+                        {canRecall && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRecallHumanMessage(msg)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                            title="撤回消息"
+                            aria-label="撤回消息"
+                          >
+                            <Undo2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteHumanMessage(msg)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                          title="从我的视图删除"
+                          aria-label="删除消息"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   </div>

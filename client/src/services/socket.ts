@@ -3,16 +3,72 @@
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { mapDbMessage } from './mappers';
+import { mapDbMessage, mapDbPrivateMessage } from './mappers';
 
 type Listener = (...args: any[]) => void;
+
+const PERSONA_SUMMARY_SELECT =
+  'id, name, display_name, avatar_url, role_mode, category, ai_origin, instance_number, same_name_number, equipped, level, title';
+
+const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class SocketService {
   private listeners: Map<string, Set<Listener>> = new Map();
   private roomChannels: Map<string, RealtimeChannel> = new Map();
+  private dmChannels: Map<string, RealtimeChannel> = new Map();
+  private personaSummaryCache: Map<string, Record<string, any>> = new Map();
   private userChannel: RealtimeChannel | null = null;
   private connectedUserId: string | null = null;
   private currentRoomId: string | null = null;
+
+  cachePersonaSummary(persona: Record<string, any> | null | undefined) {
+    if (!persona) return;
+    const pid = persona.id || persona._id;
+    if (!pid) return;
+    this.personaSummaryCache.set(String(pid), {
+      id: String(pid),
+      name: persona.name || '旅人',
+      display_name: persona.display_name || persona.displayName || persona.name || '旅人',
+      avatar_url: persona.avatar_url || persona.avatar || '',
+      role_mode: persona.role_mode || persona.roleMode || 'normal',
+      category: persona.category || (persona.role_mode === 'oc' || persona.roleMode === 'oc' ? 'original' : 'public'),
+      ai_origin: persona.ai_origin ?? persona.aiOrigin ?? null,
+      instance_number: persona.instance_number ?? persona.instanceNumber ?? null,
+      same_name_number: persona.same_name_number ?? persona.sameNameNumber ?? null,
+      equipped: persona.equipped || (persona.avatarFrame ? { avatarFrame: persona.avatarFrame } : {}),
+      level: persona.level ?? 1,
+      title: persona.title || '初入星海',
+    });
+  }
+
+  cachePersonaSummaries(list: Array<Record<string, any> | null | undefined>) {
+    for (const item of list) {
+      this.cachePersonaSummary(item);
+    }
+  }
+
+  private async resolvePersonaRow(personaId: string): Promise<Record<string, any> | null> {
+    if (!personaId) return null;
+    const cached = this.personaSummaryCache.get(String(personaId));
+    if (cached && cached.name && cached.name !== '旅人') {
+      return cached;
+    }
+
+    try {
+      const { data } = await supabase
+        .from('personas')
+        .select(PERSONA_SUMMARY_SELECT)
+        .eq('id', personaId)
+        .maybeSingle();
+      if (data) {
+        this.cachePersonaSummary(data as Record<string, any>);
+        return data as Record<string, any>;
+      }
+    } catch {
+      // ignore and fall back to cache
+    }
+    return cached || null;
+  }
 
   connect(_token: string, userId?: string) {
     if (!isSupabaseConfigured || !userId) return null;
@@ -56,6 +112,18 @@ class SocketService {
           }
         }
       )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'private_messages',
+          filter: `receiver_user_id=eq.${userId}`,
+        },
+        (payload) => {
+          void this.hydrateAndEmitPrivateMessage(payload.new as Record<string, any>, 'dm-inbox-message');
+        }
+      )
       .subscribe();
 
     this.userChannel = channel;
@@ -76,6 +144,10 @@ class SocketService {
       void supabase.removeChannel(ch);
     }
     this.roomChannels.clear();
+    for (const ch of this.dmChannels.values()) {
+      void supabase.removeChannel(ch);
+    }
+    this.dmChannels.clear();
     this.currentRoomId = null;
     this.listeners.clear();
   }
@@ -109,26 +181,97 @@ class SocketService {
 
   private async hydrateAndEmitMessage(rawRow: Record<string, any>) {
     try {
+      let hydratedRow: Record<string, any> | null = null;
       const { data } = await supabase
         .from('messages')
-        .select(
-          '*, personas(id, name, display_name, avatar_url, same_name_number, equipped, level, title)'
-        )
+        .select(`*, personas:persona_id(${PERSONA_SUMMARY_SELECT})`)
         .eq('id', rawRow.id)
         .maybeSingle();
 
       if (data) {
-        this.emit('new-message', mapDbMessage(data as Record<string, any>));
-        return;
+        hydratedRow = data as Record<string, any>;
+      } else {
+        await waitMs(150);
+        const retry = await supabase
+          .from('messages')
+          .select(`*, personas:persona_id(${PERSONA_SUMMARY_SELECT})`)
+          .eq('id', rawRow.id)
+          .maybeSingle();
+        if (retry.data) {
+          hydratedRow = retry.data as Record<string, any>;
+        }
       }
+
+      const targetRow = hydratedRow || { ...rawRow };
+      if (targetRow.personas && typeof targetRow.personas === 'object') {
+        this.cachePersonaSummary(targetRow.personas as Record<string, any>);
+      } else if (targetRow.persona_id) {
+        const resolvedPersona = await this.resolvePersonaRow(String(targetRow.persona_id));
+        if (resolvedPersona) {
+          targetRow.personas = resolvedPersona;
+        }
+      }
+
+      this.emit('new-message', mapDbMessage(targetRow));
+      return;
     } catch {
-      // fallback to raw payload
+      // fallback below
     }
-    this.emit('new-message', mapDbMessage(rawRow));
+
+    const fallbackRow = { ...rawRow };
+    if (fallbackRow.persona_id && !fallbackRow.personas) {
+      const cached = await this.resolvePersonaRow(String(fallbackRow.persona_id));
+      if (cached) {
+        fallbackRow.personas = cached;
+      }
+    }
+    this.emit('new-message', mapDbMessage(fallbackRow));
+  }
+
+  private async hydrateAndEmitPrivateMessage(
+    rawRow: Record<string, any>,
+    eventName: 'dm-message' | 'dm-inbox-message' = 'dm-message'
+  ) {
+    try {
+      const { data } = await supabase
+        .from('private_messages')
+        .select(`*, sender_persona:sender_persona_id(${PERSONA_SUMMARY_SELECT})`)
+        .eq('id', rawRow.id)
+        .maybeSingle();
+
+      const targetRow = (data as Record<string, any> | null) || { ...rawRow };
+      if (targetRow.sender_persona && typeof targetRow.sender_persona === 'object') {
+        this.cachePersonaSummary(targetRow.sender_persona as Record<string, any>);
+      } else if (targetRow.sender_persona_id) {
+        const resolvedPersona = await this.resolvePersonaRow(String(targetRow.sender_persona_id));
+        if (resolvedPersona) {
+          targetRow.sender_persona = resolvedPersona;
+        }
+      }
+
+      this.emit(eventName, mapDbPrivateMessage(targetRow));
+      return;
+    } catch {
+      // fallback below
+    }
+
+    const fallbackRow = { ...rawRow };
+    if (fallbackRow.sender_persona_id && !fallbackRow.sender_persona) {
+      const cached = await this.resolvePersonaRow(String(fallbackRow.sender_persona_id));
+      if (cached) {
+        fallbackRow.sender_persona = cached;
+      }
+    }
+    this.emit(eventName, mapDbPrivateMessage(fallbackRow));
   }
 
   joinRoom(roomId: string, userId: string, personaId: string) {
     if (!isSupabaseConfigured || !roomId) return;
+
+    if (roomId.startsWith('dm:')) {
+      this.joinDmRoom(roomId, userId, personaId);
+      return;
+    }
 
     if (this.currentRoomId && this.currentRoomId !== roomId) {
       this.leaveRoom(this.currentRoomId);
@@ -193,6 +336,10 @@ class SocketService {
   leaveRoom(roomId?: string) {
     const targetId = roomId || this.currentRoomId;
     if (!targetId) return;
+    if (targetId.startsWith('dm:')) {
+      this.leaveDmRoom(targetId);
+      return;
+    }
     const ch = this.roomChannels.get(targetId);
     if (ch) {
       void supabase.removeChannel(ch);
@@ -203,8 +350,63 @@ class SocketService {
     }
   }
 
+  joinDmRoom(dmKey: string, userId: string, personaId: string) {
+    if (!isSupabaseConfigured || !dmKey) return;
+    if (this.dmChannels.has(dmKey)) return;
+
+    const channel = supabase.channel(`dm:${dmKey}`, {
+      config: { presence: { key: `${userId}:${personaId}` } },
+    });
+
+    channel
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'private_messages',
+          filter: `dm_key=eq.${dmKey}`,
+        },
+        (payload) => {
+          void this.hydrateAndEmitPrivateMessage(payload.new as Record<string, any>, 'dm-message');
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'private_messages',
+          filter: `dm_key=eq.${dmKey}`,
+        },
+        (payload) => {
+          const updated = payload.new as Record<string, any>;
+          if (updated.is_recalled) {
+            this.emit('dm-recalled', { messageId: updated.id, dmKey });
+          } else {
+            this.emit('dm-updated', updated);
+          }
+        }
+      )
+      .on('broadcast', { event: 'user-typing' }, (payload) => {
+        this.emit('dm-typing', payload.payload);
+      })
+      .subscribe();
+
+    this.dmChannels.set(dmKey, channel);
+  }
+
+  leaveDmRoom(dmKey: string) {
+    if (!dmKey) return;
+    const ch = this.dmChannels.get(dmKey);
+    if (ch) {
+      void supabase.removeChannel(ch);
+      this.dmChannels.delete(dmKey);
+    }
+  }
+
   sendTyping(roomId: string, data: { personaId?: string; personaName: string; isTyping: boolean }) {
-    const ch = this.roomChannels.get(roomId);
+    const ch = roomId.startsWith('dm:') ? this.dmChannels.get(roomId) : this.roomChannels.get(roomId);
     if (!ch) return;
     const payload = { roomId, ...data };
     if (ch.state === 'joined') {
@@ -267,7 +469,7 @@ class SocketService {
   }
 
   isConnected(): boolean {
-    return Boolean(this.userChannel || this.roomChannels.size > 0);
+    return Boolean(this.userChannel || this.roomChannels.size > 0 || this.dmChannels.size > 0);
   }
 
   getSocketId(): string | undefined {

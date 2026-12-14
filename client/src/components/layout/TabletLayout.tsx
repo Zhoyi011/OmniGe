@@ -102,7 +102,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { enterAFKManually } = useAFK();
-  const { unreadCount: friendUnreadCount } = useFriend();
+  const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
   const { logoutWithTransition } = useLogout();
   const { unreadTotal, currentPersona, switchPersona, personas: personasList, userInfo } = useAppData();
   const { t } = useI18n();
@@ -211,7 +211,12 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
       {
         title: t('nav.groupSocial'),
         items: [
-          { icon: <Users className="w-4 h-4 text-emerald-500" />, label: t('nav.friendsList'), action: 'friends' },
+          {
+            icon: <Users className="w-4 h-4 text-emerald-500" />,
+            label: t('nav.friendsList'),
+            action: 'friends',
+            badge: totalDmUnread,
+          },
           { icon: <UserPlus className="w-4 h-4 text-sky-500" />, label: t('nav.addFriendTitle'), action: 'addFriend' },
           {
             icon: <Mail className="w-4 h-4 text-amber-500" />,
@@ -230,7 +235,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             icon: <MessageCircle className="w-4 h-4 text-sky-500" />,
             label: t('nav.chatTitle'),
             action: 'chat',
-            badge: unreadTotal,
+            badge: unreadTotal + totalDmUnread,
           },
           { icon: <Newspaper className="w-4 h-4 text-cyan-500" />, label: t('nav.feedTitle'), action: 'feed' },
           { icon: <Home className="w-4 h-4 text-sky-600" />, label: t('nav.homeTitle'), action: 'home' },
@@ -268,7 +273,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         ],
       },
     ],
-    [friendUnreadCount, unreadTotal, userData?.role, t]
+    [friendUnreadCount, totalDmUnread, unreadTotal, userData?.role, t]
   );
 
   const handleMenuAction = useCallback(
@@ -359,7 +364,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             aria-label={t('nav.openMenu')}
           >
             <Menu className="w-5 h-5" />
-            {(friendUnreadCount > 0 || unreadTotal > 0) && (
+            {(friendUnreadCount > 0 || unreadTotal > 0 || totalDmUnread > 0) && (
               <span className="absolute top-2 right-2 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
             )}
           </button>
@@ -598,7 +603,14 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             >
               <FriendRequests
                 onClose={() => setShowFriendRequests(false)}
-                onAccept={() => setShowFriendRequests(false)}
+                onAccept={(pid) => {
+                  setShowFriendRequests(false);
+                  if (pid) navigate(`/private-chat/${pid}`);
+                }}
+                onMessage={(pid) => {
+                  setShowFriendRequests(false);
+                  if (pid) navigate(`/private-chat/${pid}`);
+                }}
               />
             </motion.div>
           </div>

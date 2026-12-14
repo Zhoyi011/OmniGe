@@ -20,6 +20,7 @@ import { personaApi } from './personaApi';
 import { translateApi } from './translateApi';
 import { userApi } from './userApi';
 import { inviteApi } from './inviteApi';
+import { socketService } from './socket';
 import type { SpeechStyleConfig } from '../types/ai';
 
 export type { SpeechStyleConfig };
@@ -191,6 +192,8 @@ export interface User {
   avatar?: string;
   role: 'owner' | 'super_admin' | 'admin' | 'user';
   status: 'active' | 'banned' | 'muted' | 'online' | 'away';
+  frozenUntil?: string | null;
+  freezeReason?: string | null;
   hasAccess: boolean;
   coins: number;
   diamonds: number;
@@ -354,6 +357,7 @@ export interface Persona {
     username: string;
   };
   createdAt: string;
+  reviewComment?: string;
   homepage?: {
     background?: string;
     intro?: string;
@@ -398,7 +402,7 @@ export interface ActivePersonaResponse {
 export interface InviteCode {
   _id: string;
   code: string;
-  type: 'user' | 'admin' | 'super_admin';
+  type: 'user' | 'admin' | 'super_admin' | 'owner';
   createdBy: { username: string; role: string };
   usedBy?: { username: string; email: string };
   usedAt?: string;
@@ -412,7 +416,7 @@ export interface InviteCode {
 export interface CreateInviteResponse {
   message: string;
   code: string;
-  type: 'user' | 'admin' | 'super_admin';
+  type: 'user' | 'admin' | 'super_admin' | 'owner';
   expiresAt: string;
   maxUses?: number;
 }
@@ -667,7 +671,7 @@ export const roomApi = {
     if (roomIds.length > 0) {
       const { data: recentMsgs } = await supabase
         .from('messages')
-        .select('room_id, content, is_action, is_recalled, created_at, personas:persona_id(name, display_name)')
+        .select('room_id, content, is_action, is_recalled, metadata, created_at, personas:persona_id(id, name, display_name, avatar_url)')
         .in('room_id', roomIds)
         .eq('is_deleted', false)
         .order('created_at', { ascending: false })
@@ -684,9 +688,17 @@ export const roomApi = {
       for (const room of rooms) {
         const last = latestByRoom.get(room._id);
         if (last) {
+          const meta = last.metadata && typeof last.metadata === 'object' ? last.metadata : {};
           room.lastMessage = {
             content: String(last.content || ''),
-            senderName: String(last.personas?.display_name || last.personas?.name || '旅人'),
+            senderName: String(
+              last.personas?.display_name ||
+                last.personas?.name ||
+                meta.personaDisplayName ||
+                meta.personaName ||
+                meta.aiPersonaName ||
+                '旅人'
+            ),
             createdAt: String(last.created_at),
             isAction: Boolean(last.is_action),
             isRecalled: Boolean(last.is_recalled),
@@ -815,6 +827,13 @@ export const roomApi = {
       }
     }
 
+    const personaRowsToCache = trimmed
+      .map((row) => (row.personas && typeof row.personas === 'object' ? row.personas : null))
+      .filter(Boolean) as Record<string, any>[];
+    if (personaRowsToCache.length > 0) {
+      socketService.cachePersonaSummaries(personaRowsToCache);
+    }
+
     const messages = trimmed.map((row) => {
       const mapped = mapDbMessage(row);
       if (row.reply_to && replyMap.has(String(row.reply_to))) {
@@ -859,6 +878,38 @@ export const roomApi = {
     if (!roomId || !user?.id) {
       throw new Error('会话身份或聊天室无效，请重新登录后重试');
     }
+
+    try {
+      const { data: profStatus } = await supabase
+        .from('profiles')
+        .select('status, frozen_until, freeze_reason')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (profStatus?.status === 'banned') {
+        throw new Error('当前账号已被封禁，无法发送消息');
+      }
+      if (profStatus?.status === 'muted') {
+        const untilMs = profStatus.frozen_until ? new Date(profStatus.frozen_until).getTime() : null;
+        if (untilMs && Number.isFinite(untilMs) && untilMs <= Date.now()) {
+          await supabase.rpc('rpc_sync_my_freeze_status');
+        } else {
+          const untilText = untilMs
+            ? `至 ${new Date(untilMs).toLocaleString()}`
+            : '';
+          throw new Error(
+            `当前账号处于冻结状态${untilText}${profStatus.freeze_reason ? `（${profStatus.freeze_reason}）` : ''}，暂无法发言`
+          );
+        }
+      }
+    } catch (statusErr: unknown) {
+      if (
+        statusErr instanceof Error &&
+        (statusErr.message.includes('封禁') || statusErr.message.includes('冻结'))
+      ) {
+        throw statusErr;
+      }
+    }
+
     const cleanContent = typeof content === 'string' ? content : String(content ?? '');
     if (!cleanContent.trim() && !options?.isEmoji && !options?.isAudio && !options?.isPat) {
       throw new Error('消息内容不能为空');
@@ -867,17 +918,29 @@ export const roomApi = {
     let personaName = options?.metadata?.personaName;
     let personaDisplayName = options?.metadata?.personaDisplayName;
     let personaAvatar = options?.metadata?.personaAvatar;
-    if (personaId && (!personaName || !personaDisplayName)) {
+    let personaCategory = options?.metadata?.personaCategory;
+    let personaRoleMode = options?.metadata?.personaRoleMode;
+    let personaAiOrigin = options?.metadata?.personaAiOrigin;
+    let personaInstanceNumber = options?.metadata?.personaInstanceNumber;
+    let personaAvatarFrame = options?.metadata?.personaAvatarFrame;
+
+    if (personaId && (!personaName || !personaDisplayName || !personaCategory)) {
       try {
         const { data: pData } = await supabase
           .from('personas')
-          .select('name, display_name, avatar_url')
+          .select('id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped')
           .eq('id', personaId)
           .maybeSingle();
         if (pData) {
-          personaName = pData.name;
-          personaDisplayName = pData.display_name || pData.name;
-          personaAvatar = pData.avatar_url;
+          socketService.cachePersonaSummary(pData as Record<string, any>);
+          personaName = personaName || pData.name;
+          personaDisplayName = personaDisplayName || pData.display_name || pData.name;
+          personaAvatar = personaAvatar || pData.avatar_url;
+          personaCategory = personaCategory || pData.category;
+          personaRoleMode = personaRoleMode || pData.role_mode;
+          personaAiOrigin = personaAiOrigin ?? pData.ai_origin ?? null;
+          personaInstanceNumber = personaInstanceNumber ?? pData.instance_number ?? pData.same_name_number ?? null;
+          personaAvatarFrame = personaAvatarFrame ?? (pData.equipped as any)?.avatarFrame ?? null;
         }
       } catch {
         // ignore
@@ -909,6 +972,11 @@ export const roomApi = {
         ...(personaName ? { personaName } : {}),
         ...(personaDisplayName ? { personaDisplayName } : {}),
         ...(personaAvatar ? { personaAvatar } : {}),
+        ...(personaCategory ? { personaCategory } : {}),
+        ...(personaRoleMode ? { personaRoleMode } : {}),
+        ...(personaAiOrigin !== undefined ? { personaAiOrigin } : {}),
+        ...(personaInstanceNumber !== undefined ? { personaInstanceNumber } : {}),
+        ...(personaAvatarFrame ? { personaAvatarFrame } : {}),
       },
     };
 
@@ -1197,13 +1265,34 @@ export const adminApi = {
     );
   },
 
-  updateUserStatus: async (userId: string, status: 'active' | 'banned' | 'muted') => {
+  updateUserStatus: async (
+    userId: string,
+    status: 'active' | 'banned' | 'muted',
+    options?: { freezeMinutes?: number | null; reason?: string }
+  ) => {
     await requireAuthUser();
     const { error } = await supabase.rpc('rpc_admin_update_user', {
       p_target_user_id: userId,
       p_status: status,
+      p_freeze_minutes: options?.freezeMinutes ?? null,
+      p_reason: options?.reason ?? null,
     });
-    if (error) throw error;
+    if (error) {
+      const msg = String(error.message || '').toLowerCase();
+      const missingNewArgs =
+        error.code === 'PGRST202' ||
+        error.code === '42883' ||
+        msg.includes('could not find the function');
+      if (missingNewArgs) {
+        const fallback = await supabase.rpc('rpc_admin_update_user', {
+          p_target_user_id: userId,
+          p_status: status,
+        });
+        if (fallback.error) throw fallback.error;
+      } else {
+        throw error;
+      }
+    }
     const { data: row } = await supabase.from('profiles').select('*').eq('id', userId).single();
     return {
       message: '用户状态已更新',
@@ -1211,7 +1300,10 @@ export const adminApi = {
     };
   },
 
-  updateUserRole: async (userId: string, role: 'user' | 'admin' | 'super_admin') => {
+  updateUserRole: async (
+    userId: string,
+    role: 'user' | 'admin' | 'super_admin' | 'owner'
+  ) => {
     await requireAuthUser();
     const { error } = await supabase.rpc('rpc_admin_update_user', {
       p_target_user_id: userId,
@@ -1230,7 +1322,7 @@ export const adminApi = {
     return items.map((c) => ({
       _id: c._id,
       code: c.code,
-      type: (c.type === 'admin' || c.type === 'super_admin' ? c.type : 'user') as InviteCode['type'],
+      type: c.type as InviteCode['type'],
       createdBy: c.createdBy,
       usedBy: c.usedBy,
       usedAt: c.usedAt,
@@ -1248,7 +1340,7 @@ export const adminApi = {
 
   generateInviteCode: async (
     customCode?: string,
-    type: 'user' | 'admin' | 'super_admin' = 'user',
+    type: 'user' | 'admin' | 'super_admin' | 'owner' = 'user',
     expiresInDays = 30,
     maxUses = 1
   ): Promise<CreateInviteResponse> => {

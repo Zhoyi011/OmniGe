@@ -79,7 +79,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { enterAFKManually } = useAFK();
-  const { unreadCount: friendUnreadCount } = useFriend();
+  const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
   const { logoutWithTransition } = useLogout();
   const { unreadTotal, currentPersona, switchPersona, personas: personasList, userInfo } = useAppData();
   const { t } = useI18n();
@@ -166,7 +166,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             />
           </svg>
         ),
-        badge: unreadTotal,
+        badge: unreadTotal + totalDmUnread,
       },
       {
         name: t('nav.feed'),
@@ -265,7 +265,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         ),
       },
     ],
-    [unreadTotal, t]
+    [unreadTotal, totalDmUnread, t]
   );
 
   useEffect(() => {
@@ -467,9 +467,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             >
               <Users className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
               {!collapsed && <span>{t('nav.friends')}</span>}
-              {friendUnreadCount > 0 && (
+              {friendUnreadCount + totalDmUnread > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-rose-500 text-white text-[9px] rounded-full flex items-center justify-center font-bold">
-                  {friendUnreadCount > 9 ? '9+' : friendUnreadCount}
+                  {friendUnreadCount + totalDmUnread > 9 ? '9+' : friendUnreadCount + totalDmUnread}
                 </span>
               )}
             </button>
@@ -807,7 +807,14 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             >
               <FriendRequests
                 onClose={() => setShowFriendRequests(false)}
-                onAccept={() => setShowFriendRequests(false)}
+                onAccept={(pid) => {
+                  setShowFriendRequests(false);
+                  if (pid) navigate(`/private-chat/${pid}`);
+                }}
+                onMessage={(pid) => {
+                  setShowFriendRequests(false);
+                  if (pid) navigate(`/private-chat/${pid}`);
+                }}
               />
             </motion.div>
           </div>

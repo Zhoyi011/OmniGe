@@ -2,8 +2,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
-import { Bot, Drama, Sparkles, Wand2, Loader2 } from 'lucide-react';
+import { Bot, Drama, Sparkles, Wand2, Loader2, Search, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { personaApi, type SpeechStyleConfig } from '../../services/api';
+import {
+  personaApi as personaServiceApi,
+  type DuplicatePersonaCheckResult,
+} from '../../services/personaApi';
 import { useResponsive } from '../../hooks/useResponsive';
 import AvatarUpload from '../common/AvatarUpload';
 import AvatarFrame from '../common/AvatarFrame';
@@ -62,6 +66,8 @@ const PersonaCreate = () => {
   });
   const [loading, setLoading] = useState(false);
   const [aiAssisting, setAiAssisting] = useState<'background' | 'personality' | 'speechStyle' | null>(null);
+  const [checkingDuplicate, setCheckingDuplicate] = useState(false);
+  const [duplicateResult, setDuplicateResult] = useState<DuplicatePersonaCheckResult | null>(null);
   const [error, setError] = useState('');
   const [showAvatarUpload, setShowAvatarUpload] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
@@ -133,6 +139,32 @@ const PersonaCreate = () => {
 
     return { valid: true, tags };
   };
+
+  const supportsDuplicateCheck =
+    formData.category === 'public' ||
+    (formData.category === 'ai' && formData.aiOrigin === 'public');
+
+  const handleCheckDuplicate = useCallback(async () => {
+    const trimmed = formData.name.trim();
+    if (!trimmed) {
+      toast.error('请先输入角色名称');
+      return;
+    }
+    setCheckingDuplicate(true);
+    try {
+      const res = await personaServiceApi.checkDuplicatePersonas(trimmed);
+      setDuplicateResult(res);
+      if (res.exists) {
+        toast('检测到同名或相近角色，请核对下方信息（仍可按需提交）', { icon: 'ℹ️' });
+      } else {
+        toast.success('未发现重名角色，可继续完善资料提交审核');
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '查重失败，请稍后重试');
+    } finally {
+      setCheckingDuplicate(false);
+    }
+  }, [formData.name]);
 
   const runAiAssist = useCallback(
     async (field: 'background' | 'personality' | 'speechStyle', current: PersonaCreateDraft) => {
@@ -255,11 +287,7 @@ const PersonaCreate = () => {
       });
 
       clearDraft(PERSONA_CREATE_DRAFT_KEY);
-      toast.success(
-        result.persona?.status === 'pending'
-          ? '原创角色申请已提交，等待管理员审核'
-          : result.message || '角色创建成功 ✨'
-      );
+      toast.success(result.message || '角色申请已提交，等待管理员审核');
       navigate('/persona');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '创建失败，请稍后重试';
@@ -286,7 +314,7 @@ const PersonaCreate = () => {
     {
       value: 'public',
       title: '普通角色',
-      desc: '公开/衍生设定，由系统原子分配全局 #序号',
+      desc: '公开/衍生设定，提交后需管理员审核，通过后分配全局 #序号',
       icon: <Drama className="w-4 h-4 text-sky-500" />,
       activeClass: 'bg-sky-50/90 dark:bg-sky-900/30 border-sky-500 ring-2 ring-sky-500/25',
     },
@@ -300,7 +328,7 @@ const PersonaCreate = () => {
     {
       value: 'ai',
       title: 'AI 角色',
-      desc: '支持 1v1 好友私聊与受批进群 @共演（调用者个人 BYOK）',
+      desc: '支持 1v1 私聊与受批进群 @共演，提交后需管理员审核（个人 BYOK）',
       icon: <Bot className="w-4 h-4 text-cyan-500" />,
       activeClass: 'bg-cyan-50/90 dark:bg-cyan-900/30 border-cyan-500 ring-2 ring-cyan-500/25',
     },
@@ -411,7 +439,10 @@ const PersonaCreate = () => {
                       <button
                         key={card.value}
                         type="button"
-                        onClick={() => setFormData((prev) => ({ ...prev, category: card.value }))}
+                        onClick={() => {
+                          setDuplicateResult(null);
+                          setFormData((prev) => ({ ...prev, category: card.value }));
+                        }}
                         className={`text-left p-3.5 rounded-2xl border transition-all flex flex-col justify-between min-h-[88px] ${
                           selected
                             ? card.activeClass
@@ -446,7 +477,10 @@ const PersonaCreate = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setFormData((prev) => ({ ...prev, aiOrigin: 'original' }))}
+                        onClick={() => {
+                          setDuplicateResult(null);
+                          setFormData((prev) => ({ ...prev, aiOrigin: 'original' }));
+                        }}
                         className={`p-3 rounded-xl border text-left transition min-h-[44px] ${
                           formData.aiOrigin === 'original'
                             ? 'bg-white dark:bg-slate-800 border-amber-400 ring-2 ring-amber-400/25'
@@ -463,7 +497,10 @@ const PersonaCreate = () => {
 
                       <button
                         type="button"
-                        onClick={() => setFormData((prev) => ({ ...prev, aiOrigin: 'public' }))}
+                        onClick={() => {
+                          setDuplicateResult(null);
+                          setFormData((prev) => ({ ...prev, aiOrigin: 'public' }));
+                        }}
                         className={`p-3 rounded-xl border text-left transition min-h-[44px] ${
                           formData.aiOrigin === 'public'
                             ? 'bg-white dark:bg-slate-800 border-sky-500 ring-2 ring-sky-500/25'
@@ -500,34 +537,111 @@ const PersonaCreate = () => {
               </div>
 
               {/* 角色名称与职业 */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">
-                    角色名称 <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.name}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
-                    className="w-full min-h-[44px] px-4 py-2.5 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-sky-500 outline-none transition dark:text-white text-sm"
-                    placeholder="输入角色名称"
-                    maxLength={50}
-                    required
-                  />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className={supportsDuplicateCheck ? 'sm:col-span-2' : ''}>
+                    <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">
+                      角色名称 <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="flex flex-col sm:flex-row items-stretch gap-2">
+                      <input
+                        type="text"
+                        value={formData.name}
+                        onChange={(e) => {
+                          setDuplicateResult(null);
+                          setFormData((prev) => ({ ...prev, name: e.target.value }));
+                        }}
+                        className="flex-1 min-w-0 min-h-[44px] px-4 py-2.5 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-sky-500 outline-none transition dark:text-white text-sm"
+                        placeholder="输入角色名称"
+                        maxLength={50}
+                        required
+                      />
+                      {supportsDuplicateCheck && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckDuplicate()}
+                          disabled={checkingDuplicate || !formData.name.trim()}
+                          className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-50 dark:bg-sky-900/40 border border-sky-200 dark:border-sky-700/60 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-50"
+                        >
+                          {checkingDuplicate ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Search className="w-3.5 h-3.5" />
+                          )}
+                          <span>{checkingDuplicate ? '检索中...' : '检查是否已存在'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className={supportsDuplicateCheck ? 'sm:col-span-2' : ''}>
+                    <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">
+                      职业 / 身份定位
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.occupation}
+                      onChange={(e) => setFormData((prev) => ({ ...prev, occupation: e.target.value }))}
+                      className="w-full min-h-[44px] px-4 py-2.5 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-sky-500 outline-none transition dark:text-white text-sm"
+                      placeholder="填写职业、身份或所属阵营"
+                      maxLength={60}
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">
-                    职业 / 身份定位
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.occupation}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, occupation: e.target.value }))}
-                    className="w-full min-h-[44px] px-4 py-2.5 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-sky-500 outline-none transition dark:text-white text-sm"
-                    placeholder="填写职业、身份或所属阵营"
-                    maxLength={60}
-                  />
-                </div>
+
+                {supportsDuplicateCheck && duplicateResult && (
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs space-y-2.5 ${
+                      duplicateResult.exists
+                        ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
+                        : 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {duplicateResult.exists ? (
+                        <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold">
+                          {duplicateResult.exists
+                            ? '检测到同名或相近角色已存在，为避免重复请核对信息；如确需创建仍可提交审核。'
+                            : '未检测到同名角色，可继续完善设定并提交审核。'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {duplicateResult.matches.length > 0 && (
+                      <div className="space-y-2 pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
+                        {duplicateResult.matches.slice(0, 5).map((m) => (
+                          <div
+                            key={m.key}
+                            className="flex items-start gap-2.5 p-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200/50 dark:border-slate-700"
+                          >
+                            <img
+                              src={m.avatar}
+                              alt={m.name}
+                              className="w-9 h-9 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {m.name}
+                                </span>
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  已收录 {m.approvedCount} 份{m.pendingCount > 0 ? ` · 待审 ${m.pendingCount} 份` : ''}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
+                                {m.description || '暂无简介描述'}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* 背景设定 + AI 辅助 */}
@@ -683,11 +797,7 @@ const PersonaCreate = () => {
                   disabled={loading}
                   className="flex-1 min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-600 text-white px-4 py-3 rounded-xl font-semibold hover:from-sky-600 hover:to-cyan-700 transition disabled:opacity-50 shadow-md"
                 >
-                  {loading
-                    ? '提交中...'
-                    : formData.category === 'original'
-                    ? '提交原创审核'
-                    : '创建角色'}
+                  {loading ? '提交中...' : '提交审核'}
                 </button>
               </div>
             </form>

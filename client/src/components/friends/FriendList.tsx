@@ -6,9 +6,22 @@ import { useCropDraft } from '../../contexts/CropDraftContext';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from '../chat/AISettings';
+import AddFriendModal from './AddFriendModal';
+import FriendRequests from './FriendRequests';
 import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
 import { useI18n } from '../../i18n/I18nContext';
-import { Search, Users, MessageCircle, Trash2, RefreshCw, X, Bot, Plus } from 'lucide-react';
+import {
+  Search,
+  Users,
+  MessageCircle,
+  Trash2,
+  RefreshCw,
+  X,
+  Bot,
+  Plus,
+  UserPlus,
+  BellRing,
+} from 'lucide-react';
 
 interface FriendListProps {
   onSelectFriend: (
@@ -21,13 +34,23 @@ interface FriendListProps {
 }
 
 const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
-  const { friends, loading, fetchFriends, removeFriend } = useFriend();
+  const {
+    friends,
+    unreadCount: requestCount,
+    dmUnreadByPersona,
+    lastDmByPersona,
+    loading,
+    fetchFriends,
+    removeFriend,
+  } = useFriend();
   const { userInfo } = useAppData();
   const { t } = useI18n();
   const { getDraft, hasCropResult, clearDraft } = useCropDraft();
   const [searchTerm, setSearchTerm] = useState('');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [showAddFriend, setShowAddFriend] = useState(false);
+  const [showRequests, setShowRequests] = useState(false);
   const [showCreateAiModal, setShowCreateAiModal] = useState<boolean>(() => {
     const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
     return Boolean((draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE));
@@ -50,17 +73,19 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
   const aiContacts = filteredFriends.filter((f) => f.friend?.category === 'ai');
   const humanContacts = filteredFriends.filter((f) => f.friend?.category !== 'ai');
 
-  const handleConfirmRemove = async (friendPersonaId: string) => {
+  const handleConfirmRemove = async (friendPersonaId: string, myPersonaId?: string) => {
     setRemovingId(friendPersonaId);
-    await removeFriend(friendPersonaId);
+    await removeFriend(friendPersonaId, myPersonaId);
     setRemovingId(null);
     setConfirmRemoveId(null);
   };
 
   const renderContactRow = (friend: (typeof filteredFriends)[number]) => {
     const displayName = friend.friend.displayName || friend.friend.name;
-    const fid = friend.friend.id;
+    const fid = friend.friend.id || friend.friend._id;
     const isConfirming = confirmRemoveId === fid;
+    const unreadDm = dmUnreadByPersona[fid] || 0;
+    const lastDm = lastDmByPersona[fid];
     const isDefaultOrSelfAi =
       fid === OFFICIAL_WEIMING_PERSONA_ID ||
       (friend.friend.category === 'ai' &&
@@ -77,7 +102,7 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
 
     return (
       <div
-        key={friend.id}
+        key={friend.id || fid}
         className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-sky-50/50 dark:hover:bg-slate-800/60 transition"
       >
         <div
@@ -91,11 +116,18 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
             )
           }
         >
-          <AvatarFrame
-            avatarUrl={friend.friend.avatar || ''}
-            frameName={frameName}
-            size="md"
-          />
+          <div className="relative shrink-0">
+            <AvatarFrame
+              avatarUrl={friend.friend.avatar || ''}
+              frameName={frameName}
+              size="md"
+            />
+            {unreadDm > 0 && (
+              <span className="absolute -top-1 -right-1 bg-rose-500 text-white text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center border-2 border-white dark:border-slate-900">
+                {unreadDm > 99 ? '99+' : unreadDm}
+              </span>
+            )}
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 truncate">
@@ -114,7 +146,11 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
                 </span>
               )}
             </div>
-            {friend.friend.signature ? (
+            {lastDm?.content ? (
+              <p className="text-xs text-sky-600 dark:text-sky-400 truncate mt-0.5">
+                {lastDm.content}
+              </p>
+            ) : friend.friend.signature ? (
               <p
                 className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5"
                 title={friend.friend.signature}
@@ -133,7 +169,7 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <button
               type="button"
-              onClick={() => void handleConfirmRemove(fid)}
+              onClick={() => void handleConfirmRemove(fid, friend.myPersonaId)}
               disabled={removingId === fid}
               className="min-h-[40px] px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50"
             >
@@ -184,16 +220,37 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
 
   return (
     <div className="flex-1 h-full min-h-0 flex flex-col bg-white dark:bg-slate-900 overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 min-w-0 truncate">
           <Users className="w-5 h-5 text-sky-500 shrink-0" />
           <span className="truncate">{t('friends.listTitle', { count: friends.length })}</span>
         </h2>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowAddFriend(true)}
+            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-300 border border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>添加好友</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRequests(true)}
+            className="relative min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition"
+          >
+            <BellRing className="w-3.5 h-3.5 text-sky-500" />
+            <span>申请</span>
+            {requestCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] leading-none rounded-full bg-rose-500 text-white font-bold">
+                {requestCount > 99 ? '99+' : requestCount}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setShowCreateAiModal(true)}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1 shadow-sm whitespace-nowrap transition"
+            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1 shadow-sm whitespace-nowrap transition"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t('friends.createAi')}</span>
@@ -202,7 +259,7 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
             type="button"
             onClick={() => void fetchFriends()}
             disabled={loading}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
             title={t('friends.refreshList')}
             aria-label={t('friends.refreshList')}
           >
@@ -212,7 +269,7 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
             <button
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               aria-label={t('common.close')}
             >
               <X className="w-5 h-5" />
@@ -269,6 +326,21 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
           </div>
         )}
       </div>
+
+      <AddFriendModal isOpen={showAddFriend} onClose={() => setShowAddFriend(false)} />
+
+      <FriendRequests
+        isOpen={showRequests}
+        onClose={() => setShowRequests(false)}
+        onAccept={(pid, pname, pavatar) => {
+          setShowRequests(false);
+          onSelectFriend(pid, pname, pavatar);
+        }}
+        onMessage={(pid, pname, pavatar) => {
+          setShowRequests(false);
+          onSelectFriend(pid, pname, pavatar);
+        }}
+      />
 
       {showCreateAiModal && (
         <AISettings

@@ -6,7 +6,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { AFKProvider, useAFK } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';
 import { AIChatProvider } from './contexts/AIChatContext';
-import { LogoutProvider } from './contexts/LogoutContext';
+import { LogoutProvider, useLogout } from './contexts/LogoutContext';
 import { WaveTransitionProvider } from './components/common/WaveTransition';
 import { AFKScreen } from './components/common/AFKScreen';
 import NavigationTracker from './components/common/NavigationTracker';
@@ -83,9 +83,10 @@ const LazyLoadingFallback: React.FC = () => {
   );
 };
 
-// 严格路由守卫：未登录自动携带 redirect 参数跳转至 /login；未完成新手引导强制跳转至 /onboarding
+// 严格路由守卫：未登录自动携带 redirect 参数跳转至 /login；封禁账号拦截展示；未完成新手引导强制跳转至 /onboarding
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isInitialized, isAuthenticated, userInfo } = useAppData();
+  const { logoutWithTransition } = useLogout();
   const location = useLocation();
 
   if (!isInitialized || (isAuthenticated && !userInfo)) {
@@ -95,6 +96,33 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   if (!isAuthenticated) {
     const redirectTarget = `${location.pathname}${location.search}`;
     return <Navigate to={`/login?redirect=${encodeURIComponent(redirectTarget)}`} replace />;
+  }
+
+  if (userInfo?.status === 'banned') {
+    return (
+      <div className="min-h-[100dvh] bg-gradient-to-br from-sky-50 via-white to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-rose-200 dark:border-rose-900/60 rounded-3xl p-7 shadow-xl text-center space-y-4">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center text-rose-600 dark:text-rose-400 text-2xl font-bold">
+            !
+          </div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+            账号已被永久封禁
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            {userInfo.freezeReason
+              ? `封禁原因：${userInfo.freezeReason}`
+              : '该账号因违反社区规范已被管理员永久封禁，当前无法访问社区功能。'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void logoutWithTransition()}
+            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition"
+          >
+            退出当前账号
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const onboardingExempt =

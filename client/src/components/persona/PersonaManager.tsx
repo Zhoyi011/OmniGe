@@ -5,12 +5,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { personaApi, type Persona } from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
 import PersonaSearch from './PersonaSearch';
+import PendingPersonaReviewPanel from './PendingPersonaReviewPanel';
 import { useResponsive } from '../../hooks/useResponsive';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/I18nContext';
-import toast from 'react-hot-toast';
 // 辅助函数：从 URL 中提取头像框文件名
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
@@ -32,20 +32,20 @@ const PersonaManager = () => {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'my' | 'pending'>('my');
   const [pendingPersonas, setPendingPersonas] = useState<Persona[]>([]);
-  const [reviewLoading, setReviewLoading] = useState<string | null>(null);
+  const [pendingLoading, setPendingLoading] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
-  
+
   const navigate = useNavigate();
-  const { isAdmin, isOwner } = usePermissions();
+  const { canReviewPersonas } = usePermissions();
   const { isMobile } = useResponsive();
   const { t } = useI18n();
 
   useEffect(() => {
     loadMyPersonas();
-    if (isAdmin || isOwner) {
+    if (canReviewPersonas) {
       loadPendingPersonas();
     }
-  }, [isAdmin, isOwner]);
+  }, [canReviewPersonas]);
 
   const loadMyPersonas = async () => {
     try {
@@ -61,28 +61,15 @@ const PersonaManager = () => {
 
   const loadPendingPersonas = async () => {
     try {
+      setPendingLoading(true);
       const data = await personaApi.getPending();
       setPendingPersonas(data);
     } catch (error) {
       console.error('加载待审核角色失败:', error);
+    } finally {
+      setPendingLoading(false);
     }
   };
-
-  const handleReview = async (personaId: string, status: 'approved' | 'rejected', comment?: string) => {
-  setReviewLoading(personaId);
-  try {
-    await personaApi.reviewPersona(personaId, status, comment);
-    await loadPendingPersonas();
-    await loadMyPersonas();
-    // 🔥 审核通过后角色会自动出现在用户的"我的角色"列表中
-    toast.success(`角色已${status === 'approved' ? '通过' : '拒绝'}`);
-  } catch (error) {
-    console.error('审核失败:', error);
-    toast.error('审核失败，请重试');
-  } finally {
-    setReviewLoading(null);
-  }
-};
 
   // 获取头像框文件名
   const getFrameName = (persona: Persona): string | null => {
@@ -164,7 +151,7 @@ const PersonaManager = () => {
               )}
             </button>
             
-            {(isAdmin || isOwner) && (
+            {canReviewPersonas && (
               <button
                 onClick={() => setActiveTab('pending')}
                 className={`px-4 py-2 font-medium rounded-xl transition relative ${
@@ -305,79 +292,14 @@ const PersonaManager = () => {
           </div>
         )}
 
-        {(isAdmin || isOwner) && activeTab === 'pending' && (
-          <div>
-            {pendingPersonas.length === 0 ? (
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow p-12 text-center">
-                <div className="w-24 h-24 mx-auto bg-gradient-to-br from-gray-100 to-gray-200 dark:from-gray-700 dark:to-gray-600 rounded-full flex items-center justify-center mb-4">
-                  <svg className="w-12 h-12 text-gray-400 dark:text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                </div>
-                <p className="text-gray-500 dark:text-gray-400">{t('persona.emptyPending')}</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {pendingPersonas.map((persona) => (
-                  <div key={persona._id} className="bg-white dark:bg-gray-800 rounded-2xl shadow overflow-hidden">
-                    <div className="h-1 bg-yellow-500"></div>
-                    <div className="p-5">
-                      <div className="flex flex-col lg:flex-row lg:items-start gap-6">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-4 mb-3">
-                            <AvatarFrame
-                              avatarUrl={persona.avatar || ''}
-                              frameName={getFrameName(persona)}
-                              size="md"
-                            />
-                            <div>
-                              <h3 className="text-lg font-semibold text-gray-800 dark:text-gray-200">
-                                {persona.displayName || persona.name}
-                              </h3>
-                              <p className="text-sm text-gray-500 dark:text-gray-400">
-                                {t('persona.applicant')}：{persona.createdBy?.username}
-                              </p>
-                            </div>
-                          </div>
-                          
-                          <p className="text-gray-600 dark:text-gray-400 mb-4 whitespace-pre-wrap">{persona.description}</p>
-                          
-                          <div className="flex flex-wrap gap-2 mb-4">
-                            {persona.tags?.map((tag, idx) => (
-                              <span key={idx} className="bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 text-xs px-2 py-1 rounded-full">
-                                #{tag}
-                              </span>
-                            ))}
-                          </div>
-                          
-                          <p className="text-xs text-gray-400 dark:text-gray-500">
-                            {t('persona.appliedAt')}：{new Date(persona.createdAt).toLocaleString()}
-                          </p>
-                        </div>
-
-                        <div className="flex lg:flex-col gap-2">
-                          <button
-                            onClick={() => handleReview(persona._id, 'approved')}
-                            disabled={reviewLoading === persona._id}
-                            className="bg-gradient-to-r from-blue-500 to-cyan-600 text-white px-5 py-2 rounded-xl hover:from-blue-600 hover:to-cyan-700 transition disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
-                          >
-                            {reviewLoading === persona._id ? t('friends.processing') : t('persona.approveBtn')}
-                          </button>
-                          <button
-                            onClick={() => handleReview(persona._id, 'rejected', '暂不符合角色规范')}
-                            disabled={reviewLoading === persona._id}
-                            className="bg-red-500 text-white px-5 py-2 rounded-xl hover:bg-red-600 transition disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
-                          >
-                            {t('persona.rejectBtn')}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {canReviewPersonas && activeTab === 'pending' && (
+          <PendingPersonaReviewPanel
+            pendingPersonas={pendingPersonas}
+            loading={pendingLoading}
+            onReviewed={async () => {
+              await Promise.all([loadPendingPersonas(), loadMyPersonas()]);
+            }}
+          />
         )}
       </div>
 

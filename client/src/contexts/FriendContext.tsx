@@ -9,7 +9,13 @@ import React, {
   useRef,
   type ReactNode,
 } from 'react';
-import { friendApi, type SearchPersonaResult } from '../services/friendApi';
+import {
+  friendApi,
+  type DmLastMessageSummary,
+  type OutgoingFriendRequest,
+  type RelationshipDetails,
+  type SearchPersonaResult,
+} from '../services/friendApi';
 import { useAppData } from './AppDataContext';
 import { socketService } from '../services/socket';
 import toast from 'react-hot-toast';
@@ -24,15 +30,24 @@ export const getCompositeKey = (
 interface FriendContextType {
   friends: any[];
   requests: any[];
+  outgoingRequests: OutgoingFriendRequest[];
   unreadCount: number;
   loading: boolean;
+  dmUnreadByPersona: Record<string, number>;
+  lastDmByPersona: Record<string, DmLastMessageSummary>;
+  totalDmUnread: number;
   fetchFriends: () => Promise<void>;
   fetchRequests: () => Promise<void>;
+  fetchOutgoingRequests: () => Promise<void>;
+  refreshDmSummaries: () => Promise<void>;
+  markDmConversationRead: (dmKey: string, peerPersonaId?: string) => Promise<void>;
   sendRequest: (toPersonaId: string, message?: string, fromPersonaId?: string) => Promise<boolean>;
   acceptRequest: (requestId: string) => Promise<boolean>;
   rejectRequest: (requestId: string) => Promise<boolean>;
-  removeFriend: (friendPersonaId: string) => Promise<boolean>;
+  cancelRequest: (requestId: string) => Promise<boolean>;
+  removeFriend: (friendPersonaId: string, myPersonaId?: string) => Promise<boolean>;
   searchPersonas: (q: string) => Promise<SearchPersonaResult[]>;
+  getRelationshipWithPersona: (targetPersonaId: string) => Promise<RelationshipDetails>;
   friendsMap: Record<string, any>;
   checkFriendship: (userId: string, personaId: string) => boolean;
   getCompositeKey: (
@@ -44,15 +59,24 @@ interface FriendContextType {
 const FALLBACK_FRIEND_CONTEXT: FriendContextType = {
   friends: [],
   requests: [],
+  outgoingRequests: [],
   unreadCount: 0,
   loading: false,
+  dmUnreadByPersona: {},
+  lastDmByPersona: {},
+  totalDmUnread: 0,
   fetchFriends: async () => {},
   fetchRequests: async () => {},
+  fetchOutgoingRequests: async () => {},
+  refreshDmSummaries: async () => {},
+  markDmConversationRead: async () => {},
   sendRequest: async () => false,
   acceptRequest: async () => false,
   rejectRequest: async () => false,
+  cancelRequest: async () => false,
   removeFriend: async () => false,
   searchPersonas: async () => [],
+  getRelationshipWithPersona: async () => ({ status: 'none' }),
   friendsMap: {},
   checkFriendship: () => false,
   getCompositeKey,
@@ -65,9 +89,20 @@ export const useFriend = () => {
 };
 
 export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { friends, friendRequests, setFriendRequests, personas, currentPersona, refreshFriends } =
-    useAppData();
+  const {
+    userInfo,
+    friends,
+    friendRequests,
+    setFriendRequests,
+    personas,
+    currentPersona,
+    refreshFriends,
+  } = useAppData();
   const [loading, setLoading] = useState(false);
+  const [outgoingRequests, setOutgoingRequests] = useState<OutgoingFriendRequest[]>([]);
+  const [dmUnreadByPersona, setDmUnreadByPersona] = useState<Record<string, number>>({});
+  const [lastDmByPersona, setLastDmByPersona] = useState<Record<string, DmLastMessageSummary>>({});
+  const [totalDmUnread, setTotalDmUnread] = useState(0);
 
   const myPersonaIdSet = useMemo(() => {
     const ids = new Set<string>();
@@ -84,7 +119,68 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     myPersonaIdsRef.current = myPersonaIdSet;
   }, [myPersonaIdSet]);
 
-  // 监听 Supabase Realtime 好友表变更事件
+  const fetchOutgoingRequests = useCallback(async () => {
+    if (!userInfo?._id) {
+      setOutgoingRequests([]);
+      return;
+    }
+    try {
+      const res = await friendApi.getOutgoingRequests();
+      setOutgoingRequests(res.data || []);
+    } catch {
+      // ignore non-critical fetch error
+    }
+  }, [userInfo?._id]);
+
+  const refreshDmSummaries = useCallback(async () => {
+    if (!userInfo?._id) {
+      setDmUnreadByPersona({});
+      setLastDmByPersona({});
+      setTotalDmUnread(0);
+      return;
+    }
+    try {
+      const summary = await friendApi.getDmInboxSummaries();
+      setDmUnreadByPersona(summary.unreadByPersona);
+      setLastDmByPersona(summary.lastMessageByPersona);
+      setTotalDmUnread(summary.totalDmUnread);
+    } catch {
+      // ignore if table isn't initialized yet
+    }
+  }, [userInfo?._id]);
+
+  const markDmConversationRead = useCallback(
+    async (dmKey: string, peerPersonaId?: string) => {
+      if (peerPersonaId) {
+        setDmUnreadByPersona((prev) => {
+          const prevCount = prev[peerPersonaId] || 0;
+          if (prevCount === 0) return prev;
+          const next = { ...prev };
+          delete next[peerPersonaId];
+          setTotalDmUnread((t) => Math.max(0, t - prevCount));
+          return next;
+        });
+      }
+      await friendApi.markDmRead(dmKey);
+      void refreshDmSummaries();
+    },
+    [refreshDmSummaries]
+  );
+
+  // 初始化或账号/角色变化时同步发出申请与私聊摘要
+  useEffect(() => {
+    if (!userInfo?._id) {
+      setOutgoingRequests([]);
+      setDmUnreadByPersona({});
+      setLastDmByPersona({});
+      setTotalDmUnread(0);
+      return;
+    }
+    void fetchOutgoingRequests();
+    void refreshDmSummaries();
+  }, [userInfo?._id, myPersonaIdSet.size, fetchOutgoingRequests, refreshDmSummaries]);
+
+  // 监听 Supabase Realtime 好友表与私聊收件箱变更事件
   useEffect(() => {
     const handleIncomingRequest = (row: any) => {
       if (row?.friend_persona_id && myPersonaIdsRef.current.has(String(row.friend_persona_id))) {
@@ -98,29 +194,64 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       const p2 = row?.friend_persona_id ? String(row.friend_persona_id) : '';
       if (!p1 && !p2) {
         void refreshFriends();
+        void fetchOutgoingRequests();
         return;
       }
       if (myPersonaIdsRef.current.has(p1) || myPersonaIdsRef.current.has(p2)) {
         void refreshFriends();
+        void fetchOutgoingRequests();
       }
+    };
+
+    const handleDmInbox = (msg: any) => {
+      const senderPid = String(msg?.senderPersonaId || msg?.personaId?._id || '');
+      if (!senderPid) return;
+      if (myPersonaIdsRef.current.has(senderPid)) return;
+
+      setLastDmByPersona((prev) => ({
+        ...prev,
+        [senderPid]: {
+          content: msg.isRecalled
+            ? '消息已撤回'
+            : msg.isAudio
+            ? '[语音消息]'
+            : msg.isEmoji
+            ? '[表情]'
+            : String(msg.content || ''),
+          createdAt: String(msg.createdAt || new Date().toISOString()),
+          isAction: Boolean(msg.isAction),
+          isRecalled: Boolean(msg.isRecalled),
+          isEmoji: Boolean(msg.isEmoji),
+          isAudio: Boolean(msg.isAudio),
+          senderPersonaId: senderPid,
+        },
+      }));
+      void refreshDmSummaries();
     };
 
     socketService.onFriendRequestReceived(handleIncomingRequest);
     socketService.onFriendRequestAccepted(handleAcceptedOrRemoved);
     socketService.onFriendRemoved(handleAcceptedOrRemoved);
+    socketService.on('dm-inbox-message', handleDmInbox);
 
     return () => {
       socketService.offFriendRequestReceived(handleIncomingRequest);
       socketService.offFriendRequestAccepted(handleAcceptedOrRemoved);
       socketService.offFriendRemoved(handleAcceptedOrRemoved);
+      socketService.off('dm-inbox-message', handleDmInbox);
     };
-  }, [refreshFriends]);
+  }, [fetchOutgoingRequests, refreshDmSummaries, refreshFriends]);
 
   const friendsMap = useMemo(() => {
     const map: Record<string, any> = {};
     (friends || []).forEach((f) => {
       if (f && f.friend) {
-        const compositeKey = getCompositeKey(f.friend.userId, f.friend.id);
+        const fid = String(f.friend.id || f.friend._id || '');
+        if (fid) {
+          map[fid] = f;
+          map[`system#${fid}`] = f;
+        }
+        const compositeKey = getCompositeKey(f.friend.userId, fid);
         map[compositeKey] = f;
       }
     });
@@ -129,6 +260,8 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const checkFriendship = useCallback(
     (userId: string, personaId: string) => {
+      if (!personaId) return false;
+      if (friendsMap[personaId]) return true;
       const compositeKey = getCompositeKey(userId, personaId);
       return !!friendsMap[compositeKey];
     },
@@ -147,38 +280,38 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const fetchFriends = useCallback(async () => {
     setLoading(true);
     try {
-      await refreshFriends();
+      await Promise.all([refreshFriends(), fetchOutgoingRequests(), refreshDmSummaries()]);
     } catch (err) {
       console.error('刷新好友列表失败:', err);
     } finally {
       setLoading(false);
     }
-  }, [refreshFriends]);
+  }, [fetchOutgoingRequests, refreshDmSummaries, refreshFriends]);
 
   const fetchRequests = useCallback(async () => {
     setLoading(true);
     try {
-      await refreshFriends();
+      await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
     } catch (err) {
       console.error('刷新好友申请失败:', err);
     } finally {
       setLoading(false);
     }
-  }, [refreshFriends]);
+  }, [fetchOutgoingRequests, refreshFriends]);
 
   const sendRequest = useCallback(
     async (toPersonaId: string, message?: string, fromPersonaId?: string) => {
       try {
         const res = await friendApi.sendRequest(toPersonaId, message, fromPersonaId);
         toast.success(res.message || '好友申请已发送 ✨');
-        void refreshFriends();
+        void Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         return true;
       } catch (err: unknown) {
         toast.error(err instanceof Error ? err.message : '发送好友申请失败');
         return false;
       }
     },
-    [refreshFriends]
+    [fetchOutgoingRequests, refreshFriends]
   );
 
   const acceptRequest = useCallback(
@@ -186,7 +319,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       try {
         await friendApi.handleRequest(requestId, 'accept');
         setFriendRequests((prev) => prev.filter((r: any) => (r.id || r._id) !== requestId));
-        await refreshFriends();
+        await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         toast.success('已同意好友申请 ✨');
         return true;
       } catch (err: unknown) {
@@ -194,7 +327,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         return false;
       }
     },
-    [refreshFriends, setFriendRequests]
+    [fetchOutgoingRequests, refreshFriends, setFriendRequests]
   );
 
   const rejectRequest = useCallback(
@@ -212,10 +345,25 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     [setFriendRequests]
   );
 
-  const removeFriend = useCallback(
-    async (friendPersonaId: string) => {
+  const cancelRequest = useCallback(
+    async (requestId: string) => {
       try {
-        await friendApi.deleteFriend(friendPersonaId);
+        await friendApi.handleRequest(requestId, 'cancel');
+        setOutgoingRequests((prev) => prev.filter((r) => r.id !== requestId));
+        toast.success('已撤回好友申请');
+        return true;
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : '撤回失败');
+        return false;
+      }
+    },
+    []
+  );
+
+  const removeFriend = useCallback(
+    async (friendPersonaId: string, myPersonaId?: string) => {
+      try {
+        await friendApi.deleteFriend(friendPersonaId, myPersonaId);
         await refreshFriends();
         toast.success('已解除好友关系');
         return true;
@@ -233,20 +381,36 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return res.data || [];
   }, []);
 
+  const getRelationshipWithPersona = useCallback(
+    async (targetPersonaId: string): Promise<RelationshipDetails> => {
+      return friendApi.getRelationshipDetails(targetPersonaId, Array.from(myPersonaIdSet));
+    },
+    [myPersonaIdSet]
+  );
+
   return (
     <FriendContext.Provider
       value={{
         friends,
         requests,
+        outgoingRequests,
         unreadCount: requests.length,
         loading,
+        dmUnreadByPersona,
+        lastDmByPersona,
+        totalDmUnread,
         fetchFriends,
         fetchRequests,
+        fetchOutgoingRequests,
+        refreshDmSummaries,
+        markDmConversationRead,
         sendRequest,
         acceptRequest,
         rejectRequest,
+        cancelRequest,
         removeFriend,
         searchPersonas,
+        getRelationshipWithPersona,
         friendsMap,
         checkFriendship,
         getCompositeKey,

@@ -73,6 +73,7 @@ export function mapDbPersona(row: Record<string, any>): Persona {
       username: String(owner?.display_name || owner?.username || '星海旅人'),
     },
     createdAt: String(row.created_at || new Date().toISOString()),
+    reviewComment: row.review_comment ? String(row.review_comment) : undefined,
     homepage:
       row.homepage && typeof row.homepage === 'object'
         ? (row.homepage as Persona['homepage'])
@@ -146,22 +147,30 @@ export function mapDbMessage(row: Record<string, any>): Message {
   const speakMode: 'character' | 'self' =
     row.speak_mode === 'self' || metadata.speakerMode === 'self' ? 'self' : 'character';
 
+  const rawCategory = persona?.category ?? metadata.personaCategory;
+  const rawRoleMode = persona?.role_mode ?? metadata.personaRoleMode;
   const pCategory: 'public' | 'original' | 'ai' =
-    persona?.category === 'original' || persona?.category === 'ai' || persona?.category === 'public'
-      ? persona.category
-      : persona?.role_mode === 'oc'
+    rawCategory === 'original' || rawCategory === 'ai' || rawCategory === 'public'
+      ? rawCategory
+      : rawRoleMode === 'oc'
       ? 'original'
       : 'public';
+  const rawAiOrigin = persona?.ai_origin ?? metadata.personaAiOrigin;
   const pAiOrigin: 'public' | 'original' | null =
-    pCategory === 'ai' ? (persona?.ai_origin === 'public' ? 'public' : 'original') : null;
+    pCategory === 'ai' ? (rawAiOrigin === 'public' ? 'public' : 'original') : null;
   const pIsOriginal = pCategory === 'original' || (pCategory === 'ai' && pAiOrigin === 'original');
+  const rawMetaInstance = metadata.personaInstanceNumber != null ? Number(metadata.personaInstanceNumber) : undefined;
   const pInstanceNum = pIsOriginal
     ? undefined
     : persona?.instance_number != null
     ? Number(persona.instance_number)
     : persona?.same_name_number != null
     ? Number(persona.same_name_number)
+    : Number.isFinite(rawMetaInstance)
+    ? rawMetaInstance
     : undefined;
+
+  const resolvedFrame = equipped.avatarFrame || metadata.personaAvatarFrame || null;
 
   return {
     _id: String(row.id),
@@ -180,12 +189,12 @@ export function mapDbMessage(row: Record<string, any>): Message {
       ? String(metadata.aiPersonaId)
       : null,
     createdAt: String(row.created_at || new Date().toISOString()),
-    roomId: String(row.room_id),
+    roomId: String(row.room_id || row.dm_key || ''),
     personaId: isAiReply && !persona
       ? {
           _id: String(row.ai_persona_id || metadata.aiPersonaId || `ai-${row.id}`),
-          name: String(metadata.aiPersonaName || 'AI 伙伴'),
-          displayName: String(metadata.aiPersonaName || 'AI 伙伴'),
+          name: String(metadata.aiPersonaName || metadata.personaName || 'AI 伙伴'),
+          displayName: String(metadata.aiPersonaName || metadata.personaDisplayName || metadata.personaName || 'AI 伙伴'),
           avatar: resolvePersonaAvatar({
             id: row.ai_persona_id
               ? String(row.ai_persona_id)
@@ -206,11 +215,17 @@ export function mapDbMessage(row: Record<string, any>): Message {
           title: 'AI 共演',
         }
       : {
-          _id: String(persona?.id || row.persona_id || ''),
+          _id: String(persona?.id || row.persona_id || row.sender_persona_id || ''),
           name: String(persona?.name || metadata.personaName || '旅人'),
           displayName: String(persona?.display_name || persona?.name || metadata.personaDisplayName || metadata.personaName || '旅人'),
           avatar: resolvePersonaAvatar({
-            id: persona?.id ? String(persona.id) : row.persona_id ? String(row.persona_id) : null,
+            id: persona?.id
+              ? String(persona.id)
+              : row.persona_id
+              ? String(row.persona_id)
+              : row.sender_persona_id
+              ? String(row.sender_persona_id)
+              : null,
             linkedId: row.ai_persona_id
               ? String(row.ai_persona_id)
               : metadata.aiPersonaId
@@ -222,21 +237,21 @@ export function mapDbMessage(row: Record<string, any>): Message {
             avatarUrl: persona?.avatar_url || metadata.personaAvatar ? String(persona?.avatar_url || metadata.personaAvatar) : null,
           }),
           category: pCategory,
-          roleMode: persona?.role_mode === 'oc' ? 'oc' : 'normal',
+          roleMode: rawRoleMode === 'oc' ? 'oc' : 'normal',
           aiOrigin: pAiOrigin,
           instanceNumber: pInstanceNum ?? null,
           sameNameNumber: pInstanceNum,
           isAi: isAiReply,
-          avatarFrame: equipped.avatarFrame || null,
-          equipped: { avatarFrame: equipped.avatarFrame || null },
+          avatarFrame: resolvedFrame,
+          equipped: { avatarFrame: resolvedFrame },
           level: Number(persona?.level ?? 1),
           title: String(persona?.title || '初入星海'),
         },
     userId: {
-      _id: String(row.user_id || ''),
+      _id: String(row.user_id || row.sender_user_id || ''),
     },
     isRecalled: Boolean(row.is_recalled),
-    isDeleted: Boolean(row.is_deleted),
+    isDeleted: Boolean(row.is_deleted || row.is_deleted_by_sender || row.is_deleted_by_receiver),
     replyTo: replyRow
       ? {
           _id: String(replyRow.id),
@@ -246,6 +261,38 @@ export function mapDbMessage(row: Record<string, any>): Message {
         }
       : null,
     metadata,
+  };
+}
+
+export function mapDbPrivateMessage(row: Record<string, any>): Message & {
+  dmKey: string;
+  senderPersonaId: string;
+  receiverPersonaId: string;
+  senderUserId: string;
+  receiverUserId?: string;
+  isRead: boolean;
+} {
+  const senderPersona =
+    (row.sender_persona && typeof row.sender_persona === 'object' ? row.sender_persona : null) ||
+    (row.personas && typeof row.personas === 'object' ? row.personas : null);
+
+  const normalizedRow = {
+    ...row,
+    room_id: row.dm_key || row.room_id || '',
+    user_id: row.sender_user_id || row.user_id || '',
+    persona_id: row.sender_persona_id || row.persona_id || '',
+    personas: senderPersona,
+  };
+
+  const base = mapDbMessage(normalizedRow);
+  return {
+    ...base,
+    dmKey: String(row.dm_key || ''),
+    senderPersonaId: String(row.sender_persona_id || base.personaId._id || ''),
+    receiverPersonaId: String(row.receiver_persona_id || ''),
+    senderUserId: String(row.sender_user_id || ''),
+    receiverUserId: row.receiver_user_id ? String(row.receiver_user_id) : undefined,
+    isRead: Boolean(row.is_read),
   };
 }
 

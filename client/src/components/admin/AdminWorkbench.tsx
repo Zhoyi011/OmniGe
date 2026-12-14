@@ -24,10 +24,15 @@ import {
   AlertTriangle,
   Bot,
   User as UserIcon,
+  Flag,
+  UserCheck,
+  Crown,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { adminApi, type User } from '../../services/api';
-import { type InviteQuotaInfo } from '../../services/inviteApi';
+import { adminApi, type Persona, type User } from '../../services/api';
+import { personaApi } from '../../services/personaApi';
+import { reportApi, type ReportItem } from '../../services/reportApi';
+import { type InviteCodeType, type InviteQuotaInfo } from '../../services/inviteApi';
 import {
   DEFAULT_LANDING_CONFIG,
   getLandingConfig,
@@ -45,15 +50,23 @@ import {
   isNormalUserStatus,
 } from '../../utils/userStatus';
 import { useAppData } from '../../contexts/AppDataContext';
+import PendingPersonaReviewPanel from '../persona/PendingPersonaReviewPanel';
 import MaintenanceControl from './MaintenanceControl';
 import MaintenanceScheduler from './MaintenanceScheduler';
 
-export type AdminModuleTab = 'overview' | 'users' | 'landing' | 'operations' | 'broadcast';
+export type AdminModuleTab =
+  | 'overview'
+  | 'users'
+  | 'personas'
+  | 'reports'
+  | 'landing'
+  | 'operations'
+  | 'broadcast';
 
 interface InviteCodeRecord {
   _id: string;
   code: string;
-  type: 'user' | 'admin' | 'super_admin';
+  type: InviteCodeType;
   createdBy: { username: string; role: string };
   usedBy?: { username: string; email: string };
   usedAt?: string;
@@ -85,7 +98,9 @@ const MODULE_NAV: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'overview', label: '概览指标', subtitle: '全站实时统计', icon: BarChart3 },
-  { id: 'users', label: '用户与权限', subtitle: '角色等级与风控', icon: Users },
+  { id: 'users', label: '用户与权限', subtitle: '4级权限与冻结封禁', icon: Users },
+  { id: 'personas', label: '角色审核', subtitle: '去重名单与 AI 辅助', icon: UserCheck },
+  { id: 'reports', label: '举报审核', subtitle: '社区违规举报处理', icon: Flag },
   { id: 'landing', label: '落地页配置', subtitle: '品牌内容与展示角色', icon: Sparkles },
   { id: 'operations', label: '运维与邀请码', subtitle: '维护计划与邀请配额', icon: Server },
   { id: 'broadcast', label: '全站广播', subtitle: '系统通知推送', icon: Megaphone },
@@ -99,6 +114,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const { userInfo } = useAppData();
   const currentRole = userInfo?.role || 'user';
   const currentUserId = userInfo?._id || '';
+  const isOwner = currentRole === 'owner';
   const isSuperOrOwner = currentRole === 'owner' || currentRole === 'super_admin';
 
   const [activeTab, setActiveTab] = useState<AdminModuleTab>(initialTab);
@@ -111,6 +127,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     totalChatMessages: number;
     totalGroups: number;
     activeInvites: number;
+    pendingPersonas: number;
+    pendingReports: number;
   } | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
@@ -125,10 +143,21 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const [totalPages, setTotalPages] = useState(1);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [showFreezeModal, setShowFreezeModal] = useState(false);
-  const [freezeDuration, setFreezeDuration] = useState('24h');
+  const [freezeDuration, setFreezeDuration] = useState('1h');
   const [freezeReason, setFreezeReason] = useState('违规发言与扰乱秩序');
   const [freezing, setFreezing] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+
+  // Pending Personas review
+  const [pendingPersonas, setPendingPersonas] = useState<Persona[]>([]);
+  const [pendingPersonasLoading, setPendingPersonasLoading] = useState(false);
+
+  // Reports review
+  const [reports, setReports] = useState<ReportItem[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportFilter, setReportFilter] = useState<'pending' | 'resolved' | 'dismissed' | 'all'>('pending');
+  const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
+  const [reviewingReportId, setReviewingReportId] = useState<string | null>(null);
 
   // Landing Page config
   const [landingConfig, setLandingConfig] = useState<LandingConfig>(() => getLandingConfig());
@@ -142,7 +171,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const [inviteCodes, setInviteCodes] = useState<InviteCodeRecord[]>([]);
   const [loadingInvites, setLoadingInvites] = useState(false);
   const [inviteQuota, setInviteQuota] = useState<InviteQuotaInfo | null>(null);
-  const [inviteType, setInviteType] = useState<'user' | 'admin' | 'super_admin'>('user');
+  const [inviteType, setInviteType] = useState<InviteCodeType>('user');
   const [customCode, setCustomCode] = useState('');
   const [maxUses, setMaxUses] = useState(1);
   const [expiresInDays, setExpiresInDays] = useState(7);
@@ -164,6 +193,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         { count: messageCount },
         { count: roomCount },
         { count: inviteCount },
+        { count: pendingPersonaCount },
+        reportsPendingRes,
       ] = await Promise.all([
         supabase.from('profiles').select('id', { count: 'exact', head: true }),
         supabase.from('personas').select('id', { count: 'exact', head: true }).eq('status', 'approved'),
@@ -171,6 +202,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         supabase.from('messages').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
         supabase.from('rooms').select('id', { count: 'exact', head: true }).eq('is_active', true),
         supabase.from('invite_codes').select('id', { count: 'exact', head: true }).eq('is_active', true),
+        supabase.from('personas').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+        supabase.from('reports').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
       ]);
       setStats({
         totalUsers: userCount || 0,
@@ -179,6 +212,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         totalChatMessages: messageCount || 0,
         totalGroups: roomCount || 0,
         activeInvites: inviteCount || 0,
+        pendingPersonas: pendingPersonaCount || 0,
+        pendingReports: reportsPendingRes.count || 0,
       });
     } catch (err: any) {
       toast.error(err?.message || '加载全站统计失败');
@@ -199,8 +234,9 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
           if (!hit) return false;
         }
         if (roleFilter !== 'all' && u.role !== roleFilter) return false;
-        if (statusFilter === 'normal' && !isNormalUserStatus(u.status)) return false;
-        if (statusFilter === 'muted' && String(u.status).toLowerCase() !== 'muted') return false;
+        const normal = isNormalUserStatus(u.status, u.frozenUntil);
+        if (statusFilter === 'normal' && !normal) return false;
+        if (statusFilter === 'muted' && (String(u.status).toLowerCase() !== 'muted' || normal)) return false;
         if (statusFilter === 'banned' && String(u.status).toLowerCase() !== 'banned') return false;
         return true;
       });
@@ -324,12 +360,47 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     }
   }, []);
 
+  const loadPendingPersonas = useCallback(async () => {
+    setPendingPersonasLoading(true);
+    try {
+      const list = await personaApi.getPending();
+      setPendingPersonas(list);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载待审核角色失败');
+    } finally {
+      setPendingPersonasLoading(false);
+    }
+  }, []);
+
+  const loadReports = useCallback(async (status: 'pending' | 'resolved' | 'dismissed' | 'all') => {
+    setReportsLoading(true);
+    try {
+      const list = await reportApi.listReports(status);
+      setReports(list);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载举报记录失败');
+    } finally {
+      setReportsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'overview') void loadOverviewStats();
     else if (activeTab === 'users') void loadUsers();
+    else if (activeTab === 'personas') void loadPendingPersonas();
+    else if (activeTab === 'reports') void loadReports(reportFilter);
     else if (activeTab === 'landing') void loadLandingSection();
     else if (activeTab === 'operations') void loadOperationsData();
-  }, [activeTab, loadLandingSection, loadOperationsData, loadOverviewStats, loadUsers]);
+  }, [
+    activeTab,
+    loadLandingSection,
+    loadOperationsData,
+    loadOverviewStats,
+    loadPendingPersonas,
+    loadReports,
+    loadUsers,
+    reportFilter,
+  ]);
 
   const handleExit = () => {
     if (onClose) {
@@ -339,7 +410,14 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     }
   };
 
-  const handleRoleChange = async (u: User, newRole: 'user' | 'admin' | 'super_admin') => {
+  const handleRoleChange = async (
+    u: User,
+    newRole: 'user' | 'admin' | 'super_admin' | 'owner'
+  ) => {
+    if (!isOwner) {
+      toast.error('仅站长可直接调整账号权限等级');
+      return;
+    }
     if (u.role === newRole) return;
     setUpdatingRoleId(u._id);
     try {
@@ -347,29 +425,74 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       setUsers((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item)));
       setAllUsersCache((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item)));
       toast.success(`已将 ${u.username} 的身份更新为 ${getRoleDisplayMeta(newRole).label}`);
-    } catch (err: any) {
-      toast.error(err?.message || '更新角色等级失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '更新角色等级失败');
     } finally {
       setUpdatingRoleId(null);
     }
   };
 
+  const getFreezeOptionsForTarget = (target: User | null) => {
+    if (!target) return [];
+    const perm = canManageTargetUser(currentRole, currentUserId, target.role, target._id);
+    const options: Array<{
+      value: string;
+      label: string;
+      status: 'muted' | 'banned';
+      minutes?: number;
+    }> = [];
+
+    if (perm.canFreeze) {
+      if (perm.maxFreezeMinutes === 60) {
+        options.push(
+          { value: '15m', label: '临时冻结账号 (15 分钟)', status: 'muted', minutes: 15 },
+          { value: '30m', label: '临时冻结账号 (30 分钟)', status: 'muted', minutes: 30 },
+          { value: '1h', label: '临时冻结账号 (1 小时上限)', status: 'muted', minutes: 60 }
+        );
+      } else {
+        options.push(
+          { value: '15m', label: '临时冻结账号 (15 分钟)', status: 'muted', minutes: 15 },
+          { value: '1h', label: '临时冻结账号 (1 小时)', status: 'muted', minutes: 60 },
+          { value: '24h', label: '临时冻结账号 (24 小时)', status: 'muted', minutes: 1440 },
+          { value: '7d', label: '临时冻结账号 (7 天)', status: 'muted', minutes: 10080 }
+        );
+      }
+    }
+
+    if (perm.canBan) {
+      options.push({ value: 'perm', label: '永久封禁账号', status: 'banned' });
+    }
+    return options;
+  };
+
+  const openFreezeDialog = (u: User) => {
+    const opts = getFreezeOptionsForTarget(u);
+    setSelectedUser(u);
+    setFreezeDuration(opts.find((o) => o.value === '1h')?.value || opts[0]?.value || '1h');
+    setFreezeReason('违规发言与扰乱秩序');
+    setShowFreezeModal(true);
+  };
+
   const handleFreezeUser = async () => {
     if (!selectedUser) return;
+    const opts = getFreezeOptionsForTarget(selectedUser);
+    const picked = opts.find((o) => o.value === freezeDuration) || opts[0];
+    if (!picked) {
+      toast.error('当前账号等级无权对该用户执行冻结或封禁');
+      return;
+    }
+
     setFreezing(true);
     try {
-      const targetStatus = freezeDuration === '7d' || freezeDuration === 'perm' ? 'banned' : 'muted';
-      await adminApi.updateUserStatus(selectedUser._id, targetStatus);
-      setUsers((prev) =>
-        prev.map((item) => (item._id === selectedUser._id ? { ...item, status: targetStatus } : item))
-      );
-      setAllUsersCache((prev) =>
-        prev.map((item) => (item._id === selectedUser._id ? { ...item, status: targetStatus } : item))
-      );
-      toast.success(`已更新风控状态：${freezeReason}`);
+      await adminApi.updateUserStatus(selectedUser._id, picked.status, {
+        freezeMinutes: picked.minutes,
+        reason: freezeReason,
+      });
+      toast.success(`已更新风控状态：${picked.label}`);
       setShowFreezeModal(false);
-    } catch (err: any) {
-      toast.error(err?.message || '操作失败');
+      await loadUsers();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '操作失败');
     } finally {
       setFreezing(false);
     }
@@ -378,11 +501,27 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const handleUnbanUser = async (u: User) => {
     try {
       await adminApi.updateUserStatus(u._id, 'active');
-      setUsers((prev) => prev.map((item) => (item._id === u._id ? { ...item, status: 'active' } : item)));
-      setAllUsersCache((prev) => prev.map((item) => (item._id === u._id ? { ...item, status: 'active' } : item)));
       toast.success(`用户 ${u.username} 已恢复正常状态`);
-    } catch (err: any) {
-      toast.error(err?.message || '恢复账号失败');
+      await loadUsers();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '恢复账号失败');
+    }
+  };
+
+  const handleReviewReport = async (
+    report: ReportItem,
+    nextStatus: 'resolved' | 'dismissed'
+  ) => {
+    setReviewingReportId(report._id);
+    try {
+      const note = (reportNotes[report._id] || '').trim();
+      await reportApi.reviewReport(report._id, nextStatus, note);
+      toast.success(nextStatus === 'resolved' ? '举报已标记为已处理' : '已驳回该举报');
+      await loadReports(reportFilter);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '处理举报失败');
+    } finally {
+      setReviewingReportId(null);
     }
   };
 
@@ -445,13 +584,22 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   };
 
   const handleCreateInviteCode = async () => {
+    if (currentRole === 'admin' && inviteType !== 'user') {
+      toast.error('普通管理员仅允许创建普通用户邀请码');
+      return;
+    }
     if (
+      currentRole === 'super_admin' &&
       inviteType === 'admin' &&
       inviteQuota &&
-      inviteQuota.adminMonthlyLimit !== null &&
-      inviteQuota.adminRemainingThisMonth <= 0
+      inviteQuota.adminInviteMonthlyLimit !== null &&
+      (inviteQuota.adminInviteRemaining ?? 0) <= 0
     ) {
-      toast.error('普通管理员本月仅可创建 1 个管理员邀请码，额度已用完');
+      toast.error('超级管理员本月仅可创建 1 个管理员邀请码，额度已用完');
+      return;
+    }
+    if ((inviteType === 'super_admin' || inviteType === 'owner') && !isOwner) {
+      toast.error('仅站长可创建超级管理员或站长邀请码');
       return;
     }
 
@@ -466,8 +614,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       toast.success(`邀请码已创建：${res.code}`);
       setCustomCode('');
       await loadOperationsData();
-    } catch (err: any) {
-      toast.error(err?.message || '创建邀请码失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '创建邀请码失败');
     } finally {
       setCreatingInvite(false);
     }
@@ -525,11 +673,11 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const activeNavMeta = MODULE_NAV.find((m) => m.id === activeTab) || MODULE_NAV[0];
   const currentRoleMeta = getRoleDisplayMeta(currentRole);
 
-  const adminMonthlyExhausted =
-    !isSuperOrOwner &&
+  const superAdminMonthlyExhausted =
+    currentRole === 'super_admin' &&
     inviteQuota !== null &&
-    inviteQuota.adminMonthlyLimit !== null &&
-    inviteQuota.adminRemainingThisMonth <= 0;
+    inviteQuota.adminInviteMonthlyLimit !== null &&
+    (inviteQuota.adminInviteRemaining ?? 0) <= 0;
 
   return (
     <div
@@ -739,7 +887,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <button
                     type="button"
                     onClick={() => setActiveTab('users')}
@@ -747,7 +895,31 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                   >
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">用户与风控</div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      调整身份权限、禁言或解封异常账号
+                      按 4 级权限执行冻结、封禁或身份调整
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('personas')}
+                    className="min-h-[44px] p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      角色审核（{stats?.pendingPersonas ?? 0} 待审）
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      去重角色名录核查与 AI 辅助审核
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reports')}
+                    className="min-h-[44px] p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      举报审核（{stats?.pendingReports ?? 0} 待处理）
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      受理社区举报并记录处置结论
                     </div>
                   </button>
                   <button
@@ -887,10 +1059,10 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                       </tr>
                     ) : (
                       users.map((u) => {
-                        const statusMeta = getUserStatusMeta(u.status);
+                        const statusMeta = getUserStatusMeta(u.status, u.frozenUntil);
                         const roleMeta = getRoleDisplayMeta(u.role);
                         const perm = canManageTargetUser(currentRole, currentUserId, u.role, u._id);
-                        const isNormal = isNormalUserStatus(u.status);
+                        const isNormal = isNormalUserStatus(u.status, u.frozenUntil);
 
                         return (
                           <tr key={u._id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
@@ -914,23 +1086,22 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                             </td>
 
                             <td className="py-3 px-4">
-                              {perm.canChangeRole && isSuperOrOwner ? (
+                              {perm.canChangeRole && isOwner ? (
                                 <select
                                   value={u.role || 'user'}
                                   disabled={updatingRoleId === u._id}
                                   onChange={(e) =>
                                     void handleRoleChange(
                                       u,
-                                      e.target.value as 'user' | 'admin' | 'super_admin'
+                                      e.target.value as 'user' | 'admin' | 'super_admin' | 'owner'
                                     )
                                   }
                                   className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 outline-none"
                                 >
                                   <option value="user">普通用户</option>
                                   <option value="admin">管理员</option>
-                                  {currentRole === 'owner' && (
-                                    <option value="super_admin">超级管理员</option>
-                                  )}
+                                  <option value="super_admin">超级管理员</option>
+                                  <option value="owner">站长 (Owner)</option>
                                 </select>
                               ) : (
                                 <span className={`font-semibold ${roleMeta.textClass}`}>
@@ -959,14 +1130,11 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                                   {isNormal ? (
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setSelectedUser(u);
-                                        setShowFreezeModal(true);
-                                      }}
+                                      onClick={() => openFreezeDialog(u)}
                                       className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                                     >
                                       <Lock className="w-3.5 h-3.5" />
-                                      <span>风控处置</span>
+                                      <span>{perm.canBan ? '冻结 / 封禁' : '临时冻结'}</span>
                                     </button>
                                   ) : (
                                     <button
@@ -975,7 +1143,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                                       className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                                     >
                                       <Unlock className="w-3.5 h-3.5" />
-                                      <span>恢复正常</span>
+                                      <span>解除限制</span>
                                     </button>
                                   )}
                                 </div>
@@ -1001,10 +1169,10 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                   </div>
                 ) : (
                   users.map((u) => {
-                    const statusMeta = getUserStatusMeta(u.status);
+                    const statusMeta = getUserStatusMeta(u.status, u.frozenUntil);
                     const roleMeta = getRoleDisplayMeta(u.role);
                     const perm = canManageTargetUser(currentRole, currentUserId, u.role, u._id);
-                    const isNormal = isNormalUserStatus(u.status);
+                    const isNormal = isNormalUserStatus(u.status, u.frozenUntil);
 
                     return (
                       <div
@@ -1046,36 +1214,32 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                           </div>
                         ) : (
                           <div className="flex flex-wrap items-center gap-2 pt-1">
-                            {perm.canChangeRole && isSuperOrOwner && (
+                            {perm.canChangeRole && isOwner && (
                               <select
                                 value={u.role || 'user'}
                                 disabled={updatingRoleId === u._id}
                                 onChange={(e) =>
                                   void handleRoleChange(
                                     u,
-                                    e.target.value as 'user' | 'admin' | 'super_admin'
+                                    e.target.value as 'user' | 'admin' | 'super_admin' | 'owner'
                                   )
                                 }
                                 className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200"
                               >
                                 <option value="user">普通用户</option>
                                 <option value="admin">管理员</option>
-                                {currentRole === 'owner' && (
-                                  <option value="super_admin">超级管理员</option>
-                                )}
+                                <option value="super_admin">超级管理员</option>
+                                <option value="owner">站长 (Owner)</option>
                               </select>
                             )}
                             {isNormal ? (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setSelectedUser(u);
-                                  setShowFreezeModal(true);
-                                }}
+                                onClick={() => openFreezeDialog(u)}
                                 className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                               >
                                 <Lock className="w-3.5 h-3.5" />
-                                <span>风控处置</span>
+                                <span>{perm.canBan ? '冻结 / 封禁' : '临时冻结'}</span>
                               </button>
                             ) : (
                               <button
@@ -1084,7 +1248,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                                 className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                               >
                                 <Unlock className="w-3.5 h-3.5" />
-                                <span>恢复正常</span>
+                                <span>解除限制</span>
                               </button>
                             )}
                           </div>
@@ -1118,6 +1282,162 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* ==================== 2.5 角色审核 ==================== */}
+          {activeTab === 'personas' && (
+            <PendingPersonaReviewPanel
+              pendingPersonas={pendingPersonas}
+              loading={pendingPersonasLoading}
+              onReviewed={loadPendingPersonas}
+            />
+          )}
+
+          {/* ==================== 2.6 举报审核 ==================== */}
+          {activeTab === 'reports' && (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'pending', label: '待处理' },
+                      { id: 'resolved', label: '已处理' },
+                      { id: 'dismissed', label: '已驳回' },
+                      { id: 'all', label: '全部记录' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setReportFilter(st.id)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                        reportFilter === st.id
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadReports(reportFilter)}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${reportsLoading ? 'animate-spin' : ''}`} />
+                  <span>刷新举报</span>
+                </button>
+              </div>
+
+              {reportsLoading ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-12 text-center text-xs text-slate-400">
+                  正在加载举报列表...
+                </div>
+              ) : reports.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-12 text-center space-y-2">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    当前筛选下暂无举报记录
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {reports.map((report) => {
+                    const targetTypeMap: Record<string, string> = {
+                      room: '聊天室',
+                      persona: '角色档案',
+                      post: '社区动态',
+                      comment: '评论留言',
+                      user: '用户账号',
+                    };
+                    const statusLabelMap: Record<string, string> = {
+                      pending: '待处理',
+                      resolved: '已处理',
+                      dismissed: '已驳回',
+                    };
+                    const statusColor =
+                      report.status === 'resolved'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : report.status === 'dismissed'
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : 'text-amber-600 dark:text-amber-400';
+
+                    return (
+                      <div
+                        key={report._id}
+                        className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                              [{targetTypeMap[report.targetType] || report.targetType}] {report.targetName || report.targetId}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className={`text-xs font-semibold ${statusColor}`}>
+                              {statusLabelMap[report.status] || report.status}
+                            </span>
+                          </div>
+                          <span className="text-xs font-mono tabular-nums text-slate-400">
+                            {new Date(report.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+
+                        <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50/80 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 rounded-xl p-3 space-y-1">
+                          <div>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">举报原因：</span>
+                            {report.reason}
+                          </div>
+                          <div>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">详细说明：</span>
+                            {report.description}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                            举报人：{report.reporterName || report.reporterUserId}
+                            {report.resolutionNote ? ` · 处理备注：${report.resolutionNote}` : ''}
+                          </div>
+                        </div>
+
+                        {report.status === 'pending' && (
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              value={reportNotes[report._id] || ''}
+                              onChange={(e) =>
+                                setReportNotes((prev) => ({
+                                  ...prev,
+                                  [report._id]: e.target.value,
+                                }))
+                              }
+                              placeholder="填写核查结论或处置备注（可选）..."
+                              className="flex-1 min-h-[40px] px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                            />
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleReviewReport(report, 'resolved')}
+                                disabled={reviewingReportId === report._id}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {reviewingReportId === report._id ? '处理中...' : '确认违规并结案'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleReviewReport(report, 'dismissed')}
+                                disabled={reviewingReportId === report._id}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                驳回举报
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1382,19 +1702,23 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
 
                   {/* 本月配额状态提示 */}
                   <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
-                    {isSuperOrOwner ? (
+                    {isOwner ? (
                       <div className="text-slate-700 dark:text-slate-200 font-medium">
-                        {currentRole === 'owner' ? '站长权限' : '超级管理员权限'} · 可无限创建所有等级邀请码
+                        站长权限 · 可无限制创建普通用户、管理员、超级管理员及站长邀请码
                       </div>
-                    ) : (
+                    ) : currentRole === 'super_admin' ? (
                       <>
                         <div className="font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
-                          本月管理员邀请码配额：已用 {inviteQuota?.adminUsedThisMonth ?? 0} / 1
+                          本月管理员邀请码配额：已用 {inviteQuota?.adminInviteUsedThisMonth ?? 0} / 1
                         </div>
                         <div className="text-slate-500 dark:text-slate-400">
-                          普通成员邀请码可随时创建；每月最多发放 1 个管理员邀请码，不附带额外货币奖励。
+                          超级管理员可无限创建普通用户邀请码，每月最多生成 1 个管理员邀请码。
                         </div>
                       </>
+                    ) : (
+                      <div className="text-slate-600 dark:text-slate-300">
+                        普通管理员仅可创建「普通用户」邀请码，管理员及以上邀请码需由超级管理员或站长生成。
+                      </div>
                     )}
                   </div>
 
@@ -1417,33 +1741,49 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                         <span>普通用户</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setInviteType('admin')}
-                        disabled={adminMonthlyExhausted}
-                        className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                          inviteType === 'admin'
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        <Shield className="w-3.5 h-3.5 shrink-0" />
-                        <span>管理员</span>
-                      </button>
-
                       {isSuperOrOwner && (
                         <button
                           type="button"
-                          onClick={() => setInviteType('super_admin')}
-                          className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                            inviteType === 'super_admin'
-                              ? 'bg-amber-600 text-white'
+                          onClick={() => setInviteType('admin')}
+                          disabled={superAdminMonthlyExhausted}
+                          className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                            inviteType === 'admin'
+                              ? 'bg-indigo-600 text-white'
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
                           }`}
                         >
-                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                          <span>超级管理员</span>
+                          <Shield className="w-3.5 h-3.5 shrink-0" />
+                          <span>管理员</span>
                         </button>
+                      )}
+
+                      {isOwner && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setInviteType('super_admin')}
+                            className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                              inviteType === 'super_admin'
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span>超级管理员</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInviteType('owner')}
+                            className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                              inviteType === 'owner'
+                                ? 'bg-rose-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <Crown className="w-3.5 h-3.5 shrink-0" />
+                            <span>站长 (Owner)</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -1496,7 +1836,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                     type="button"
                     onClick={() => void handleCreateInviteCode()}
                     disabled={
-                      creatingInvite || (inviteType === 'admin' && adminMonthlyExhausted)
+                      creatingInvite || (inviteType === 'admin' && superAdminMonthlyExhausted)
                     }
                     className="w-full min-h-[44px] py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
                   >
@@ -1538,7 +1878,9 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                           new Date(code.expiresAt) < new Date() && code.usesCount < code.maxUses;
                         const isFullyUsed = code.usesCount >= code.maxUses;
                         const typeLabel =
-                          code.type === 'super_admin'
+                          code.type === 'owner'
+                            ? '站长 (Owner)'
+                            : code.type === 'super_admin'
                             ? '超级管理员'
                             : code.type === 'admin'
                             ? '管理员'
@@ -1713,69 +2055,90 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       </div>
 
       {/* 风控处罚确认弹窗 */}
-      {showFreezeModal && selectedUser && (
-        <div
-          className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm"
-          onClick={() => setShowFreezeModal(false)}
-        >
+      {showFreezeModal && selectedUser && (() => {
+        const freezeOpts = getFreezeOptionsForTarget(selectedUser);
+        const targetPerm = canManageTargetUser(
+          currentRole,
+          currentUserId,
+          selectedUser.role,
+          selectedUser._id
+        );
+        return (
           <div
-            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-2xl space-y-4 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm"
+            onClick={() => setShowFreezeModal(false)}
           >
-            <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <h4 className="text-sm font-bold">账号风控处置：{selectedUser.username}</h4>
-            </div>
+            <div
+              className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-2xl space-y-4 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <h4 className="text-sm font-bold">账号风控处置：{selectedUser.username}</h4>
+              </div>
 
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="text-slate-600 dark:text-slate-300 block mb-1.5 font-medium">
-                  处罚类型
-                </label>
-                <select
-                  value={freezeDuration}
-                  onChange={(e) => setFreezeDuration(e.target.value)}
-                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+              {targetPerm.maxFreezeMinutes === 60 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-200">
+                  超级管理员对管理员账号仅可执行最高 1 小时（60 分钟）的临时冻结。
+                </div>
+              )}
+              {!targetPerm.canBan && targetPerm.maxFreezeMinutes === null && (
+                <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 text-[11px] text-sky-800 dark:text-sky-200">
+                  普通管理员仅可执行临时冻结，永久封禁需由超级管理员或站长操作。
+                </div>
+              )}
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="text-slate-600 dark:text-slate-300 block mb-1.5 font-medium">
+                    处罚类型与时长
+                  </label>
+                  <select
+                    value={freezeDuration}
+                    onChange={(e) => setFreezeDuration(e.target.value)}
+                    className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+                  >
+                    {freezeOpts.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-slate-600 dark:text-slate-300 block mb-1.5 font-medium">
+                    处罚原因说明
+                  </label>
+                  <input
+                    type="text"
+                    value={freezeReason}
+                    onChange={(e) => setFreezeReason(e.target.value)}
+                    className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowFreezeModal(false)}
+                  className="min-h-[40px] px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 rounded-xl font-medium cursor-pointer"
                 >
-                  <option value="1h">禁言限制 (1 小时)</option>
-                  <option value="24h">禁言限制 (24 小时)</option>
-                  <option value="7d">封禁账号 (7 天)</option>
-                  <option value="perm">封禁账号 (永久)</option>
-                </select>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleFreezeUser()}
+                  disabled={freezing || freezeOpts.length === 0}
+                  className="min-h-[40px] px-4 py-2 bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {freezing ? '提交中...' : '确认处置'}
+                </button>
               </div>
-              <div>
-                <label className="text-slate-600 dark:text-slate-300 block mb-1.5 font-medium">
-                  处罚原因说明
-                </label>
-                <input
-                  type="text"
-                  value={freezeReason}
-                  onChange={(e) => setFreezeReason(e.target.value)}
-                  className="w-full min-h-[40px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowFreezeModal(false)}
-                className="min-h-[40px] px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 rounded-xl font-medium cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleFreezeUser()}
-                disabled={freezing}
-                className="min-h-[40px] px-4 py-2 bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white rounded-xl cursor-pointer disabled:opacity-50"
-              >
-                {freezing ? '提交中...' : '确认处置'}
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

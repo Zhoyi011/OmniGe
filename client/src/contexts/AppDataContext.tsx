@@ -220,7 +220,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         .eq('user_id', uid)
         .order('created_at', { ascending: false });
 
-      const mapped = (data || []).map((r) => mapDbPersona(r as Record<string, any>));
+      const rawRows = (data || []) as Record<string, any>[];
+      socketService.cachePersonaSummaries(rawRows);
+      const mapped = rawRows.map((r) => mapDbPersona(r));
       setPersonas(mapped);
 
       let storedId: string | null = null;

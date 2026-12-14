@@ -2,15 +2,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PlayCircle, ChevronDown, ExternalLink, AlertCircle } from 'lucide-react';
+import { PlayCircle, ChevronDown, ExternalLink, AlertCircle, Camera, Loader2 } from 'lucide-react';
 import { authApi, type User, type UserSettings } from '../../services/api';
 import { userApi } from '../../services/userApi';
+import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAFK } from '../../contexts/AFKContext';
 import { useLogout } from '../../contexts/LogoutContext';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useCropDraft } from '../../contexts/CropDraftContext';
+import AvatarUpload from '../common/AvatarUpload';
 import NotificationSettings from '../common/NotificationSettings';
 import BirthdayPicker from '../common/BirthdayPicker';
 import { LanguageSelector } from '../common/LanguageSelector';
@@ -61,6 +65,8 @@ const itemVariants = {
   visible: { opacity: 1, x: 0, transition: { duration: 0.3 } }
 };
 
+const ACCOUNT_AVATAR_CROP_SCOPE = 'user_settings_avatar';
+
 const Settings: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -68,6 +74,7 @@ const Settings: React.FC = () => {
   const { language, t } = useI18n();
   const { logoutWithTransition } = useLogout();
   const { userInfo, refreshUserInfo } = useAppData();
+  const { peekCropResult, clearCropResult } = useCropDraft();
   const { isAdmin, isOwner } = usePermissions();
   const { theme: currentTheme, setTheme: setCurrentTheme } = useTheme();
   const {
@@ -83,6 +90,8 @@ const Settings: React.FC = () => {
   // 使用 ref 来跟踪是否已经加载过 AFK 设置，防止重复加载
   const afkSettingsLoadedRef = useRef(false);
   const byokSectionRef = useRef<HTMLDivElement | null>(null);
+  const isMountedRef = useRef(true);
+  const processedCropJobIdRef = useRef<string | null>(null);
 
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
@@ -94,6 +103,9 @@ const Settings: React.FC = () => {
   const [birthday, setBirthday] = useState<Date | null>(null);
   const [zodiac, setZodiac] = useState('');
   const [editing, setEditing] = useState(false);
+  const [showAccountAvatarUpload, setShowAccountAvatarUpload] = useState(false);
+  const [uploadingAccountAvatar, setUploadingAccountAvatar] = useState(false);
+  const [accountAvatarError, setAccountAvatarError] = useState(false);
 
   const [settings, setSettings] = useState<UserSettings>({
     theme: 'light',
@@ -232,8 +244,47 @@ const Settings: React.FC = () => {
   }, [loading, location.hash, searchParams]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     loadUserData();
+    return () => {
+      isMountedRef.current = false;
+    };
   }, []);
+
+  useEffect(() => {
+    const cropped = peekCropResult(ACCOUNT_AVATAR_CROP_SCOPE);
+    if (!cropped) return;
+    if (processedCropJobIdRef.current === cropped.jobId) return;
+    processedCropJobIdRef.current = cropped.jobId;
+
+    const applyCroppedAccountAvatar = async () => {
+      setUploadingAccountAvatar(true);
+      try {
+        const uploaded = await uploadAvatarToCloudinary(
+          cropped.blob || cropped.dataUrl,
+          'user'
+        );
+        const res = await userApi.updateProfile({ avatar: uploaded.url });
+        clearCropResult(ACCOUNT_AVATAR_CROP_SCOPE, cropped.jobId);
+        if (isMountedRef.current) {
+          setUser(res.user);
+          setAccountAvatarError(false);
+        }
+        await refreshUserInfo();
+        toast.success('账号头像已更新');
+      } catch (err) {
+        clearCropResult(ACCOUNT_AVATAR_CROP_SCOPE, cropped.jobId);
+        const msg = err instanceof Error ? err.message : '账号头像更新失败';
+        toast.error(msg);
+      } finally {
+        if (isMountedRef.current) {
+          setUploadingAccountAvatar(false);
+        }
+      }
+    };
+
+    void applyCroppedAccountAvatar();
+  }, [peekCropResult, clearCropResult, refreshUserInfo]);
 
   // 🔥 修复 AFK 设置加载 - 使用 ref 防止重复执行，并且只在组件挂载时执行一次
   useEffect(() => {
@@ -368,6 +419,26 @@ const Settings: React.FC = () => {
     setZodiac(newZodiac);
   };
 
+  const handleAccountAvatarUploaded = async (url: string) => {
+    setUploadingAccountAvatar(true);
+    try {
+      const res = await userApi.updateProfile({ avatar: url });
+      if (isMountedRef.current) {
+        setUser(res.user);
+        setAccountAvatarError(false);
+      }
+      await refreshUserInfo();
+      toast.success('账号头像已更新');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '账号头像更新失败';
+      toast.error(msg);
+    } finally {
+      if (isMountedRef.current) {
+        setUploadingAccountAvatar(false);
+      }
+    }
+  };
+
   const handleSaveAccount = async () => {
     setSaving(true);
     try {
@@ -378,10 +449,12 @@ const Settings: React.FC = () => {
         zodiac,
       });
       setUser(res.user);
+      await refreshUserInfo();
       toast.success('个人资料已保存至云端');
       setEditing(false);
-    } catch (error: any) {
-      toast.error(error?.message || '保存资料失败');
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : '保存资料失败';
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -535,6 +608,47 @@ const Settings: React.FC = () => {
                 </div>
                 
                 <div className="space-y-4">
+                  {/* 账号头像（独立于角色形象的个人账户头像） */}
+                  <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-gray-100 dark:border-gray-700">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="relative w-16 h-16 rounded-2xl overflow-hidden bg-sky-50 dark:bg-gray-700 border border-sky-200/80 dark:border-gray-600 shrink-0 shadow-sm">
+                        <img
+                          src={
+                            !accountAvatarError && (user?.avatar || userInfo?.avatar)
+                              ? (user?.avatar || userInfo?.avatar)
+                              : DEFAULT_AVATAR_URL
+                          }
+                          alt={user?.displayName || user?.username || '账号头像'}
+                          onError={() => setAccountAvatarError(true)}
+                          className="w-full h-full object-cover"
+                        />
+                        {uploadingAccountAvatar && (
+                          <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center">
+                            <Loader2 className="w-5 h-5 text-white animate-spin" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                          {t('settings.accountAvatar', '账号头像')}
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                          {t('settings.accountAvatarDesc', '用于个人账号名片与系统展示，与角色皮套头像相互独立')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={uploadingAccountAvatar}
+                      onClick={() => setShowAccountAvatarUpload(true)}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-900/50 transition inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{uploadingAccountAvatar ? t('common.saving', '保存中...') : t('settings.changeAccountAvatar', '更换头像')}</span>
+                    </button>
+                  </div>
+
                   <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
                     <span className="text-gray-500 dark:text-gray-400">{t('settings.username')}</span>
                     <span className="text-gray-800 dark:text-gray-200">{user?.username}</span>
@@ -609,12 +723,12 @@ const Settings: React.FC = () => {
                     <span className="text-gray-500 dark:text-gray-400">{t('settings.rolePermission')}</span>
                     <span className={`px-3 py-1 rounded-full text-xs font-medium ${
                       user?.role === 'owner' ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-white' :
-                      user?.role === 'super_admin' ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-white' :
+                      user?.role === 'super_admin' ? 'bg-gradient-to-r from-indigo-500 to-sky-500 text-white' :
                       user?.role === 'admin' ? 'bg-gradient-to-r from-purple-400 to-pink-500 text-white' :
                       'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400'
                     }`}>
                       {user?.role === 'owner' && t('settings.roleOwner')}
-                      {user?.role === 'super_admin' && t('settings.roleOwner')}
+                      {user?.role === 'super_admin' && t('settings.roleSuperAdmin', '超级管理员')}
                       {user?.role === 'admin' && t('settings.roleAdmin')}
                       {user?.role === 'user' && t('settings.roleUser')}
                     </span>
@@ -1205,6 +1319,19 @@ const Settings: React.FC = () => {
 
         </AnimatePresence>
       </div>
+
+      <AnimatePresence>
+        {showAccountAvatarUpload && (
+          <AvatarUpload
+            type="user"
+            draftScope={ACCOUNT_AVATAR_CROP_SCOPE}
+            currentAvatar={user?.avatar || userInfo?.avatar || DEFAULT_AVATAR_URL}
+            title={t('settings.changeAccountAvatar', '更换账号头像')}
+            onUpload={handleAccountAvatarUploaded}
+            onClose={() => setShowAccountAvatarUpload(false)}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };

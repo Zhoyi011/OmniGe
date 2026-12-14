@@ -175,6 +175,18 @@ export const userApi = {
       .maybeSingle();
 
     if (error) throw error;
+
+    if (
+      profile?.status === 'muted' &&
+      typeof profile?.frozen_until === 'string' &&
+      profile.frozen_until
+    ) {
+      const expiresAt = new Date(profile.frozen_until).getTime();
+      if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+        await supabase.rpc('rpc_sync_my_freeze_status');
+      }
+    }
+
     return mapSupabaseUserToAppUser(authUser, profile as Record<string, unknown> | null);
   },
 

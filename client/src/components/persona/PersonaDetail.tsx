@@ -15,6 +15,8 @@ import AIChat from '../chat/AIChat';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { useI18n } from '../../i18n/I18nContext';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useFriend } from '../../contexts/FriendContext';
+import { type RelationshipDetails } from '../../services/friendApi';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import SmartBackButton from '../common/SmartBackButton';
 import { useCropDraft } from '../../contexts/CropDraftContext';
@@ -54,7 +56,15 @@ const PersonaDetail = () => {
   const [availablePersonas, setAvailablePersonas] = useState<Persona[]>([]);
   const switchPanelRef = useRef<HTMLDivElement>(null);
   const { language } = useI18n();
-  const { userInfo, switchPersona } = useAppData();
+  const { userInfo, currentPersona, switchPersona } = useAppData();
+  const {
+    friends,
+    sendRequest,
+    acceptRequest,
+    cancelRequest,
+    removeFriend,
+    getRelationshipWithPersona,
+  } = useFriend();
   const { peekCropResult, clearCropResult } = useCropDraft();
   const { openQuickByok } = useByokPrompt();
   const isMountedRef = useRef(true);
@@ -81,6 +91,8 @@ const PersonaDetail = () => {
   const [editSignature, setEditSignature] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [adoptingTemplate, setAdoptingTemplate] = useState(false);
+  const [relationship, setRelationship] = useState<RelationshipDetails>({ status: 'none' });
+  const [friendBusy, setFriendBusy] = useState(false);
 
   const loadPersona = async () => {
     try {
@@ -112,6 +124,22 @@ const PersonaDetail = () => {
     void loadAvailablePersonas();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [personaId]);
+
+  useEffect(() => {
+    if (!personaId || isCurrentUserPersona) {
+      setRelationship({ status: isCurrentUserPersona ? 'self' : 'none' });
+      return;
+    }
+    let cancelled = false;
+    void getRelationshipWithPersona(personaId)
+      .then((rel) => {
+        if (!cancelled) setRelationship(rel);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [personaId, isCurrentUserPersona, friends, getRelationshipWithPersona]);
 
   useEffect(() => {
     if (!personaId) return;
@@ -768,6 +796,58 @@ const PersonaDetail = () => {
               >
                 {persona.category === 'ai' || !isCurrentUserPersona ? '发起私聊' : 'AI 灵感对话'}
               </motion.button>
+
+              {!isCurrentUserPersona && persona.category !== 'ai' && (
+                <motion.button
+                  type="button"
+                  disabled={friendBusy}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.99 }}
+                  onClick={async () => {
+                    if (friendBusy) return;
+                    setFriendBusy(true);
+                    try {
+                      if (relationship.status === 'friend') {
+                        await removeFriend(persona._id, relationship.matchedMyPersonaId);
+                      } else if (relationship.status === 'received' && relationship.incomingRequestId) {
+                        await acceptRequest(relationship.incomingRequestId);
+                      } else if (relationship.status === 'sent' && relationship.outgoingRequestId) {
+                        await cancelRequest(relationship.outgoingRequestId);
+                      } else {
+                        const myName =
+                          currentPersona?.displayName || currentPersona?.name || '旅人';
+                        await sendRequest(
+                          persona._id,
+                          `你好，我是 ${myName}，想和你成为好友`
+                        );
+                      }
+                      const nextRel = await getRelationshipWithPersona(persona._id);
+                      setRelationship(nextRel);
+                    } finally {
+                      setFriendBusy(false);
+                    }
+                  }}
+                  className={`sm:col-span-2 min-h-[44px] py-3 rounded-xl font-semibold shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-60 ${
+                    relationship.status === 'friend'
+                      ? 'bg-slate-100 dark:bg-slate-700/80 text-rose-600 dark:text-rose-400 hover:bg-rose-50 border border-slate-200 dark:border-slate-600'
+                      : relationship.status === 'received'
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white'
+                      : relationship.status === 'sent'
+                      ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/40'
+                      : 'bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/40 hover:bg-sky-100'
+                  }`}
+                >
+                  {friendBusy
+                    ? '处理中...'
+                    : relationship.status === 'friend'
+                    ? '已是好友 · 解除好友关系'
+                    : relationship.status === 'received'
+                    ? '同意对方的好友申请'
+                    : relationship.status === 'sent'
+                    ? '已发送好友申请（点击撤回）'
+                    : '发送好友申请'}
+                </motion.button>
+              )}
 
               {!isCurrentUserPersona &&
                 persona.category === 'public' &&

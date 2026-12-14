@@ -1,10 +1,12 @@
 // client/src/services/inviteApi.ts
-// Supabase 邀请码云端接口（含普通管理员月配额校验，无钻石奖励）
+// Supabase 邀请码云端接口（4 级角色配额隔离，无钻石奖励）
 
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
+export type InviteCodeType = 'user' | 'admin' | 'super_admin' | 'owner';
+
 export interface AdminGrantCodePayload {
-  type?: 'user' | 'admin' | 'super_admin' | 'admin_grant';
+  type?: InviteCodeType | 'admin_grant';
   maxUses?: number;
   expiresInDays?: number;
   customCode?: string;
@@ -36,7 +38,7 @@ export interface ReferralStatsResponse {
 export interface AdminGrantCodeItem {
   _id: string;
   code: string;
-  type: 'user' | 'admin' | 'super_admin';
+  type: InviteCodeType;
   createdBy: { username: string; role: string };
   usedBy?: { username: string; email: string };
   usedAt?: string;
@@ -47,8 +49,9 @@ export interface AdminGrantCodeItem {
   usesCount: number;
 }
 
-function normalizeInviteType(raw?: string | null): 'user' | 'admin' | 'super_admin' {
+function normalizeInviteType(raw?: string | null): InviteCodeType {
   const val = String(raw || '').toLowerCase().trim();
+  if (val === 'owner') return 'owner';
   if (val === 'super_admin') return 'super_admin';
   if (val === 'admin' || val === 'admin_grant') return 'admin';
   return 'user';
@@ -150,7 +153,6 @@ export const inviteApi = {
       };
     }
 
-    // 兼容尚未执行新 SQL 迁移时的降级统计
     const {
       data: { user },
     } = await supabase.auth.getUser();
@@ -168,9 +170,9 @@ export const inviteApi = {
       .select('role')
       .eq('id', user.id)
       .maybeSingle();
-    const role = ((prof?.role || 'user') as InviteQuotaInfo['role']);
+    const role = (prof?.role || 'user') as InviteQuotaInfo['role'];
 
-    if (role === 'owner' || role === 'super_admin') {
+    if (role === 'owner') {
       return {
         role,
         adminInviteMonthlyLimit: null,
@@ -179,6 +181,16 @@ export const inviteApi = {
       };
     }
 
+    if (role === 'admin' || role === 'user') {
+      return {
+        role,
+        adminInviteMonthlyLimit: 0,
+        adminInviteUsedThisMonth: 0,
+        adminInviteRemaining: 0,
+      };
+    }
+
+    // super_admin: 每月最多 1 个 admin 邀请码
     const monthStart = new Date();
     monthStart.setDate(1);
     monthStart.setHours(0, 0, 0, 0);
@@ -193,9 +205,9 @@ export const inviteApi = {
     const used = Number(count ?? 0);
     return {
       role,
-      adminInviteMonthlyLimit: role === 'admin' ? 1 : 0,
+      adminInviteMonthlyLimit: 1,
       adminInviteUsedThisMonth: used,
-      adminInviteRemaining: role === 'admin' ? Math.max(0, 1 - used) : 0,
+      adminInviteRemaining: Math.max(0, 1 - used),
       monthStart: monthStart.toISOString(),
     };
   },
@@ -212,7 +224,6 @@ export const inviteApi = {
     const maxUses = Math.max(1, Math.min(1000, Number(payload.maxUses || 1)));
     const expiresInDays = Math.max(1, Math.min(365, Number(payload.expiresInDays || 30)));
 
-    // 优先走数据库原子 RPC（含月配额并发锁与权限校验）
     const { data, error } = await supabase.rpc('rpc_create_invite_code', {
       p_type: normalizedType,
       p_custom_code: custom,
@@ -242,13 +253,17 @@ export const inviteApi = {
     // 若 RPC 尚未执行迁移，前端执行同级校验后写入
     const quota = await inviteApi.getQuota();
     if (quota.role === 'admin') {
-      if (normalizedType === 'super_admin') {
-        throw new Error('普通管理员不可创建超级管理员邀请码');
+      if (normalizedType !== 'user') {
+        throw new Error('普通管理员仅允许创建普通用户邀请码');
+      }
+    } else if (quota.role === 'super_admin') {
+      if (normalizedType === 'super_admin' || normalizedType === 'owner') {
+        throw new Error('仅站长可创建超级管理员或站长邀请码');
       }
       if (normalizedType === 'admin' && (quota.adminInviteRemaining ?? 0) <= 0) {
-        throw new Error('普通管理员每月最多创建 1 个管理员邀请码，本月配额已用完');
+        throw new Error('超级管理员每月最多创建 1 个管理员邀请码，本月配额已用完');
       }
-    } else if (quota.role !== 'owner' && quota.role !== 'super_admin') {
+    } else if (quota.role !== 'owner') {
       throw new Error('仅管理员可创建邀请码');
     }
 

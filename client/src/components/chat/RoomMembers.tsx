@@ -7,7 +7,8 @@ import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets
 import { useAppData } from '../../contexts/AppDataContext';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
-import { Bot } from 'lucide-react';
+import { useFriend } from '../../contexts/FriendContext';
+import { Bot, UserPlus, MessageCircle, Check, Clock } from 'lucide-react';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
 
@@ -55,6 +56,7 @@ const RoomMembers = () => {
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { currentPersona, userInfo } = useAppData();
+  const { friendsMap, requests, outgoingRequests, sendRequest, acceptRequest } = useFriend();
   const [members, setMembers] = useState<Member[]>([]);
   const [aiMembers, setAiMembers] = useState<RoomAiMember[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,6 +64,7 @@ const RoomMembers = () => {
   const [showKickConfirm, setShowKickConfirm] = useState<string | null>(null);
   const [showSetAdmin, setShowSetAdmin] = useState<string | null>(null);
   const [showTransferConfirm, setShowTransferConfirm] = useState<string | null>(null);
+  const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
 
   const loadMembers = useCallback(async () => {
     if (!roomId) return;
@@ -292,6 +295,16 @@ const RoomMembers = () => {
             const isSelf =
               (userInfo?._id && member.userId === userInfo._id) ||
               (currentPersona?._id && pObj?._id === currentPersona._id);
+            const targetPersonaId = pObj?._id || '';
+            const isFriendWithMember = Boolean(targetPersonaId && friendsMap[targetPersonaId]);
+            const incomingFromMember = targetPersonaId
+              ? requests.find(
+                  (r: any) => String(r.fromPersona?.id || r.fromPersona?._id || '') === targetPersonaId
+                )
+              : undefined;
+            const outgoingToMember = targetPersonaId
+              ? outgoingRequests.some((r) => String(r.toPersona?.id || '') === targetPersonaId)
+              : false;
 
             return (
               <div
@@ -300,8 +313,15 @@ const RoomMembers = () => {
                   theme === 'dark' ? 'bg-gray-800 hover:bg-gray-700' : 'bg-white hover:bg-gray-50'
                 } shadow-sm`}
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (targetPersonaId) navigate(`/persona/${targetPersonaId}`);
+                    }}
+                    disabled={!targetPersonaId}
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left hover:opacity-90 transition disabled:cursor-default"
+                  >
                     <AvatarFrame
                       avatarUrl={avatarUrl}
                       frameName={frameName}
@@ -330,9 +350,63 @@ const RoomMembers = () => {
                         )}
                       </div>
                     </div>
-                  </div>
+                  </button>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isSelf && targetPersonaId && (
+                      isFriendWithMember ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/private-chat/${targetPersonaId}`)}
+                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-600 text-white font-medium transition"
+                          title="发起私聊"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>私聊</span>
+                        </button>
+                      ) : incomingFromMember ? (
+                        <button
+                          type="button"
+                          disabled={friendBusyId === targetPersonaId}
+                          onClick={async () => {
+                            const reqId = incomingFromMember.id || incomingFromMember._id;
+                            if (!reqId) return;
+                            setFriendBusyId(targetPersonaId);
+                            await acceptRequest(reqId);
+                            setFriendBusyId(null);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium transition disabled:opacity-60"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>同意</span>
+                        </button>
+                      ) : outgoingToMember ? (
+                        <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>已申请</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={friendBusyId === targetPersonaId}
+                          onClick={async () => {
+                            setFriendBusyId(targetPersonaId);
+                            const myName =
+                              currentPersona?.displayName || currentPersona?.name || '旅人';
+                            await sendRequest(
+                              targetPersonaId,
+                              `你好，我是群友 ${myName}，想和你成为好友`
+                            );
+                            setFriendBusyId(null);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-900/30 hover:bg-sky-100 text-sky-600 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/50 font-medium transition disabled:opacity-60"
+                          title="发送好友申请"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>加好友</span>
+                        </button>
+                      )
+                    )}
                     <span
                       className={`text-xs px-2 py-1 rounded-full ${
                         member.role === 'owner'

@@ -410,8 +410,15 @@ export function mapSupabaseUserToAppUser(
       ? profileRole
       : 'user';
 
+  const rawFrozenUntil =
+    typeof profile?.frozen_until === 'string' && profile.frozen_until
+      ? profile.frozen_until
+      : null;
+  const rawFreezeReason =
+    typeof profile?.freeze_reason === 'string' ? profile.freeze_reason : null;
+
   const profileStatus = profile?.status;
-  const status: User['status'] =
+  let status: User['status'] =
     profileStatus === 'active' ||
     profileStatus === 'banned' ||
     profileStatus === 'muted' ||
@@ -419,6 +426,13 @@ export function mapSupabaseUserToAppUser(
     profileStatus === 'away'
       ? profileStatus
       : 'online';
+
+  if (status === 'muted' && rawFrozenUntil) {
+    const expiresAt = new Date(rawFrozenUntil).getTime();
+    if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+      status = 'online';
+    }
+  }
 
   const paidDiamonds = Number(profile?.paid_diamonds ?? 0);
   const freeDiamonds = Number(profile?.free_diamonds ?? 0);
@@ -431,6 +445,8 @@ export function mapSupabaseUserToAppUser(
     avatar: (typeof profile?.avatar_url === 'string' && profile.avatar_url) || metaAvatar,
     role,
     status,
+    frozenUntil: status === 'muted' ? rawFrozenUntil : null,
+    freezeReason: status === 'muted' || status === 'banned' ? rawFreezeReason : null,
     hasAccess: profile ? Boolean(profile.has_access ?? true) : true,
     coins: Number(profile?.coins ?? 0),
     paidDiamonds,

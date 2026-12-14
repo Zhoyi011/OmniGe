@@ -1,11 +1,12 @@
 // client/src/components/friends/AddFriendModal.tsx
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useFriend } from '../../contexts/FriendContext';
 import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges } from '../common/RoleBadge';
-import { X, Search, UserPlus, Check, Clock, Send, Loader2, ArrowLeft } from 'lucide-react';
+import { X, Search, UserPlus, Clock, Send, Loader2, ArrowLeft, MessageCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { type SearchPersonaResult } from '../../services/friendApi';
 import { useI18n } from '../../i18n/I18nContext';
@@ -21,15 +22,18 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
   onClose,
   availablePersonas,
 }) => {
+  const navigate = useNavigate();
   const { sendRequest, acceptRequest, searchPersonas } = useFriend();
   const { personas: appPersonas, currentPersona } = useAppData();
   const { t } = useI18n();
 
-  const effectivePersonas = useMemo(() => {
-    const source =
-      availablePersonas && availablePersonas.length > 0 ? availablePersonas : appPersonas || [];
-    return source.filter((p: any) => !p?.status || p.status === 'approved');
+  const allSourcePersonas = useMemo(() => {
+    return availablePersonas && availablePersonas.length > 0 ? availablePersonas : appPersonas || [];
   }, [availablePersonas, appPersonas]);
+
+  const approvedPersonas = useMemo(() => {
+    return allSourcePersonas.filter((p: any) => !p?.status || p.status === 'approved');
+  }, [allSourcePersonas]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [results, setResults] = useState<SearchPersonaResult[]>([]);
@@ -43,6 +47,13 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
   const [step, setStep] = useState<'search' | 'confirm'>('search');
 
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const effectivePersonas = useMemo(() => {
+    if (selectedTarget?.category === 'ai' && approvedPersonas.length === 0) {
+      return allSourcePersonas;
+    }
+    return approvedPersonas;
+  }, [allSourcePersonas, approvedPersonas, selectedTarget?.category]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -96,7 +107,8 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
 
   const handleSelectTarget = (persona: SearchPersonaResult) => {
     if (persona.isFriend) {
-      toast(t('friends.alreadyFriend'));
+      onClose();
+      navigate(`/private-chat/${persona.id}`);
       return;
     }
     if (persona.requestStatus === 'sent') {
@@ -108,13 +120,15 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
     }
 
     setSelectedTarget(persona);
-    if (effectivePersonas.length > 0) {
+    const pool =
+      persona.category === 'ai' && approvedPersonas.length === 0
+        ? allSourcePersonas
+        : approvedPersonas;
+    if (pool.length > 0) {
       const preferred =
         (currentPersona &&
-          effectivePersonas.find(
-            (p: any) => String(p._id || p.id) === String(currentPersona._id)
-          )) ||
-        effectivePersonas[0];
+          pool.find((p: any) => String(p._id || p.id) === String(currentPersona._id))) ||
+        pool[0];
       setSelectedPersona(preferred);
     } else {
       setSelectedPersona(null);
@@ -272,10 +286,18 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
                   </div>
 
                   {persona.isFriend && (
-                    <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0 whitespace-nowrap">
-                      <Check className="w-3.5 h-3.5" />
-                      {t('friends.alreadyFriend')}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClose();
+                        navigate(`/private-chat/${persona.id}`);
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap hover:bg-emerald-100 transition"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      私聊
+                    </button>
                   )}
                   {persona.requestStatus === 'sent' && (
                     <span className="text-xs font-medium text-amber-600 dark:text-amber-400 flex items-center gap-1 shrink-0 whitespace-nowrap">
@@ -348,7 +370,23 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
               {t('friends.chooseCardPrompt')}
             </label>
             {effectivePersonas.length === 0 ? (
-              <p className="text-sm text-rose-500">{t('friends.noCardWarning')}</p>
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                <p className="text-xs sm:text-sm text-amber-800 dark:text-amber-200 leading-relaxed">
+                  {allSourcePersonas.length > 0
+                    ? '你当前的角色卡还在审核中，通过审核或前往「角色大厅」领用公开角色后即可向真人玩家发送好友申请。'
+                    : t('friends.noCardWarning')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    navigate('/personas');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold transition"
+                >
+                  前往角色管理 / 领用角色
+                </button>
+              </div>
             ) : (
               <div className="flex flex-wrap gap-2">
                 {effectivePersonas.map((persona) => {

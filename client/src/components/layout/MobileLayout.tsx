@@ -107,7 +107,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
   const location = useLocation();
   const { isKeyboardOpen } = useKeyboardHeight();
   const { enterAFKManually, requestIOSPlayback } = useAFK();
-  const { unreadCount: friendUnreadCount } = useFriend();
+  const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
   const { logoutWithTransition } = useLogout();
   const { t } = useI18n();
 
@@ -288,6 +288,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             label: t('nav.friendsList'),
             action: 'friends',
             color: 'from-emerald-500 to-teal-500',
+            badge: totalDmUnread,
           },
           {
             icon: <UserPlus className="w-4 h-4" />,
@@ -389,7 +390,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         ],
       },
     ],
-    [friendUnreadCount, userData?.role, t]
+    [friendUnreadCount, totalDmUnread, userData?.role, t]
   );
 
   const handleMenuAction = useCallback(
@@ -522,7 +523,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
               aria-label={t('nav.openMenu')}
             >
               <Menu className="w-4 h-4" />
-              {friendUnreadCount > 0 && (
+              {(friendUnreadCount > 0 || totalDmUnread > 0) && (
                 <span className="absolute top-2 right-2 w-2 h-2 bg-rose-500 rounded-full" />
               )}
             </button>
@@ -603,9 +604,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
                     {tab.external && (
                       <ExternalLink className="w-2.5 h-2.5 absolute -top-0.5 -right-2.5 text-amber-500" />
                     )}
-                    {tab.id === 'chat' && unreadTotal > 0 && !active && (
+                    {tab.id === 'chat' && unreadTotal + totalDmUnread > 0 && !active && (
                       <span className="absolute -top-1 -right-2.5 min-w-[16px] h-4 bg-rose-500 text-white text-[9px] rounded-full flex items-center justify-center px-1 font-bold">
-                        {unreadTotal > 99 ? '99+' : unreadTotal}
+                        {unreadTotal + totalDmUnread > 99 ? '99+' : unreadTotal + totalDmUnread}
                       </span>
                     )}
                   </div>
@@ -786,7 +787,14 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             >
               <FriendRequests
                 onClose={() => setShowFriendRequests(false)}
-                onAccept={() => setShowFriendRequests(false)}
+                onAccept={(pid) => {
+                  setShowFriendRequests(false);
+                  if (pid) navigate(`/private-chat/${pid}`);
+                }}
+                onMessage={(pid) => {
+                  setShowFriendRequests(false);
+                  if (pid) navigate(`/private-chat/${pid}`);
+                }}
               />
             </motion.div>
           </div>

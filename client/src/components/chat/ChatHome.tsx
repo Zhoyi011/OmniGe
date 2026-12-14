@@ -24,7 +24,7 @@ import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import TranslatableMessage from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass } from 'lucide-react';
+import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing } from 'lucide-react';
 import MusicSearchModal from './MusicSearchModal';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
 import { musicApi } from '../../services/musicApi';
@@ -37,6 +37,7 @@ import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { OnboardingModal, ONBOARDING_CROP_SCOPE, ONBOARDING_DRAFT_KEY } from '../onboarding/OnboardingModal';
 import { userApi } from '../../services/userApi';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useFriend } from '../../contexts/FriendContext';
 import { useCropDraft } from '../../contexts/CropDraftContext';
 import { useByokPrompt } from '../../contexts/ByokPromptContext';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
@@ -46,6 +47,8 @@ import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
 import { useI18n } from '../../i18n/I18nContext';
+import AddFriendModal from '../friends/AddFriendModal';
+import FriendRequests from '../friends/FriendRequests';
 
 // [ChatHome] 组件模块加载
 
@@ -1018,7 +1021,17 @@ const ChatHome = () => {
     refreshUserInfo,
   } = useAppData();
   
+  const {
+    unreadCount: friendRequestCount,
+    dmUnreadByPersona,
+    lastDmByPersona,
+  } = useFriend();
+  const [showAddFriendModal, setShowAddFriendModal] = useState(false);
+  const [showFriendRequestsModal, setShowFriendRequestsModal] = useState(false);
+
   const currentRoomIdRef = useRef<string | null>(null);
+  const selectedRoomRef = useRef<Room | null>(null);
+  const selectedPersonaRef = useRef<Persona | null>(null);
   const [authChecked, setAuthChecked] = useState(Boolean(userInfo));
   const [user, setUser] = useState<any>(() =>
     userInfo ? { ...userInfo, uid: userInfo._id } : null
@@ -1047,6 +1060,17 @@ const ChatHome = () => {
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
   const [roomAiMembers, setRoomAiMembers] = useState<RoomAiMember[]>([]);
   const [aiThinkingNames, setAiThinkingNames] = useState<string[]>([]);
+
+  useEffect(() => {
+    selectedRoomRef.current = selectedRoom;
+  }, [selectedRoom]);
+
+  useEffect(() => {
+    selectedPersonaRef.current = selectedPersona;
+    if (selectedPersona) {
+      socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
+    }
+  }, [selectedPersona]);
   const [speakerMode, setSpeakerMode] = useState<'character' | 'self'>(() => {
     try {
       return localStorage.getItem('omnige_speaker_mode') === 'self' ? 'self' : 'character';
@@ -1979,16 +2003,42 @@ const ChatHome = () => {
     setReplyToMessage(null);
 
     try {
+      if (selectedPersona) {
+        socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
+      }
       const { message } = await roomApi.sendMessageWithReply(selectedRoom._id, messageContent, pid, {
         isAction,
         replyToId: currentReplyId,
         isEmoji,
         emojiUrl: isEmoji ? content : undefined,
         speakMode: effectiveMode,
-        metadata: { speakerMode: effectiveMode },
+        metadata: {
+          speakerMode: effectiveMode,
+          ...(selectedPersona
+            ? {
+                personaName: selectedPersona.name,
+                personaDisplayName: selectedPersona.displayName || selectedPersona.name,
+                personaAvatar: selectedPersona.avatar,
+                personaCategory: selectedPersona.category,
+                personaRoleMode: selectedPersona.roleMode,
+                personaAiOrigin: selectedPersona.aiOrigin ?? null,
+                personaInstanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
+                personaAvatarFrame:
+                  selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+              }
+            : {}),
+        },
       });
 
-      setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
+      setMessages((prev) => {
+        const next = prev.some((m) => m._id === message._id) ? prev : [...prev, message];
+        try {
+          localStorage.setItem(`cached_messages_${selectedRoom._id}`, JSON.stringify(next.slice(-40)));
+        } catch {
+          // ignore cache failure
+        }
+        return next;
+      });
 
       // 检测是否 @ 了群内 AI 共演伙伴（单条最多触发 2 位）
       if (!isEmoji && roomAiMembers.length > 0) {
@@ -2075,6 +2125,9 @@ const ChatHome = () => {
       }
       
       const currentReplyId = replyToMessage?._id;
+      if (selectedPersona) {
+        socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
+      }
       const { message } = await roomApi.sendMessageWithReply(
         selectedRoom._id,
         '[语音消息]',
@@ -2085,6 +2138,19 @@ const ChatHome = () => {
           isAudio: true,
           audioUrl: uploadResult.url,
           audioDuration: duration,
+          speakMode: speakerMode,
+          metadata: {
+            speakerMode,
+            personaName: selectedPersona.name,
+            personaDisplayName: selectedPersona.displayName || selectedPersona.name,
+            personaAvatar: selectedPersona.avatar,
+            personaCategory: selectedPersona.category,
+            personaRoleMode: selectedPersona.roleMode,
+            personaAiOrigin: selectedPersona.aiOrigin ?? null,
+            personaInstanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
+            personaAvatarFrame:
+              selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+          },
         }
       );
 
@@ -2095,7 +2161,7 @@ const ChatHome = () => {
       console.error('发送语音消息失败:', error);
       toast.error('发送失败，请重试');
     }
-  }, [selectedRoom, selectedPersona, user, replyToMessage]);
+  }, [selectedRoom, selectedPersona, user, replyToMessage, speakerMode]);
 
   // ========== 🎵 分享音乐 ==========
   const handleShareMusic = useCallback(async (music: any) => {
@@ -2124,6 +2190,7 @@ const ChatHome = () => {
     };
     
     try {
+      socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
       const { message } = await roomApi.sendMessageWithReply(
         selectedRoom._id,
         JSON.stringify(musicData),
@@ -2131,6 +2198,19 @@ const ChatHome = () => {
         {
           isAction: false,
           replyToId: replyToMessage?._id,
+          speakMode: speakerMode,
+          metadata: {
+            speakerMode,
+            personaName: selectedPersona.name,
+            personaDisplayName: selectedPersona.displayName || selectedPersona.name,
+            personaAvatar: selectedPersona.avatar,
+            personaCategory: selectedPersona.category,
+            personaRoleMode: selectedPersona.roleMode,
+            personaAiOrigin: selectedPersona.aiOrigin ?? null,
+            personaInstanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
+            personaAvatarFrame:
+              selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+          },
         }
       );
       setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
@@ -2499,18 +2579,55 @@ const ChatHome = () => {
     }
   }, [roomId, targetPersonaId, tabParam, isMobile, navigate, searchParams]);
 
-  // ⚡ 全局 Smart Polling 触发房间最新消息静默拉取与平滑增量追加
+  // ⚡ 全局 Smart Polling 触发房间最新消息静默拉取与平滑增量追加 + 自动修复“旅人”占位角色信息
   useEffect(() => {
     const handleSmartPollChat = async () => {
-      if (!selectedRoom || !selectedRoom._id) return;
+      const activeRoom = selectedRoomRef.current;
+      if (!activeRoom || !activeRoom._id) return;
       try {
-        const response = await roomApi.getMessagesWithLimit(selectedRoom._id, 30);
+        const response = await roomApi.getMessagesWithLimit(activeRoom._id, 30);
         if (response && Array.isArray(response.messages) && response.messages.length > 0) {
-          setMessages(prev => {
-            const existingIds = new Set(prev.map(m => m._id));
+          setMessages((prev) => {
+            const incomingById = new Map<string, Message>();
+            for (const m of response.messages) {
+              incomingById.set(m._id, m);
+            }
+
+            let changed = false;
+            const merged = prev.map((oldMsg) => {
+              const fresh = incomingById.get(oldMsg._id);
+              if (!fresh) return oldMsg;
+              const oldIsFallback =
+                !oldMsg.personaId?.name ||
+                oldMsg.personaId.name === '旅人' ||
+                !oldMsg.personaId.avatar;
+              const freshHasIdentity =
+                Boolean(fresh.personaId?.name && fresh.personaId.name !== '旅人') ||
+                Boolean(fresh.personaId?.avatar && fresh.personaId.avatar !== oldMsg.personaId?.avatar);
+              if (oldIsFallback && freshHasIdentity) {
+                changed = true;
+                return fresh;
+              }
+              return oldMsg;
+            });
+
+            const existingIds = new Set(merged.map((m) => m._id));
             const newMsgs = response.messages.filter((m: any) => !existingIds.has(m._id));
-            if (newMsgs.length === 0) return prev;
-            return [...prev, ...newMsgs];
+            if (newMsgs.length > 0) {
+              changed = true;
+            }
+            if (!changed) return prev;
+
+            const nextList = newMsgs.length > 0 ? [...merged, ...newMsgs] : merged;
+            try {
+              localStorage.setItem(
+                `cached_messages_${activeRoom._id}`,
+                JSON.stringify(nextList.slice(-40))
+              );
+            } catch {
+              // ignore storage error
+            }
+            return nextList;
           });
         }
       } catch {
@@ -2585,10 +2702,7 @@ const ChatHome = () => {
     void loadRoomPermissions();
   }, [loadRoomPermissions]);
 
-  const selectedPersonaRef = useRef(selectedPersona);
-  useEffect(() => {
-    selectedPersonaRef.current = selectedPersona;
-  }, [selectedPersona]);
+  // selectedPersonaRef 已在上方同步维护
 
   const loadRoomAiMembers = useCallback(async () => {
     if (!selectedRoom?._id) {
@@ -2640,7 +2754,7 @@ const ChatHome = () => {
     };
   }, [loadRoomAiMembers, loadRoomPermissions]);
 
-  // ========== Socket 事件 ==========
+  // ========== Socket 连接与事件（不破坏全局 Friend / AppData 监听器） ==========
   useEffect(() => {
     if (!authChecked || !user) return;
     const token = localStorage.getItem('token') || '';
@@ -2648,88 +2762,121 @@ const ChatHome = () => {
     if (!userId) return;
 
     socketService.connect(token, String(userId));
+  }, [authChecked, user?.uid, user?._id]);
+
+  useEffect(() => {
+    if (!authChecked || !user) return;
 
     const handleNewMessage = (message: any) => {
-      console.log('📨 [Socket] 收到新消息:', {
-        id: message._id,
-        content: message.content,
-        isAudio: message.isAudio,
-        isEmoji: message.isEmoji,
-        emojiUrl: message.emojiUrl,
-      });
-      
-      setMessages(prev => {
-        if (prev.some(m => m._id === message._id)) {
-          return prev;
-        }
-        const updated = [...prev, message];
-        if (selectedRoom) {
-          try {
-            localStorage.setItem(`cached_messages_${selectedRoom._id}`, JSON.stringify(updated.slice(-40)));
-          } catch (e) {
-            console.warn('❌ 写入本地新消息缓存失败:', e);
+      const activeRoom = selectedRoomRef.current;
+      const activePersona = selectedPersonaRef.current;
+      const msgRoomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
+
+      // 仅将属于当前已打开群聊的消息合入当前对话窗口，防止串房
+      if (!msgRoomId || !activeRoom || msgRoomId === activeRoom._id) {
+        setMessages((prev) => {
+          const existingIdx = prev.findIndex((m) => m._id === message._id);
+          let updated: Message[];
+          if (existingIdx >= 0) {
+            const oldMsg = prev[existingIdx];
+            const oldIsFallback =
+              !oldMsg.personaId?.name || oldMsg.personaId.name === '旅人' || !oldMsg.personaId.avatar;
+            const incomingIsRich = Boolean(
+              message.personaId?.name && message.personaId.name !== '旅人'
+            );
+            if (!oldIsFallback || !incomingIsRich) {
+              return prev;
+            }
+            updated = [...prev];
+            updated[existingIdx] = message;
+          } else {
+            updated = [...prev, message];
           }
-        }
-        return updated;
-      });
-      
-      const isSelf = selectedPersona && message.personaId?._id === selectedPersona._id;
+
+          if (activeRoom) {
+            try {
+              localStorage.setItem(
+                `cached_messages_${activeRoom._id}`,
+                JSON.stringify(updated.slice(-40))
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }
+          return updated;
+        });
+      }
+
+      const isSelf = activePersona && message.personaId?._id === activePersona._id;
       if (!isSelf && !message.isEmoji && !isGiftMessage(message.content) && !isRedPacketMessage(message.content)) {
         const frameName = getFrameNameFromUrl(message.personaId?.avatarFrame || message.personaId?.equipped?.avatarFrame);
-        toast.custom((t) => (
-          <div className={`bg-white dark:bg-gray-800 rounded-xl shadow-lg p-3 flex items-center gap-3 cursor-pointer ${t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'}`}
-            onClick={() => toast.dismiss(t.id)}>
-            <AvatarFrame
-              avatarUrl={message.personaId?.avatar || ''}
-              frameName={frameName}
-              size="sm"
-              className="notification"
-            />
-            <div className="flex-1 min-w-0">
-              <p className="font-medium text-sm truncate text-gray-800 dark:text-gray-200">{message.personaId?.displayName || message.personaId?.name}</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{message.content || '[表情]'}</p>
+        toast.custom(
+          (t) => (
+            <div
+              className={`bg-white dark:bg-gray-800 rounded-xl shadow-lg p-3 flex items-center gap-3 cursor-pointer ${
+                t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
+              }`}
+              onClick={() => toast.dismiss(t.id)}
+            >
+              <AvatarFrame
+                avatarUrl={message.personaId?.avatar || ''}
+                frameName={frameName}
+                size="sm"
+                className="notification"
+              />
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm truncate text-gray-800 dark:text-gray-200">
+                  {message.personaId?.displayName || message.personaId?.name || '旅人'}
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                  {message.content || '[表情]'}
+                </p>
+              </div>
             </div>
-          </div>
-        ), { duration: 3000, position: 'top-right' });
+          ),
+          { duration: 3000, position: 'top-right' }
+        );
         notificationService.onNewMessage();
       }
-      
-      const msgRoomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
-      if (msgRoomId && selectedRoom) {
-        if (selectedRoom._id === msgRoomId) {
-          try {
-            roomApi.markRead(selectedRoom._id);
-          } catch (e) {
-            console.error('自动已读失败:', e);
-          }
-        } else {
-          // 🔥 不再 setRooms，使用全局数据会自动更新
+
+      if (msgRoomId && activeRoom && activeRoom._id === msgRoomId) {
+        try {
+          void roomApi.markRead(activeRoom._id);
+        } catch (e) {
+          console.error('自动已读失败:', e);
         }
       }
     };
 
-    const handleMessageRecalled = (data: { messageId: string; recalledByName: string }) => {
-      setMessages(prev => prev.map(msg => 
-        msg._id === data.messageId 
-          ? { ...msg, content: `${msg.personaId?.displayName || msg.personaId?.name || '用户'} 撤回了一条消息`, isRecalled: true }
-          : msg
-      ));
+    const handleMessageRecalled = (data: { messageId: string; recalledByName?: string }) => {
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg._id === data.messageId
+            ? {
+                ...msg,
+                content: `${msg.personaId?.displayName || msg.personaId?.name || '用户'} 撤回了一条消息`,
+                isRecalled: true,
+              }
+            : msg
+        )
+      );
     };
 
     const handleMessageDeleted = (data: { messageId: string }) => {
-      console.log('其他用户删除了消息:', data.messageId);
+      setMessages((prev) => prev.filter((m) => m._id !== data.messageId));
     };
 
     const handleReconnect = () => {
-      console.log('🔄 [Socket] 重新连接成功，重新加载初始消息并重新加入房间');
       if (currentRoomIdRef.current) {
         loadInitialMessages();
       }
     };
 
     const handleUserTyping = (data: any) => {
-      if (data.roomId === selectedRoom?._id && data.personaId !== selectedPersona?._id) {
-        setTypingUsers(prev => {
+      const activeRoom = selectedRoomRef.current;
+      const activePersona = selectedPersonaRef.current;
+      if (data.roomId === activeRoom?._id && data.personaId !== activePersona?._id) {
+        setTypingUsers((prev) => {
           const updated = { ...prev };
           if (data.isTyping) {
             updated[data.personaId] = { name: data.personaName, timestamp: Date.now() };
@@ -2741,18 +2888,12 @@ const ChatHome = () => {
       }
     };
 
-    socketService.onNewMessage(handleNewMessage);
-    socketService.on('message-recalled', handleMessageRecalled);
-    socketService.on('message-deleted', handleMessageDeleted);
-    socketService.on('reconnect', handleReconnect);
-    socketService.on('user-typing', handleUserTyping);
-    socketService.onRoomOnlineCount((data) => {
-      // 🔥 不再 setRooms，使用全局数据会自动更新
-    });
+    const handleRoomOnlineCount = (_data: { roomId: string; count: number }) => {
+      // 全局数据自动更新
+    };
 
-    socketService.on('redpacket-sent', (data) => {
-      console.log('🧧 收到红包消息:', data);
-      
+    const handleRedpacketSent = (data: any) => {
+      const activeRoom = selectedRoomRef.current;
       const redpacketMessage = {
         _id: `temp_redpacket_${Date.now()}_${Math.random()}`,
         content: JSON.stringify({
@@ -2767,69 +2908,85 @@ const ChatHome = () => {
           targetPersonaName: data.targetPersonaId || undefined,
           createdAt: data.createdAt,
           status: 'active',
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
         }),
         isAction: false,
         createdAt: data.createdAt,
-        roomId: selectedRoom?._id,
+        roomId: activeRoom?._id,
         personaId: {
           _id: data.senderPersonaId,
           name: data.senderPersonaName,
           displayName: data.senderPersonaName,
-          avatar: undefined
+          avatar: undefined,
         },
-        userId: { _id: '' }
+        userId: { _id: '' },
       };
-      
-      setMessages(prev => [...prev, redpacketMessage]);
-    });
 
-    socketService.on('redpacket-claimed', (data) => {
-      console.log('🧧 红包被抢:', data);
-      setMessages(prev => prev.map(msg => {
-        if (isRedPacketMessage(msg.content)) {
-          try {
-            const content = JSON.parse(msg.content);
-            if (content.redPacketId === data.redPacketId) {
-              content.remainingCount = data.remainingCount;
-              if (data.isFinished) content.status = 'finished';
-              return { ...msg, content: JSON.stringify(content) };
-            }
-          } catch (e) {}
-        }
-        return msg;
-      }));
-    });
+      setMessages((prev) => [...prev, redpacketMessage]);
+    };
 
-    socketService.on('redpacket-finished', (data) => {
-      console.log('🧧 红包已抢完:', data);
-      setMessages(prev => prev.map(msg => {
-        if (isRedPacketMessage(msg.content)) {
-          try {
-            const content = JSON.parse(msg.content);
-            if (content.redPacketId === data.redPacketId) {
-              content.status = 'finished';
-              content.remainingCount = 0;
-              return { ...msg, content: JSON.stringify(content) };
+    const handleRedpacketClaimed = (data: any) => {
+      setMessages((prev) =>
+        prev.map((msg) => {
+          if (isRedPacketMessage(msg.content)) {
+            try {
+              const content = JSON.parse(msg.content);
+              if (content.redPacketId === data.redPacketId) {
+                content.remainingCount = data.remainingCount;
+                if (data.isFinished) content.status = 'finished';
+                return { ...msg, content: JSON.stringify(content) };
+              }
+            } catch {
+              // ignore
             }
-          } catch (e) {}
-        }
-        return msg;
-      }));
-    });
+          }
+          return msg;
+        })
+      );
+    };
+
+    const handleRedpacketFinished = (data: any) => {
+      setMessages((prev) =>
+        prev.map((msg) => {
+          if (isRedPacketMessage(msg.content)) {
+            try {
+              const content = JSON.parse(msg.content);
+              if (content.redPacketId === data.redPacketId) {
+                content.status = 'finished';
+                content.remainingCount = 0;
+                return { ...msg, content: JSON.stringify(content) };
+              }
+            } catch {
+              // ignore
+            }
+          }
+          return msg;
+        })
+      );
+    };
+
+    socketService.onNewMessage(handleNewMessage);
+    socketService.on('message-recalled', handleMessageRecalled);
+    socketService.on('message-deleted', handleMessageDeleted);
+    socketService.on('reconnect', handleReconnect);
+    socketService.on('user-typing', handleUserTyping);
+    socketService.onRoomOnlineCount(handleRoomOnlineCount);
+    socketService.on('redpacket-sent', handleRedpacketSent);
+    socketService.on('redpacket-claimed', handleRedpacketClaimed);
+    socketService.on('redpacket-finished', handleRedpacketFinished);
 
     return () => {
+      socketService.offNewMessage(handleNewMessage);
       socketService.off('message-recalled', handleMessageRecalled);
       socketService.off('message-deleted', handleMessageDeleted);
       socketService.off('reconnect', handleReconnect);
       socketService.off('user-typing', handleUserTyping);
-      socketService.off('redpacket-sent');
-      socketService.off('redpacket-claimed');
-      socketService.off('redpacket-finished');
-      socketService.removeAllListeners();
-      socketService.disconnect();
+      socketService.offRoomOnlineCount(handleRoomOnlineCount);
+      socketService.off('redpacket-sent', handleRedpacketSent);
+      socketService.off('redpacket-claimed', handleRedpacketClaimed);
+      socketService.off('redpacket-finished', handleRedpacketFinished);
     };
-  }, [authChecked, user?.uid, selectedPersona?._id, selectedRoom?._id]);
+  }, [authChecked, user?.uid, user?._id]);
 
   useEffect(() => {
     const roomIdStr = selectedRoom?._id;
@@ -2990,21 +3147,46 @@ const ChatHome = () => {
               发现公开群
             </button>
           </div>
-        ) : isMobile ? (
-          <div className="px-4 py-2 flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedPrivateChat(null);
-                setShowChatWindow(true);
-              }}
-              className="w-full bg-gradient-to-r from-sky-500 to-cyan-500 text-white py-2.5 rounded-xl hover:from-sky-600 hover:to-cyan-600 transition flex items-center justify-center gap-2 shadow-md text-sm font-medium"
-            >
-              <Users className="w-4 h-4" />
-              <span>好友与捏 AI 管理</span>
-            </button>
+        ) : (
+          <div className="px-4 py-2 space-y-2 flex-shrink-0">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddFriendModal(true)}
+                className="flex-1 min-h-[38px] bg-gradient-to-r from-sky-500 to-cyan-500 text-white py-2 px-3 rounded-xl hover:from-sky-600 hover:to-cyan-600 transition flex items-center justify-center gap-1.5 shadow-sm text-xs sm:text-sm font-medium whitespace-nowrap"
+              >
+                <UserPlus className="w-4 h-4" />
+                添加好友
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFriendRequestsModal(true)}
+                className="relative min-h-[38px] px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium whitespace-nowrap"
+              >
+                <BellRing className="w-4 h-4 text-sky-500" />
+                申请
+                {friendRequestCount > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.5 text-[10px] leading-none rounded-full bg-rose-500 text-white font-bold">
+                    {friendRequestCount > 99 ? '99+' : friendRequestCount}
+                  </span>
+                )}
+              </button>
+            </div>
+            {isMobile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPrivateChat(null);
+                  setShowChatWindow(true);
+                }}
+                className="w-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 py-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition flex items-center justify-center gap-2 text-xs font-medium"
+              >
+                <Users className="w-4 h-4 text-sky-500" />
+                <span>打开好友与 AI 管理中心</span>
+              </button>
+            )}
           </div>
-        ) : null}
+        )}
         
         <div className="flex border-b border-gray-200 dark:border-gray-800 flex-shrink-0">
           <button 
@@ -3181,9 +3363,12 @@ const ChatHome = () => {
                     if (!target) return null;
                     const tid = target._id || target.id || '';
                     const isSelected = selectedPrivateChat?.id === tid && !isMobile;
+                    const unread = dmUnreadByPersona[tid] || 0;
+                    const lastMsg = lastDmByPersona[tid];
+                    const frameName = getFrameNameFromUrl(target.avatarFrame || target.equipped?.avatarFrame);
                     return (
                       <div
-                        key={`ai-${item._id}`}
+                        key={`ai-${tid || item.id || item._id}`}
                         onClick={() => {
                           if (isMobile) setShowChatWindow(true);
                           navigate(`/private-chat/${tid}`);
@@ -3194,24 +3379,34 @@ const ChatHome = () => {
                       >
                         <AvatarFrame
                           avatarUrl={target.avatar || DEFAULT_AVATAR_URL}
+                          frameName={frameName}
                           size="sm"
                           className="flex-shrink-0"
                         />
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
-                              {target.displayName || target.name}
-                            </span>
-                            <RoleIdentityBadges
-                              category={target.category || 'ai'}
-                              roleMode={target.roleMode}
-                              aiOrigin={target.aiOrigin}
-                              instanceNumber={target.instanceNumber}
-                              sameNameNumber={target.sameNameNumber}
-                            />
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                              <span className="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
+                                {target.displayName || target.name}
+                              </span>
+                              <RoleIdentityBadges
+                                category={target.category || 'ai'}
+                                roleMode={target.roleMode}
+                                aiOrigin={target.aiOrigin}
+                                instanceNumber={target.instanceNumber}
+                                sameNameNumber={target.sameNameNumber}
+                              />
+                            </div>
+                            {unread > 0 && (
+                              <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-semibold flex-shrink-0">
+                                {unread > 99 ? '99+' : unread}
+                              </span>
+                            )}
                           </div>
-                          {target.description && (
-                            <p className="text-xs text-gray-400 truncate mt-0.5">{target.description}</p>
+                          {(lastMsg?.content || target.signature || target.description) && (
+                            <p className="text-xs text-gray-400 truncate mt-0.5">
+                              {lastMsg?.content || target.signature || target.description}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -3230,9 +3425,12 @@ const ChatHome = () => {
                     if (!target) return null;
                     const tid = target._id || target.id || '';
                     const isSelected = selectedPrivateChat?.id === tid && !isMobile;
+                    const unread = dmUnreadByPersona[tid] || 0;
+                    const lastMsg = lastDmByPersona[tid];
+                    const frameName = getFrameNameFromUrl(target.avatarFrame || target.equipped?.avatarFrame);
                     return (
                       <div
-                        key={`fr-${item._id}`}
+                        key={`fr-${tid || item.id || item._id}`}
                         onClick={() => {
                           if (isMobile) setShowChatWindow(true);
                           navigate(`/private-chat/${tid}`);
@@ -3243,24 +3441,34 @@ const ChatHome = () => {
                       >
                         <AvatarFrame
                           avatarUrl={target.avatar || DEFAULT_AVATAR_URL}
+                          frameName={frameName}
                           size="sm"
                           className="flex-shrink-0"
                         />
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
-                              {target.displayName || target.name}
-                            </span>
-                            <RoleIdentityBadges
-                              category={target.category}
-                              roleMode={target.roleMode}
-                              aiOrigin={target.aiOrigin}
-                              instanceNumber={target.instanceNumber}
-                              sameNameNumber={target.sameNameNumber}
-                            />
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                              <span className="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
+                                {target.displayName || target.name}
+                              </span>
+                              <RoleIdentityBadges
+                                category={target.category}
+                                roleMode={target.roleMode}
+                                aiOrigin={target.aiOrigin}
+                                instanceNumber={target.instanceNumber}
+                                sameNameNumber={target.sameNameNumber}
+                              />
+                            </div>
+                            {unread > 0 && (
+                              <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-semibold flex-shrink-0">
+                                {unread > 99 ? '99+' : unread}
+                              </span>
+                            )}
                           </div>
-                          {target.description && (
-                            <p className="text-xs text-gray-400 truncate mt-0.5">{target.description}</p>
+                          {(lastMsg?.content || target.signature || target.description) && (
+                            <p className="text-xs text-gray-400 truncate mt-0.5">
+                              {lastMsg?.content || target.signature || target.description}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -3271,7 +3479,7 @@ const ChatHome = () => {
 
               {aiPartners.length === 0 && humanFriends.length === 0 && (
                 <div className="text-center py-10 px-4 text-sm text-gray-400 dark:text-gray-500">
-                  {q ? '未找到匹配好友或 AI 伙伴' : '点击右侧好友面板添加好友或创建专属 AI'}
+                  {q ? '未找到匹配好友或 AI 伙伴' : '点击上方「添加好友」或右侧好友面板开始聊天'}
                 </div>
               )}
             </div>
@@ -3782,6 +3990,23 @@ const ChatHome = () => {
           }}
         />
       )}
+
+      {/* 添加好友 & 好友申请弹窗（跨三端一致） */}
+      <AddFriendModal
+        isOpen={showAddFriendModal}
+        onClose={() => setShowAddFriendModal(false)}
+      />
+      <FriendRequests
+        isOpen={showFriendRequestsModal}
+        onClose={() => setShowFriendRequestsModal(false)}
+        onAccept={(personaId) => {
+          setShowFriendRequestsModal(false);
+          if (personaId) {
+            if (isMobile) setShowChatWindow(true);
+            navigate(`/private-chat/${personaId}`);
+          }
+        }}
+      />
 
       {/* 统一三端新手初始化向导 */}
       <OnboardingModal

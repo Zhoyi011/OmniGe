@@ -1,14 +1,20 @@
 // client/src/services/friendApi.ts
-// 角色好友关系与好友动态流 Supabase 原生接口
+// 角色好友关系、好友动态流与独立私聊（private_messages）Supabase 原生接口
 
 import { OFFICIAL_WEIMING_PERSONA_ID, resolvePersonaAvatar } from '../constants/assets';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { SpeechStyleConfig } from '../types/ai';
+import { mapDbPrivateMessage } from './mappers';
+import { socketService } from './socket';
 
 export { OFFICIAL_WEIMING_PERSONA_ID };
 
+const PRIVATE_MESSAGE_SELECT =
+  '*, sender_persona:sender_persona_id(id, name, display_name, avatar_url, role_mode, category, ai_origin, instance_number, same_name_number, equipped, level, title)';
+
 export interface FriendPersona {
   id: string;
+  _id?: string;
   userId?: string;
   name: string;
   displayName?: string;
@@ -28,6 +34,7 @@ export interface FriendPersona {
   linkedAiPersonaId?: string | null;
   speechStyleConfig?: SpeechStyleConfig;
   isPublic?: boolean;
+  status?: string;
   isDefaultPinnedAi?: boolean;
   signature?: string;
   friendCode?: string;
@@ -37,6 +44,7 @@ export interface FriendPersona {
 
 export interface Friend {
   id: string;
+  _id?: string;
   myPersonaId?: string;
   friend: FriendPersona;
   createdAt: string;
@@ -46,8 +54,19 @@ export type RequestPersona = FriendPersona;
 
 export interface FriendRequest {
   id: string;
+  _id?: string;
   toPersonaId?: string;
   fromPersona: RequestPersona;
+  message: string;
+  createdAt: string;
+}
+
+export interface OutgoingFriendRequest {
+  id: string;
+  _id?: string;
+  fromPersonaId: string;
+  fromPersona?: RequestPersona;
+  toPersona: RequestPersona;
   message: string;
   createdAt: string;
 }
@@ -56,6 +75,33 @@ export interface SearchPersonaResult extends FriendPersona {
   isFriend: boolean;
   requestStatus: 'sent' | 'received' | null;
   pendingRequestId?: string;
+}
+
+export interface RelationshipDetails {
+  status: 'self' | 'friend' | 'sent' | 'received' | 'none';
+  matchedMyPersonaId?: string;
+  friendshipId?: string;
+  incomingRequestId?: string;
+  outgoingRequestId?: string;
+  isAiAuto?: boolean;
+}
+
+export type PrivateChatMessage = ReturnType<typeof mapDbPrivateMessage>;
+
+export interface DmLastMessageSummary {
+  content: string;
+  createdAt: string;
+  isAction?: boolean;
+  isRecalled?: boolean;
+  isEmoji?: boolean;
+  isAudio?: boolean;
+  senderPersonaId?: string;
+}
+
+export interface DmInboxSummary {
+  unreadByPersona: Record<string, number>;
+  lastMessageByPersona: Record<string, DmLastMessageSummary>;
+  totalDmUnread: number;
 }
 
 export interface FeedPost {
@@ -92,31 +138,64 @@ interface ApiResponse<T> {
   message?: string;
 }
 
+function isMissingRpcOrTableError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('could not find the function') ||
+    msg.includes('schema cache') ||
+    msg.includes('does not exist')
+  );
+}
+
+function escapeIlikePattern(raw: string): string {
+  return raw.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+}
+
 export async function getCurrentPersonaContext(requireAuth = true) {
   if (!isSupabaseConfigured) {
     if (requireAuth) throw new Error('Supabase 未配置');
-    return { userId: null, activePersonaId: null, myPersonaIds: [] as string[] };
+    return {
+      userId: null,
+      activePersonaId: null,
+      myPersonaIds: [] as string[],
+      approvedPersonaIds: [] as string[],
+    };
   }
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) {
     if (requireAuth) throw new Error('请先登录');
-    return { userId: null, activePersonaId: null, myPersonaIds: [] as string[] };
+    return {
+      userId: null,
+      activePersonaId: null,
+      myPersonaIds: [] as string[],
+      approvedPersonaIds: [] as string[],
+    };
   }
 
   const [{ data: profile }, { data: personas, error: personaErr }] = await Promise.all([
     supabase.from('profiles').select('active_persona_id').eq('id', user.id).maybeSingle(),
     supabase
       .from('personas')
-      .select('id')
+      .select('id, status')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false }),
   ]);
 
   if (personaErr) throw personaErr;
 
-  const myIds = (personas || []).map((p: any) => String(p.id));
+  const rows = (personas || []) as Array<{ id: string; status?: string | null }>;
+  const myIds = rows.map((p) => String(p.id));
+  const approvedIds = rows
+    .filter((p) => !p.status || p.status === 'approved')
+    .map((p) => String(p.id));
+
   const savedLocal = (() => {
     try {
       return localStorage.getItem('lastUsedPersonaId');
@@ -130,10 +209,16 @@ export async function getCurrentPersonaContext(requireAuth = true) {
       ? profile.active_persona_id
       : null) ||
     (savedLocal && myIds.includes(savedLocal) ? savedLocal : null) ||
+    approvedIds[0] ||
     myIds[0] ||
     null;
 
-  return { userId: user.id, activePersonaId: activeId, myPersonaIds: myIds };
+  return {
+    userId: user.id,
+    activePersonaId: activeId,
+    myPersonaIds: myIds,
+    approvedPersonaIds: approvedIds,
+  };
 }
 
 function mapFriendPersona(p: Record<string, any>): FriendPersona {
@@ -154,14 +239,16 @@ function mapFriendPersona(p: Record<string, any>): FriendPersona {
     category === 'original' || (category === 'ai' && aiOrigin === 'original');
   const rawNum = p.instance_number ?? p.same_name_number;
   const instanceNumber = !isOriginal && rawNum != null ? Number(rawNum) : null;
+  const pid = String(p.id);
 
   return {
-    id: String(p.id),
+    id: pid,
+    _id: pid,
     userId: p.user_id ? String(p.user_id) : undefined,
     name: String(p.name || '旅人'),
     displayName: String(p.display_name || p.name || '旅人'),
     avatar: resolvePersonaAvatar({
-      id: p.id ? String(p.id) : null,
+      id: p.id ? pid : null,
       linkedId: p.linked_ai_persona_id ? String(p.linked_ai_persona_id) : null,
       name: p.name ? String(p.name) : null,
       category,
@@ -193,7 +280,8 @@ function mapFriendPersona(p: Record<string, any>): FriendPersona {
         ? (p.speech_style_config as SpeechStyleConfig)
         : undefined,
     isPublic: p.is_public !== false,
-    isDefaultPinnedAi: String(p.id) === OFFICIAL_WEIMING_PERSONA_ID,
+    status: p.status ? String(p.status) : undefined,
+    isDefaultPinnedAi: pid === OFFICIAL_WEIMING_PERSONA_ID,
     signature: String(p.signature || p.description || ''),
     friendCode: p.friend_code || undefined,
     lastUsedAt: p.last_used_at || undefined,
@@ -208,6 +296,7 @@ export const friendApi = {
 
     const seenFriendIds = new Set<string>();
     const list: Friend[] = [];
+    const rawPersonaRows: Record<string, any>[] = [];
 
     if (myPersonaIds.length > 0) {
       const idList = myPersonaIds.join(',');
@@ -228,8 +317,10 @@ export const friendApi = {
         const other = Array.isArray(rawOther) ? rawOther[0] : rawOther;
         if (!other || seenFriendIds.has(String(other.id))) continue;
         seenFriendIds.add(String(other.id));
+        rawPersonaRows.push(other as Record<string, any>);
         list.push({
           id: String(row.id),
+          _id: String(row.id),
           myPersonaId: isRequesterMine ? String(row.persona_id) : String(row.friend_persona_id),
           friend: mapFriendPersona(other as Record<string, any>),
           createdAt: String(row.created_at),
@@ -253,12 +344,19 @@ export const friendApi = {
       // 如果当前激活角色刚好就是这个 AI 角色卡本身，不展示自己和自己私聊
       if (activePersonaId && pid === String(activePersonaId)) continue;
       seenFriendIds.add(pid);
+      rawPersonaRows.push(row);
+      const aiRowId = `ai-contact-${pid}`;
       aiPinnedList.push({
-        id: `ai-contact-${pid}`,
+        id: aiRowId,
+        _id: aiRowId,
         myPersonaId: activePersonaId || myPersonaIds[0] || undefined,
         friend: mapFriendPersona(row),
         createdAt: String(row.created_at || new Date().toISOString()),
       });
+    }
+
+    if (rawPersonaRows.length > 0) {
+      socketService.cachePersonaSummaries(rawPersonaRows);
     }
 
     // 「未明」置顶在前，方便直接发起 AI 私聊
@@ -285,50 +383,227 @@ export const friendApi = {
       .order('created_at', { ascending: false });
 
     if (error) throw error;
+    const rawRequesters: Record<string, any>[] = [];
     const list: FriendRequest[] = (data || [])
       .filter((row: any) => row.requester)
-      .map((row: any) => ({
-        id: String(row.id),
-        toPersonaId: row.friend_persona_id ? String(row.friend_persona_id) : undefined,
-        fromPersona: mapFriendPersona(row.requester as Record<string, any>),
-        message: String(row.request_message || '').trim() || '请求添加为角色好友',
-        createdAt: String(row.created_at),
-      }));
+      .map((row: any) => {
+        const reqObj = Array.isArray(row.requester) ? row.requester[0] : row.requester;
+        if (reqObj) rawRequesters.push(reqObj as Record<string, any>);
+        return {
+          id: String(row.id),
+          _id: String(row.id),
+          toPersonaId: row.friend_persona_id ? String(row.friend_persona_id) : undefined,
+          fromPersona: mapFriendPersona(reqObj as Record<string, any>),
+          message: String(row.request_message || '').trim() || '请求添加为角色好友',
+          createdAt: String(row.created_at),
+        };
+      });
+
+    if (rawRequesters.length > 0) {
+      socketService.cachePersonaSummaries(rawRequesters);
+    }
 
     return { success: true, data: list };
+  },
+
+  getOutgoingRequests: async (): Promise<ApiResponse<OutgoingFriendRequest[]>> => {
+    const { userId, myPersonaIds } = await getCurrentPersonaContext(false);
+    if (!userId || myPersonaIds.length === 0) return { success: true, data: [] };
+
+    const { data, error } = await supabase
+      .from('friendships')
+      .select(
+        'id, persona_id, friend_persona_id, request_message, created_at, requester:personas!friendships_persona_id_fkey(*), recipient:personas!friendships_friend_persona_id_fkey(*)'
+      )
+      .eq('status', 'pending')
+      .in('persona_id', myPersonaIds)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    const rawPersonas: Record<string, any>[] = [];
+    const list: OutgoingFriendRequest[] = (data || [])
+      .filter((row: any) => row.recipient)
+      .map((row: any) => {
+        const recObj = Array.isArray(row.recipient) ? row.recipient[0] : row.recipient;
+        const reqObj = Array.isArray(row.requester) ? row.requester[0] : row.requester;
+        if (recObj) rawPersonas.push(recObj);
+        if (reqObj) rawPersonas.push(reqObj);
+        return {
+          id: String(row.id),
+          _id: String(row.id),
+          fromPersonaId: String(row.persona_id),
+          fromPersona: reqObj ? mapFriendPersona(reqObj) : undefined,
+          toPersona: mapFriendPersona(recObj),
+          message: String(row.request_message || '').trim() || '等待对方确认中',
+          createdAt: String(row.created_at),
+        };
+      });
+
+    if (rawPersonas.length > 0) {
+      socketService.cachePersonaSummaries(rawPersonas);
+    }
+
+    return { success: true, data: list };
+  },
+
+  getRelationshipDetails: async (
+    targetPersonaId: string,
+    myPersonaIdsOverride?: string[]
+  ): Promise<RelationshipDetails> => {
+    const ctx = await getCurrentPersonaContext(false);
+    const myIds = myPersonaIdsOverride?.length ? myPersonaIdsOverride : ctx.myPersonaIds;
+    const cleanTarget = (targetPersonaId || '').trim();
+    if (!cleanTarget) return { status: 'none' };
+
+    const { data: targetRow } = await supabase
+      .from('personas')
+      .select('id, user_id, category, is_public, status')
+      .eq('id', cleanTarget)
+      .maybeSingle();
+
+    const isAiAuto =
+      targetRow?.category === 'ai' &&
+      (!targetRow.status || targetRow.status === 'approved') &&
+      (targetRow.is_public !== false || !targetRow.user_id || targetRow.user_id === ctx.userId);
+
+    if (myIds.includes(cleanTarget)) {
+      return { status: 'self', isAiAuto };
+    }
+    if (isAiAuto) {
+      return {
+        status: 'friend',
+        matchedMyPersonaId: ctx.activePersonaId || myIds[0],
+        isAiAuto: true,
+      };
+    }
+    if (myIds.length === 0) {
+      return { status: 'none', isAiAuto: false };
+    }
+
+    const idList = myIds.join(',');
+    const { data: rels } = await supabase
+      .from('friendships')
+      .select('id, persona_id, friend_persona_id, status')
+      .in('status', ['accepted', 'pending'])
+      .or(
+        `and(persona_id.in.(${idList}),friend_persona_id.eq.${cleanTarget}),and(friend_persona_id.in.(${idList}),persona_id.eq.${cleanTarget})`
+      );
+
+    const rows = (rels || []) as Array<{
+      id: string;
+      persona_id: string;
+      friend_persona_id: string;
+      status: string;
+    }>;
+
+    const accepted = rows.find((r) => r.status === 'accepted');
+    if (accepted) {
+      const myMatched = myIds.includes(String(accepted.persona_id))
+        ? String(accepted.persona_id)
+        : String(accepted.friend_persona_id);
+      return {
+        status: 'friend',
+        matchedMyPersonaId: myMatched,
+        friendshipId: String(accepted.id),
+        isAiAuto: false,
+      };
+    }
+
+    const incoming = rows.find(
+      (r) => r.status === 'pending' && myIds.includes(String(r.friend_persona_id))
+    );
+    if (incoming) {
+      return {
+        status: 'received',
+        matchedMyPersonaId: String(incoming.friend_persona_id),
+        incomingRequestId: String(incoming.id),
+        isAiAuto: false,
+      };
+    }
+
+    const outgoing = rows.find(
+      (r) => r.status === 'pending' && myIds.includes(String(r.persona_id))
+    );
+    if (outgoing) {
+      return {
+        status: 'sent',
+        matchedMyPersonaId: String(outgoing.persona_id),
+        outgoingRequestId: String(outgoing.id),
+        isAiAuto: false,
+      };
+    }
+
+    return { status: 'none', isAiAuto: false };
   },
 
   sendRequest: async (
     toPersonaId: string,
     message?: string,
     fromPersonaId?: string
-  ): Promise<ApiResponse<null>> => {
-    const { userId, activePersonaId, myPersonaIds } = await getCurrentPersonaContext(true);
+  ): Promise<ApiResponse<{ status?: string; autoAccepted?: boolean; friendshipId?: string } | null>> => {
+    const { userId, activePersonaId, myPersonaIds, approvedPersonaIds } =
+      await getCurrentPersonaContext(true);
     if (!userId) throw new Error('请先登录');
-
-    const resolvedFromId =
-      fromPersonaId && myPersonaIds.includes(fromPersonaId)
-        ? fromPersonaId
-        : activePersonaId;
-
-    if (!resolvedFromId) {
-      throw new Error('请先创建一个角色后再添加好友');
-    }
 
     const { data: targetPersona } = await supabase
       .from('personas')
-      .select('id, category, is_public, user_id')
+      .select('id, category, is_public, user_id, status, name, display_name')
       .eq('id', toPersonaId)
       .maybeSingle();
 
     const isAutoAcceptAi =
       targetPersona?.category === 'ai' &&
-      (targetPersona.is_public !== false || String(targetPersona.user_id || '') === userId);
+      (!targetPersona.status || targetPersona.status === 'approved') &&
+      (targetPersona.is_public !== false ||
+        !targetPersona.user_id ||
+        String(targetPersona.user_id) === userId);
 
-    if (resolvedFromId === toPersonaId || (!isAutoAcceptAi && myPersonaIds.includes(toPersonaId))) {
-      throw new Error('不能添加自己的角色为好友');
+    const resolvedFromId =
+      (fromPersonaId && myPersonaIds.includes(fromPersonaId) ? fromPersonaId : null) ||
+      (activePersonaId && (isAutoAcceptAi || approvedPersonaIds.includes(activePersonaId))
+        ? activePersonaId
+        : null) ||
+      approvedPersonaIds[0] ||
+      activePersonaId;
+
+    if (!resolvedFromId) {
+      throw new Error('请先创建或领用至少一个角色后再添加好友');
     }
 
+    if (resolvedFromId === toPersonaId || (!isAutoAcceptAi && myPersonaIds.includes(toPersonaId))) {
+      throw new Error('不能添加自己账号下的其他真人角色为好友');
+    }
+
+    const cleanMessage = (message || '').trim();
+
+    // 优先走 SECURITY DEFINER RPC（自带双向并发锁定、自动互加与通知派发）
+    const { data: rpcData, error: rpcError } = await supabase.rpc('rpc_send_friend_request', {
+      p_from_persona_id: resolvedFromId,
+      p_to_persona_id: toPersonaId,
+      p_message: cleanMessage,
+    });
+
+    if (!rpcError) {
+      const payload = (rpcData || {}) as Record<string, any>;
+      return {
+        success: true,
+        data: {
+          status: payload.status ? String(payload.status) : undefined,
+          autoAccepted: Boolean(payload.autoAccepted),
+          friendshipId: payload.friendshipId ? String(payload.friendshipId) : undefined,
+        },
+        message:
+          (typeof payload.message === 'string' && payload.message) ||
+          (isAutoAcceptAi ? '已添加 AI 角色为好友，可立即发起私聊 ✨' : '好友申请已发送 ✨'),
+      };
+    }
+
+    if (!isMissingRpcOrTableError(rpcError)) {
+      throw new Error(rpcError.message || '发送好友申请失败');
+    }
+
+    // 兼容未执行最新 SQL 迁移的回退路径
     const { data: existingRows, error: checkErr } = await supabase
       .from('friendships')
       .select('id, persona_id, friend_persona_id, status')
@@ -341,7 +616,7 @@ export const friendApi = {
     const existing = (existingRows || [])[0] as any;
     if (existing) {
       if (existing.status === 'accepted') {
-        throw new Error('你们已经是好友了');
+        return { success: true, data: { status: 'accepted', friendshipId: String(existing.id) }, message: '你们已经是好友了 ✨' };
       }
       if (existing.status === 'pending') {
         if (String(existing.persona_id) === String(toPersonaId)) {
@@ -359,21 +634,50 @@ export const friendApi = {
       persona_id: resolvedFromId,
       friend_persona_id: toPersonaId,
       status: isAutoAcceptAi ? 'accepted' : 'pending',
-      request_message: (message || '').trim(),
+      request_message: cleanMessage,
     });
-    if (error) throw error;
+    if (error) {
+      if (error.code === '23505') {
+        throw new Error('已存在相同角色的好友记录或申请');
+      }
+      throw error;
+    }
 
     return {
       success: true,
-      data: null,
+      data: { status: isAutoAcceptAi ? 'accepted' : 'pending', autoAccepted: isAutoAcceptAi },
       message: isAutoAcceptAi ? '已添加 AI 角色为好友，可立即发起私聊 ✨' : '好友申请已发送 ✨',
     };
   },
 
   handleRequest: async (
     requestId: string,
-    action: 'accept' | 'reject'
+    action: 'accept' | 'reject' | 'cancel'
   ): Promise<ApiResponse<null>> => {
+    const { data: rpcData, error: rpcError } = await supabase.rpc('rpc_respond_friend_request', {
+      p_request_id: requestId,
+      p_action: action,
+    });
+
+    if (!rpcError) {
+      const payload = (rpcData || {}) as Record<string, any>;
+      return {
+        success: true,
+        data: null,
+        message:
+          (typeof payload.message === 'string' && payload.message) ||
+          (action === 'accept'
+            ? '已同意好友申请 ✨'
+            : action === 'cancel'
+            ? '已撤回好友申请'
+            : '已忽略好友申请'),
+      };
+    }
+
+    if (!isMissingRpcOrTableError(rpcError)) {
+      throw new Error(rpcError.message || '处理好友申请失败');
+    }
+
     if (action === 'accept') {
       const { error } = await supabase
         .from('friendships')
@@ -388,15 +692,41 @@ export const friendApi = {
     return {
       success: true,
       data: null,
-      message: action === 'accept' ? '已同意好友申请 ✨' : '已忽略好友申请',
+      message:
+        action === 'accept'
+          ? '已同意好友申请 ✨'
+          : action === 'cancel'
+          ? '已撤回好友申请'
+          : '已忽略好友申请',
     };
   },
 
-  deleteFriend: async (friendPersonaId: string): Promise<ApiResponse<null>> => {
-    const { myPersonaIds } = await getCurrentPersonaContext(true);
-    if (myPersonaIds.length === 0) return { success: true, data: null };
+  deleteFriend: async (
+    friendPersonaId: string,
+    myPersonaId?: string
+  ): Promise<ApiResponse<null>> => {
+    const { error: rpcError } = await supabase.rpc('rpc_remove_friend', {
+      p_friend_persona_id: friendPersonaId,
+      p_my_persona_id: myPersonaId || null,
+    });
 
-    const idList = myPersonaIds.join(',');
+    if (!rpcError) {
+      return {
+        success: true,
+        data: null,
+        message: '已解除好友关系',
+      };
+    }
+
+    if (!isMissingRpcOrTableError(rpcError)) {
+      throw new Error(rpcError.message || '解除好友失败');
+    }
+
+    const { myPersonaIds } = await getCurrentPersonaContext(true);
+    const scopeIds = myPersonaId ? [myPersonaId] : myPersonaIds;
+    if (scopeIds.length === 0) return { success: true, data: null };
+
+    const idList = scopeIds.join(',');
     const { error } = await supabase
       .from('friendships')
       .delete()
@@ -413,20 +743,21 @@ export const friendApi = {
   },
 
   searchPersonas: async (q: string): Promise<ApiResponse<SearchPersonaResult[]>> => {
-    const queryText = q.trim();
+    const queryText = q.replace(/[,()]/g, ' ').trim();
     if (!queryText) return { success: true, data: [] };
 
     const { myPersonaIds } = await getCurrentPersonaContext(true);
+    const escaped = escapeIlikePattern(queryText);
 
     const { data: rows, error } = await supabase
       .from('personas')
       .select('*')
       .eq('status', 'approved')
       .or(
-        `name.ilike.%${queryText}%,display_name.ilike.%${queryText}%,friend_code.ilike.%${queryText}%`
+        `name.ilike.%${escaped}%,display_name.ilike.%${escaped}%,friend_code.ilike.%${escaped}%`
       )
       .order('created_at', { ascending: false })
-      .limit(24);
+      .limit(30);
 
     if (error) throw error;
 
@@ -460,29 +791,230 @@ export const friendApi = {
       }
     }
 
-    const results: SearchPersonaResult[] = (rows || [])
-      .filter((r: any) => !myPersonaIds.includes(String(r.id)) && r.is_public !== false)
-      .map((r: any) => {
-        const pid = String(r.id);
-        const isFriend = friendSet.has(pid) || pid === OFFICIAL_WEIMING_PERSONA_ID;
-        const pendingRequestId = receivedMap.get(pid);
-        const requestStatus: 'sent' | 'received' | null = isFriend
-          ? null
-          : pendingRequestId
-          ? 'received'
-          : sentSet.has(pid)
-          ? 'sent'
-          : null;
+    const filteredRows = (rows || []).filter(
+      (r: any) => !myPersonaIds.includes(String(r.id)) && r.is_public !== false
+    );
+    if (filteredRows.length > 0) {
+      socketService.cachePersonaSummaries(filteredRows as Record<string, any>[]);
+    }
 
-        return {
-          ...mapFriendPersona(r),
-          isFriend,
-          requestStatus,
-          pendingRequestId,
-        };
-      });
+    const results: SearchPersonaResult[] = filteredRows.map((r: any) => {
+      const pid = String(r.id);
+      const isFriend = friendSet.has(pid) || pid === OFFICIAL_WEIMING_PERSONA_ID;
+      const pendingRequestId = receivedMap.get(pid);
+      const requestStatus: 'sent' | 'received' | null = isFriend
+        ? null
+        : pendingRequestId
+        ? 'received'
+        : sentSet.has(pid)
+        ? 'sent'
+        : null;
+
+      return {
+        ...mapFriendPersona(r),
+        isFriend,
+        requestStatus,
+        pendingRequestId,
+      };
+    });
 
     return { success: true, data: results };
+  },
+
+  // ==================== 独立私聊 API（public.private_messages） ====================
+
+  getPrivateMessages: async (
+    dmKey: string,
+    limit = 60,
+    beforeIso?: string
+  ): Promise<PrivateChatMessage[]> => {
+    const cleanKey = (dmKey || '').trim();
+    if (!cleanKey) return [];
+
+    const { userId } = await getCurrentPersonaContext(false);
+
+    let builder = supabase
+      .from('private_messages')
+      .select(PRIVATE_MESSAGE_SELECT)
+      .eq('dm_key', cleanKey)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (beforeIso) {
+      builder = builder.lt('created_at', beforeIso);
+    }
+
+    const { data, error } = await builder;
+    if (error) {
+      if (isMissingRpcOrTableError(error)) {
+        throw new Error('请先在 Supabase SQL Editor 执行最新数据库迁移脚本 20261215_friends_dm_realtime_fix.sql');
+      }
+      throw error;
+    }
+
+    const rawSenders: Record<string, any>[] = [];
+    const visibleRows = (data || []).filter((row: any) => {
+      if (userId && String(row.sender_user_id) === userId && row.is_deleted_by_sender) {
+        return false;
+      }
+      if (userId && String(row.receiver_user_id) === userId && row.is_deleted_by_receiver) {
+        return false;
+      }
+      if (row.sender_persona && typeof row.sender_persona === 'object') {
+        rawSenders.push(row.sender_persona as Record<string, any>);
+      }
+      return true;
+    });
+
+    if (rawSenders.length > 0) {
+      socketService.cachePersonaSummaries(rawSenders);
+    }
+
+    return visibleRows.reverse().map((row) => mapDbPrivateMessage(row as Record<string, any>));
+  },
+
+  sendPrivateMessage: async (params: {
+    senderPersonaId: string;
+    receiverPersonaId: string;
+    content: string;
+    speakMode?: 'character' | 'self';
+    isAction?: boolean;
+    isEmoji?: boolean;
+    emojiUrl?: string;
+    isAudio?: boolean;
+    audioUrl?: string;
+    audioDuration?: number;
+    replyToId?: string;
+    metadata?: Record<string, any>;
+  }): Promise<PrivateChatMessage> => {
+    const { data, error } = await supabase.rpc('rpc_send_private_message', {
+      p_sender_persona_id: params.senderPersonaId,
+      p_receiver_persona_id: params.receiverPersonaId,
+      p_content: params.content,
+      p_speak_mode: params.speakMode || 'character',
+      p_is_action: Boolean(params.isAction),
+      p_is_emoji: Boolean(params.isEmoji),
+      p_emoji_url: params.emojiUrl || null,
+      p_is_audio: Boolean(params.isAudio),
+      p_audio_url: params.audioUrl || null,
+      p_audio_duration: params.audioDuration ?? null,
+      p_reply_to: params.replyToId || null,
+      p_metadata: params.metadata || {},
+    });
+
+    if (error) {
+      if (isMissingRpcOrTableError(error)) {
+        throw new Error('请先在 Supabase SQL Editor 执行最新数据库迁移脚本 20261215_friends_dm_realtime_fix.sql');
+      }
+      throw new Error(error.message || '发送私聊消息失败');
+    }
+
+    const row = data as Record<string, any>;
+    if (row?.sender_persona && typeof row.sender_persona === 'object') {
+      socketService.cachePersonaSummary(row.sender_persona as Record<string, any>);
+    }
+
+    return mapDbPrivateMessage(row);
+  },
+
+  markDmRead: async (dmKey: string): Promise<void> => {
+    if (!dmKey) return;
+    const { error } = await supabase.rpc('rpc_mark_dm_read', { p_dm_key: dmKey });
+    if (error && !isMissingRpcOrTableError(error)) {
+      console.warn('[friendApi] markDmRead failed:', error.message);
+    }
+  },
+
+  recallPrivateMessage: async (messageId: string): Promise<void> => {
+    const { error } = await supabase.rpc('rpc_recall_private_message', {
+      p_message_id: messageId,
+    });
+    if (error) throw new Error(error.message || '撤回失败');
+  },
+
+  deletePrivateMessage: async (messageId: string): Promise<void> => {
+    const { error } = await supabase.rpc('rpc_delete_private_message', {
+      p_message_id: messageId,
+    });
+    if (error) throw new Error(error.message || '删除失败');
+  },
+
+  getDmInboxSummaries: async (): Promise<DmInboxSummary> => {
+    const empty: DmInboxSummary = {
+      unreadByPersona: {},
+      lastMessageByPersona: {},
+      totalDmUnread: 0,
+    };
+
+    const { userId, myPersonaIds } = await getCurrentPersonaContext(false);
+    if (!userId) return empty;
+
+    const { data, error } = await supabase
+      .from('private_messages')
+      .select(
+        'id, dm_key, sender_user_id, receiver_user_id, sender_persona_id, receiver_persona_id, content, is_action, is_emoji, is_audio, is_read, is_recalled, is_deleted_by_sender, is_deleted_by_receiver, created_at'
+      )
+      .or(`sender_user_id.eq.${userId},receiver_user_id.eq.${userId}`)
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (error) {
+      if (isMissingRpcOrTableError(error)) {
+        return empty;
+      }
+      return empty;
+    }
+
+    const mySet = new Set(myPersonaIds);
+    const unreadByPersona: Record<string, number> = {};
+    const lastMessageByPersona: Record<string, DmLastMessageSummary> = {};
+    let totalDmUnread = 0;
+
+    for (const row of (data || []) as any[]) {
+      const isMeSender = String(row.sender_user_id) === userId;
+      const isMeReceiver = String(row.receiver_user_id) === userId;
+      if (isMeSender && row.is_deleted_by_sender) continue;
+      if (isMeReceiver && row.is_deleted_by_receiver) continue;
+
+      const senderPid = String(row.sender_persona_id || '');
+      const receiverPid = String(row.receiver_persona_id || '');
+      const peerPid = isMeSender
+        ? receiverPid
+        : mySet.has(senderPid) && !mySet.has(receiverPid)
+        ? receiverPid
+        : senderPid;
+
+      if (!peerPid) continue;
+
+      if (!lastMessageByPersona[peerPid]) {
+        lastMessageByPersona[peerPid] = {
+          content: row.is_recalled
+            ? '消息已撤回'
+            : row.is_audio
+            ? '[语音消息]'
+            : row.is_emoji
+            ? '[表情]'
+            : String(row.content || ''),
+          createdAt: String(row.created_at),
+          isAction: Boolean(row.is_action),
+          isRecalled: Boolean(row.is_recalled),
+          isEmoji: Boolean(row.is_emoji),
+          isAudio: Boolean(row.is_audio),
+          senderPersonaId: senderPid,
+        };
+      }
+
+      if (isMeReceiver && !isMeSender && !row.is_read) {
+        unreadByPersona[peerPid] = (unreadByPersona[peerPid] || 0) + 1;
+        totalDmUnread += 1;
+      }
+    }
+
+    return {
+      unreadByPersona,
+      lastMessageByPersona,
+      totalDmUnread,
+    };
   },
 
   getFriendFeed: async (limit = 30): Promise<ApiResponse<FeedPost[]>> => {
@@ -509,6 +1041,9 @@ export const friendApi = {
     const posts: FeedPost[] = (data || []).map((row: any) => {
       const likes = Array.isArray(row.post_likes) ? row.post_likes : [];
       const persona = row.personas;
+      if (persona && typeof persona === 'object') {
+        socketService.cachePersonaSummary(persona as Record<string, any>);
+      }
       const frame = persona?.equipped?.avatarFrame;
       const pCategory =
         persona?.category === 'ai' || persona?.category === 'original' || persona?.category === 'public'

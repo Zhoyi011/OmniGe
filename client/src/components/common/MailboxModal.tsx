@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Mail, Bell, Users, Heart, ShieldAlert, Check, X, 
-  Trash2, CheckCheck, Sparkles, ChevronLeft 
+  Trash2, CheckCheck, Sparkles, ChevronLeft, MessageCircle 
 } from 'lucide-react';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useFriend } from '../../contexts/FriendContext';
@@ -17,7 +18,9 @@ interface Props {
 export type CategoryTab = 'all' | 'friend' | 'social' | 'system';
 
 export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
+  const navigate = useNavigate();
   const { 
+    personas,
     notifications, 
     friendRequests, 
     refreshFriends, 
@@ -37,31 +40,51 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const [deletedMailIds, setDeletedMailIds] = useState<Set<string>>(new Set());
   const [selectedMail, setSelectedMail] = useState<any | null>(null);
 
+  const myPersonaNameById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    (personas || []).forEach((p: any) => {
+      const pid = String(p._id || p.id || '');
+      if (pid) map.set(pid, p.displayName || p.name || '我的角色');
+    });
+    return map;
+  }, [personas]);
+
   // 合并各种系统与互动消息生成统一邮件条目
   const mailItems = React.useMemo(() => {
     const list: any[] = [];
 
-    // 1. 好友请求 (好友互动)
-    (friendRequests || []).forEach(req => {
+    // 1. 好友请求 (兼容 id / _id 与 fromPersona / fromPersonaId)
+    (friendRequests || []).forEach((req: any) => {
+      const reqId = String(req.id || req._id || '');
+      if (!reqId) return;
+      const fromP = req.fromPersona || req.fromPersonaId;
+      const fromName = fromP?.displayName || fromP?.name || '星海旅人';
+      const fromPersonaId = fromP?.id || fromP?._id ? String(fromP.id || fromP._id) : undefined;
+      const toPersonaName = req.toPersonaId ? myPersonaNameById.get(String(req.toPersonaId)) : undefined;
+      const reqMsg = req.message ? `\n附言：「${req.message}」` : '';
+
       list.push({
-        id: `friend_req_${req._id}`,
-        rawId: req._id,
+        id: `friend_req_${reqId}`,
+        rawId: reqId,
         category: 'friend',
         type: 'friend_request',
         title: '收到新的好友申请',
-        content: `【${req.fromPersonaId?.displayName || req.fromPersonaId?.name || '用户'}】请求添加你为好友`,
+        content: toPersonaName
+          ? `【${fromName}】请求添加你的角色【${toPersonaName}】为好友${reqMsg}`
+          : `【${fromName}】请求添加你的角色为好友${reqMsg}`,
         time: req.createdAt || new Date().toISOString(),
-        read: localReadIds.has(`friend_req_${req._id}`),
-        fromAvatar: req.fromPersonaId?.avatar,
-        fromFrame: req.fromPersonaId?.avatarFrame,
-        fromName: req.fromPersonaId?.displayName || req.fromPersonaId?.name,
+        read: localReadIds.has(`friend_req_${reqId}`),
+        fromAvatar: fromP?.avatar,
+        fromFrame: fromP?.avatarFrame || fromP?.equipped?.avatarFrame,
+        fromName,
+        fromPersonaId,
         actions: 'friend_request_buttons',
         original: req
       });
     });
 
     // 2. 通用系统通知 (从 Notifications 中拉取)
-    (notifications || []).forEach(n => {
+    (notifications || []).forEach((n: any) => {
       let cat: CategoryTab = 'system';
       if (n.type?.includes('friend') || n.type?.includes('like') || n.type?.includes('comment')) {
         cat = n.type?.includes('friend') ? 'friend' : 'social';
@@ -72,10 +95,11 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         rawId: n._id,
         category: cat,
         type: n.type || 'system_notice',
-        title: n.title || (cat === 'social' ? '动态社交提醒' : '系统官方通知'),
+        title: n.title || (cat === 'social' ? '动态社交提醒' : cat === 'friend' ? '好友动态通知' : '系统官方通知'),
         content: n.message || n.content || '您有一条新消息，请查收',
         time: n.createdAt || new Date().toISOString(),
         read: n.read || localReadIds.has(`notif_${n._id}`),
+        fromPersonaId: n.metadata?.fromPersonaId ? String(n.metadata.fromPersonaId) : undefined,
         original: n
       });
     });
@@ -84,7 +108,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
     return list
       .filter(item => !deletedMailIds.has(item.id))
       .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
-  }, [friendRequests, notifications, localReadIds, deletedMailIds]);
+  }, [friendRequests, notifications, localReadIds, deletedMailIds, myPersonaNameById]);
 
   // 根据分类与未读进行筛选
   const filteredMails = mailItems.filter(mail => {
@@ -103,19 +127,33 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
   }, [filteredMails, selectedMail]);
 
   // 处理好友同意/拒绝
-  const handleFriendResponse = async (mail: any, status: 'accepted' | 'rejected') => {
+  const handleFriendResponse = async (
+    mail: any,
+    status: 'accepted' | 'rejected',
+    openChatAfterAccept = false
+  ) => {
+    if (!mail.rawId) {
+      toast.error('好友申请标识缺失，请刷新后重试');
+      return;
+    }
     setRespondingId(mail.id);
     try {
-      if (status === 'accepted') {
-        await acceptRequest(mail.rawId);
-        toast.success('已同意好友申请');
-      } else {
-        await rejectRequest(mail.rawId);
-        toast.success('已拒绝好友申请');
+      const ok =
+        status === 'accepted'
+          ? await acceptRequest(mail.rawId)
+          : await rejectRequest(mail.rawId);
+      if (ok) {
+        setLocalReadIds(prev => new Set(prev).add(mail.id));
+        if (selectedMail?.id === mail.id) {
+          setSelectedMail(null);
+        }
+        await refreshFriends();
+        if (openChatAfterAccept && mail.fromPersonaId) {
+          onClose();
+          navigate(`/private-chat/${mail.fromPersonaId}`);
+        }
       }
-      setLocalReadIds(prev => new Set(prev).add(mail.id));
-      await refreshFriends();
-    } catch (err) {
+    } catch {
       toast.error('操作失败');
     } finally {
       setRespondingId(null);
@@ -130,35 +168,47 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
     toast.success('已将所有邮件标为已读');
   };
 
-  // 清空已读
+  // 清空已读（仅清理通知，保留待处理好友申请）
   const handleClearRead = async () => {
-    const readIds = mailItems.filter(m => m.read).map(m => m.id);
+    const readNotifIds = mailItems
+      .filter(m => m.read && m.type !== 'friend_request')
+      .map(m => m.id);
     setDeletedMailIds(prev => {
       const next = new Set(prev);
-      readIds.forEach(id => next.add(id));
+      readNotifIds.forEach(id => next.add(id));
       return next;
     });
-    setSelectedMail(null);
+    if (selectedMail && readNotifIds.includes(selectedMail.id)) {
+      setSelectedMail(null);
+    }
     await deleteReadNotifications();
-    toast.success('已清空所有已读邮件 (已永久从云端移除)');
+    toast.success('已清空所有已读通知邮件');
   };
 
-  // 清空全部
+  // 清空全部（保留待处理好友申请）
   const handleClearAll = async () => {
-    const allIds = mailItems.map(m => m.id);
+    const notifIds = mailItems
+      .filter(m => m.type !== 'friend_request')
+      .map(m => m.id);
     setDeletedMailIds(prev => {
       const next = new Set(prev);
-      allIds.forEach(id => next.add(id));
+      notifIds.forEach(id => next.add(id));
       return next;
     });
-    setSelectedMail(null);
+    if (selectedMail && selectedMail.type !== 'friend_request') {
+      setSelectedMail(null);
+    }
     await deleteAllNotifications();
-    toast.success('信箱已全量清空 (已永久从云端移除)');
+    toast.success('已清空所有系统与社交通知（待处理好友申请已保留）');
   };
 
-  // 单条彻底删除
+  // 单条彻底删除 / 忽略申请
   const handleDeleteSingle = async (mail: any, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (mail.type === 'friend_request') {
+      await handleFriendResponse(mail, 'rejected');
+      return;
+    }
     setDeletedMailIds(prev => new Set(prev).add(mail.id));
     if (selectedMail?.id === mail.id) {
       setSelectedMail(null);
@@ -174,7 +224,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
     setSelectedMail(mail);
     if (!mail.read) {
       setLocalReadIds(prev => new Set(prev).add(mail.id));
-      if (mail.rawId && mail.category !== 'friend') {
+      if (mail.rawId && mail.type !== 'friend_request') {
         markNotificationRead(mail.rawId);
       }
     }
@@ -423,11 +473,11 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                         </span>
                         <button
                           onClick={(e) => handleDeleteSingle(selectedMail, e)}
-                          title="从云端永久移除此邮件"
+                          title={selectedMail.type === 'friend_request' ? '忽略并移除该好友申请' : '从云端永久移除此邮件'}
                           className="px-2.5 py-1 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs rounded-full border border-rose-200 dark:border-rose-500/20 transition flex items-center gap-1 font-medium cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>删除</span>
+                          <span>{selectedMail.type === 'friend_request' ? '忽略申请' : '删除'}</span>
                         </button>
                       </div>
                     </div>
@@ -440,22 +490,48 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
                     {/* 好友请求内嵌操作 */}
                     {selectedMail.actions === 'friend_request_buttons' && (
-                      <div className="pt-4 flex items-center gap-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="pt-4 flex flex-wrap items-center gap-2.5 border-t border-slate-100 dark:border-slate-800">
                         <button
                           disabled={respondingId === selectedMail.id}
                           onClick={() => handleFriendResponse(selectedMail, 'accepted')}
-                          className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-90 active:scale-95 text-white text-xs font-bold rounded-2xl transition shadow-md flex items-center gap-1.5 cursor-pointer"
+                          className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-90 active:scale-95 text-white text-xs font-bold rounded-2xl transition shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <Check className="w-4 h-4" />
                           <span>同意好友请求</span>
                         </button>
+                        {selectedMail.fromPersonaId && (
+                          <button
+                            disabled={respondingId === selectedMail.id}
+                            onClick={() => handleFriendResponse(selectedMail, 'accepted', true)}
+                            className="px-4 py-2 bg-gradient-to-r from-sky-500 to-cyan-500 hover:opacity-90 active:scale-95 text-white text-xs font-bold rounded-2xl transition shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            <span>同意并私聊</span>
+                          </button>
+                        )}
                         <button
                           disabled={respondingId === selectedMail.id}
                           onClick={() => handleFriendResponse(selectedMail, 'rejected')}
-                          className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-2xl transition border border-slate-200 dark:border-slate-700 cursor-pointer"
+                          className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-2xl transition border border-slate-200 dark:border-slate-700 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                         >
                           <X className="w-4 h-4" />
                           <span>拒绝申请</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* 好友通过通知快捷前往私聊 */}
+                    {selectedMail.type === 'friend_accepted' && selectedMail.fromPersonaId && (
+                      <div className="pt-4 flex items-center gap-2.5 border-t border-slate-100 dark:border-slate-800">
+                        <button
+                          onClick={() => {
+                            onClose();
+                            navigate(`/private-chat/${selectedMail.fromPersonaId}`);
+                          }}
+                          className="px-4 py-2 bg-gradient-to-r from-sky-500 to-cyan-500 hover:opacity-90 active:scale-95 text-white text-xs font-bold rounded-2xl transition shadow-md flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          <span>前往私聊</span>
                         </button>
                       </div>
                     )}

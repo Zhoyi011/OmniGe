@@ -76,6 +76,47 @@ export interface AiFieldDraftRequest {
   speechStyle?: SpeechStyleConfig;
 }
 
+export interface DuplicatePersonaMatch {
+  key: string;
+  name: string;
+  avatar: string;
+  category: 'public' | 'original' | 'ai';
+  aiOrigin?: 'public' | 'original' | null;
+  description: string;
+  exactMatch: boolean;
+  totalCount: number;
+  approvedCount: number;
+  pendingCount: number;
+}
+
+export interface DuplicatePersonaCheckResult {
+  exists: boolean;
+  exactExists: boolean;
+  matches: DuplicatePersonaMatch[];
+}
+
+export interface UniqueCharacterDirectoryItem {
+  key: string;
+  id: string;
+  name: string;
+  category: 'public' | 'original' | 'ai';
+  aiOrigin?: 'public' | 'original' | null;
+  avatar: string;
+  description: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export interface AiPersonaReviewResult {
+  completenessScore: number;
+  completenessSummary: string;
+  canonChecked: boolean;
+  canonMatchSummary: string;
+  complianceIssues: string[];
+  recommendation: 'approve' | 'reject' | 'needs_revision';
+  suggestedComment: string;
+}
+
 const PERSONA_SELECT =
   '*, profiles!personas_user_id_fkey(id, username, display_name, avatar_url)';
 
@@ -89,7 +130,7 @@ async function getCurrentUserId(): Promise<string> {
   return user.id;
 }
 
-function normalizeCharacterKey(raw: string): string {
+export function normalizeCharacterKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, '');
 }
 
@@ -104,6 +145,236 @@ export const personaApi = {
 
     if (error) throw error;
     return (data || []).map((row) => mapDbPersona(row as Record<string, any>));
+  },
+
+  checkDuplicatePersonas: async (name: string): Promise<DuplicatePersonaCheckResult> => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      return { exists: false, exactExists: false, matches: [] };
+    }
+    const targetKey = normalizeCharacterKey(cleanName);
+    const safeLike = cleanName.replace(/[%_,]/g, '');
+
+    const { data, error } = await supabase
+      .from('personas')
+      .select('id, name, display_name, base_character_key, category, ai_origin, avatar_url, description, status')
+      .in('status', ['approved', 'pending'])
+      .or(
+        `base_character_key.eq.${targetKey},name.ilike.%${safeLike}%,display_name.ilike.%${safeLike}%`
+      )
+      .order('created_at', { ascending: true })
+      .limit(120);
+
+    if (error) throw error;
+
+    const grouped = new Map<string, DuplicatePersonaMatch>();
+    for (const row of data || []) {
+      const r = row as Record<string, unknown>;
+      const rawName = String(r.display_name || r.name || '').trim();
+      if (!rawName) continue;
+      const key = normalizeCharacterKey(String(r.base_character_key || rawName));
+      const exactMatch = key === targetKey || normalizeCharacterKey(rawName) === targetKey;
+      const rowCategory: 'public' | 'original' | 'ai' =
+        r.category === 'original' || r.category === 'ai' || r.category === 'public'
+          ? r.category
+          : 'public';
+      const rowAiOrigin: 'public' | 'original' | null =
+        rowCategory === 'ai' ? (r.ai_origin === 'public' ? 'public' : 'original') : null;
+      const isApproved = r.status === 'approved';
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.totalCount += 1;
+        if (isApproved) existing.approvedCount += 1;
+        else existing.pendingCount += 1;
+        if (exactMatch) existing.exactMatch = true;
+      } else {
+        grouped.set(key, {
+          key,
+          name: rawName,
+          avatar: String(r.avatar_url || DEFAULT_AVATAR_URL),
+          category: rowCategory,
+          aiOrigin: rowAiOrigin,
+          description: String(r.description || ''),
+          exactMatch,
+          totalCount: 1,
+          approvedCount: isApproved ? 1 : 0,
+          pendingCount: isApproved ? 0 : 1,
+        });
+      }
+    }
+
+    const matches = Array.from(grouped.values()).sort((a, b) => {
+      if (a.exactMatch !== b.exactMatch) return a.exactMatch ? -1 : 1;
+      return b.approvedCount - a.approvedCount;
+    });
+
+    return {
+      exists: matches.length > 0,
+      exactExists: matches.some((m) => m.exactMatch),
+      matches,
+    };
+  },
+
+  getUniqueExistingCharacters: async (search = ''): Promise<UniqueCharacterDirectoryItem[]> => {
+    const query = search.trim();
+    let builder = supabase
+      .from('personas')
+      .select('id, name, display_name, base_character_key, category, ai_origin, avatar_url, description, tags, created_at')
+      .eq('status', 'approved')
+      .order('created_at', { ascending: true })
+      .limit(500);
+
+    if (query) {
+      const safeLike = query.replace(/[%_,]/g, '');
+      builder = builder.or(
+        `name.ilike.%${safeLike}%,display_name.ilike.%${safeLike}%,description.ilike.%${safeLike}%`
+      );
+    }
+
+    const { data, error } = await builder;
+    if (error) throw error;
+
+    // 多编号同角色仅计入并展示一次，不展示任何 #编号
+    const deduped = new Map<string, UniqueCharacterDirectoryItem>();
+    for (const row of data || []) {
+      const r = row as Record<string, unknown>;
+      const cleanName = String(r.display_name || r.name || '').trim();
+      if (!cleanName) continue;
+      const key = normalizeCharacterKey(String(r.base_character_key || cleanName));
+      if (deduped.has(key)) continue;
+
+      const rowCategory: 'public' | 'original' | 'ai' =
+        r.category === 'original' || r.category === 'ai' || r.category === 'public'
+          ? r.category
+          : 'public';
+      const rowAiOrigin: 'public' | 'original' | null =
+        rowCategory === 'ai' ? (r.ai_origin === 'public' ? 'public' : 'original') : null;
+
+      deduped.set(key, {
+        key,
+        id: String(r.id),
+        name: cleanName,
+        category: rowCategory,
+        aiOrigin: rowAiOrigin,
+        avatar: String(r.avatar_url || DEFAULT_AVATAR_URL),
+        description: String(r.description || ''),
+        tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
+        createdAt: String(r.created_at || new Date().toISOString()),
+      });
+    }
+
+    return Array.from(deduped.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  },
+
+  aiAssistReviewPersona: async (persona: Persona): Promise<AiPersonaReviewResult> => {
+    await getCurrentUserId();
+    const isOriginalType =
+      persona.category === 'original' ||
+      persona.roleMode === 'oc' ||
+      (persona.category === 'ai' && persona.aiOrigin !== 'public');
+
+    const cfg = persona.speechStyleConfig || {};
+    const personaSummary = [
+      `角色名称：${persona.displayName || persona.name}`,
+      `角色类型：${
+        persona.category === 'ai'
+          ? persona.aiOrigin === 'public'
+            ? '公开衍生 AI 角色'
+            : '原创 AI 角色'
+          : persona.category === 'original'
+          ? '原创角色'
+          : '普通公开角色'
+      }`,
+      cfg.occupation ? `职业/身份：${cfg.occupation}` : '',
+      `背景设定：${persona.description || '（未填写）'}`,
+      cfg.personality ? `性格特征：${cfg.personality}` : '性格特征：（未填写）',
+      cfg.speakingTone ? `说话语气：${cfg.speakingTone}` : '',
+      cfg.pacing ? `句式节奏：${cfg.pacing}` : '',
+      cfg.sampleLine ? `口吻参考台词：${cfg.sampleLine}` : '',
+      persona.tags?.length ? `标签：${persona.tags.join('、')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const systemPrompt = isOriginalType
+      ? [
+          '你是角色社区管理员的 AI 审核助手。当前送审的是「原创角色 / 原创 AI 角色」。',
+          '审核原则：',
+          '1. 严禁审核或否定“是否符合原作定位”，因为这是用户自主原创设定；canonChecked 必须为 false，canonMatchSummary 固定输出“原创角色不审核原作定位”。',
+          '2. 重点评估设定信息是否足够完整（背景、性格、语气等是否自洽可读）、以及是否存在违法违规、色情暴力、人身攻击、广告引流等不合规内容。',
+          '请严格输出合法 JSON 对象，字段如下：',
+          '{ "completenessScore": 0到100整数, "completenessSummary": "设定完整度与可读性简评", "canonChecked": false, "canonMatchSummary": "原创角色不审核原作定位", "complianceIssues": ["若无问题传空数组"], "recommendation": "approve | needs_revision | reject", "suggestedComment": "给申请人的审核意见（30-80字）" }',
+        ].join('\n')
+      : [
+          '你是角色社区管理员的 AI 审核助手。当前送审的是「普通角色 / 公开衍生 AI 角色」。',
+          '审核原则：',
+          '1. 检查角色设定信息是否完整（背景设定、性格、表达语气是否充分、无敷衍乱填）及内容是否健康合规；',
+          '2. 检查该角色的背景描述、性格与语气是否符合该角色名称在常见原作/公众认知中的原有核心定位（若信息明显串台、严重 OOC 或名称与人设完全不符，请明确指出）；若为冷门或无法确定的角色，请如实说明无法核验原作细节，切勿臆测伪造。',
+          '请严格输出合法 JSON 对象，字段如下：',
+          '{ "completenessScore": 0到100整数, "completenessSummary": "设定完整度简评", "canonChecked": true, "canonMatchSummary": "原有定位契合度评估", "complianceIssues": ["若无问题传空数组"], "recommendation": "approve | needs_revision | reject", "suggestedComment": "给申请人的审核意见（30-80字）" }',
+        ].join('\n');
+
+    const { reply } = await invokeAiProxy({
+      byokOnly: false,
+      responseMimeType: 'application/json',
+      systemPrompt,
+      messages: [
+        {
+          role: 'user',
+          content: `请审核以下待审角色资料：\n\n${personaSummary}`,
+        },
+      ],
+      temperature: 0.25,
+    });
+
+    let parsed: Record<string, unknown> = {};
+    try {
+      const cleaned = reply.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    } catch {
+      parsed = {
+        completenessScore: 70,
+        completenessSummary: reply.trim(),
+        canonChecked: !isOriginalType,
+        canonMatchSummary: isOriginalType ? '原创角色不审核原作定位' : 'AI 输出非标准 JSON，请结合原文复核',
+        complianceIssues: [],
+        recommendation: 'needs_revision',
+        suggestedComment: reply.trim().slice(0, 120),
+      };
+    }
+
+    const rawRec = parsed.recommendation;
+    const recommendation: 'approve' | 'reject' | 'needs_revision' =
+      rawRec === 'approve' || rawRec === 'reject' || rawRec === 'needs_revision'
+        ? rawRec
+        : 'needs_revision';
+
+    const rawScore = Number(parsed.completenessScore);
+    const completenessScore = Number.isFinite(rawScore)
+      ? Math.max(0, Math.min(100, Math.round(rawScore)))
+      : 70;
+
+    return {
+      completenessScore,
+      completenessSummary:
+        typeof parsed.completenessSummary === 'string' && parsed.completenessSummary.trim()
+          ? parsed.completenessSummary.trim()
+          : '已评估设定完整度',
+      canonChecked: !isOriginalType,
+      canonMatchSummary: isOriginalType
+        ? '原创角色不审核原作定位'
+        : typeof parsed.canonMatchSummary === 'string' && parsed.canonMatchSummary.trim()
+        ? parsed.canonMatchSummary.trim()
+        : '已对照公开角色常见定位核验',
+      complianceIssues: Array.isArray(parsed.complianceIssues)
+        ? parsed.complianceIssues.map((x) => String(x)).filter(Boolean)
+        : [],
+      recommendation,
+      suggestedComment:
+        typeof parsed.suggestedComment === 'string' && parsed.suggestedComment.trim()
+          ? parsed.suggestedComment.trim()
+          : '请管理员结合设定细节复核决定。',
+    };
   },
 
   requestPersona: async (data: PersonaRequestPayload) => {
@@ -131,8 +402,8 @@ export const personaApi = {
 
     const friendCode = `OG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
-    const initialStatus: 'approved' | 'pending' =
-      category === 'original' ? 'pending' : 'approved';
+    // 普通角色、原创角色与 AI 角色全部进入待审核队列
+    const initialStatus: 'pending' = 'pending';
 
     // 由数据库 BEFORE INSERT 触发器 trg_personas_assign_seq 原子分配 instance_number，
     // 原创角色与原创AI角色自动保持 instance_number = NULL
@@ -206,10 +477,7 @@ export const personaApi = {
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));
 
     return {
-      message:
-        initialStatus === 'pending'
-          ? '原创角色申请已提交，等待管理员审核'
-          : '角色创建成功 ✨',
+      message: '角色申请已提交，等待管理员审核',
       persona: mapDbPersona(finalRow),
     };
   },
@@ -227,18 +495,75 @@ export const personaApi = {
     return (data || []).map((row) => mapDbPersona(row as Record<string, any>));
   },
 
-  reviewPersona: async (id: string, status: 'approved' | 'rejected', _comment?: string) => {
+  reviewPersona: async (id: string, status: 'approved' | 'rejected', comment?: string) => {
+    const reviewerId = await getCurrentUserId();
+    const cleanComment = (comment || '').trim();
+    let updatedData: Record<string, any> | null = null;
+
+    const fullPayload = {
+      status,
+      review_comment: cleanComment,
+      reviewed_by: reviewerId,
+      reviewed_at: new Date().toISOString(),
+    };
+
     const { data, error } = await supabase
       .from('personas')
-      .update({ status })
+      .update(fullPayload)
       .eq('id', id)
       .select(PERSONA_SELECT)
       .single();
 
-    if (error) throw error;
+    if (error) {
+      // 兼容尚未执行新字段迁移的库
+      const fallback = await supabase
+        .from('personas')
+        .update({ status })
+        .eq('id', id)
+        .select(PERSONA_SELECT)
+        .single();
+      if (fallback.error) throw fallback.error;
+      updatedData = fallback.data as Record<string, any>;
+    } else {
+      updatedData = data as Record<string, any>;
+    }
+
+    const mapped = mapDbPersona(updatedData);
+
+    // 若拒绝 AI 角色，将其关联 ai_personas 设为不公开
+    if (status === 'rejected' && mapped.linkedAiPersonaId) {
+      try {
+        await supabase
+          .from('ai_personas')
+          .update({ is_public: false })
+          .eq('id', mapped.linkedAiPersonaId);
+      } catch {
+        // ignore secondary sync failure
+      }
+    }
+
+    // 尝试发送审核结果通知给创建人
+    if (mapped.userId) {
+      try {
+        const noticeText =
+          status === 'approved'
+            ? `你提交的角色「${mapped.displayName || mapped.name}」已通过审核，现可切换出场。${cleanComment ? ` 审核备注：${cleanComment}` : ''}`
+            : `你提交的角色「${mapped.displayName || mapped.name}」暂未通过审核。${cleanComment ? ` 原因：${cleanComment}` : ''}`;
+        await supabase.from('notifications').insert({
+          user_id: mapped.userId,
+          type: 'system',
+          message: noticeText,
+        });
+      } catch {
+        // ignore notification failure
+      }
+    }
+
+    window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));
+
     return {
       message: status === 'approved' ? '角色已审核通过' : '已驳回角色申请',
-      persona: mapDbPersona(data as Record<string, any>),
+      persona: mapped,
     };
   },
 
@@ -595,6 +920,29 @@ export const personaApi = {
   },
 
   adoptTemplate: async (templateId: string) => {
+    const { data: rpcRow, error: rpcErr } = await supabase.rpc('rpc_adopt_public_persona', {
+      p_template_id: templateId,
+    });
+
+    if (!rpcErr && rpcRow && typeof rpcRow === 'object') {
+      const rowObj = rpcRow as Record<string, any>;
+      let persona: Persona;
+      try {
+        persona = await personaApi.getPersonaDetail(String(rowObj.id));
+      } catch {
+        persona = mapDbPersona(rowObj);
+      }
+      window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));
+      return {
+        message: '已领用公开角色模板 ✨',
+        persona,
+      };
+    }
+
+    if (rpcErr && !String(rpcErr.message || '').includes('does not exist')) {
+      throw new Error(rpcErr.message || '领用公开角色模板失败');
+    }
+
     const source = await personaApi.getPersonaDetail(templateId);
     if (source.category === 'original' || source.roleMode === 'oc') {
       throw new Error('原创角色不支持作为公开模板领用');
