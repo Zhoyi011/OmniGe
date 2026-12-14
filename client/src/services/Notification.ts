@@ -63,6 +63,9 @@ class NotificationService {
   constructor() {
     this.originalTitle = typeof document !== 'undefined' ? document.title : '万物阁';
     this.loadConfig();
+    if (typeof window !== 'undefined') {
+      this.initNotification();
+    }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
@@ -122,7 +125,7 @@ class NotificationService {
     if (isCapacitorNative()) {
       if (!this.nativeListenerInitialized) {
         this.nativeListenerInitialized = true;
-        import('@capacitor/local-notifications')
+        import(/* @vite-ignore */ '@capacitor/local-notifications')
           .then(({ LocalNotifications }) => {
             void LocalNotifications.checkPermissions().then((res) => {
               this.nativePermState = res.display === 'granted' ? 'granted' : res.display === 'denied' ? 'denied' : 'prompt';
@@ -234,7 +237,7 @@ class NotificationService {
   async checkPermissionAsync(): Promise<NotificationPermission | 'unsupported'> {
     if (isCapacitorNative()) {
       try {
-        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        const { LocalNotifications } = await import(/* @vite-ignore */ '@capacitor/local-notifications');
         const res = await LocalNotifications.checkPermissions();
         this.nativePermState = res.display === 'granted' ? 'granted' : res.display === 'denied' ? 'denied' : 'prompt';
         window.dispatchEvent(
@@ -263,7 +266,7 @@ class NotificationService {
 
     if (isCapacitorNative()) {
       try {
-        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        const { LocalNotifications } = await import(/* @vite-ignore */ '@capacitor/local-notifications');
         const perm = await LocalNotifications.checkPermissions();
         if (perm.display !== 'granted') {
           const req = await LocalNotifications.requestPermissions();
@@ -478,7 +481,7 @@ class NotificationService {
   async requestPermission(): Promise<boolean> {
     if (isCapacitorNative()) {
       try {
-        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        const { LocalNotifications } = await import(/* @vite-ignore */ '@capacitor/local-notifications');
         const req = await LocalNotifications.requestPermissions();
         this.nativePermState = req.display === 'granted' ? 'granted' : 'denied';
         window.dispatchEvent(

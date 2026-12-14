@@ -583,12 +583,28 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     if (!isCapacitorNative()) return;
     let removeListener: (() => void) | undefined;
+    let keepAliveAudio: HTMLAudioElement | null = null;
+
+    if (isPlaying) {
+      try {
+        keepAliveAudio = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQQAAAAAAA==');
+        keepAliveAudio.loop = true;
+        keepAliveAudio.volume = 0.01;
+        void keepAliveAudio.play().catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+
     import('@capacitor/app')
       .then(async ({ App }) => {
         const handle = await App.addListener('appStateChange', ({ isActive }) => {
           if (!isActive && isPlayingRef.current && currentTrackRef.current) {
             if (audioRef.current && audioRef.current.paused) {
               void audioRef.current.play().catch(() => {});
+            }
+            if (keepAliveAudio && keepAliveAudio.paused) {
+              void keepAliveAudio.play().catch(() => {});
             }
           }
         });
@@ -598,8 +614,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     return () => {
       if (removeListener) removeListener();
+      if (keepAliveAudio) {
+        keepAliveAudio.pause();
+        keepAliveAudio = null;
+      }
     };
-  }, []);
+  }, [isPlaying]);
 
   // Wall-clock interpolation fallback for Bilibili / embeds / throttled WebViews
   useEffect(() => {
