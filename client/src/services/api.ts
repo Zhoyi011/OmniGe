@@ -2,7 +2,12 @@
 // 万物阁 (OmniGe) — 纯前端 Serverless 生产 API 层（Supabase + Cloudinary + Edge Functions）
 
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
-import { isSupabaseConfigured, mapSupabaseUserToAppUser, supabase } from '../lib/supabase';
+import {
+  getSupabaseKeepaliveCredentials,
+  isSupabaseConfigured,
+  mapSupabaseUserToAppUser,
+  supabase,
+} from '../lib/supabase';
 import {
   getCloudinaryConfig,
   uploadAvatarToCloudinary,
@@ -806,16 +811,14 @@ export const roomApi = {
     ]);
     const activeP = activePersona?.personaId;
     const safeOwnerPersonaId = activeP?.category === 'ai' ? null : (activeP?._id || null);
-    await supabase.from('room_members').upsert(
-      {
-        room_id: roomRow.id,
-        user_id: user.id,
-        persona_id: safeOwnerPersonaId,
-        role: 'owner',
-        status: 'active',
-      },
-      { onConflict: 'room_id,user_id' }
-    );
+    const { error: ownerJoinErr } = await supabase.from('room_members').insert({
+      room_id: roomRow.id,
+      user_id: user.id,
+      persona_id: safeOwnerPersonaId,
+      role: 'owner',
+      status: 'active',
+    });
+    if (ownerJoinErr) throw ownerJoinErr;
 
     const mapped = mapDbRoom(roomRow as Record<string, any>);
     mapped.memberCount = 1;
@@ -973,6 +976,42 @@ export const roomApi = {
       throw new Error('消息内容不能为空');
     }
 
+    // 严格校验群内发言角色：非 AI 共演消息，角色模式必须使用当前群已正式加入的角色
+    let validatedPersonaId: string | null = personaId || null;
+    if (!resolvedAiPersonaId && /^[0-9a-f-]{36}$/i.test(roomId)) {
+      if (resolvedSpeakMode === 'character') {
+        if (!validatedPersonaId) {
+          throw new Error('请先选择已正式加入当前群聊的角色再发言');
+        }
+        const { data: activeMembership, error: memberCheckErr } = await supabase
+          .from('room_members')
+          .select('id')
+          .eq('room_id', roomId)
+          .eq('user_id', user.id)
+          .eq('persona_id', validatedPersonaId)
+          .eq('status', 'active')
+          .limit(1)
+          .maybeSingle();
+        if (memberCheckErr) throw memberCheckErr;
+        if (!activeMembership) {
+          throw new Error('该角色尚未加入当前群聊，请先申请入群后再发言');
+        }
+      } else if (validatedPersonaId) {
+        const { data: activeMembership } = await supabase
+          .from('room_members')
+          .select('id')
+          .eq('room_id', roomId)
+          .eq('user_id', user.id)
+          .eq('persona_id', validatedPersonaId)
+          .eq('status', 'active')
+          .limit(1)
+          .maybeSingle();
+        if (!activeMembership) {
+          validatedPersonaId = null;
+        }
+      }
+    }
+
     let personaName = options?.metadata?.personaName;
     let personaDisplayName = options?.metadata?.personaDisplayName;
     let personaAvatar = options?.metadata?.personaAvatar;
@@ -1009,7 +1048,7 @@ export const roomApi = {
       room_id: roomId,
       user_id: user.id,
       sender_user_id: user.id,
-      persona_id: personaId || null,
+      persona_id: validatedPersonaId,
       ai_persona_id: resolvedAiPersonaId,
       speak_mode: resolvedSpeakMode,
       content: cleanContent,
@@ -1124,6 +1163,36 @@ export const roomApi = {
     };
   },
 
+  getMyRoomJoinedPersonas: async (roomId: string): Promise<Persona[]> => {
+    if (!roomId || !/^[0-9a-f-]{36}$/i.test(roomId)) return [];
+    const user = await requireAuthUser();
+    const { data, error } = await supabase
+      .from('room_members')
+      .select(
+        'id, role, joined_at, personas:persona_id(*, profiles:user_id(id, username, display_name))'
+      )
+      .eq('room_id', roomId)
+      .eq('user_id', user.id)
+      .eq('status', 'active')
+      .order('joined_at', { ascending: true });
+
+    if (error) throw error;
+
+    const seen = new Set<string>();
+    const result: Persona[] = [];
+    for (const row of data || []) {
+      const pRow = (row as any)?.personas;
+      if (!pRow || !pRow.id) continue;
+      if (pRow.status && pRow.status !== 'approved') continue;
+      const pid = String(pRow.id);
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      socketService.cachePersonaSummary(pRow as Record<string, any>);
+      result.push(mapDbPersona(pRow as Record<string, any>));
+    }
+    return result;
+  },
+
   getActivePersona: async (): Promise<ActivePersonaResponse> => {
     const user = await requireAuthUser();
     const { data: profile } = await supabase
@@ -1182,6 +1251,9 @@ export const roomApi = {
       .select('last_read_at')
       .eq('room_id', roomId)
       .eq('user_id', user.id)
+      .eq('status', 'active')
+      .order('last_read_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     if (!member?.last_read_at) return { unreadCount: 0 };
@@ -1663,18 +1735,26 @@ export const voiceApi = {
     if (error) throw error;
 
     const mapped = mapDbVoiceRoom(row as Record<string, any>);
-    await supabase.rpc('rpc_voice_room_action', {
-      p_room_id: mapped._id,
-      p_action: 'init_state',
-      p_payload: {},
-    }).catch(() => {});
-
-    if (data.watchControlMode && data.watchControlMode !== 'host_only') {
+    try {
       await supabase.rpc('rpc_voice_room_action', {
         p_room_id: mapped._id,
-        p_action: 'set_watch_control_mode',
-        p_payload: { controlMode: data.watchControlMode },
-      }).catch(() => {});
+        p_action: 'init_state',
+        p_payload: {},
+      });
+    } catch {
+      // ignore optional init_state failure
+    }
+
+    if (data.watchControlMode && data.watchControlMode !== 'host_only') {
+      try {
+        await supabase.rpc('rpc_voice_room_action', {
+          p_room_id: mapped._id,
+          p_action: 'set_watch_control_mode',
+          p_payload: { controlMode: data.watchControlMode },
+        });
+      } catch {
+        // ignore optional watch_control_mode failure
+      }
     }
 
     return mapped;
@@ -1692,14 +1772,68 @@ export const voiceApi = {
   },
 
   closeRoom: async (roomId: string) => {
-    await requireAuthUser();
+    const user = await requireAuthUser();
     const { error } = await supabase.rpc('rpc_voice_room_action', {
       p_room_id: roomId,
       p_action: 'close_room',
       p_payload: {},
     });
-    if (error) throw error;
-    return { message: '语音房已关闭' };
+    if (error) {
+      const msg = String(error.message || '');
+      const alreadyGone =
+        msg.includes('不存在') || msg.includes('已关闭') || error.code === 'PGRST116';
+      if (!alreadyGone) {
+        throw error;
+      }
+    }
+    // 兼容未执行新 SQL 迁移的旧库：额外按 creator_user_id 兜底直接删除该房间记录（如已由 RPC 删除则 0 行命中，幂等安全）
+    await supabase
+      .from('voice_rooms')
+      .delete()
+      .eq('id', roomId)
+      .eq('creator_user_id', user.id)
+      .then(() => undefined, () => undefined);
+    return { message: '语音房已销毁' };
+  },
+
+  closeRoomKeepalive: (roomId: string, creatorUserId?: string) => {
+    if (!roomId || typeof fetch !== 'function') return;
+    const creds = getSupabaseKeepaliveCredentials();
+    if (!creds.configured || !creds.accessToken) return;
+
+    const headers: Record<string, string> = {
+      apikey: creds.key,
+      Authorization: `Bearer ${creds.accessToken}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal',
+    };
+
+    try {
+      void fetch(`${creds.url}/rest/v1/rpc/rpc_voice_room_action`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          p_room_id: roomId,
+          p_action: 'close_room',
+          p_payload: {},
+        }),
+        keepalive: true,
+      }).catch(() => {});
+
+      const creatorFilter = creatorUserId
+        ? `&creator_user_id=eq.${encodeURIComponent(creatorUserId)}`
+        : '';
+      void fetch(
+        `${creds.url}/rest/v1/voice_rooms?id=eq.${encodeURIComponent(roomId)}${creatorFilter}`,
+        {
+          method: 'DELETE',
+          headers,
+          keepalive: true,
+        }
+      ).catch(() => {});
+    } catch {
+      // ignore unload fetch failures
+    }
   },
 
   getConfig: async (roomId?: string, uid?: number) => {

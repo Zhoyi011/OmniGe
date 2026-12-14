@@ -213,6 +213,20 @@ class VoiceRealtimeService {
     });
   }
 
+  async broadcastRoomClosed(roomId: string): Promise<void> {
+    const ch = this.channels.get(roomId);
+    if (!ch) return;
+    try {
+      await ch.send({
+        type: 'broadcast',
+        event: 'room-closed',
+        payload: { roomId, closedAt: Date.now() },
+      });
+    } catch {
+      // ignore broadcast errors on teardown
+    }
+  }
+
   subscribeRoom(
     roomId: string,
     creatorId: string,
@@ -245,6 +259,9 @@ class VoiceRealtimeService {
     };
 
     channel
+      .on('broadcast', { event: 'room-closed' }, () => {
+        handlers.onRoomClosed('closed');
+      })
       .on(
         'postgres_changes',
         {
@@ -264,6 +281,18 @@ class VoiceRealtimeService {
             rawState: updated.state,
           });
           emitMerged();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'voice_rooms',
+          filter: `id=eq.${roomId}`,
+        },
+        () => {
+          handlers.onRoomClosed('closed');
         }
       )
       .on(

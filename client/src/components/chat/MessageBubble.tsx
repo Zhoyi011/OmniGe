@@ -3,10 +3,10 @@ import React, { useState, useRef, useMemo } from 'react';
 import { motion, type PanInfo } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { useLongPress } from '../../hooks/useLongPress';
-import { useResponsive } from '../../hooks/useResponsive';
+import { useMessageTranslation } from '../../hooks/useMessageTranslation';
 import AvatarFrame from '../common/AvatarFrame';
 import { LevelBadge } from '../common/LevelBadge';
-import TranslatableMessage from './TranslatableMessage';
+import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import PatPanel from './PatPanel';
 import { type Message, type Persona, type ReplyToInfo } from '../../services/api';
@@ -180,6 +180,12 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
   const [patTarget, setPatTarget] = useState<{ id: string; name: string } | null>(null);
   const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDoubleClickRef = useRef(false);
+  const { containerRef: translationContainerRef, controller: translation } =
+    useMessageTranslation({
+      content: message.content,
+      isAudio: message.isAudio,
+      isOwn: isSelf,
+    });
 
   // ========== 长按 ==========
   const longPressProps = useLongPress({
@@ -346,11 +352,6 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     };
   };
 
-  const replyButtonClasses = `hidden sm:inline-flex items-center justify-center absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
-    isSelf ? '-left-12' : '-right-12'
-  }`;
-
-  const isReplyHidden = message.replyTo && (message.replyTo.isRecalled || message.replyTo.isDeleted);
   const roomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
 
   // ========== 渲染 ==========
@@ -377,7 +378,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         )}
         
         {/* 消息内容容器 */}
-        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[84%] sm:max-w-[75%]`}>
+        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[88%] sm:max-w-[75%]`}>
           {/* 发送者名称 + 等级 + 头衔 */}
           {!isSelf && (
             <div 
@@ -430,70 +431,72 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
             </div>
           )}
 
-          {/* 消息气泡 */}
-          <motion.div
-            ref={dragRef}
-            drag={isMobile ? "x" : false}
-            dragConstraints={{ left: 0, right: 0 }}
-            dragElastic={0.15}
-            dragMomentum={false}
-            onDrag={handleDrag}
-            onDragEnd={handleDragEnd}
-            style={getBubbleStyle()}
-            className={getBubbleClasses()}
-            {...longPressProps}
-            whileHover={{ scale: 1.01 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+          {/* 气泡与外侧操作栏容器：操作栏始终位于气泡外侧，绝不遮挡正文 */}
+          <div
+            ref={translationContainerRef}
+            className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+              isSelf ? 'flex-row-reverse' : 'flex-row'
+            }`}
           >
-            {/* 回复引用 */}
-            {message.replyTo && (
-              <ReplyPreview 
-                replyTo={message.replyTo} 
-                isSelf={isSelf}
-                isMusicCard={isMusicMessage(message.content)}
+            {/* 消息气泡 */}
+            <motion.div
+              ref={dragRef}
+              drag={isMobile ? "x" : false}
+              dragConstraints={{ left: 0, right: 0 }}
+              dragElastic={0.15}
+              dragMomentum={false}
+              onDrag={handleDrag}
+              onDragEnd={handleDragEnd}
+              style={getBubbleStyle()}
+              className={getBubbleClasses()}
+              {...longPressProps}
+              whileHover={{ scale: 1.01 }}
+              transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+            >
+              {/* 回复引用 */}
+              {message.replyTo && (
+                <ReplyPreview 
+                  replyTo={message.replyTo} 
+                  isSelf={isSelf}
+                  isMusicCard={isMusicMessage(message.content)}
+                />
+              )}
+              
+              {/* 消息内容 */}
+              <TranslatableMessage 
+                content={message.content}
+                isOwn={isSelf}
+                isAudio={message.isAudio}
+                audioUrl={message.audioUrl}
+                audioDuration={message.audioDuration}
+                controller={translation}
+                className={`break-words whitespace-pre-wrap ${
+                  isSelf 
+                    ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
+                    : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
+                }`}
               />
-            )}
-            
-            {/* 消息内容 */}
-            <TranslatableMessage 
-              content={message.content}
-              isOwn={isSelf}
-              isAudio={message.isAudio}
-              audioUrl={message.audioUrl}
-              audioDuration={message.audioDuration}
-              className={`break-words whitespace-pre-wrap ${
-                isSelf 
-                  ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
-                  : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
-              }`}
-            />
-            
-            {/* 链接预览 */}
-            {!isMusicMessage(message.content) && urls.length > 0 && (
-              <LinkPreviewContainer urls={urls} isSelf={isSelf} />
-            )}
-            
-            {/* 时间戳 */}
-            <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-              <span className={`text-[10px] ${isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
-                {formatBubbleTime(new Date(message.createdAt))}
-              </span>
-            </div>
-          </motion.div>
+              
+              {/* 链接预览 */}
+              {!isMusicMessage(message.content) && urls.length > 0 && (
+                <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+              )}
+              
+              {/* 时间戳 */}
+              <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+                <span className={`text-[10px] ${isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
+                  {formatBubbleTime(new Date(message.createdAt))}
+                </span>
+              </div>
+            </motion.div>
 
-          {/* 回复按钮（悬浮） */}
-          <motion.button
-            initial={{ opacity: 0, scale: 0.8 }}
-            whileHover={{ scale: 1.1, opacity: 1 }}
-            whileTap={{ scale: 0.9 }}
-            onClick={() => onReply(message)}
-            className={`${replyButtonClasses} opacity-0 group-hover:opacity-100 transition-all duration-200 hover:scale-110 active:scale-95`}
-            title="回复"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-            </svg>
-          </motion.button>
+            {/* 气泡外侧操作栏（翻译、切换语言、回复） */}
+            <BubbleOuterActions
+              isOwn={isSelf}
+              translation={translation}
+              onReply={() => onReply(message)}
+            />
+          </div>
         </div>
 
         {/* 自己的头像 */}

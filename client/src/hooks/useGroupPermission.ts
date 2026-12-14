@@ -107,10 +107,16 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
       setMembers(mapped);
 
       const uid = user?.id || userInfo?._id;
-      const currentMember = mapped.find(
-        (m) => (uid && m.userId === uid) || (activePid && m.personaId?._id === activePid)
+      const myRows = mapped.filter(
+        (m) => (uid && m.userId === uid) || (!uid && activePid && m.personaId?._id === activePid)
       );
-      setUserRole(currentMember?.role || null);
+      const roleRank: Record<GroupMember['role'], number> = {
+        owner: 3,
+        admin: 2,
+        member: 1,
+      };
+      myRows.sort((a, b) => (roleRank[b.role] || 0) - (roleRank[a.role] || 0));
+      setUserRole(myRows[0]?.role || null);
     } catch (error) {
       console.error('加载群组权限失败:', error);
       setUserRole(null);

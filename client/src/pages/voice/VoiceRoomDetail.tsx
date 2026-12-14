@@ -144,6 +144,9 @@ export const VoiceRoomDetail: React.FC = () => {
   const roomRef = useRef<VoiceRoom | null>(null);
   const agoraUidRef = useRef<number | null>(null);
   const joinVoiceStartedRef = useRef(false);
+  const isExitingRef = useRef(false);
+  const roomClosedHandledRef = useRef(false);
+  const userInfoIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     roomStateRef.current = roomState;
@@ -156,6 +159,10 @@ export const VoiceRoomDetail: React.FC = () => {
   useEffect(() => {
     agoraUidRef.current = agoraUid;
   }, [agoraUid]);
+
+  useEffect(() => {
+    userInfoIdRef.current = userInfo?._id ? userInfo._id.toString() : null;
+  }, [userInfo]);
 
   const addVoiceLog = useCallback((msg: string) => {
     setVoiceLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`].slice(-30));
@@ -243,9 +250,9 @@ export const VoiceRoomDetail: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages.length, mobileTab]);
 
-  // 3. 建立 Agora RTC 实时语音频道（含音量波纹、设备列表和自动播放解锁监听）
+  // 3. 建立 Agora RTC 实时语音频道（含音量波纹、设备列表、自动播放解锁监听与中途退出熔断）
   const joinVoice = useCallback(async () => {
-    if (!roomId || !userInfo) return;
+    if (!roomId || !userInfo || isExitingRef.current) return;
     const numericUid = stringToAgoraUid(userInfo._id);
     setAgoraUid(numericUid);
     setVoiceStateName('获取凭证中');
@@ -254,6 +261,8 @@ export const VoiceRoomDetail: React.FC = () => {
 
     try {
       const config = await voiceApi.getConfig(roomId, numericUid);
+      if (isExitingRef.current) return;
+
       if (!config.configured || !config.appId) {
         setVoiceConfigured(false);
         setVoiceStateName('文字/观影模式');
@@ -270,6 +279,10 @@ export const VoiceRoomDetail: React.FC = () => {
       addVoiceLog(`获取 AppID 成功 (${config.appId.slice(0, 6)}...) · 模式: ${config.tokenMode}`);
 
       await agoraService.init(config.appId);
+      if (isExitingRef.current) {
+        void agoraService.destroy().catch(() => {});
+        return;
+      }
 
       agoraService.onConnectionStateChange((curState, revState, reason) => {
         addVoiceLog(`Agora 状态: ${revState} -> ${curState}${reason ? ` (${reason})` : ''}`);
@@ -326,9 +339,14 @@ export const VoiceRoomDetail: React.FC = () => {
       });
 
       setVoiceStateName('加入频道中');
+      let joined = false;
       try {
-        await agoraService.joinChannel(config.appId, roomId, config.token, numericUid);
+        joined = await agoraService.joinChannel(config.appId, roomId, config.token, numericUid);
       } catch (joinErr: unknown) {
+        if (isExitingRef.current) {
+          void agoraService.destroy().catch(() => {});
+          return;
+        }
         const errCode = (joinErr as { code?: string })?.code;
         const errMsgStr = joinErr instanceof Error ? joinErr.message : String(joinErr);
         if (errCode === 'UID_CONFLICT' || errMsgStr.includes('UID_CONFLICT')) {
@@ -336,21 +354,40 @@ export const VoiceRoomDetail: React.FC = () => {
           setAgoraUid(retryUid);
           addVoiceLog(`检测到 UID 冲突，切换至 ${retryUid} 重试`);
           const retryCfg = await voiceApi.getConfig(roomId, retryUid);
-          await agoraService.joinChannel(config.appId, roomId, retryCfg.token, retryUid);
+          if (isExitingRef.current) {
+            void agoraService.destroy().catch(() => {});
+            return;
+          }
+          joined = await agoraService.joinChannel(
+            config.appId,
+            roomId,
+            retryCfg.token,
+            retryUid
+          );
         } else {
           throw joinErr;
         }
+      }
+
+      if (!joined || isExitingRef.current) {
+        void agoraService.destroy().catch(() => {});
+        return;
       }
 
       setVoiceStateName('已连接');
       addVoiceLog('✅ 声网实时语音频道已连接');
 
       const devices = await agoraService.getMicrophones();
+      if (isExitingRef.current) return;
       setMicDevices(devices);
       if (devices.length > 0 && !agoraService.getPreferredDeviceId()) {
         setSelectedMicId(devices[0].deviceId);
       }
     } catch (err: unknown) {
+      if (isExitingRef.current) {
+        void agoraService.destroy().catch(() => {});
+        return;
+      }
       console.error('[VoiceRoom] Agora 连接异常:', err);
       const errMsg = err instanceof Error ? err.message : '语音通道初始化失败';
       setVoiceStateName('连接失败');
@@ -360,9 +397,78 @@ export const VoiceRoomDetail: React.FC = () => {
     }
   }, [addVoiceLog, roomId, userInfo]);
 
-  // 4. 订阅 Supabase Realtime 房间状态、在线成员与聊天记录
+  const handleExitRoom = useCallback(
+    async (targetPath = '/voice-rooms') => {
+      if (isExitingRef.current) {
+        navigate(targetPath);
+        return;
+      }
+      isExitingRef.current = true;
+
+      const currentRoom = roomRef.current;
+      const uid = userInfoIdRef.current;
+      const amCreator = Boolean(currentRoom && uid && currentRoom.creatorId === uid);
+
+      await agoraService.destroy().catch(() => {});
+
+      if (roomId && currentRoom) {
+        roomClosedHandledRef.current = true;
+        if (amCreator) {
+          await voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
+          try {
+            await voiceApi.closeRoom(roomId);
+          } catch {
+            voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
+          }
+          toast.success('已退出，语音房已即刻销毁');
+        } else {
+          await voiceRealtimeService
+            .performAction(roomId, currentRoom.creatorId, 'leave_my_seats', {})
+            .catch(() => {});
+        }
+        voiceRealtimeService.unsubscribeRoom(roomId);
+      }
+
+      navigate(targetPath);
+    },
+    [navigate, roomId]
+  );
+
+  // 4. 仅在真正退出语音房详情页组件时清理物理麦克风、麦位，并在房主离开时即刻销毁房间（声明在 subscribeRoom 之前，确保清理时 Realtime 通道仍可发送关闭广播）
   useEffect(() => {
-    if (!roomId || !userInfo || !selectedPersona || !room) return;
+    isExitingRef.current = false;
+    roomClosedHandledRef.current = false;
+
+    return () => {
+      isExitingRef.current = true;
+      joinVoiceStartedRef.current = false;
+      const currentRoom = roomRef.current;
+      const uid = userInfoIdRef.current;
+      const amCreator = Boolean(currentRoom && uid && currentRoom.creatorId === uid);
+
+      if (roomId && currentRoom && !roomClosedHandledRef.current) {
+        roomClosedHandledRef.current = true;
+        if (amCreator) {
+          void voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
+          void voiceApi.closeRoom(roomId).catch(() => {
+            voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
+          });
+        } else {
+          void voiceRealtimeService
+            .performAction(roomId, currentRoom.creatorId, 'leave_my_seats', {})
+            .catch(() => {});
+        }
+      }
+      if (roomId) {
+        voiceRealtimeService.unsubscribeRoom(roomId);
+      }
+      void agoraService.destroy().catch(() => {});
+    };
+  }, [roomId]);
+
+  // 4b. 订阅 Supabase Realtime 房间状态、在线成员、房间销毁广播与聊天记录
+  useEffect(() => {
+    if (!roomId || !userInfo || !selectedPersona || !room || isExitingRef.current) return;
 
     const memberPayload = toMemberPayload(selectedPersona, userInfo._id);
     const unsubscribe = voiceRealtimeService.subscribeRoom(
@@ -374,8 +480,12 @@ export const VoiceRoomDetail: React.FC = () => {
           setRoomState(nextState);
         },
         onRoomClosed: () => {
-          toast('房主已关闭该语音房', { icon: '🚪' });
-          void agoraService.destroy();
+          if (roomClosedHandledRef.current || isExitingRef.current) return;
+          roomClosedHandledRef.current = true;
+          isExitingRef.current = true;
+          toast('房主已离开，语音房已销毁', { icon: '🚪' });
+          void agoraService.destroy().catch(() => {});
+          voiceRealtimeService.unsubscribeRoom(roomId);
           navigate('/voice-rooms');
         },
         onMessageReceived: (msg) => {
@@ -397,16 +507,26 @@ export const VoiceRoomDetail: React.FC = () => {
       }
     );
 
-    if (!joinVoiceStartedRef.current) {
+    if (!joinVoiceStartedRef.current && !isExitingRef.current) {
       joinVoiceStartedRef.current = true;
       void joinVoice();
     }
 
     const handlePageHide = () => {
-      void voiceRealtimeService
-        .performAction(roomId, room.creatorId, 'leave_my_seats', {})
-        .catch(() => {});
-      void agoraService.leaveChannel().catch(() => {});
+      isExitingRef.current = true;
+      void agoraService.destroy().catch(() => {});
+      const amCreator = Boolean(userInfo?._id && room.creatorId === userInfo._id.toString());
+      if (amCreator) {
+        if (!roomClosedHandledRef.current) {
+          roomClosedHandledRef.current = true;
+          void voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
+          voiceApi.closeRoomKeepalive(roomId, room.creatorId);
+        }
+      } else {
+        void voiceRealtimeService
+          .performAction(roomId, room.creatorId, 'leave_my_seats', {})
+          .catch(() => {});
+      }
     };
 
     window.addEventListener('pagehide', handlePageHide);
@@ -417,23 +537,9 @@ export const VoiceRoomDetail: React.FC = () => {
     };
   }, [joinVoice, navigate, room, roomId, selectedPersona, toMemberPayload, userInfo]);
 
-  // 仅在真正退出语音房详情页组件时清理物理麦克风与占用麦位
-  useEffect(() => {
-    return () => {
-      joinVoiceStartedRef.current = false;
-      const currentRoom = roomRef.current;
-      if (roomId && currentRoom) {
-        void voiceRealtimeService
-          .performAction(roomId, currentRoom.creatorId, 'leave_my_seats', {})
-          .catch(() => {});
-      }
-      void agoraService.destroy().catch(() => {});
-    };
-  }, [roomId]);
-
   // 5. 根据权威 roomState 同步本地物理麦克风发布与静音状态（单麦克风互斥）
   useEffect(() => {
-    if (!roomState || !userInfo || !voiceConfigured) return;
+    if (!roomState || !userInfo || !voiceConfigured || isExitingRef.current) return;
 
     const myUserKey = userInfo._id.toString();
     const mySeats: Array<{ muted: boolean }> = [];
@@ -453,7 +559,7 @@ export const VoiceRoomDetail: React.FC = () => {
     if (mySeats.length > 0) {
       const hasAnyUnmuted = mySeats.some((s) => !s.muted);
       void agoraService.publishMicrophone().then((ok) => {
-        if (ok) {
+        if (ok && !isExitingRef.current) {
           void agoraService.setMute(!hasAnyUnmuted);
         }
       });
@@ -865,14 +971,8 @@ export const VoiceRoomDetail: React.FC = () => {
   };
 
   const handleCloseRoom = async () => {
-    if (!roomId || !room) return;
-    try {
-      await voiceApi.closeRoom(roomId);
-      toast.success('语音房已关闭');
-      navigate('/voice-rooms');
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '关闭房间失败');
-    }
+    setIsHostManualOpen(false);
+    await handleExitRoom('/voice-rooms');
   };
 
   // 11. 发送文字消息
@@ -1131,11 +1231,12 @@ export const VoiceRoomDetail: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             <SmartBackButton
               fallback="/voice-rooms"
+              onClick={() => void handleExitRoom('/voice-rooms')}
               variant="glass"
               className="!rounded-xl !bg-sky-50 dark:!bg-slate-800 !border-sky-100 dark:!border-slate-700 hover:!bg-sky-100 min-w-[40px] min-h-[40px]"
               iconClassName="w-5 h-5 text-slate-600 dark:text-slate-300"
-              title="返回语音房大厅"
-              ariaLabel="返回语音房大厅"
+              title={isCreator ? '退出并销毁语音房' : '返回语音房大厅'}
+              ariaLabel={isCreator ? '退出并销毁语音房' : '返回语音房大厅'}
             />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -1182,12 +1283,12 @@ export const VoiceRoomDetail: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => navigate('/voice-rooms')}
+              onClick={() => void handleExitRoom('/voice-rooms')}
               className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900 flex items-center justify-center gap-1 text-xs font-semibold transition cursor-pointer"
-              title="退出语音房"
+              title={isCreator ? '退出并销毁语音房' : '退出语音房'}
             >
               <PhoneOff className="w-4 h-4" />
-              <span className="hidden md:inline">离开</span>
+              <span className="hidden md:inline">{isCreator ? '退出销毁' : '离开'}</span>
             </button>
           </div>
         </div>

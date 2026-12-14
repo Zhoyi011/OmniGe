@@ -1,6 +1,7 @@
 // client/src/components/common/PersonaSwitchPanel.tsx
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
+import { UserPlus } from 'lucide-react';
 import { type Persona } from '../../services/api';
 import AvatarFrame from '../common/AvatarFrame';
 
@@ -9,6 +10,9 @@ interface Props {
   currentPersona: Persona | null;
   onSelect: (persona: Persona) => void;
   onClose: () => void;
+  onApplyNewPersona?: () => void;
+  applyButtonLabel?: string;
+  emptyHint?: string;
   position?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'left' | 'right';
 }
@@ -33,6 +37,9 @@ const PersonaSwitchPanel: React.FC<Props> = ({
   currentPersona, 
   onSelect, 
   onClose,
+  onApplyNewPersona,
+  applyButtonLabel = '申请新角色入群',
+  emptyHint = '暂无已入群角色',
   position = 'bottom',
   align = 'left'
 }) => {
@@ -166,7 +173,9 @@ const PersonaSwitchPanel: React.FC<Props> = ({
       {/* 角色列表 */}
       <div className="max-h-60 overflow-y-auto space-y-1.5 custom-scrollbar pr-1">
         {sortedPersonas.length === 0 ? (
-          <div className="py-6 text-center text-xs text-slate-400">暂无匹配角色</div>
+          <div className="py-6 text-center text-xs text-slate-400">
+            {personas.length === 0 ? emptyHint : '暂无匹配角色'}
+          </div>
         ) : (
           sortedPersonas.map(persona => {
             const isCurrent = currentPersona?._id === persona._id;
@@ -174,6 +183,7 @@ const PersonaSwitchPanel: React.FC<Props> = ({
             return (
               <button
                 key={persona._id}
+                type="button"
                 className={`w-full p-2.5 rounded-2xl flex items-center justify-between gap-3 text-left transition cursor-pointer ${
                   isCurrent 
                     ? 'bg-sky-500 text-white shadow-md shadow-sky-500/20 font-bold' 
@@ -204,6 +214,20 @@ const PersonaSwitchPanel: React.FC<Props> = ({
           })
         )}
       </div>
+
+      {onApplyNewPersona && (
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            onApplyNewPersona();
+          }}
+          className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-600 border border-sky-200/70 text-xs font-semibold transition flex items-center justify-center gap-1.5"
+        >
+          <UserPlus className="w-3.5 h-3.5" />
+          <span>{applyButtonLabel}</span>
+        </button>
+      )}
 
       {/* 底部提示 */}
       <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-mono whitespace-nowrap">

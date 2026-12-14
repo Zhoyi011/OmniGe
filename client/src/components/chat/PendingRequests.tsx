@@ -5,23 +5,22 @@ import { X, Bot, RefreshCw } from 'lucide-react';
 import { useResponsive } from '../../hooks/useResponsive';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
-import { AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
+import { AiRoleBadge, OriginalRoleBadge, PublicNumberBadge, RoleIdentityBadges } from '../common/RoleBadge';
 import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
 
 interface PendingMember {
   _id: string;
-  userId: {
-    _id: string;
-    username: string;
-    email: string;
-    avatar?: string;
-  };
   personaId: {
     _id: string;
     name: string;
     avatar?: string;
     displayName?: string;
+    category?: 'public' | 'original' | 'ai';
+    roleMode?: 'normal' | 'oc';
+    aiOrigin?: 'public' | 'original' | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number;
   };
   message: string;
   appliedAt: string;
@@ -48,7 +47,7 @@ const PendingRequests = () => {
         supabase
           .from('room_members')
           .select(
-            'id, application_message, joined_at, profiles:user_id(id, username, email, avatar_url), personas:persona_id(id, name, display_name, avatar_url)'
+            'id, application_message, joined_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number)'
           )
           .eq('room_id', roomId)
           .eq('status', 'pending')
@@ -60,23 +59,35 @@ const PendingRequests = () => {
       setRoomName(String(roomRow?.name || '万物阁群聊'));
       setPendingAiRequests(pendingAis);
       setRequests(
-        (pendRows || []).map((row: any) => ({
-          _id: String(row.id),
-          userId: {
-            _id: String(row.profiles?.id || ''),
-            username: String(row.profiles?.username || '旅人'),
-            email: String(row.profiles?.email || ''),
-            avatar: row.profiles?.avatar_url || undefined,
-          },
-          personaId: {
-            _id: String(row.personas?.id || ''),
-            name: String(row.personas?.name || '旅人'),
-            displayName: String(row.personas?.display_name || row.personas?.name || '旅人'),
-            avatar: row.personas?.avatar_url || undefined,
-          },
-          message: String(row.application_message || ''),
-          appliedAt: String(row.joined_at),
-        }))
+        (pendRows || []).map((row: any) => {
+          const p = row.personas;
+          const category: 'public' | 'original' | 'ai' =
+            p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
+              ? p.category
+              : p?.role_mode === 'oc'
+              ? 'original'
+              : 'public';
+          const aiOrigin: 'public' | 'original' | null =
+            category === 'ai' ? (p?.ai_origin === 'public' ? 'public' : 'original') : null;
+          const isOrig = category === 'original' || (category === 'ai' && aiOrigin === 'original');
+          const instNum = isOrig ? null : (p?.instance_number ?? p?.same_name_number ?? 1);
+          return {
+            _id: String(row.id),
+            personaId: {
+              _id: String(p?.id || ''),
+              name: String(p?.name || '未知角色'),
+              displayName: String(p?.display_name || p?.name || '未知角色'),
+              avatar: p?.avatar_url || undefined,
+              category,
+              roleMode: category === 'original' || p?.role_mode === 'oc' ? 'oc' : 'normal',
+              aiOrigin,
+              instanceNumber: instNum != null ? Number(instNum) : null,
+              sameNameNumber: instNum != null ? Number(instNum) : undefined,
+            },
+            message: String(row.application_message || ''),
+            appliedAt: String(row.joined_at),
+          };
+        })
       );
     } catch (err: any) {
       toast.error(err?.message || '加载待审核申请失败');
@@ -283,15 +294,21 @@ const PendingRequests = () => {
                       </div>
                     )}
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <p className="font-semibold text-slate-900 dark:text-white truncate">
                           {getDisplayName(req.personaId)}
                         </p>
+                        <RoleIdentityBadges
+                          category={req.personaId?.category}
+                          roleMode={req.personaId?.roleMode}
+                          aiOrigin={req.personaId?.aiOrigin}
+                          instanceNumber={req.personaId?.instanceNumber}
+                          sameNameNumber={req.personaId?.sameNameNumber}
+                        />
                         <span className="text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-lg font-medium">
                           待审核
                         </span>
                       </div>
-                      <p className="text-sm text-slate-500 dark:text-slate-400">{req.userId?.username}</p>
                       <p className="text-xs text-slate-400 mt-1">
                         申请于 {new Date(req.appliedAt).toLocaleString()}
                       </p>
@@ -358,17 +375,36 @@ const PendingRequests = () => {
               </div>
 
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-16 h-16 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white font-bold text-2xl shadow-md">
-                  {selectedRequest.personaId?.name?.charAt(0) || '?'}
-                </div>
-                <div>
-                  <p className="font-bold text-slate-900 dark:text-white">
-                    {getDisplayName(selectedRequest.personaId)}
-                  </p>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">
-                    {selectedRequest.userId?.username}
-                  </p>
-                  <p className="text-xs text-slate-400">{selectedRequest.userId?.email}</p>
+                {selectedRequest.personaId?.avatar ? (
+                  <img
+                    src={selectedRequest.personaId.avatar}
+                    alt={getDisplayName(selectedRequest.personaId)}
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-16 rounded-full object-cover shadow-md shrink-0 border border-slate-200 dark:border-slate-700"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white font-bold text-2xl shadow-md shrink-0">
+                    {selectedRequest.personaId?.name?.charAt(0) || '?'}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="font-bold text-slate-900 dark:text-white truncate">
+                      {getDisplayName(selectedRequest.personaId)}
+                    </p>
+                    <RoleIdentityBadges
+                      category={selectedRequest.personaId?.category}
+                      roleMode={selectedRequest.personaId?.roleMode}
+                      aiOrigin={selectedRequest.personaId?.aiOrigin}
+                      instanceNumber={selectedRequest.personaId?.instanceNumber}
+                      sameNameNumber={selectedRequest.personaId?.sameNameNumber}
+                    />
+                  </div>
+                  <div className="mt-1.5">
+                    <span className="inline-block text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-lg font-medium">
+                      待审核
+                    </span>
+                  </div>
                 </div>
               </div>
 

@@ -132,10 +132,12 @@ const RoomMembers = () => {
       });
 
       setMembers(mapped);
-      const mine = mapped.find(
-        (m) => (userInfo?._id && m.userId === userInfo._id) || m.personaId?._id === currentPersona?._id
+      const myRows = mapped.filter(
+        (m) => (userInfo?._id && m.userId === userInfo._id) || (!userInfo?._id && m.personaId?._id === currentPersona?._id)
       );
-      setUserRole(mine?.role || 'member');
+      const rank: Record<Member['role'], number> = { owner: 3, admin: 2, member: 1 };
+      myRows.sort((a, b) => (rank[b.role] || 0) - (rank[a.role] || 0));
+      setUserRole(myRows[0]?.role || 'member');
     } catch (err: any) {
       toast.error(err?.message || '加载群成员失败');
     } finally {

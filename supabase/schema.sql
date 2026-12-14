@@ -163,9 +163,20 @@ CREATE TABLE IF NOT EXISTS public.room_members (
   status TEXT DEFAULT 'active' CHECK (status IN ('active', 'pending', 'joined', 'banned')),
   application_message TEXT DEFAULT '',
   last_read_at TIMESTAMPTZ DEFAULT NOW(),
-  joined_at TIMESTAMPTZ DEFAULT NOW(),
-  UNIQUE(room_id, user_id)
+  joined_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_room_members_room_user_persona
+  ON public.room_members (room_id, user_id, persona_id)
+  WHERE persona_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_room_members_room_user_null_persona
+  ON public.room_members (room_id, user_id)
+  WHERE persona_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_room_members_room_user_persona_active
+  ON public.room_members (room_id, user_id, persona_id)
+  WHERE status = 'active';
 
 -- ============================================================================
 -- 7. 房间 AI 共演成员表 (room_ai_members) - 支持入群审批且严禁提升管理权限
@@ -1619,7 +1630,22 @@ DECLARE
   v_is_manager BOOLEAN := public.is_room_manager(NEW.room_id, v_uid);
   v_is_admin BOOLEAN := public.is_app_admin(v_uid);
   v_require_approval BOOLEAN := false;
+  v_persona_valid BOOLEAN := false;
 BEGIN
+  IF NEW.persona_id IS NOT NULL AND v_uid IS NOT NULL AND NOT v_is_admin THEN
+    SELECT EXISTS (
+      SELECT 1 FROM public.personas p
+      WHERE p.id = NEW.persona_id
+        AND p.user_id = NEW.user_id
+        AND p.status = 'approved'
+    )
+    INTO v_persona_valid;
+
+    IF NOT v_persona_valid THEN
+      RAISE EXCEPTION '仅可使用本人名下已通过审核的角色加入群聊';
+    END IF;
+  END IF;
+
   IF v_uid IS NULL OR v_is_manager OR v_is_admin THEN
     RETURN NEW;
   END IF;
@@ -1660,6 +1686,80 @@ CREATE TRIGGER trg_guard_room_member_mutations
 BEFORE INSERT OR UPDATE ON public.room_members
 FOR EACH ROW EXECUTE FUNCTION public.guard_room_member_mutations();
 
+CREATE OR REPLACE FUNCTION public.is_persona_active_in_room(
+  p_room_id UUID,
+  p_user_id UUID,
+  p_persona_id UUID
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT CASE
+    WHEN p_room_id IS NULL OR p_user_id IS NULL OR p_persona_id IS NULL THEN false
+    ELSE EXISTS (
+      SELECT 1
+      FROM public.room_members rm
+      JOIN public.personas p ON p.id = rm.persona_id
+      WHERE rm.room_id = p_room_id
+        AND rm.user_id = p_user_id
+        AND rm.persona_id = p_persona_id
+        AND rm.status = 'active'
+        AND p.user_id = p_user_id
+        AND p.status = 'approved'
+    )
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_message_persona_membership()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_speak_mode TEXT := COALESCE(NEW.speak_mode, 'character');
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.ai_persona_id IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT public.is_room_active_member(NEW.room_id, NEW.user_id) THEN
+    RAISE EXCEPTION '您尚未正式加入该群聊，无法发送消息';
+  END IF;
+
+  IF v_speak_mode = 'character' THEN
+    IF NEW.persona_id IS NULL THEN
+      RAISE EXCEPTION '请先选择已正式加入当前群聊的角色再发言';
+    END IF;
+    IF NOT public.is_persona_active_in_room(NEW.room_id, NEW.user_id, NEW.persona_id) THEN
+      RAISE EXCEPTION '该角色尚未加入当前群聊，请先申请入群后再发言';
+    END IF;
+  ELSIF NEW.persona_id IS NOT NULL THEN
+    IF NOT public.is_persona_active_in_room(NEW.room_id, NEW.user_id, NEW.persona_id) THEN
+      RAISE EXCEPTION '不可使用未加入当前群聊的角色发送消息';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_guard_message_persona_membership ON public.messages;
+CREATE TRIGGER trg_guard_message_persona_membership
+BEFORE INSERT ON public.messages
+FOR EACH ROW EXECUTE FUNCTION public.guard_message_persona_membership();
+
+REVOKE ALL ON FUNCTION public.is_persona_active_in_room(UUID, UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_persona_active_in_room(UUID, UUID, UUID) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.sync_room_member_count()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -1674,7 +1774,7 @@ BEGIN
   END IF;
   UPDATE public.rooms r
   SET member_count = (
-    SELECT COUNT(*)::INT
+    SELECT COUNT(DISTINCT rm.user_id)::INT
     FROM public.room_members rm
     WHERE rm.room_id = v_room_id AND rm.status = 'active'
   )
@@ -1893,7 +1993,14 @@ CREATE POLICY "invite_codes_admin_delete" ON public.invite_codes FOR DELETE TO a
   );
 
 DROP POLICY IF EXISTS "voice_rooms_all" ON public.voice_rooms;
-CREATE POLICY "voice_rooms_all" ON public.voice_rooms FOR ALL TO authenticated USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "voice_rooms_select" ON public.voice_rooms;
+DROP POLICY IF EXISTS "voice_rooms_insert" ON public.voice_rooms;
+DROP POLICY IF EXISTS "voice_rooms_update" ON public.voice_rooms;
+DROP POLICY IF EXISTS "voice_rooms_delete" ON public.voice_rooms;
+CREATE POLICY "voice_rooms_select" ON public.voice_rooms FOR SELECT TO authenticated USING (true);
+CREATE POLICY "voice_rooms_insert" ON public.voice_rooms FOR INSERT TO authenticated WITH CHECK (creator_user_id = auth.uid());
+CREATE POLICY "voice_rooms_update" ON public.voice_rooms FOR UPDATE TO authenticated USING (creator_user_id = auth.uid()) WITH CHECK (creator_user_id = auth.uid());
+CREATE POLICY "voice_rooms_delete" ON public.voice_rooms FOR DELETE TO authenticated USING (creator_user_id = auth.uid());
 
 DROP POLICY IF EXISTS "feedbacks_all" ON public.feedbacks;
 CREATE POLICY "feedbacks_all" ON public.feedbacks FOR ALL TO authenticated USING (true) WITH CHECK (true);
@@ -2094,10 +2201,13 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN
+    IF p_action = 'close_room' THEN
+      RETURN jsonb_build_object('roomId', p_room_id::text, 'destroyed', true);
+    END IF;
     RAISE EXCEPTION '语音房不存在';
   END IF;
 
-  IF NOT COALESCE(v_room.is_active, true) AND p_action <> 'init_state' THEN
+  IF NOT COALESCE(v_room.is_active, true) AND p_action NOT IN ('init_state', 'close_room') THEN
     RAISE EXCEPTION '该语音房已关闭';
   END IF;
 
@@ -2514,10 +2624,22 @@ BEGIN
     IF NOT v_is_creator THEN
       RAISE EXCEPTION '仅房主可解散当前语音房';
     END IF;
+    v_state := jsonb_set(v_state, '{hostSeat}', 'null'::jsonb);
+    v_state := jsonb_set(v_state, '{intimacySeat}', 'null'::jsonb);
+    v_state := jsonb_set(v_state, '{intimacySeatApplicants}', '[]'::jsonb);
+    v_state := jsonb_set(v_state, '{sharedMusic}', 'null'::jsonb);
+    v_watch := COALESCE(v_state -> 'watchParty', '{}'::jsonb);
+    v_watch := jsonb_set(jsonb_set(v_watch, '{enabled}', 'false'::jsonb), '{isPlaying}', 'false'::jsonb);
+    v_state := jsonb_set(v_state, '{watchParty}', v_watch);
+
     UPDATE public.voice_rooms
     SET is_active = false, state = v_state, updated_at = NOW()
     WHERE id = p_room_id;
-    RETURN v_state;
+
+    DELETE FROM public.voice_rooms
+    WHERE id = p_room_id;
+
+    RETURN v_state || jsonb_build_object('destroyed', true);
 
   ELSE
     RAISE EXCEPTION '未知的语音房指令: %', p_action;
@@ -2547,6 +2669,8 @@ BEGIN
     BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.voice_room_messages; EXCEPTION WHEN duplicate_object THEN NULL; END;
   END IF;
 END $$;
+
+ALTER TABLE public.voice_rooms REPLICA IDENTITY FULL;
 
 -- ============================================================================
 -- 18. 清理旧官方预设 AI，仅保留唯一官方 AI「未明」及伴生统一角色索引
@@ -2637,5 +2761,380 @@ ON CONFLICT (id) DO UPDATE SET
   is_public = true,
   updated_at = NOW();
 
+-- ============================================================================
+-- 19. 共享音乐歌词持久化缓存（一次 AI 查找保存，跨设备与全社区复用）
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.shared_music_lyrics (
+  track_key TEXT PRIMARY KEY,
+  meta_key TEXT,
+  canonical_url TEXT,
+  platform TEXT NOT NULL DEFAULT 'external',
+  title TEXT NOT NULL DEFAULT '',
+  artist TEXT NOT NULL DEFAULT '',
+  normalized_title TEXT,
+  normalized_artist TEXT,
+  synced_lyrics TEXT,
+  plain_lyrics TEXT,
+  matched_track_name TEXT,
+  matched_artist_name TEXT,
+  source TEXT NOT NULL DEFAULT 'ai',
+  used_ai BOOLEAN NOT NULL DEFAULT true,
+  duration_seconds NUMERIC,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  updated_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT shared_music_lyrics_track_key_len CHECK (char_length(track_key) BETWEEN 2 AND 320),
+  CONSTRAINT shared_music_lyrics_content_nonempty CHECK (
+    NULLIF(TRIM(COALESCE(synced_lyrics, '')), '') IS NOT NULL
+    OR NULLIF(TRIM(COALESCE(plain_lyrics, '')), '') IS NOT NULL
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_shared_music_lyrics_meta_key
+  ON public.shared_music_lyrics (meta_key)
+  WHERE meta_key IS NOT NULL AND meta_key <> '';
+
+CREATE INDEX IF NOT EXISTS idx_shared_music_lyrics_updated_at
+  ON public.shared_music_lyrics (updated_at DESC);
+
+ALTER TABLE public.shared_music_lyrics ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "shared_music_lyrics_select_policy" ON public.shared_music_lyrics;
+CREATE POLICY "shared_music_lyrics_select_policy"
+  ON public.shared_music_lyrics
+  FOR SELECT
+  TO authenticated, anon
+  USING (true);
+
+DROP POLICY IF EXISTS "shared_music_lyrics_insert_policy" ON public.shared_music_lyrics;
+CREATE POLICY "shared_music_lyrics_insert_policy"
+  ON public.shared_music_lyrics
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() IS NOT NULL);
+
+DROP POLICY IF EXISTS "shared_music_lyrics_update_policy" ON public.shared_music_lyrics;
+CREATE POLICY "shared_music_lyrics_update_policy"
+  ON public.shared_music_lyrics
+  FOR UPDATE
+  TO authenticated
+  USING (auth.uid() IS NOT NULL)
+  WITH CHECK (auth.uid() IS NOT NULL);
+
+CREATE OR REPLACE FUNCTION public.rpc_get_shared_music_lyrics(
+  p_track_key TEXT,
+  p_meta_key TEXT DEFAULT NULL
+)
+RETURNS SETOF public.shared_music_lyrics
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT s.*
+  FROM public.shared_music_lyrics s
+  WHERE s.track_key = TRIM(COALESCE(p_track_key, ''))
+     OR (
+       NULLIF(TRIM(COALESCE(p_meta_key, '')), '') IS NOT NULL
+       AND s.meta_key = TRIM(p_meta_key)
+     )
+  ORDER BY
+    CASE WHEN s.track_key = TRIM(COALESCE(p_track_key, '')) THEN 0 ELSE 1 END,
+    s.updated_at DESC
+  LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rpc_upsert_shared_music_lyrics(
+  p_track_key TEXT,
+  p_meta_key TEXT DEFAULT NULL,
+  p_canonical_url TEXT DEFAULT NULL,
+  p_platform TEXT DEFAULT 'external',
+  p_title TEXT DEFAULT '',
+  p_artist TEXT DEFAULT '',
+  p_normalized_title TEXT DEFAULT NULL,
+  p_normalized_artist TEXT DEFAULT NULL,
+  p_synced_lyrics TEXT DEFAULT NULL,
+  p_plain_lyrics TEXT DEFAULT NULL,
+  p_matched_track_name TEXT DEFAULT NULL,
+  p_matched_artist_name TEXT DEFAULT NULL,
+  p_source TEXT DEFAULT 'ai',
+  p_used_ai BOOLEAN DEFAULT true,
+  p_duration_seconds NUMERIC DEFAULT NULL
+)
+RETURNS public.shared_music_lyrics
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_clean_key TEXT := LEFT(TRIM(COALESCE(p_track_key, '')), 320);
+  v_clean_meta TEXT := NULLIF(LEFT(TRIM(COALESCE(p_meta_key, '')), 320), '');
+  v_synced TEXT := NULLIF(LEFT(TRIM(COALESCE(p_synced_lyrics, '')), 40000), '');
+  v_plain TEXT := NULLIF(LEFT(TRIM(COALESCE(p_plain_lyrics, '')), 40000), '');
+  v_row public.shared_music_lyrics;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION '请先登录后保存共享歌词';
+  END IF;
+
+  IF char_length(v_clean_key) < 2 THEN
+    RAISE EXCEPTION '无效的歌曲唯一标识';
+  END IF;
+
+  IF v_synced IS NULL AND v_plain IS NULL THEN
+    RAISE EXCEPTION '歌词内容不能为空';
+  END IF;
+
+  INSERT INTO public.shared_music_lyrics (
+    track_key, meta_key, canonical_url, platform, title, artist,
+    normalized_title, normalized_artist, synced_lyrics, plain_lyrics,
+    matched_track_name, matched_artist_name, source, used_ai, duration_seconds,
+    created_by, updated_by, created_at, updated_at
+  )
+  VALUES (
+    v_clean_key, v_clean_meta, NULLIF(LEFT(TRIM(COALESCE(p_canonical_url, '')), 500), ''),
+    COALESCE(NULLIF(LEFT(TRIM(COALESCE(p_platform, '')), 40), ''), 'external'),
+    LEFT(TRIM(COALESCE(p_title, '')), 300),
+    LEFT(TRIM(COALESCE(p_artist, '')), 200),
+    NULLIF(LEFT(TRIM(COALESCE(p_normalized_title, '')), 200), ''),
+    NULLIF(LEFT(TRIM(COALESCE(p_normalized_artist, '')), 200), ''),
+    v_synced, v_plain,
+    NULLIF(LEFT(TRIM(COALESCE(p_matched_track_name, '')), 200), ''),
+    NULLIF(LEFT(TRIM(COALESCE(p_matched_artist_name, '')), 200), ''),
+    COALESCE(NULLIF(LEFT(TRIM(COALESCE(p_source, '')), 40), ''), 'ai'),
+    COALESCE(p_used_ai, true),
+    p_duration_seconds,
+    v_uid, v_uid, NOW(), NOW()
+  )
+  ON CONFLICT (track_key) DO UPDATE SET
+    meta_key = COALESCE(EXCLUDED.meta_key, public.shared_music_lyrics.meta_key),
+    canonical_url = COALESCE(EXCLUDED.canonical_url, public.shared_music_lyrics.canonical_url),
+    platform = EXCLUDED.platform,
+    title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE public.shared_music_lyrics.title END,
+    artist = CASE WHEN EXCLUDED.artist <> '' THEN EXCLUDED.artist ELSE public.shared_music_lyrics.artist END,
+    normalized_title = COALESCE(EXCLUDED.normalized_title, public.shared_music_lyrics.normalized_title),
+    normalized_artist = COALESCE(EXCLUDED.normalized_artist, public.shared_music_lyrics.normalized_artist),
+    synced_lyrics = EXCLUDED.synced_lyrics,
+    plain_lyrics = EXCLUDED.plain_lyrics,
+    matched_track_name = EXCLUDED.matched_track_name,
+    matched_artist_name = EXCLUDED.matched_artist_name,
+    source = EXCLUDED.source,
+    used_ai = EXCLUDED.used_ai,
+    duration_seconds = COALESCE(EXCLUDED.duration_seconds, public.shared_music_lyrics.duration_seconds),
+    updated_by = v_uid,
+    updated_at = NOW()
+  RETURNING * INTO v_row;
+
+  RETURN v_row;
+END;
+$$;
+
+GRANT SELECT ON public.shared_music_lyrics TO authenticated, anon;
+GRANT INSERT, UPDATE ON public.shared_music_lyrics TO authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_get_shared_music_lyrics(TEXT, TEXT) TO authenticated, anon;
+GRANT EXECUTE ON FUNCTION public.rpc_upsert_shared_music_lyrics(
+  TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, NUMERIC
+) TO authenticated;
+
+-- ============================================================================
+-- 20. 全局共享歌词主表 shared_lyrics（统一 track_key 与 lyrics_text 字段）
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.shared_lyrics (
+  track_key TEXT PRIMARY KEY,
+  meta_key TEXT,
+  canonical_url TEXT,
+  platform TEXT NOT NULL DEFAULT 'external',
+  title TEXT NOT NULL DEFAULT '',
+  artist TEXT NOT NULL DEFAULT '',
+  normalized_title TEXT,
+  normalized_artist TEXT,
+  lyrics_text TEXT NOT NULL DEFAULT '',
+  synced_lyrics TEXT,
+  plain_lyrics TEXT,
+  matched_track_name TEXT,
+  matched_artist_name TEXT,
+  source TEXT NOT NULL DEFAULT 'ai' CHECK (source IN ('ai', 'ai+lrclib', 'lrclib', 'manual')),
+  used_ai BOOLEAN NOT NULL DEFAULT true,
+  duration_seconds INTEGER,
+  updated_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT shared_lyrics_track_key_len CHECK (char_length(track_key) BETWEEN 2 AND 320),
+  CONSTRAINT shared_lyrics_content_nonempty CHECK (
+    COALESCE(
+      NULLIF(btrim(lyrics_text), ''),
+      NULLIF(btrim(synced_lyrics), ''),
+      NULLIF(btrim(plain_lyrics), '')
+    ) IS NOT NULL
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_shared_lyrics_meta_key
+  ON public.shared_lyrics (meta_key)
+  WHERE meta_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_shared_lyrics_updated_at
+  ON public.shared_lyrics (updated_at DESC);
+
+ALTER TABLE public.shared_lyrics ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "shared_lyrics_select_policy" ON public.shared_lyrics;
+CREATE POLICY "shared_lyrics_select_policy"
+  ON public.shared_lyrics
+  FOR SELECT
+  TO authenticated, anon
+  USING (true);
+
+DROP POLICY IF EXISTS "shared_lyrics_insert_policy" ON public.shared_lyrics;
+CREATE POLICY "shared_lyrics_insert_policy"
+  ON public.shared_lyrics
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    auth.uid() IS NOT NULL
+    AND COALESCE(
+      NULLIF(btrim(lyrics_text), ''),
+      NULLIF(btrim(synced_lyrics), ''),
+      NULLIF(btrim(plain_lyrics), '')
+    ) IS NOT NULL
+  );
+
+DROP POLICY IF EXISTS "shared_lyrics_update_policy" ON public.shared_lyrics;
+CREATE POLICY "shared_lyrics_update_policy"
+  ON public.shared_lyrics
+  FOR UPDATE
+  TO authenticated
+  USING (auth.uid() IS NOT NULL)
+  WITH CHECK (
+    auth.uid() IS NOT NULL
+    AND COALESCE(
+      NULLIF(btrim(lyrics_text), ''),
+      NULLIF(btrim(synced_lyrics), ''),
+      NULLIF(btrim(plain_lyrics), '')
+    ) IS NOT NULL
+  );
+
+CREATE OR REPLACE FUNCTION public.rpc_get_shared_lyrics(
+  p_track_key TEXT,
+  p_meta_key TEXT DEFAULT NULL
+)
+RETURNS SETOF public.shared_lyrics
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = public
+AS $$
+  SELECT s.*
+  FROM public.shared_lyrics s
+  WHERE s.track_key = p_track_key
+     OR (p_meta_key IS NOT NULL AND p_meta_key <> '' AND s.meta_key = p_meta_key)
+  ORDER BY
+    CASE WHEN s.track_key = p_track_key THEN 0 ELSE 1 END,
+    s.updated_at DESC
+  LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rpc_upsert_shared_lyrics(
+  p_track_key TEXT,
+  p_meta_key TEXT DEFAULT NULL,
+  p_canonical_url TEXT DEFAULT NULL,
+  p_platform TEXT DEFAULT 'external',
+  p_title TEXT DEFAULT '',
+  p_artist TEXT DEFAULT '',
+  p_normalized_title TEXT DEFAULT NULL,
+  p_normalized_artist TEXT DEFAULT NULL,
+  p_synced_lyrics TEXT DEFAULT NULL,
+  p_plain_lyrics TEXT DEFAULT NULL,
+  p_matched_track_name TEXT DEFAULT NULL,
+  p_matched_artist_name TEXT DEFAULT NULL,
+  p_source TEXT DEFAULT 'ai',
+  p_used_ai BOOLEAN DEFAULT true,
+  p_duration_seconds INTEGER DEFAULT NULL
+)
+RETURNS public.shared_lyrics
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_clean_key TEXT := left(btrim(COALESCE(p_track_key, '')), 320);
+  v_clean_meta TEXT := NULLIF(left(btrim(COALESCE(p_meta_key, '')), 240), '');
+  v_synced TEXT := NULLIF(btrim(COALESCE(p_synced_lyrics, '')), '');
+  v_plain TEXT := NULLIF(btrim(COALESCE(p_plain_lyrics, '')), '');
+  v_lyrics_text TEXT := COALESCE(v_synced, v_plain);
+  v_source TEXT := CASE
+    WHEN p_source IN ('ai', 'ai+lrclib', 'lrclib', 'manual') THEN p_source
+    ELSE 'ai'
+  END;
+  v_row public.shared_lyrics;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION '请先登录后再保存共享歌词';
+  END IF;
+  IF char_length(v_clean_key) < 2 THEN
+    RAISE EXCEPTION '无效的歌曲标识 track_key';
+  END IF;
+  IF v_lyrics_text IS NULL THEN
+    RAISE EXCEPTION '歌词内容不能为空';
+  END IF;
+
+  INSERT INTO public.shared_lyrics (
+    track_key, meta_key, canonical_url, platform, title, artist,
+    normalized_title, normalized_artist, lyrics_text, synced_lyrics, plain_lyrics,
+    matched_track_name, matched_artist_name, source, used_ai, duration_seconds,
+    updated_by, updated_at
+  )
+  VALUES (
+    v_clean_key, v_clean_meta, NULLIF(btrim(COALESCE(p_canonical_url, '')), ''),
+    COALESCE(NULLIF(btrim(COALESCE(p_platform, '')), ''), 'external'),
+    COALESCE(btrim(p_title), ''), COALESCE(btrim(p_artist), ''),
+    NULLIF(btrim(COALESCE(p_normalized_title, '')), ''),
+    NULLIF(btrim(COALESCE(p_normalized_artist, '')), ''),
+    v_lyrics_text, v_synced, v_plain,
+    NULLIF(btrim(COALESCE(p_matched_track_name, '')), ''),
+    NULLIF(btrim(COALESCE(p_matched_artist_name, '')), ''),
+    v_source, COALESCE(p_used_ai, true),
+    CASE WHEN p_duration_seconds IS NOT NULL AND p_duration_seconds > 0 THEN p_duration_seconds ELSE NULL END,
+    v_uid, NOW()
+  )
+  ON CONFLICT (track_key) DO UPDATE SET
+    meta_key = COALESCE(EXCLUDED.meta_key, public.shared_lyrics.meta_key),
+    canonical_url = COALESCE(EXCLUDED.canonical_url, public.shared_lyrics.canonical_url),
+    platform = COALESCE(NULLIF(EXCLUDED.platform, ''), public.shared_lyrics.platform),
+    title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE public.shared_lyrics.title END,
+    artist = CASE WHEN EXCLUDED.artist <> '' THEN EXCLUDED.artist ELSE public.shared_lyrics.artist END,
+    normalized_title = COALESCE(EXCLUDED.normalized_title, public.shared_lyrics.normalized_title),
+    normalized_artist = COALESCE(EXCLUDED.normalized_artist, public.shared_lyrics.normalized_artist),
+    lyrics_text = EXCLUDED.lyrics_text,
+    synced_lyrics = EXCLUDED.synced_lyrics,
+    plain_lyrics = EXCLUDED.plain_lyrics,
+    matched_track_name = COALESCE(EXCLUDED.matched_track_name, public.shared_lyrics.matched_track_name),
+    matched_artist_name = COALESCE(EXCLUDED.matched_artist_name, public.shared_lyrics.matched_artist_name),
+    source = EXCLUDED.source,
+    used_ai = EXCLUDED.used_ai,
+    duration_seconds = COALESCE(EXCLUDED.duration_seconds, public.shared_lyrics.duration_seconds),
+    updated_by = v_uid,
+    updated_at = NOW()
+  RETURNING * INTO v_row;
+
+  RETURN v_row;
+END;
+$$;
+
+GRANT SELECT ON public.shared_lyrics TO authenticated, anon;
+GRANT INSERT, UPDATE ON public.shared_lyrics TO authenticated;
+REVOKE ALL ON FUNCTION public.rpc_get_shared_lyrics(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rpc_get_shared_lyrics(TEXT, TEXT) TO authenticated, anon;
+REVOKE ALL ON FUNCTION public.rpc_upsert_shared_lyrics(
+  TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, INTEGER
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rpc_upsert_shared_lyrics(
+  TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, INTEGER
+) TO authenticated;
+
 NOTIFY pgrst, 'reload schema';
+
 

@@ -4,7 +4,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useAIChat } from '../../contexts/AIChatContext';
 import AISettings from './AISettings';
 import UserPersonaSettings from './UserPersonaSettings';
-import TranslatableMessage from './TranslatableMessage';
+import { useMessageTranslation } from '../../hooks/useMessageTranslation';
+import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import {
   RotateCw,
@@ -24,6 +25,86 @@ import {
 interface Props {
   onClose?: () => void;
 }
+
+const AIChatMessageItem: React.FC<{
+  msg: { role: 'user' | 'assistant' | string; content: string; timestamp: string | number | Date };
+  myPersona: { name?: string; avatar?: string } | null;
+  currentAI: { name?: string; avatar?: string } | null;
+}> = React.memo(({ msg, myPersona, currentAI }) => {
+  const isOwn = msg.role === 'user';
+  const { containerRef: translationContainerRef, controller: translation } =
+    useMessageTranslation({
+      content: msg.content || '',
+      isOwn,
+    });
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      className={`flex min-w-0 ${isOwn ? 'justify-end' : 'justify-start'}`}
+    >
+      <div
+        className={`flex items-start gap-2 sm:gap-2.5 max-w-[90%] sm:max-w-[78%] min-w-0 ${
+          isOwn ? 'flex-row-reverse' : ''
+        }`}
+      >
+        {isOwn ? (
+          myPersona?.avatar ? (
+            <img
+              src={myPersona.avatar}
+              alt={myPersona.name}
+              className="w-8 h-8 rounded-full object-cover shrink-0 shadow"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-bold shadow bg-gradient-to-r from-blue-500 to-indigo-600">
+              {myPersona?.name?.charAt(0) || '我'}
+            </div>
+          )
+        ) : currentAI?.avatar ? (
+          <img
+            src={currentAI.avatar}
+            alt={currentAI.name}
+            className="w-8 h-8 rounded-full object-cover shrink-0 shadow"
+          />
+        ) : (
+          <div className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-bold shadow bg-gradient-to-br from-sky-500 to-indigo-600">
+            {currentAI?.name?.charAt(0) || 'A'}
+          </div>
+        )}
+
+        <div
+          ref={translationContainerRef}
+          className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+            isOwn ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          <div
+            className={`min-w-0 max-w-full px-3.5 sm:px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
+              isOwn
+                ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white rounded-tr-none shadow-md'
+                : 'bg-white dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm border border-slate-200/70 dark:border-slate-700/80'
+            }`}
+          >
+            <TranslatableMessage
+              content={msg.content}
+              isOwn={isOwn}
+              controller={translation}
+              className="break-words whitespace-pre-wrap max-w-full"
+            />
+            <div className={`text-[10px] mt-1.5 ${isOwn ? 'text-sky-100' : 'text-slate-400'}`}>
+              {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </div>
+          </div>
+
+          <BubbleOuterActions isOwn={isOwn} translation={translation} />
+        </div>
+      </div>
+    </motion.div>
+  );
+});
+
+AIChatMessageItem.displayName = 'AIChatMessageItem';
 
 const AIChatRoom: React.FC<Props> = ({ onClose }) => {
   const {
@@ -412,51 +493,12 @@ const AIChatRoom: React.FC<Props> = ({ onClose }) => {
           </div>
         ) : (
           messages.map((msg, index) => (
-            <motion.div
+            <AIChatMessageItem
               key={index}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className={`flex min-w-0 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              <div className={`flex items-start gap-2 sm:gap-2.5 max-w-[88%] sm:max-w-[82%] min-w-0 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
-                {msg.role === 'user' ? (
-                  myPersona?.avatar ? (
-                    <img
-                      src={myPersona.avatar}
-                      alt={myPersona.name}
-                      className="w-8 h-8 rounded-full object-cover shrink-0 shadow"
-                    />
-                  ) : (
-                    <div className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-bold shadow bg-gradient-to-r from-blue-500 to-indigo-600">
-                      {myPersona?.name?.charAt(0) || '我'}
-                    </div>
-                  )
-                ) : currentAI?.avatar ? (
-                  <img
-                    src={currentAI.avatar}
-                    alt={currentAI.name}
-                    className="w-8 h-8 rounded-full object-cover shrink-0 shadow"
-                  />
-                ) : (
-                  <div className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-bold shadow bg-gradient-to-br from-sky-500 to-indigo-600">
-                    {currentAI?.name?.charAt(0) || 'A'}
-                  </div>
-                )}
-
-                <div
-                  className={`min-w-0 max-w-full px-3.5 sm:px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
-                    msg.role === 'user'
-                      ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white rounded-tr-none shadow-md'
-                      : 'bg-white dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm border border-slate-200/70 dark:border-slate-700/80'
-                  }`}
-                >
-                  <TranslatableMessage content={msg.content} isOwn={msg.role === 'user'} className="break-words whitespace-pre-wrap max-w-full" />
-                  <div className={`text-[10px] mt-1.5 ${msg.role === 'user' ? 'text-sky-100' : 'text-slate-400'}`}>
-                    {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </div>
-                </div>
-              </div>
-            </motion.div>
+              msg={msg}
+              myPersona={myPersona}
+              currentAI={currentAI}
+            />
           ))
         )}
 

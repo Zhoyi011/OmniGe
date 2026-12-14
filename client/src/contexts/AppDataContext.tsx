@@ -285,7 +285,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         } else {
           activeIdSet.add(rid);
           if ((m as any).last_read_at) {
-            lastReadByRoom.set(rid, String((m as any).last_read_at));
+            const nextRead = String((m as any).last_read_at);
+            const prevRead = lastReadByRoom.get(rid);
+            if (!prevRead || Date.parse(nextRead) > Date.parse(prevRead)) {
+              lastReadByRoom.set(rid, nextRead);
+            }
           }
         }
       }

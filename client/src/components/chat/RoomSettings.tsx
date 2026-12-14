@@ -11,12 +11,7 @@ import { useSmartBack } from '../../hooks/useSmartBack';
 
 interface Member {
   _id: string;
-  userId: {
-    _id: string;
-    username: string;
-    email: string;
-    avatar?: string;
-  };
+  userId: string;
   personaId: {
     _id: string;
     name: string;
@@ -61,7 +56,7 @@ const RoomSettings = () => {
         supabase
           .from('room_members')
           .select(
-            'id, role, title, joined_at, profiles:user_id(id, username, email, avatar_url), personas:persona_id(id, name, display_name, avatar_url)'
+            'id, user_id, role, title, joined_at, personas:persona_id(id, name, display_name, avatar_url)'
           )
           .eq('room_id', roomId)
           .eq('status', 'active')
@@ -88,15 +83,10 @@ const RoomSettings = () => {
       setMembers(
         (memberRows || []).map((row: any) => ({
           _id: String(row.id),
-          userId: {
-            _id: String(row.profiles?.id || ''),
-            username: String(row.profiles?.username || '旅人'),
-            email: String(row.profiles?.email || ''),
-            avatar: row.profiles?.avatar_url || undefined,
-          },
+          userId: String(row.user_id || ''),
           personaId: {
             _id: String(row.personas?.id || ''),
-            name: String(row.personas?.display_name || row.personas?.name || '旅人'),
+            name: String(row.personas?.display_name || row.personas?.name || '未知角色'),
             avatar: row.personas?.avatar_url || undefined,
           },
           role: (row.role as Member['role']) || 'member',
@@ -195,9 +185,10 @@ const RoomSettings = () => {
     return <span className="bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full">成员</span>;
   };
 
-  const currentUserMember = members.find((m) => m.userId._id === userInfo?._id);
-  const isOwner = currentUserMember?.role === 'owner' || room?.creatorUserId === userInfo?._id;
-  const isAdmin = isOwner || currentUserMember?.role === 'admin';
+  const myMemberRows = members.filter((m) => m.userId === userInfo?._id);
+  const isOwner =
+    myMemberRows.some((m) => m.role === 'owner') || room?.creatorUserId === userInfo?._id;
+  const isAdmin = isOwner || myMemberRows.some((m) => m.role === 'admin');
 
   if (loading) {
     return (
@@ -380,13 +371,12 @@ const RoomSettings = () => {
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-gray-400 mt-0.5">{member.userId.username}</p>
                   </div>
 
                   {isOwner && member.role !== 'owner' && (
                     <div className="flex gap-2">
                       <button
-                        onClick={() => handleSetAdmin(member._id, member.userId.username, member.role !== 'admin')}
+                        onClick={() => handleSetAdmin(member._id, member.personaId?.name || '该角色', member.role !== 'admin')}
                         className="text-xs text-blue-500 hover:text-blue-600"
                       >
                         {member.role === 'admin' ? '取消管理' : '设为管理'}
@@ -402,7 +392,7 @@ const RoomSettings = () => {
                         头衔
                       </button>
                       <button
-                        onClick={() => handleKickMember(member._id, member.userId.username)}
+                        onClick={() => handleKickMember(member._id, member.personaId?.name || '该角色')}
                         className="text-xs text-red-500 hover:text-red-600"
                       >
                         踢出
@@ -423,7 +413,7 @@ const RoomSettings = () => {
                         头衔
                       </button>
                       <button
-                        onClick={() => handleKickMember(member._id, member.userId.username)}
+                        onClick={() => handleKickMember(member._id, member.personaId?.name || '该角色')}
                         className="text-xs text-red-500 hover:text-red-600"
                       >
                         踢出

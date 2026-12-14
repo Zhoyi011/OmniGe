@@ -26,6 +26,7 @@ import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import { voiceApi, type VoiceRoom } from '../../services/api';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { WatchControlMode } from '../../services/voiceTypes';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
@@ -98,8 +99,55 @@ export const VoiceRooms: React.FC = () => {
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+
+    if (!isSupabaseConfigured) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const channel = supabase
+      .channel('voice-rooms-lobby')
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'voice_rooms' },
+        (payload) => {
+          const oldRow = payload.old as Record<string, unknown> | null;
+          const deletedId = oldRow?.id ? String(oldRow.id) : '';
+          if (deletedId) {
+            setRooms((prev) => prev.filter((r) => r._id !== deletedId));
+          } else {
+            void voiceApi.getRooms().then((data) => {
+              if (!cancelled) setRooms(data);
+            }).catch(() => {});
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'voice_rooms' },
+        (payload) => {
+          const updated = payload.new as Record<string, unknown> | null;
+          const updatedId = updated?.id ? String(updated.id) : '';
+          if (updatedId && updated?.is_active === false) {
+            setRooms((prev) => prev.filter((r) => r._id !== updatedId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'voice_rooms' },
+        () => {
+          void voiceApi.getRooms().then((data) => {
+            if (!cancelled) setRooms(data);
+          }).catch(() => {});
+        }
+      )
+      .subscribe();
+
     return () => {
       cancelled = true;
+      void supabase.removeChannel(channel);
     };
   }, []);
 

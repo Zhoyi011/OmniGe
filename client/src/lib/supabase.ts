@@ -97,6 +97,42 @@ export const supabase: SupabaseClient = createClient(CLIENT_URL, CLIENT_KEY, {
   },
 });
 
+export function getSupabaseKeepaliveCredentials(): {
+  configured: boolean;
+  url: string;
+  key: string;
+  accessToken: string | null;
+} {
+  let accessToken: string | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(SUPABASE_AUTH_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          access_token?: unknown;
+          currentSession?: { access_token?: unknown };
+          session?: { access_token?: unknown };
+        };
+        const candidate =
+          parsed?.access_token ??
+          parsed?.currentSession?.access_token ??
+          parsed?.session?.access_token;
+        if (typeof candidate === 'string' && candidate.trim()) {
+          accessToken = candidate;
+        }
+      }
+    } catch {
+      accessToken = null;
+    }
+  }
+  return {
+    configured: isSupabaseConfigured,
+    url: CLIENT_URL,
+    key: CLIENT_KEY,
+    accessToken,
+  };
+}
+
 function assertSupabaseConfigured(): void {
   if (!isSupabaseConfigured) {
     throw new Error(

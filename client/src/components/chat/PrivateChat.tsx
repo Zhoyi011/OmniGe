@@ -21,7 +21,8 @@ import { formatDmRoomId } from '../../utils/chatHelpers';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import LinkPreviewContainer from './LinkPreviewContainer';
-import TranslatableMessage from './TranslatableMessage';
+import { useMessageTranslation } from '../../hooks/useMessageTranslation';
+import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import MusicSearchModal, { type MusicResult } from './MusicSearchModal';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
@@ -106,6 +107,219 @@ interface AiChatEntry {
   speakMode?: 'character' | 'self';
   createdAt: string;
 }
+
+const PrivateAiBubble: React.FC<{
+  msg: AiChatEntry;
+}> = React.memo(({ msg }) => {
+  const isSelf = msg.role === 'user';
+  const isMusicMsg = useMemo(() => {
+    try {
+      return JSON.parse(msg.content)?.type === 'music';
+    } catch {
+      return false;
+    }
+  }, [msg.content]);
+  const urls = useMemo(
+    () => (!isMusicMsg ? extractUrls(msg.content || '') : []),
+    [isMusicMsg, msg.content]
+  );
+  const { containerRef: translationContainerRef, controller: translation } =
+    useMessageTranslation({
+      content: msg.content || '',
+      isOwn: isSelf,
+    });
+
+  return (
+    <div className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+      <div
+        className={`max-w-[88%] sm:max-w-[78%] min-w-0 flex flex-col ${
+          isSelf ? 'items-end' : 'items-start'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 mb-1 px-1">
+          {isSelf && msg.speakMode === 'self' && <SpeakModeTag mode="self" />}
+          {!isSelf && <SpeakModeTag isAi />}
+        </div>
+        <div
+          ref={translationContainerRef}
+          className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+            isSelf ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          <div
+            className={
+              isMusicMsg
+                ? 'max-w-full min-w-0'
+                : `max-w-full min-w-0 px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                    isSelf
+                      ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
+                      : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
+                  }`
+            }
+          >
+            <TranslatableMessage
+              content={msg.content}
+              isOwn={isSelf}
+              controller={translation}
+              className="break-words whitespace-pre-wrap max-w-full"
+            />
+            {urls.length > 0 && (
+              <div className="mt-1">
+                <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+              </div>
+            )}
+            <div
+              className={`text-[10px] mt-1 ${
+                isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
+              }`}
+            >
+              {new Date(msg.createdAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </div>
+          </div>
+
+          <BubbleOuterActions isOwn={isSelf} translation={translation} />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+PrivateAiBubble.displayName = 'PrivateAiBubble';
+
+const PrivateHumanBubble: React.FC<{
+  msg: Message;
+  isSelf: boolean;
+  displayTargetName: string;
+  canRecall: boolean;
+  onRecall: (msg: Message) => void;
+  onDelete: (msg: Message) => void;
+}> = React.memo(({ msg, isSelf, displayTargetName, canRecall, onRecall, onDelete }) => {
+  const isMusicMsg = useMemo(() => {
+    try {
+      return JSON.parse(msg.content)?.type === 'music';
+    } catch {
+      return false;
+    }
+  }, [msg.content]);
+  const urls = useMemo(
+    () =>
+      !isMusicMsg && msg.content && typeof msg.content === 'string' && !msg.isRecalled
+        ? extractUrls(msg.content)
+        : [],
+    [isMusicMsg, msg.content, msg.isRecalled]
+  );
+  const msgIsSelfMode = msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self';
+  const { containerRef: translationContainerRef, controller: translation } =
+    useMessageTranslation({
+      content: msg.content || '',
+      disabled: Boolean(msg.isRecalled),
+      isOwn: isSelf,
+    });
+
+  const extraActions = (
+    <>
+      {canRecall && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRecall(msg);
+          }}
+          className="w-7 h-7 rounded-full flex items-center justify-center bg-white/95 dark:bg-slate-800/95 text-slate-500 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 shadow-sm transition cursor-pointer"
+          title="撤回消息"
+          aria-label="撤回消息"
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete(msg);
+        }}
+        className="w-7 h-7 rounded-full flex items-center justify-center bg-white/95 dark:bg-slate-800/95 text-slate-500 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 shadow-sm transition cursor-pointer"
+        title="从我的视图删除"
+        aria-label="删除消息"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </>
+  );
+
+  return (
+    <div className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+      <div
+        className={`max-w-[88%] sm:max-w-[78%] min-w-0 flex flex-col ${
+          isSelf ? 'items-end' : 'items-start'
+        }`}
+      >
+        {msgIsSelfMode && !msg.isRecalled && (
+          <div className="mb-1 px-1">
+            <SpeakModeTag mode="self" />
+          </div>
+        )}
+        <div
+          ref={translationContainerRef}
+          className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+            isSelf ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          {msg.isRecalled ? (
+            <div className="px-3.5 py-2 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 text-xs italic border border-slate-200/60 dark:border-slate-700/60">
+              {isSelf ? '你撤回了一条消息' : `${displayTargetName} 撤回了一条消息`}
+            </div>
+          ) : (
+            <div
+              className={
+                isMusicMsg
+                  ? 'max-w-full min-w-0'
+                  : `max-w-full min-w-0 px-3.5 py-2.5 rounded-2xl ${
+                      isSelf
+                        ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
+                        : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
+                    }`
+              }
+            >
+              <TranslatableMessage
+                content={msg.content}
+                isOwn={isSelf}
+                controller={translation}
+                className="text-sm whitespace-pre-wrap break-words max-w-full"
+              />
+              {urls.length > 0 && (
+                <div className="mt-1">
+                  <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+                </div>
+              )}
+              <div
+                className={`text-[10px] mt-1 ${
+                  isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
+                }`}
+              >
+                {new Date(msg.createdAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </div>
+            </div>
+          )}
+
+          <BubbleOuterActions
+            isOwn={isSelf}
+            translation={msg.isRecalled ? undefined : translation}
+            extraActions={extraActions}
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+PrivateHumanBubble.displayName = 'PrivateHumanBubble';
 
 function buildPrivateAiSystemPrompt(
   ai: AIPersona,
@@ -1608,55 +1822,9 @@ const PrivateChat: React.FC<Props> = ({
             </div>
           ) : (
             <>
-              {filteredAiMessages.map((msg) => {
-                const isSelf = msg.role === 'user';
-                const isMusicMsg = (() => {
-                  try {
-                    return JSON.parse(msg.content)?.type === 'music';
-                  } catch {
-                    return false;
-                  }
-                })();
-                const urls = !isMusicMsg ? extractUrls(msg.content || '') : [];
-                return (
-                  <div key={msg.id} className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`max-w-[85%] sm:max-w-[78%] min-w-0 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
-                      <div className="flex items-center gap-1.5 mb-1 px-1">
-                        {isSelf && msg.speakMode === 'self' && <SpeakModeTag mode="self" />}
-                        {!isSelf && <SpeakModeTag isAi />}
-                      </div>
-                      <div
-                        className={
-                          isMusicMsg
-                            ? 'max-w-full'
-                            : `max-w-full px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                                isSelf
-                                  ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
-                                  : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
-                              }`
-                        }
-                      >
-                        <TranslatableMessage content={msg.content} isOwn={isSelf} className="break-words whitespace-pre-wrap max-w-full" />
-                        {urls.length > 0 && (
-                          <div className="mt-1">
-                            <LinkPreviewContainer urls={urls} isSelf={isSelf} />
-                          </div>
-                        )}
-                        <div
-                          className={`text-[10px] mt-1 ${
-                            isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
-                          }`}
-                        >
-                          {new Date(msg.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              {filteredAiMessages.map((msg) => (
+                <PrivateAiBubble key={msg.id} msg={msg} />
+              ))}
               {isSending && (
                 <div className="flex justify-start">
                   <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-sky-600 dark:text-sky-400">
@@ -1686,97 +1854,21 @@ const PrivateChat: React.FC<Props> = ({
                 myPersonaId &&
                 String(senderPersonaId) === String(myPersonaId)
               );
-              const isMusicMsg = (() => {
-                try {
-                  return JSON.parse(msg.content)?.type === 'music';
-                } catch {
-                  return false;
-                }
-              })();
-              const urls =
-                !isMusicMsg && msg.content && typeof msg.content === 'string' && !msg.isRecalled
-                  ? extractUrls(msg.content)
-                  : [];
-              const msgIsSelfMode =
-                msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self';
               const canRecall =
                 isSelf &&
                 !msg.isRecalled &&
                 nowTs - new Date(msg.createdAt).getTime() <= 5 * 60 * 1000;
 
               return (
-                <div key={msg._id} className={`group flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[85%] sm:max-w-[78%] min-w-0 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
-                    {msgIsSelfMode && !msg.isRecalled && (
-                      <div className="mb-1 px-1">
-                        <SpeakModeTag mode="self" />
-                      </div>
-                    )}
-                    <div className={`flex items-end gap-1.5 max-w-full ${isSelf ? 'flex-row-reverse' : 'flex-row'}`}>
-                      {msg.isRecalled ? (
-                        <div className="px-3.5 py-2 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 text-xs italic border border-slate-200/60 dark:border-slate-700/60">
-                          {isSelf ? '你撤回了一条消息' : `${displayTargetName} 撤回了一条消息`}
-                        </div>
-                      ) : (
-                        <div
-                          className={
-                            isMusicMsg
-                              ? 'max-w-full'
-                              : `max-w-full px-3.5 py-2.5 rounded-2xl ${
-                                  isSelf
-                                    ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
-                                    : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
-                                }`
-                          }
-                        >
-                          <TranslatableMessage
-                            content={msg.content}
-                            isOwn={isSelf}
-                            className="text-sm whitespace-pre-wrap break-words max-w-full"
-                          />
-                          {urls.length > 0 && (
-                            <div className="mt-1">
-                              <LinkPreviewContainer urls={urls} isSelf={isSelf} />
-                            </div>
-                          )}
-                          <div
-                            className={`text-[10px] mt-1 ${
-                              isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
-                            }`}
-                          >
-                            {new Date(msg.createdAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
-                        {canRecall && (
-                          <button
-                            type="button"
-                            onClick={() => void handleRecallHumanMessage(msg)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                            title="撤回消息"
-                            aria-label="撤回消息"
-                          >
-                            <Undo2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteHumanMessage(msg)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                          title="从我的视图删除"
-                          aria-label="删除消息"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <PrivateHumanBubble
+                  key={msg._id}
+                  msg={msg}
+                  isSelf={isSelf}
+                  displayTargetName={displayTargetName}
+                  canRecall={canRecall}
+                  onRecall={(m) => void handleRecallHumanMessage(m)}
+                  onDelete={(m) => void handleDeleteHumanMessage(m)}
+                />
               );
             })}
             <div ref={messagesEndRef} />

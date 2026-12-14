@@ -1,5 +1,5 @@
 // client/src/components/common/GlobalMusicPlayerBar.tsx
-import React, { useEffect, useRef, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Play,
@@ -16,11 +16,41 @@ import {
   Sparkles,
   AlertCircle,
   Loader2,
+  GripVertical,
 } from 'lucide-react';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { extractYouTubeVideoId, extractBilibiliBvid } from '../../services/musicApi';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
+
+const EDGE_MARGIN_PX = 12;
+const DRAG_THRESHOLD_PX = 6;
+const STORAGE_KEY_PLAYER_ANCHOR = 'omnige_global_player_anchor_v1';
+
+interface SafeInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+interface ViewportMetrics {
+  width: number;
+  height: number;
+  insets: SafeInsets;
+}
+
+interface FloatingAnchorPos {
+  anchorX: 'left' | 'right';
+  offsetX: number;
+  anchorY: 'top' | 'bottom';
+  offsetY: number;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.min(max, Math.max(min, val));
+}
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -30,10 +60,97 @@ function formatClock(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function loadSavedAnchorPos(): FloatingAnchorPos | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_PLAYER_ANCHOR);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FloatingAnchorPos>;
+    if (
+      (parsed.anchorX === 'left' || parsed.anchorX === 'right') &&
+      (parsed.anchorY === 'top' || parsed.anchorY === 'bottom') &&
+      typeof parsed.offsetX === 'number' &&
+      Number.isFinite(parsed.offsetX) &&
+      parsed.offsetX >= 0 &&
+      typeof parsed.offsetY === 'number' &&
+      Number.isFinite(parsed.offsetY) &&
+      parsed.offsetY >= 0
+    ) {
+      return {
+        anchorX: parsed.anchorX,
+        offsetX: parsed.offsetX,
+        anchorY: parsed.anchorY,
+        offsetY: parsed.offsetY,
+      };
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return null;
+}
+
+function persistAnchorPos(pos: FloatingAnchorPos): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY_PLAYER_ANCHOR, JSON.stringify(pos));
+  } catch {
+    // ignore storage quota/privacy mode error
+  }
+}
+
+function readViewportMetrics(insetEl: HTMLElement | null): ViewportMetrics {
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  const width =
+    typeof window !== 'undefined'
+      ? Math.round(vv?.width || window.innerWidth || 375)
+      : 375;
+  const height =
+    typeof window !== 'undefined'
+      ? Math.round(vv?.height || window.innerHeight || 667)
+      : 667;
+
+  let insets: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+  if (insetEl && typeof window !== 'undefined') {
+    const cs = window.getComputedStyle(insetEl);
+    insets = {
+      top: parseFloat(cs.paddingTop) || 0,
+      right: parseFloat(cs.paddingRight) || 0,
+      bottom: parseFloat(cs.paddingBottom) || 0,
+      left: parseFloat(cs.paddingLeft) || 0,
+    };
+  }
+
+  return { width, height, insets };
+}
+
 export const GlobalMusicPlayerBar: React.FC = () => {
   const location = useLocation();
   const { isKeyboardOpen } = useKeyboardHeight();
   const lyricsViewportRef = useRef<HTMLDivElement>(null);
+  const insetProbeRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+
+  const [savedAnchor, setSavedAnchor] = useState<FloatingAnchorPos | null>(() =>
+    loadSavedAnchorPos()
+  );
+  const [viewport, setViewport] = useState<ViewportMetrics>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 375,
+    height: typeof window !== 'undefined' ? window.innerHeight : 667,
+    insets: { top: 0, right: 0, bottom: 0, left: 0 },
+  }));
+  const [capsuleSize, setCapsuleSize] = useState<{ width: number; height: number }>({
+    width: 84,
+    height: 48,
+  });
+  const [barSize, setBarSize] = useState<{ width: number; height: number }>({
+    width: 351,
+    height: 60,
+  });
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const suppressClickUntilRef = useRef<number>(0);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
   const {
     currentTrack,
@@ -57,11 +174,78 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     toggleLyricsOpen,
     toggleVideoOpen,
     setMinimized,
-    retryLyrics,
+    findAndSaveLyricsWithAi,
     returnToOrigin,
     notifyIframeLoaded,
     reportTimeAndDuration,
   } = useMusicPlayer();
+
+  const hasTrack = Boolean(currentTrack);
+
+  // Sync viewport dimensions, orientation changes, visualViewport & Capacitor safe-area insets
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let rafId = 0;
+
+    const updateMetrics = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        setViewport(readViewportMetrics(insetProbeRef.current));
+      });
+    };
+
+    updateMetrics();
+
+    window.addEventListener('resize', updateMetrics);
+    window.addEventListener('orientationchange', updateMetrics);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateMetrics);
+    vv?.addEventListener('scroll', updateMetrics);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateMetrics);
+      window.removeEventListener('orientationchange', updateMetrics);
+      vv?.removeEventListener('resize', updateMetrics);
+      vv?.removeEventListener('scroll', updateMetrics);
+    };
+  }, [hasTrack]);
+
+  // Measure actual control bar / capsule dimensions dynamically
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!el || !hasTrack) return;
+
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w <= 0 || h <= 0) return;
+      if (isMinimized) {
+        setCapsuleSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h }
+        );
+      } else {
+        setBarSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h }
+        );
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasTrack, isMinimized, canReturnToOrigin, viewport.width]);
+
+  // Clean up window pointer listeners if component unmounts mid-drag
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
 
   // Auto-scroll active lyric line smoothly into center when drawer is open
   useEffect(() => {
@@ -147,28 +331,318 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     };
   }, [trackId, trackPlatform, trackVideoUrl]);
 
-  if (!currentTrack) return null;
+  // Safe viewport bounds (12px outer padding + platform safe areas)
+  const safeBounds = useMemo(() => {
+    const minX = EDGE_MARGIN_PX + viewport.insets.left;
+    const maxX = Math.max(minX + 120, viewport.width - EDGE_MARGIN_PX - viewport.insets.right);
+    const minY = EDGE_MARGIN_PX + viewport.insets.top;
+    const maxY = Math.max(minY + 120, viewport.height - EDGE_MARGIN_PX - viewport.insets.bottom);
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      width: maxX - minX,
+      height: maxY - minY,
+    };
+  }, [viewport]);
 
-  // Smart bottom positioning so mini-bar never collides with MobileLayout bottom tab bar or chat composer
-  const path = location.pathname;
-  const isChatConversation =
-    path.startsWith('/chat/') || path.startsWith('/private-chat/');
-  const isVoiceRoom = path.startsWith('/voice-room/');
-  const hasMobileBottomNav =
-    path === '/chat' || path === '/feed' || path === '/home';
+  // Expanded bar target width always fits inside safe viewport
+  const expandedBarWidth = useMemo(
+    () => Math.min(420, Math.max(220, Math.floor(safeBounds.width))),
+    [safeBounds.width]
+  );
 
-  const containerPositionClass = hasMobileBottomNav
-    ? 'bottom-[calc(4.15rem+env(safe-area-inset-bottom,0px))] lg:bottom-4'
-    : isChatConversation || isVoiceRoom
-    ? 'bottom-[calc(4.95rem+env(safe-area-inset-bottom,0px))] lg:bottom-[5.25rem]'
-    : 'bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-4';
+  // Route-aware default clearance when user has not manually dragged the bar
+  const defaultAnchor = useMemo<FloatingAnchorPos>(() => {
+    const path = location.pathname;
+    const isChatConversation =
+      path.startsWith('/chat/') || path.startsWith('/private-chat/');
+    const isVoiceRoom = path.startsWith('/voice-room/');
+    const hasMobileBottomNav =
+      path === '/chat' || path === '/feed' || path === '/home';
+    const isDesktop = viewport.width >= 1024;
 
-  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+    let offsetY = 4;
+    if (hasMobileBottomNav && !isDesktop) {
+      offsetY = 56;
+    } else if (isChatConversation || isVoiceRoom) {
+      offsetY = isDesktop ? 72 : 68;
+    }
+
+    return {
+      anchorX: 'right',
+      offsetX: isDesktop ? 8 : 0,
+      anchorY: 'bottom',
+      offsetY,
+    };
+  }, [location.pathname, viewport.width]);
+
+  const activeAnchor = savedAnchor || defaultAnchor;
+  const activeWidth = isMinimized ? capsuleSize.width : expandedBarWidth;
+  const activeHeight = isMinimized ? capsuleSize.height : barSize.height;
+
+  // Compute clamped top-left position for the active dock (automatically expands leftward/rightward based on anchor & bounds)
+  const resolvedPos = useMemo(() => {
+    if (dragPos) {
+      return {
+        x: clamp(dragPos.x, safeBounds.minX, Math.max(safeBounds.minX, safeBounds.maxX - activeWidth)),
+        y: clamp(dragPos.y, safeBounds.minY, Math.max(safeBounds.minY, safeBounds.maxY - activeHeight)),
+      };
+    }
+
+    const rawX =
+      activeAnchor.anchorX === 'left'
+        ? safeBounds.minX + activeAnchor.offsetX
+        : safeBounds.maxX - activeAnchor.offsetX - activeWidth;
+
+    const rawY =
+      activeAnchor.anchorY === 'top'
+        ? safeBounds.minY + activeAnchor.offsetY
+        : safeBounds.maxY - activeAnchor.offsetY - activeHeight;
+
+    return {
+      x: clamp(rawX, safeBounds.minX, Math.max(safeBounds.minX, safeBounds.maxX - activeWidth)),
+      y: clamp(rawY, safeBounds.minY, Math.max(safeBounds.minY, safeBounds.maxY - activeHeight)),
+    };
+  }, [activeAnchor, activeHeight, activeWidth, dragPos, safeBounds]);
+
   const isDrawerVisible = isLyricsOpen && !isMinimized;
   const isVideoVisible = isDrawerVisible && isVideoOpen;
 
+  // Determine smart vertical drawer placement ('top' vs 'bottom') and nudge Y slightly if squeezed in the middle of a very short screen
+  const drawerLayout = useMemo(() => {
+    const idealH = isVideoVisible
+      ? Math.min(460, Math.round(safeBounds.height * 0.62))
+      : Math.min(340, Math.round(safeBounds.height * 0.54));
+
+    const spaceAbove = resolvedPos.y - safeBounds.minY;
+    const spaceBelow = safeBounds.maxY - (resolvedPos.y + activeHeight);
+
+    let placement: 'top' | 'bottom';
+    if (spaceAbove >= idealH && spaceBelow < idealH) {
+      placement = 'top';
+    } else if (spaceBelow >= idealH && spaceAbove < idealH) {
+      placement = 'bottom';
+    } else if (resolvedPos.y + activeHeight / 2 < safeBounds.minY + safeBounds.height / 2) {
+      placement = 'bottom';
+    } else {
+      placement = 'top';
+    }
+
+    let adjustedY = resolvedPos.y;
+    const minComfortableDrawer = Math.min(220, Math.floor(safeBounds.height - activeHeight - 16));
+    if (isDrawerVisible && !isDragging && minComfortableDrawer > 120) {
+      const chosenSpace = placement === 'top' ? spaceAbove : spaceBelow;
+      if (chosenSpace - 8 < minComfortableDrawer) {
+        if (placement === 'top') {
+          adjustedY = clamp(
+            safeBounds.minY + minComfortableDrawer + 8,
+            safeBounds.minY,
+            Math.max(safeBounds.minY, safeBounds.maxY - activeHeight)
+          );
+        } else {
+          adjustedY = clamp(
+            safeBounds.maxY - activeHeight - minComfortableDrawer - 8,
+            safeBounds.minY,
+            Math.max(safeBounds.minY, safeBounds.maxY - activeHeight)
+          );
+        }
+      }
+    }
+
+    const finalSpace =
+      placement === 'top'
+        ? adjustedY - safeBounds.minY
+        : safeBounds.maxY - (adjustedY + activeHeight);
+    const maxHeight = Math.max(100, Math.min(idealH, Math.floor(finalSpace - 8)));
+
+    return {
+      placement,
+      maxHeight,
+      y: adjustedY,
+    };
+  }, [activeHeight, isDrawerVisible, isDragging, isVideoVisible, resolvedPos.y, safeBounds]);
+
+  // Pointer drag handler (supports touch, stylus, mouse; 6px drag threshold prevents accidental clicks)
+  const handleDockPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-no-drag="true"], input[type="range"], textarea, select')) {
+        return;
+      }
+
+      // Reset trailing click suppression for a fresh pointer interaction
+      if (e.isPrimary !== false) {
+        suppressClickUntilRef.current = 0;
+      }
+
+      activeDragCleanupRef.current?.();
+
+      const pointerId = e.pointerId;
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      const startX = resolvedPos.x;
+      const startY = drawerLayout.y;
+      const dragWidth = activeWidth;
+      const dragHeight = activeHeight;
+      const bounds = safeBounds;
+      const targetBarWidth = expandedBarWidth;
+      const currentlyMinimized = isMinimized;
+      const vpWidth = viewport.width;
+      const vpHeight = viewport.height;
+      const dockEl = e.currentTarget;
+
+      let hasMoved = false;
+      let latestX = startX;
+      let latestY = startY;
+
+      const onPointerMove = (moveEvt: PointerEvent) => {
+        if (moveEvt.pointerId !== pointerId) return;
+        const dx = moveEvt.clientX - startClientX;
+        const dy = moveEvt.clientY - startClientY;
+
+        if (!hasMoved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+          hasMoved = true;
+          setIsDragging(true);
+          try {
+            dockEl.setPointerCapture(pointerId);
+          } catch {
+            // ignore pointer capture issues in synthetic environments
+          }
+          if (typeof window !== 'undefined') {
+            window.getSelection?.()?.removeAllRanges?.();
+          }
+        }
+
+        if (hasMoved) {
+          if (moveEvt.cancelable) moveEvt.preventDefault();
+          latestX = clamp(startX + dx, bounds.minX, Math.max(bounds.minX, bounds.maxX - dragWidth));
+          latestY = clamp(startY + dy, bounds.minY, Math.max(bounds.minY, bounds.maxY - dragHeight));
+          setDragPos({ x: latestX, y: latestY });
+        }
+      };
+
+      const cleanupListeners = () => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerEnd);
+          window.removeEventListener('pointercancel', onPointerEnd);
+        }
+        try {
+          if (dockEl.hasPointerCapture?.(pointerId)) {
+            dockEl.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignore release errors
+        }
+        activeDragCleanupRef.current = null;
+      };
+
+      const onPointerEnd = (endEvt: PointerEvent) => {
+        if (endEvt.pointerId !== pointerId) return;
+        cleanupListeners();
+
+        if (hasMoved) {
+          suppressClickUntilRef.current = Date.now() + 260;
+
+          // If dragging capsule near right edge (where expanding right would overflow) or right half of screen,
+          // lock anchorX to 'right' so expanding later pushes leftward inside safe viewport.
+          const wouldOverflowRightOnExpand = latestX + targetBarWidth > bounds.maxX;
+          const isInRightHalf = latestX + dragWidth / 2 > vpWidth / 2;
+          const anchorX: 'left' | 'right' =
+            currentlyMinimized
+              ? wouldOverflowRightOnExpand || isInRightHalf
+                ? 'right'
+                : 'left'
+              : isInRightHalf
+                ? 'right'
+                : 'left';
+
+          const offsetX =
+            anchorX === 'left'
+              ? Math.max(0, latestX - bounds.minX)
+              : Math.max(0, bounds.maxX - (latestX + dragWidth));
+
+          const anchorY: 'top' | 'bottom' =
+            latestY + dragHeight / 2 >= vpHeight / 2 ? 'bottom' : 'top';
+          const offsetY =
+            anchorY === 'top'
+              ? Math.max(0, latestY - bounds.minY)
+              : Math.max(0, bounds.maxY - (latestY + dragHeight));
+
+          const nextAnchor: FloatingAnchorPos = {
+            anchorX,
+            offsetX,
+            anchorY,
+            offsetY,
+          };
+          setSavedAnchor(nextAnchor);
+          persistAnchorPos(nextAnchor);
+        }
+
+        setDragPos(null);
+        setIsDragging(false);
+      };
+
+      activeDragCleanupRef.current = cleanupListeners;
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pointermove', onPointerMove, { passive: false });
+        window.addEventListener('pointerup', onPointerEnd);
+        window.addEventListener('pointercancel', onPointerEnd);
+      }
+    },
+    [
+      activeHeight,
+      activeWidth,
+      drawerLayout.y,
+      expandedBarWidth,
+      isMinimized,
+      resolvedPos.x,
+      safeBounds,
+      viewport.height,
+      viewport.width,
+    ]
+  );
+
+  const handleDockClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (Date.now() < suppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, []);
+
+  if (!currentTrack) return null;
+
+  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const shouldHideForKeyboard = isKeyboardOpen && !isMinimized;
+
+  const drawerPositionClass =
+    drawerLayout.placement === 'top'
+      ? 'absolute bottom-full left-0 right-0 mb-2'
+      : 'absolute top-full left-0 right-0 mt-2';
+
+  const transformOrigin = `${activeAnchor.anchorX} ${
+    drawerLayout.placement === 'top' ? 'bottom' : 'top'
+  }`;
+
   return (
     <div data-unified-ui="true" className="pointer-events-none fixed inset-0 z-40">
+      {/* Hidden safe-area probe for iOS/Android notch & home indicator measurements */}
+      <div
+        ref={insetProbeRef}
+        aria-hidden="true"
+        className="fixed inset-0 pointer-events-none invisible"
+        style={{
+          paddingTop: 'env(safe-area-inset-top, 0px)',
+          paddingRight: 'env(safe-area-inset-right, 0px)',
+          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+          paddingLeft: 'env(safe-area-inset-left, 0px)',
+        }}
+      />
+
       {/* Persistent Audio Element (for direct MP3/M4A/iTunes audio streams) */}
       {embedConfig?.kind === 'audio' && (
         <audio
@@ -191,18 +665,35 @@ export const GlobalMusicPlayerBar: React.FC = () => {
         />
       )}
 
-      {/* Keyboard-safe compact floating dock */}
+      {/* Draggable & Viewport-Clamped Floating Dock */}
       <div
-        className={`pointer-events-auto fixed ${containerPositionClass} left-3 right-3 sm:left-auto sm:right-5 sm:w-[420px] transition-opacity duration-200 ${
-          isKeyboardOpen && !isMinimized ? 'opacity-0 pointer-events-none' : 'opacity-100'
-        }`}
+        ref={dockRef}
+        onPointerDown={handleDockPointerDown}
+        onClickCapture={handleDockClickCapture}
+        style={{
+          width: isMinimized ? 'auto' : `${expandedBarWidth}px`,
+          transform: `translate3d(${resolvedPos.x}px, ${drawerLayout.y}px, 0)`,
+          transformOrigin,
+          touchAction: 'none',
+        }}
+        className={`pointer-events-auto fixed left-0 top-0 select-none ${
+          isDragging
+            ? 'transition-none cursor-grabbing'
+            : 'transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
+        } ${shouldHideForKeyboard ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       >
-        {/* Single Persistent Drawer + Media Shell (iframe stays mounted in the exact same tree slot across收起/歌词/视频/最小化) */}
+        {/* Single Persistent Drawer + Media Shell (stays mounted across minimize/drawer direction switches) */}
         <div
+          data-no-drag="true"
           aria-hidden={!isDrawerVisible}
+          style={
+            isDrawerVisible
+              ? { maxHeight: `${drawerLayout.maxHeight}px`, touchAction: 'pan-y' }
+              : undefined
+          }
           className={
             isDrawerVisible
-              ? 'mb-2 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xl overflow-hidden flex flex-col max-h-[min(62dvh,460px)]'
+              ? `${drawerPositionClass} rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xl overflow-hidden flex flex-col`
               : 'h-0 w-0 overflow-hidden opacity-0 pointer-events-none m-0 p-0 border-0'
           }
         >
@@ -222,6 +713,11 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                 {lyricsState.normalizedArtist || currentTrack.artist}
                 {origin?.label ? ` · 来自 ${origin.label}` : ''}
+                {lyricsState.status === 'synced' || lyricsState.status === 'static'
+                  ? lyricsState.storageOrigin === 'cloud'
+                    ? ' · 全站共享歌词'
+                    : ' · 本地已存歌词'
+                  : ''}
               </p>
             </div>
 
@@ -255,7 +751,11 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                 title="收起歌词面板"
               >
-                <ChevronDown className="w-4 h-4" />
+                {drawerLayout.placement === 'top' ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronUp className="w-4 h-4" />
+                )}
               </button>
             </div>
           </div>
@@ -287,12 +787,13 @@ export const GlobalMusicPlayerBar: React.FC = () => {
           {/* Lyrics Body (scrolls within remaining viewport height) */}
           <div
             ref={lyricsViewportRef}
+            style={{ touchAction: 'pan-y' }}
             className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-1.5 overscroll-contain"
           >
             {lyricsState.status === 'loading' && (
               <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <Loader2 className="w-5 h-5 animate-spin text-sky-500" />
-                <span>正在通过 AI 校对歌名并检索 LRCLIB 歌词...</span>
+                <span>正在检索已保存歌词或由 AI 查找并保存...</span>
               </div>
             )}
 
@@ -333,16 +834,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
 
             {(lyricsState.status === 'empty' || lyricsState.status === 'error') && (
               <div className="py-6 text-center space-y-2.5">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {lyricsState.error || 'LRCLIB 暂未收录该歌曲歌词'}
+                <p className="text-xs text-slate-500 dark:text-slate-400 px-2">
+                  {lyricsState.error || '本地与全站共享曲库暂无该曲歌词'}
                 </p>
                 <button
                   type="button"
-                  onClick={retryLyrics}
-                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
+                  disabled={lyricsState.status === 'loading'}
+                  onClick={() => void findAndSaveLyricsWithAi(false)}
+                  className="min-h-[36px] px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-xs font-medium text-white shadow-sm inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>重新检索歌词</span>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>让 AI 查找并保存（全站共享）</span>
                 </button>
               </div>
             )}
@@ -363,13 +865,22 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             />
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
               <span>{formatClock(currentTime)}</span>
-              <span className="truncate max-w-[200px] font-sans text-[10px] text-slate-400">
-                {lyricsState.status === 'synced'
-                  ? '点击任意歌词跳转进度'
-                  : lyricsState.status === 'static'
-                  ? '暂无滚动同步'
-                  : 'LRCLIB'}
-              </span>
+              {lyricsState.status === 'synced' || lyricsState.status === 'static' ? (
+                <button
+                  type="button"
+                  disabled={lyricsState.status === 'loading'}
+                  onClick={() => void findAndSaveLyricsWithAi(true)}
+                  className="font-sans text-[11px] text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 inline-flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-60"
+                  title="歌词不准确？点击重新让 AI 查找并覆盖保存"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>重新让 AI 找</span>
+                </button>
+              ) : (
+                <span className="truncate max-w-[200px] font-sans text-[10px] text-slate-400">
+                  已接入本地与全站共享歌词库
+                </span>
+              )}
               <span>{duration > 0 ? formatClock(duration) : '--:--'}</span>
             </div>
           </div>
@@ -377,31 +888,33 @@ export const GlobalMusicPlayerBar: React.FC = () => {
 
         {/* Minimized Disc Floating Bubble vs Floating Mini-Player Bar */}
         {isMinimized ? (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => setMinimized(false)}
-              className="min-w-[48px] min-h-[48px] px-3 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl flex items-center gap-2 hover:scale-105 active:scale-95 transition cursor-pointer"
-              title="展开音乐悬浮条"
-            >
-              <div className="relative w-8 h-8 rounded-full overflow-hidden bg-sky-500/15 shrink-0">
-                {currentTrack.coverUrl ? (
-                  <img
-                    src={currentTrack.coverUrl}
-                    alt={currentTrack.title}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover ${isPlaying ? 'animate-spin' : ''}`}
-                    style={isPlaying ? { animationDuration: '8s' } : undefined}
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-sky-500">
-                    <Disc3 className={`w-4 h-4 ${isPlaying ? 'animate-spin' : ''}`} />
-                  </div>
-                )}
-              </div>
-              <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-300" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setMinimized(false)}
+            style={{ touchAction: 'none' }}
+            className={`min-w-[48px] min-h-[48px] px-3 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl flex items-center gap-2 transition-transform ${
+              isDragging ? 'scale-105 cursor-grabbing' : 'hover:scale-105 active:scale-95 cursor-grab'
+            }`}
+            title="拖动调整位置，点击展开播放器"
+            aria-label="展开音乐悬浮条"
+          >
+            <div className="relative w-8 h-8 rounded-full overflow-hidden bg-sky-500/15 shrink-0 pointer-events-none">
+              {currentTrack.coverUrl ? (
+                <img
+                  src={currentTrack.coverUrl}
+                  alt={currentTrack.title}
+                  referrerPolicy="no-referrer"
+                  className={`w-full h-full object-cover ${isPlaying ? 'animate-spin' : ''}`}
+                  style={isPlaying ? { animationDuration: '8s' } : undefined}
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-sky-500">
+                  <Disc3 className={`w-4 h-4 ${isPlaying ? 'animate-spin' : ''}`} />
+                </div>
+              )}
+            </div>
+            <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-300 pointer-events-none" />
+          </button>
         ) : (
           <div className="rounded-2xl bg-white/92 dark:bg-slate-900/92 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl shadow-slate-900/10 dark:shadow-black/40 overflow-hidden">
             {/* Top hairline progress track */}
@@ -412,12 +925,25 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               />
             </div>
 
-            <div className="px-2.5 py-2 flex items-center gap-2.5 min-h-[56px]">
-              {/* Cover + Title (tap to expand lyrics) */}
+            <div className="px-2 py-2 flex items-center gap-2 min-h-[56px]">
+              {/* Subtle tactile drag grip */}
+              <div
+                aria-hidden="true"
+                title="按住拖动播放器位置"
+                className={`hidden sm:flex items-center justify-center w-4 h-9 text-slate-300 dark:text-slate-600 shrink-0 ${
+                  isDragging ? 'cursor-grabbing text-sky-500' : 'cursor-grab hover:text-slate-400'
+                }`}
+              >
+                <GripVertical className="w-3.5 h-3.5" />
+              </div>
+
+              {/* Cover + Title (tap to expand lyrics, drag to move) */}
               <button
                 type="button"
                 onClick={toggleLyricsOpen}
-                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer group"
+                className={`flex-1 min-w-0 flex items-center gap-2.5 text-left group ${
+                  isDragging ? 'cursor-grabbing' : 'cursor-pointer'
+                }`}
                 title={isLyricsOpen ? '收起歌词' : '展开歌词'}
               >
                 <div className="relative w-10 h-10 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 ring-1 ring-slate-200/70 dark:ring-slate-700/70">
@@ -426,7 +952,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                       src={currentTrack.coverUrl}
                       alt={currentTrack.title}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover pointer-events-none"
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-sky-500 to-cyan-500 text-white">
@@ -483,7 +1009,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 <button
                   type="button"
                   onClick={togglePlayPause}
-                  className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-xl bg-sky-500 hover:bg-sky-600 text-white shadow-sm transition active:scale-95 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-sky-500 hover:bg-sky-600 text-white shadow-sm transition active:scale-95 cursor-pointer"
                   title={isPlaying ? '暂停' : '播放'}
                   aria-label={isPlaying ? '暂停' : '播放'}
                 >
@@ -493,7 +1019,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setMinimized(true)}
-                  className="min-w-[34px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                  className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                   title="最小化悬浮条"
                   aria-label="最小化"
                 >
@@ -503,7 +1029,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 <button
                   type="button"
                   onClick={stopAndClose}
-                  className="min-w-[34px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
+                  className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
                   title="关闭播放器"
                   aria-label="关闭播放器"
                 >

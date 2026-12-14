@@ -1,10 +1,19 @@
 // client/src/services/lyricsApi.ts
-// 歌词搜索服务（AI 规范化歌名/原唱 + LRCLIB 精确/模糊多轮检索 + 严格相关性校验 + 本地 LRC 解析）
+// 歌词搜索与持久化复用服务（IndexedDB 本地优先 -> 云端共享次之 -> AI 查找并立即保存绑定）
 
 import {
   cleanTrackMetadataFallback,
+  findFullLyricsWithAi,
   normalizeMusicMetadataWithAi,
 } from './musicAiService';
+import {
+  buildCanonicalTrackIdentity,
+  lookupCachedLyrics,
+  saveLyricsToStores,
+  type LyricsRecordSource,
+  type StoredLyricsRecord,
+  type TrackIdentityInput,
+} from './lyricsCacheService';
 
 export interface LrcLine {
   time: number;
@@ -23,6 +32,7 @@ export interface LyricSearchResult {
 
 export interface LyricsResponse {
   success: boolean;
+  trackKey?: string;
   synced?: string;
   plain?: string;
   lines?: LrcLine[];
@@ -32,10 +42,15 @@ export interface LyricsResponse {
   normalizedTitle?: string;
   normalizedArtist?: string;
   usedAi?: boolean;
+  source?: LyricsRecordSource;
+  storageOrigin?: 'indexeddb' | 'cloud';
+  savedCloud?: boolean;
+  updatedAt?: number;
   error?: string;
 }
 
 const lyricsCache = new Map<string, LyricsResponse>();
+const inflightAiLyrics = new Map<string, Promise<LyricsResponse>>();
 const MIN_LYRIC_MATCH_SCORE = 45;
 
 /**
@@ -71,6 +86,37 @@ export function parseLrcLines(lrcContent?: string): LrcLine[] {
   return parsed;
 }
 
+export function storedRecordToLyricsResponse(
+  record: StoredLyricsRecord,
+  extra?: { savedCloud?: boolean }
+): LyricsResponse {
+  const parsedLines = parseLrcLines(record.syncedLyrics);
+  const isSynced = parsedLines.length > 0;
+  const plain =
+    record.plainLyrics ||
+    (record.syncedLyrics
+      ? record.syncedLyrics.replace(/\[\d{1,3}:\d{2}(?:[:.]\d{1,3})?\]/g, '').trim()
+      : undefined);
+
+  return {
+    success: Boolean(isSynced || (plain && plain.trim())),
+    trackKey: record.trackKey,
+    synced: isSynced ? record.syncedLyrics : undefined,
+    plain,
+    lines: parsedLines,
+    isSynced,
+    matchedTrackName: record.matchedTrackName,
+    matchedArtistName: record.matchedArtistName,
+    normalizedTitle: record.normalizedTitle || record.title,
+    normalizedArtist: record.normalizedArtist || record.artist,
+    usedAi: record.usedAi,
+    source: record.source,
+    storageOrigin: record.storageOrigin,
+    savedCloud: extra?.savedCloud,
+    updatedAt: record.updatedAt,
+  };
+}
+
 function mapLrcLibRow(r: Record<string, unknown>): LyricSearchResult {
   return {
     id: String(r.id ?? `${String(r.trackName || '')}-${String(r.artistName || '')}`),
@@ -97,7 +143,6 @@ function isStringRelated(a: string, b: string): boolean {
   if (na.length >= 2 && nb.length >= 2 && (na.includes(nb) || nb.includes(na))) {
     return true;
   }
-  // 拆分中英文词元做交叉比对（兼容 "周杰伦 Jay Chou" vs "周杰伦"）
   const tokensA = a
     .toLowerCase()
     .split(/[\s\-—–/|,，()（）【】[\]]+/)
@@ -131,7 +176,6 @@ function scoreLyricCandidate(
     normalizeForMatch(item.artistName) === normalizeForMatch(targetArtist);
   const artistRelated = Boolean(targetArtist) && isStringRelated(item.artistName, targetArtist);
 
-  // 核心防串台拦截：歌名和歌手必须至少有一项有效命中，否则直接淘汰（防止出现《晴天》配出《一剪梅》）
   if (targetTitle && !titleRelated) {
     return -200;
   }
@@ -208,6 +252,77 @@ async function fetchLrcLibByFields(
   }
 }
 
+async function searchBestLrcLibCandidate(params: {
+  stdTitle: string;
+  stdArtist: string;
+  fallbackTitle?: string;
+  fallbackArtist?: string;
+  durationSeconds?: number;
+  excludeMatchedTitle?: string;
+  excludeMatchedArtist?: string;
+}): Promise<LyricSearchResult | null> {
+  const {
+    stdTitle,
+    stdArtist,
+    fallbackTitle,
+    fallbackArtist,
+    durationSeconds,
+    excludeMatchedTitle,
+    excludeMatchedArtist,
+  } = params;
+
+  const isExcluded = (item: LyricSearchResult) => {
+    if (!excludeMatchedTitle) return false;
+    const sameTrack =
+      normalizeForMatch(item.trackName) === normalizeForMatch(excludeMatchedTitle);
+    const sameArtist =
+      !excludeMatchedArtist ||
+      normalizeForMatch(item.artistName) === normalizeForMatch(excludeMatchedArtist);
+    return sameTrack && sameArtist;
+  };
+
+  if (stdTitle && stdArtist) {
+    const exact = await fetchLrcLibExact(stdTitle, stdArtist, durationSeconds);
+    if (
+      exact &&
+      !isExcluded(exact) &&
+      scoreLyricCandidate(exact, stdTitle, stdArtist, durationSeconds) >= MIN_LYRIC_MATCH_SCORE
+    ) {
+      return exact;
+    }
+  }
+
+  const candidatePools = await Promise.all([
+    stdArtist ? fetchLrcLibByFields(stdTitle, stdArtist) : Promise.resolve([]),
+    lyricsApi.searchLyrics(`${stdTitle} ${stdArtist}`.trim()),
+    stdArtist ? lyricsApi.searchLyrics(stdTitle) : Promise.resolve([]),
+    fallbackTitle && fallbackTitle !== stdTitle
+      ? lyricsApi.searchLyrics(`${fallbackTitle} ${fallbackArtist || ''}`.trim())
+      : Promise.resolve([]),
+  ]);
+
+  const mergedMap = new Map<string, LyricSearchResult>();
+  for (const pool of candidatePools) {
+    for (const item of pool) {
+      if (!item.syncedLyrics && !item.plainLyrics) continue;
+      if (isExcluded(item)) continue;
+      if (!mergedMap.has(item.id)) {
+        mergedMap.set(item.id, item);
+      }
+    }
+  }
+
+  const scoredCandidates = Array.from(mergedMap.values())
+    .map((item) => ({
+      item,
+      score: scoreLyricCandidate(item, stdTitle, stdArtist, durationSeconds),
+    }))
+    .filter((entry) => entry.score >= MIN_LYRIC_MATCH_SCORE)
+    .sort((a, b) => b.score - a.score);
+
+  return scoredCandidates[0]?.item || null;
+}
+
 export const lyricsApi = {
   async searchLyrics(query: string): Promise<LyricSearchResult[]> {
     const clean = query?.trim();
@@ -225,14 +340,180 @@ export const lyricsApi = {
     }
   },
 
+  /**
+   * 仅从本地 IndexedDB -> 共享云端存储检索已保存歌词（绝不触发 AI）
+   */
+  async lookupCachedTrackLyrics(input: TrackIdentityInput): Promise<LyricsResponse> {
+    const lookup = await lookupCachedLyrics(input);
+    if (lookup.hit && lookup.record) {
+      const res = storedRecordToLyricsResponse(lookup.record);
+      lyricsCache.set(lookup.identity.trackKey, res);
+      return res;
+    }
+    return {
+      success: false,
+      trackKey: lookup.identity.trackKey,
+      normalizedTitle: lookup.identity.normalizedTitle,
+      normalizedArtist: lookup.identity.normalizedArtist,
+      error: '本地与全站共享曲库暂无该曲歌词，可点击「让 AI 查找并保存（全站共享）」',
+    };
+  },
+
+  /**
+   * 仅在未命中（或用户手动“重新让 AI 找”）时触发 AI 查找，并将查到的歌词立即写入本地 IndexedDB 与共享云端存储
+   */
+  async findAndSaveLyricsWithAi(
+    input: TrackIdentityInput,
+    options?: {
+      forceRefresh?: boolean;
+      previousMatchedTitle?: string;
+      previousMatchedArtist?: string;
+      previousSource?: LyricsRecordSource;
+    }
+  ): Promise<LyricsResponse> {
+    const identity = buildCanonicalTrackIdentity(input);
+    const forceRefresh = Boolean(options?.forceRefresh);
+
+    const inflightKey = identity.trackKey;
+    const existingPromise = inflightAiLyrics.get(inflightKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    // 若非手动强刷，先再次确认本地/云端缓存，防止并发重复请求 AI
+    if (!forceRefresh) {
+      const existing = await this.lookupCachedTrackLyrics(input);
+      if (existing.success) return existing;
+    }
+
+    const task = (async (): Promise<LyricsResponse> => {
+      try {
+        const aiResult = await findFullLyricsWithAi({
+          title: input.title,
+          artist: input.artist,
+          channelName: input.channelName,
+          videoUrl: identity.canonicalUrl || input.videoUrl,
+          platform: identity.platform,
+          forceRefresh,
+          previousMatchedTitle: options?.previousMatchedTitle,
+          previousMatchedArtist: options?.previousMatchedArtist,
+        });
+
+        const fallbackClean = cleanTrackMetadataFallback({
+          title: input.title,
+          artist: input.artist,
+          channelName: input.channelName,
+          mode: 'lyrics',
+        });
+
+        const stdTitle = aiResult.standardTitle || fallbackClean.standardTitle;
+        const stdArtist = aiResult.originalArtist || fallbackClean.originalArtist;
+
+        let syncedLyrics: string | undefined;
+        let plainLyrics: string | undefined;
+        let matchedTrackName: string | undefined = stdTitle || undefined;
+        let matchedArtistName: string | undefined = stdArtist || undefined;
+        let source: LyricsRecordSource = 'ai';
+
+        if (aiResult.isInstrumental && !aiResult.lyricsText) {
+          plainLyrics = '♪ 纯音乐 / 器乐演奏（暂无填词） ♪';
+          source = 'ai';
+        } else {
+          // 结合 AI 识别的歌名与原唱检索 LRCLIB，优先补齐时间轴滚动歌词
+          const excludePrevLrcLib =
+            forceRefresh &&
+            (options?.previousSource === 'ai+lrclib' || options?.previousSource === 'lrclib');
+
+          const lrcBest = stdTitle
+            ? await searchBestLrcLibCandidate({
+                stdTitle,
+                stdArtist,
+                fallbackTitle: fallbackClean.standardTitle,
+                fallbackArtist: fallbackClean.originalArtist,
+                durationSeconds: input.durationSeconds,
+                excludeMatchedTitle: excludePrevLrcLib ? options?.previousMatchedTitle : undefined,
+                excludeMatchedArtist: excludePrevLrcLib ? options?.previousMatchedArtist : undefined,
+              }).catch(() => null)
+            : null;
+
+          const lrcLines = lrcBest?.syncedLyrics ? parseLrcLines(lrcBest.syncedLyrics) : [];
+
+          if (lrcBest && lrcLines.length > 0) {
+            syncedLyrics = lrcBest.syncedLyrics;
+            plainLyrics = lrcBest.plainLyrics || aiResult.lyricsText || undefined;
+            matchedTrackName = lrcBest.trackName;
+            matchedArtistName = lrcBest.artistName;
+            source = 'ai+lrclib';
+          } else if (aiResult.lyricsText) {
+            plainLyrics = aiResult.lyricsText;
+            source = 'ai';
+          } else if (lrcBest?.plainLyrics) {
+            plainLyrics = lrcBest.plainLyrics;
+            matchedTrackName = lrcBest.trackName;
+            matchedArtistName = lrcBest.artistName;
+            source = 'ai+lrclib';
+          }
+        }
+
+        if (!syncedLyrics && !plainLyrics) {
+          return {
+            success: false,
+            trackKey: identity.trackKey,
+            normalizedTitle: stdTitle,
+            normalizedArtist: stdArtist,
+            usedAi: true,
+            error: 'AI 暂未检索到该曲目的准确歌词，可检查歌名或稍后再试',
+          };
+        }
+
+        const { record, savedCloud } = await saveLyricsToStores(input, {
+          normalizedTitle: stdTitle,
+          normalizedArtist: stdArtist,
+          syncedLyrics,
+          plainLyrics,
+          matchedTrackName,
+          matchedArtistName,
+          source,
+          usedAi: true,
+        });
+
+        const response = storedRecordToLyricsResponse(record, { savedCloud });
+        lyricsCache.set(identity.trackKey, response);
+        return response;
+      } finally {
+        inflightAiLyrics.delete(inflightKey);
+      }
+    })();
+
+    inflightAiLyrics.set(inflightKey, task);
+    return task;
+  },
+
   async getLyrics(
     trackName?: string,
     artistName?: string,
     durationSeconds?: number,
-    channelName?: string
+    channelName?: string,
+    videoUrl?: string,
+    platform?: string,
+    id?: string
   ): Promise<LyricsResponse> {
-    if (!trackName?.trim()) {
+    if (!trackName?.trim() && !videoUrl?.trim()) {
       return { success: false, error: '缺少曲目名称' };
+    }
+
+    // 1. 优先读取本地 IndexedDB 与共享云端存储
+    const cachedHit = await this.lookupCachedTrackLyrics({
+      id,
+      videoUrl,
+      platform,
+      title: trackName,
+      artist: artistName,
+      channelName,
+      durationSeconds,
+    });
+    if (cachedHit.success) {
+      return cachedHit;
     }
 
     const fallbackClean = cleanTrackMetadataFallback({
@@ -242,7 +523,6 @@ export const lyricsApi = {
       mode: 'lyrics',
     });
 
-    // 自动调用 AI 规范化歌名与原唱（若未配密钥/超时则无感降级）
     const normalized = await normalizeMusicMetadataWithAi(
       {
         title: trackName,
@@ -275,71 +555,15 @@ export const lyricsApi = {
     const cached = lyricsCache.get(cacheKey);
     if (cached) return cached;
 
-    // 1. 先尝试 LRCLIB /api/get 精准匹配（优先保证带时间轴的同版本歌词）
-    if (stdTitle && stdArtist) {
-      const exact = await fetchLrcLibExact(stdTitle, stdArtist, durationSeconds);
-      if (exact && scoreLyricCandidate(exact, stdTitle, stdArtist, durationSeconds) >= MIN_LYRIC_MATCH_SCORE) {
-        const lines = parseLrcLines(exact.syncedLyrics);
-        const isSynced = lines.length > 0;
-        const result: LyricsResponse = {
-          success: true,
-          synced: isSynced ? exact.syncedLyrics : undefined,
-          plain: exact.plainLyrics || exact.syncedLyrics,
-          lines,
-          isSynced,
-          matchedTrackName: exact.trackName,
-          matchedArtistName: exact.artistName,
-          normalizedTitle: stdTitle,
-          normalizedArtist: stdArtist,
-          usedAi: normalized.usedAi,
-        };
-        lyricsCache.set(cacheKey, result);
-        return result;
-      }
-    }
+    const best = await searchBestLrcLibCandidate({
+      stdTitle,
+      stdArtist,
+      fallbackTitle: fallbackClean.standardTitle,
+      fallbackArtist: fallbackClean.originalArtist,
+      durationSeconds,
+    });
 
-    // 2. 多策略并发/阶梯检索 LRCLIB /api/search
-    const candidatePools = await Promise.all([
-      stdArtist ? fetchLrcLibByFields(stdTitle, stdArtist) : Promise.resolve([]),
-      lyricsApi.searchLyrics(`${stdTitle} ${stdArtist}`.trim()),
-      stdArtist ? lyricsApi.searchLyrics(stdTitle) : Promise.resolve([]),
-      fallbackClean.standardTitle && fallbackClean.standardTitle !== stdTitle
-        ? lyricsApi.searchLyrics(`${fallbackClean.standardTitle} ${fallbackClean.originalArtist}`.trim())
-        : Promise.resolve([]),
-    ]);
-
-    const mergedMap = new Map<string, LyricSearchResult>();
-    for (const pool of candidatePools) {
-      for (const item of pool) {
-        if (!item.syncedLyrics && !item.plainLyrics) continue;
-        if (!mergedMap.has(item.id)) {
-          mergedMap.set(item.id, item);
-        }
-      }
-    }
-
-    const allCandidates = Array.from(mergedMap.values());
-    if (allCandidates.length === 0) {
-      const emptyRes: LyricsResponse = {
-        success: false,
-        normalizedTitle: stdTitle,
-        normalizedArtist: stdArtist,
-        usedAi: normalized.usedAi,
-        error: 'LRCLIB 暂未收录该歌曲歌词',
-      };
-      lyricsCache.set(cacheKey, emptyRes);
-      return emptyRes;
-    }
-
-    const scoredCandidates = allCandidates
-      .map((item) => ({
-        item,
-        score: scoreLyricCandidate(item, stdTitle, stdArtist, durationSeconds),
-      }))
-      .filter((entry) => entry.score >= MIN_LYRIC_MATCH_SCORE)
-      .sort((a, b) => b.score - a.score);
-
-    if (scoredCandidates.length === 0) {
+    if (!best) {
       const noMatchRes: LyricsResponse = {
         success: false,
         normalizedTitle: stdTitle,
@@ -351,22 +575,34 @@ export const lyricsApi = {
       return noMatchRes;
     }
 
-    const best = scoredCandidates[0].item;
     const parsedLines = parseLrcLines(best.syncedLyrics);
     const isSynced = parsedLines.length > 0;
+    const plain = best.plainLyrics || (!isSynced ? best.syncedLyrics : undefined);
 
-    const result: LyricsResponse = {
-      success: true,
-      synced: isSynced ? best.syncedLyrics : undefined,
-      plain: best.plainLyrics || (!isSynced ? best.syncedLyrics : undefined),
-      lines: parsedLines,
-      isSynced,
-      matchedTrackName: best.trackName,
-      matchedArtistName: best.artistName,
-      normalizedTitle: stdTitle,
-      normalizedArtist: stdArtist,
-      usedAi: normalized.usedAi,
-    };
+    // 若成功匹配到歌词，顺便保存至持久缓存以便后续直接复用
+    const { record, savedCloud } = await saveLyricsToStores(
+      {
+        id,
+        videoUrl,
+        platform,
+        title: trackName,
+        artist: artistName,
+        channelName,
+        durationSeconds,
+      },
+      {
+        normalizedTitle: stdTitle,
+        normalizedArtist: stdArtist,
+        syncedLyrics: isSynced ? best.syncedLyrics : undefined,
+        plainLyrics: plain,
+        matchedTrackName: best.trackName,
+        matchedArtistName: best.artistName,
+        source: normalized.usedAi ? 'ai+lrclib' : 'lrclib',
+        usedAi: normalized.usedAi,
+      }
+    );
+
+    const result = storedRecordToLyricsResponse(record, { savedCloud });
     lyricsCache.set(cacheKey, result);
     return result;
   },

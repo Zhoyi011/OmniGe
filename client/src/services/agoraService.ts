@@ -16,6 +16,7 @@ class AgoraService {
   private isJoined = false;
   private isAudioPublished = false;
   private preferredDeviceId: string = '';
+  private lifecycleEpoch = 0;
 
   private onUserJoinedCallback: ((uid: number | string) => void) | null = null;
   private onUserLeftCallback: ((uid: number | string) => void) | null = null;
@@ -191,15 +192,20 @@ class AgoraService {
   }
 
   async joinChannel(appId: string, channelName: string, token: string | null, uid: number) {
+    const joinEpoch = this.lifecycleEpoch;
     if (!this.client) {
       await this.init(appId);
     }
 
-    if (this.isJoined && this.client?.connectionState === 'CONNECTED') {
+    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+      return false;
+    }
+
+    if (this.isJoined && this.client.connectionState === 'CONNECTED') {
       return true;
     }
 
-    if (this.client && this.client.connectionState !== 'DISCONNECTED') {
+    if (this.client.connectionState !== 'DISCONNECTED') {
       try {
         await this.client.leave();
       } catch {
@@ -208,9 +214,27 @@ class AgoraService {
       this.isJoined = false;
     }
 
+    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+      return false;
+    }
+
     const numericUid = typeof uid === 'string' ? parseInt(uid, 10) : uid;
     await this.client.setClientRole('audience');
+    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+      return false;
+    }
+
     await this.client.join(appId, channelName, token || null, numericUid);
+    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+      try {
+        await this.client?.leave();
+      } catch {
+        // ignore
+      }
+      this.isJoined = false;
+      return false;
+    }
+
     this.isJoined = true;
 
     try {
@@ -223,6 +247,7 @@ class AgoraService {
   }
 
   async publishMicrophone(): Promise<boolean> {
+    const publishEpoch = this.lifecycleEpoch;
     if (!this.client || !this.isJoined || this.client.connectionState !== 'CONNECTED') {
       return false;
     }
@@ -233,6 +258,9 @@ class AgoraService {
 
     try {
       await this.client.setClientRole('host');
+      if (publishEpoch !== this.lifecycleEpoch || !this.client || !this.isJoined) {
+        return false;
+      }
 
       const trackConfig: MicrophoneAudioTrackInitConfig = {
         encoderConfig: 'speech_standard',
@@ -244,19 +272,41 @@ class AgoraService {
         trackConfig.microphoneId = this.preferredDeviceId;
       }
 
+      let createdTrack: IMicrophoneAudioTrack;
       try {
-        this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
+        createdTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
       } catch (firstErr) {
         if (trackConfig.microphoneId) {
           delete trackConfig.microphoneId;
           this.preferredDeviceId = '';
-          this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
+          createdTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
         } else {
           throw firstErr;
         }
       }
 
+      if (publishEpoch !== this.lifecycleEpoch || !this.client || !this.isJoined) {
+        try {
+          createdTrack.stop();
+          createdTrack.close();
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+
+      this.localAudioTrack = createdTrack;
       await this.client.publish(this.localAudioTrack);
+
+      if (publishEpoch !== this.lifecycleEpoch || !this.client) {
+        try {
+          await this.unpublishMicrophone();
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+
       this.isAudioPublished = true;
       void this.emitMicrophoneList();
       return true;
@@ -313,9 +363,10 @@ class AgoraService {
   }
 
   async leaveChannel(): Promise<void> {
+    this.lifecycleEpoch += 1;
     await this.unpublishMicrophone();
 
-    if (this.client && this.isJoined) {
+    if (this.client && (this.isJoined || this.client.connectionState !== 'DISCONNECTED')) {
       try {
         await this.client.leave();
       } catch (error) {
@@ -324,6 +375,7 @@ class AgoraService {
     }
 
     this.isJoined = false;
+    this.isAudioPublished = false;
     this.remoteUsers.forEach((track) => {
       try {
         track.stop();
@@ -380,6 +432,7 @@ class AgoraService {
   }
 
   async destroy(): Promise<void> {
+    this.lifecycleEpoch += 1;
     await this.leaveChannel();
     if (
       this.boundDeviceChangeHandler &&

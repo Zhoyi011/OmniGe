@@ -381,8 +381,43 @@ export const musicApi = {
     title?: string,
     artist?: string,
     durationSeconds?: number,
-    channelName?: string
+    channelName?: string,
+    videoUrl?: string,
+    platform?: string,
+    id?: string
   ): Promise<LyricsResponse> {
-    return lyricsApi.getLyrics(title, artist, durationSeconds, channelName);
+    return lyricsApi.getLyrics(title, artist, durationSeconds, channelName, videoUrl, platform, id);
+  },
+
+  async lookupCachedLyrics(track: {
+    id?: string;
+    title?: string;
+    artist?: string;
+    channelName?: string;
+    videoUrl?: string;
+    platform?: string;
+    durationSeconds?: number;
+  }): Promise<LyricsResponse> {
+    return lyricsApi.lookupCachedTrackLyrics(track);
+  },
+
+  async findAndSaveLyricsWithAi(
+    track: {
+      id?: string;
+      title?: string;
+      artist?: string;
+      channelName?: string;
+      videoUrl?: string;
+      platform?: string;
+      durationSeconds?: number;
+    },
+    options?: {
+      forceRefresh?: boolean;
+      previousMatchedTitle?: string;
+      previousMatchedArtist?: string;
+      previousSource?: 'ai' | 'ai+lrclib' | 'lrclib' | 'manual';
+    }
+  ): Promise<LyricsResponse> {
+    return lyricsApi.findAndSaveLyricsWithAi(track, options);
   },
 };

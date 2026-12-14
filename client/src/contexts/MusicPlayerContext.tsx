@@ -12,12 +12,18 @@ import React, {
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   musicApi,
-  extractYouTubeVideoId,
-  extractBilibiliBvid,
   normalizeCanonicalVideoUrl,
   type MusicPlatform,
 } from '../services/musicApi';
-import { type LrcLine } from '../services/lyricsApi';
+import { type LrcLine, type LyricsResponse, storedRecordToLyricsResponse } from '../services/lyricsApi';
+import {
+  buildCanonicalTrackIdentity,
+  subscribeLyricsUpdates,
+  type LyricsRecordSource,
+} from '../services/lyricsCacheService';
+import { ByokRequiredError } from '../utils/aiProxyClient';
+import { useByokPrompt } from './ByokPromptContext';
+import toast from 'react-hot-toast';
 import type { PlaybackOrigin } from './ChatOriginContext';
 
 export interface GlobalMusicTrack {
@@ -42,6 +48,8 @@ export interface GlobalLyricsState {
   matchedTrackName?: string;
   matchedArtistName?: string;
   usedAi?: boolean;
+  source?: LyricsRecordSource;
+  storageOrigin?: 'indexeddb' | 'cloud';
   error?: string;
 }
 
@@ -72,6 +80,7 @@ interface MusicPlayerContextValue {
   toggleVideoOpen: () => void;
   setMinimized: (minimized: boolean) => void;
   retryLyrics: () => void;
+  findAndSaveLyricsWithAi: (forceRefresh?: boolean) => Promise<void>;
   returnToOrigin: () => void;
   notifyIframeLoaded: () => void;
   reportTimeAndDuration: (time?: number, dur?: number, playing?: boolean) => void;
@@ -94,22 +103,65 @@ function parseDurationString(durationStr?: string): number {
   return 0;
 }
 
-export function buildTrackKey(track: Pick<GlobalMusicTrack, 'videoUrl' | 'platform' | 'id'>): string {
-  const platform = track.platform || 'youtube';
-  if (platform === 'youtube') {
-    const ytId = extractYouTubeVideoId(track.videoUrl) || track.id;
-    if (ytId) return `youtube:${ytId}`;
+export function buildTrackKey(
+  track: Pick<GlobalMusicTrack, 'videoUrl' | 'platform' | 'id'> & {
+    title?: string;
+    artist?: string;
+    channelName?: string;
   }
-  if (platform === 'bilibili') {
-    const bvid = extractBilibiliBvid(track.videoUrl) || track.id;
-    if (bvid) return `bilibili:${bvid}`;
+): string {
+  return buildCanonicalTrackIdentity(track).trackKey;
+}
+
+function applyLyricsResponseToState(res: LyricsResponse): GlobalLyricsState {
+  if (res.success && res.lines && res.lines.length > 0) {
+    return {
+      status: 'synced',
+      lines: res.lines,
+      plainText: res.plain || '',
+      normalizedTitle: res.normalizedTitle,
+      normalizedArtist: res.normalizedArtist,
+      matchedTrackName: res.matchedTrackName,
+      matchedArtistName: res.matchedArtistName,
+      usedAi: res.usedAi,
+      source: res.source,
+      storageOrigin: res.storageOrigin,
+    };
   }
-  return `${platform}:${track.id || track.videoUrl}`;
+  if (res.success && (res.plain || res.synced)) {
+    const plain = (res.plain || res.synced || '')
+      .replace(/\[\d{1,3}:\d{2}(?:[:.]\d{1,3})?\]/g, '')
+      .trim();
+    if (plain) {
+      return {
+        status: 'static',
+        lines: [],
+        plainText: plain,
+        normalizedTitle: res.normalizedTitle,
+        normalizedArtist: res.normalizedArtist,
+        matchedTrackName: res.matchedTrackName,
+        matchedArtistName: res.matchedArtistName,
+        usedAi: res.usedAi,
+        source: res.source,
+        storageOrigin: res.storageOrigin,
+      };
+    }
+  }
+  return {
+    status: 'empty',
+    lines: [],
+    plainText: '',
+    normalizedTitle: res.normalizedTitle,
+    normalizedArtist: res.normalizedArtist,
+    usedAi: res.usedAi,
+    error: res.error || '本地与共享曲库暂无该曲歌词，可点击「让 AI 查找并保存」',
+  };
 }
 
 export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { openQuickByok } = useByokPrompt();
 
   const [currentTrack, setCurrentTrack] = useState<GlobalMusicTrack | null>(null);
   const [origin, setOrigin] = useState<PlaybackOrigin | null>(null);
@@ -126,12 +178,32 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastRemoteTickAtRef = useRef<number>(0);
   const activeTrackKeyRef = useRef<string | null>(null);
+  const lyricsStateRef = useRef<GlobalLyricsState>(INITIAL_LYRICS_STATE);
+
+  useEffect(() => {
+    lyricsStateRef.current = lyricsState;
+  }, [lyricsState]);
 
   const currentTrackKey = useMemo(
     () => (currentTrack ? buildTrackKey(currentTrack) : null),
     [currentTrack]
   );
 
+  // 监听来自卡片或外部的歌词保存/刷新事件，实时同步当前播放器歌词状态
+  useEffect(() => {
+    return subscribeLyricsUpdates(({ trackKey, metaKey, record }) => {
+      if (!currentTrack) return;
+      const identity = buildCanonicalTrackIdentity(currentTrack);
+      const isMatch =
+        trackKey === identity.trackKey ||
+        (Boolean(metaKey) && Boolean(identity.metaKey) && metaKey === identity.metaKey);
+      if (!isMatch) return;
+      const res = storedRecordToLyricsResponse(record);
+      setLyricsState(applyLyricsResponseToState(res));
+    });
+  }, [currentTrack]);
+
+  // 播放时严格优先读取本地 IndexedDB 与共享云端存储，均未命中时不自动消耗 AI 额度
   const loadLyricsForTrack = useCallback(async (track: GlobalMusicTrack, trackKey: string) => {
     setLyricsState({
       status: 'loading',
@@ -145,42 +217,79 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ? track.durationSeconds
           : parseDurationString(track.duration);
 
-      const res = await musicApi.fetchLyrics(
-        track.title,
-        track.artist,
-        durSec > 0 ? durSec : undefined,
-        track.channelName
-      );
+      const res = await musicApi.lookupCachedLyrics({
+        id: track.id,
+        videoUrl: track.videoUrl,
+        platform: track.platform,
+        title: track.title,
+        artist: track.artist,
+        channelName: track.channelName,
+        durationSeconds: durSec > 0 ? durSec : undefined,
+      });
 
-      // Discard stale response if user switched songs meanwhile
       if (activeTrackKeyRef.current !== trackKey) return;
+      setLyricsState(applyLyricsResponseToState(res));
+    } catch {
+      if (activeTrackKeyRef.current !== trackKey) return;
+      setLyricsState({
+        status: 'error',
+        lines: [],
+        plainText: '',
+        error: '读取歌词缓存失败，可尝试让 AI 查找并保存',
+      });
+    }
+  }, []);
 
-      if (res.success && res.lines && res.lines.length > 0) {
-        setLyricsState({
-          status: 'synced',
-          lines: res.lines,
-          plainText: res.plain || '',
-          normalizedTitle: res.normalizedTitle,
-          normalizedArtist: res.normalizedArtist,
-          matchedTrackName: res.matchedTrackName,
-          matchedArtistName: res.matchedArtistName,
-          usedAi: res.usedAi,
-        });
-      } else if (res.success && (res.plain || res.synced)) {
-        const plain = (res.plain || res.synced || '')
-          .replace(/\[\d{1,3}:\d{2}(?:[:.]\d{1,3})?\]/g, '')
-          .trim();
-        if (plain) {
-          setLyricsState({
-            status: 'static',
-            lines: [],
-            plainText: plain,
-            normalizedTitle: res.normalizedTitle,
-            normalizedArtist: res.normalizedArtist,
-            matchedTrackName: res.matchedTrackName,
-            matchedArtistName: res.matchedArtistName,
-            usedAi: res.usedAi,
-          });
+  const triggerAiRetryRef = useRef<
+    (track: GlobalMusicTrack, trackKey: string, forceRefresh: boolean) => void
+  >(() => {});
+  const aiLockSetRef = useRef<Set<string>>(new Set());
+
+  const triggerAiLyricsForTrack = useCallback(
+    async (track: GlobalMusicTrack, trackKey: string, forceRefresh = false) => {
+      if (aiLockSetRef.current.has(trackKey)) return;
+      aiLockSetRef.current.add(trackKey);
+
+      const prev = lyricsStateRef.current;
+      setLyricsState({
+        ...prev,
+        status: 'loading',
+        error: undefined,
+      });
+
+      try {
+        const durSec =
+          track.durationSeconds && track.durationSeconds > 0
+            ? track.durationSeconds
+            : parseDurationString(track.duration);
+
+        const res = await musicApi.findAndSaveLyricsWithAi(
+          {
+            id: track.id,
+            videoUrl: track.videoUrl,
+            platform: track.platform,
+            title: track.title,
+            artist: track.artist,
+            channelName: track.channelName,
+            durationSeconds: durSec > 0 ? durSec : undefined,
+          },
+          {
+            forceRefresh,
+            previousMatchedTitle: prev.matchedTrackName,
+            previousMatchedArtist: prev.matchedArtistName,
+            previousSource: prev.source,
+          }
+        );
+
+        if (activeTrackKeyRef.current !== trackKey) return;
+
+        if (res.success) {
+          setLyricsState(applyLyricsResponseToState(res));
+          toast.success(
+            res.savedCloud
+              ? '已查找到歌词并保存至本地与共享曲库'
+              : '已查找到歌词并保存至本地缓存，后续直接复用'
+          );
         } else {
           setLyricsState({
             status: 'empty',
@@ -188,31 +297,57 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             plainText: '',
             normalizedTitle: res.normalizedTitle,
             normalizedArtist: res.normalizedArtist,
-            usedAi: res.usedAi,
-            error: 'LRCLIB 暂未收录该歌曲歌词',
+            usedAi: true,
+            error: res.error || 'AI 暂未检索到该歌曲的准确歌词',
           });
         }
-      } else {
+      } catch (err) {
+        if (activeTrackKeyRef.current !== trackKey) return;
+        if (err instanceof ByokRequiredError) {
+          setLyricsState(
+            prev.lines.length > 0 || prev.plainText
+              ? prev
+              : {
+                  status: 'empty',
+                  lines: [],
+                  plainText: '',
+                  error: '请先绑定个人 AI 密钥后再查找歌词（保存后全端复用）',
+                }
+          );
+          openQuickByok({
+            reason: '使用 AI 查找并保存歌词前，请先绑定您自己的 API 密钥（查出后将保存至本地与共享曲库，后续不再重复消耗额度）。',
+            onSuccess: () => {
+              triggerAiRetryRef.current(track, trackKey, forceRefresh);
+            },
+          });
+          return;
+        }
+        const msg = err instanceof Error && err.message ? err.message : 'AI 查找歌词失败，请稍后重试';
         setLyricsState({
-          status: 'empty',
-          lines: [],
-          plainText: '',
-          normalizedTitle: res.normalizedTitle,
-          normalizedArtist: res.normalizedArtist,
-          usedAi: res.usedAi,
-          error: res.error || 'LRCLIB 暂未收录该歌曲歌词',
+          status: 'error',
+          lines: prev.lines,
+          plainText: prev.plainText,
+          normalizedTitle: prev.normalizedTitle,
+          normalizedArtist: prev.normalizedArtist,
+          matchedTrackName: prev.matchedTrackName,
+          matchedArtistName: prev.matchedArtistName,
+          source: prev.source,
+          storageOrigin: prev.storageOrigin,
+          error: msg,
         });
+        toast.error(msg);
+      } finally {
+        aiLockSetRef.current.delete(trackKey);
       }
-    } catch {
-      if (activeTrackKeyRef.current !== trackKey) return;
-      setLyricsState({
-        status: 'error',
-        lines: [],
-        plainText: '',
-        error: '歌词服务连接超时，请点击重试',
-      });
-    }
-  }, []);
+    },
+    [openQuickByok]
+  );
+
+  useEffect(() => {
+    triggerAiRetryRef.current = (track, trackKey, forceRefresh) => {
+      void triggerAiLyricsForTrack(track, trackKey, forceRefresh);
+    };
+  }, [triggerAiLyricsForTrack]);
 
   const postYouTubeCommand = useCallback((func: string, args: unknown[] = []) => {
     const win = iframeRef.current?.contentWindow;
@@ -466,10 +601,23 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setLyricsState(INITIAL_LYRICS_STATE);
   }, []);
 
+  const findAndSaveLyricsWithAi = useCallback(
+    async (forceRefresh = false) => {
+      if (!currentTrack || !currentTrackKey) return;
+      await triggerAiLyricsForTrack(currentTrack, currentTrackKey, forceRefresh);
+    },
+    [currentTrack, currentTrackKey, triggerAiLyricsForTrack]
+  );
+
   const retryLyrics = useCallback(() => {
     if (!currentTrack || !currentTrackKey) return;
+    const status = lyricsStateRef.current.status;
+    if (status === 'empty' || status === 'error') {
+      void triggerAiLyricsForTrack(currentTrack, currentTrackKey, false);
+      return;
+    }
     void loadLyricsForTrack(currentTrack, currentTrackKey);
-  }, [currentTrack, currentTrackKey, loadLyricsForTrack]);
+  }, [currentTrack, currentTrackKey, loadLyricsForTrack, triggerAiLyricsForTrack]);
 
   const canReturnToOrigin = useMemo(() => {
     if (!origin?.route) return false;
@@ -522,6 +670,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       toggleVideoOpen: () => setIsVideoOpen((v) => !v),
       setMinimized,
       retryLyrics,
+      findAndSaveLyricsWithAi,
       returnToOrigin,
       notifyIframeLoaded,
       reportTimeAndDuration,
@@ -533,6 +682,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currentTrack,
       currentTrackKey,
       duration,
+      findAndSaveLyricsWithAi,
       isBuffering,
       isLyricsOpen,
       isMinimized,

@@ -10,7 +10,7 @@ import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import toast from 'react-hot-toast';
-import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User } from 'lucide-react';
+import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus } from 'lucide-react';
 import EmojiPickerReact from 'emoji-picker-react';
 import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
@@ -36,6 +36,7 @@ interface ChatInputProps {
   roomPersonas?: Persona[];
   onSwitchPersona?: (persona: Persona) => void;
   onLoadRoomPersonas?: () => void;
+  onApplyNewPersona?: () => void;
   aiSuggestion?: string | null;
   onUseSuggestion?: () => void;
   onGetSuggest?: () => void;
@@ -81,6 +82,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   roomPersonas = [],
   onSwitchPersona,
   onLoadRoomPersonas,
+  onApplyNewPersona,
   aiSuggestion,
   onUseSuggestion,
   onGetSuggest,
@@ -157,13 +159,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
       if (textEmojiContainerRef.current && !textEmojiContainerRef.current.contains(e.target as Node)) {
         setShowTextEmojiPicker(false);
       }
+      if (personaSwitchRef.current && !personaSwitchRef.current.contains(e.target as Node)) {
+        setShowPersonaSwitch(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
   const hasContent = inputValue.trim().length > 0;
-  const canSwitchPersona = roomPersonas.length > 1;
   
   // 计算最终 placeholder（有建议时显示建议）
   const finalPlaceholder = aiSuggestion 
@@ -572,10 +576,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
       <div className="relative flex-shrink-0 tour-persona-btn" ref={personaSwitchRef}>
         <motion.button
           type="button"
-          onClick={() => setShowPersonaSwitch(!showPersonaSwitch)}
+          onClick={() => {
+            if (!showPersonaSwitch && onLoadRoomPersonas) {
+              onLoadRoomPersonas();
+            }
+            setShowPersonaSwitch(!showPersonaSwitch);
+          }}
           whileTap={{ scale: 0.95 }}
           className="focus:outline-none"
-          title="切换角色"
+          title={selectedPersona ? `发言角色：${selectedPersona.displayName || selectedPersona.name}` : '切换或申请入群角色'}
         >
           <AvatarFrame
             avatarUrl={selectedPersona?.avatar || ''}
@@ -590,39 +599,63 @@ const ChatInput: React.FC<ChatInputProps> = ({
               initial={{ opacity: 0, y: 10, scale: 0.95 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.95 }}
-              className="absolute bottom-full left-0 mb-2 w-56 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-1 z-50"
+              className="absolute bottom-full left-0 mb-2 w-60 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200/80 dark:border-slate-700 py-1 z-50 overflow-hidden"
             >
-              <div className="px-3 py-2 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
-                <p className="text-xs font-medium text-gray-600 dark:text-gray-400">切换发言角色</p>
+              <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">切换群内发言角色</p>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">已入群 {roomPersonas.length}</span>
               </div>
               <div className="max-h-60 overflow-y-auto">
-                {roomPersonas.map((persona, idx) => {
-                  const isActive = selectedPersona?._id === persona._id;
-                  const pFrameName = getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame);
-                  return (
-                    <button
-                      key={persona._id ? `${persona._id}-${idx}` : `p-${idx}`}
-                      onClick={() => handleSwitchPersona(persona)}
-                      className={`w-full px-3 py-2.5 flex items-center gap-3 text-left ${isActive ? 'bg-blue-50 dark:bg-blue-900/30' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
-                    >
-                      <AvatarFrame avatarUrl={persona.avatar || ''} frameName={pFrameName} size="sm" />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">{persona.displayName || persona.name}</p>
-                        <div className="mt-0.5">
-                          <RoleIdentityBadges
-                            category={persona.category}
-                            roleMode={persona.roleMode}
-                            aiOrigin={persona.aiOrigin}
-                            instanceNumber={persona.instanceNumber}
-                            sameNameNumber={persona.sameNameNumber}
-                          />
+                {roomPersonas.length === 0 ? (
+                  <div className="px-3 py-4 text-center space-y-1">
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-300">暂无已入群角色</p>
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500">需先申请角色加入本群后才可发言</p>
+                  </div>
+                ) : (
+                  roomPersonas.map((persona, idx) => {
+                    const isActive = selectedPersona?._id === persona._id;
+                    const pFrameName = getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame);
+                    return (
+                      <button
+                        key={persona._id ? `${persona._id}-${idx}` : `p-${idx}`}
+                        type="button"
+                        onClick={() => handleSwitchPersona(persona)}
+                        className={`w-full px-3 py-2.5 flex items-center gap-3 text-left transition ${isActive ? 'bg-sky-50 dark:bg-sky-900/30' : 'hover:bg-slate-50 dark:hover:bg-slate-700/70'}`}
+                      >
+                        <AvatarFrame avatarUrl={persona.avatar || ''} frameName={pFrameName} size="sm" />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{persona.displayName || persona.name}</p>
+                          <div className="mt-0.5">
+                            <RoleIdentityBadges
+                              category={persona.category}
+                              roleMode={persona.roleMode}
+                              aiOrigin={persona.aiOrigin}
+                              instanceNumber={persona.instanceNumber}
+                              sameNameNumber={persona.sameNameNumber}
+                            />
+                          </div>
                         </div>
-                      </div>
-                      {isActive && <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
-                    </button>
-                  );
-                })}
+                        {isActive && <svg className="w-4 h-4 text-sky-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
+                      </button>
+                    );
+                  })
+                )}
               </div>
+              {roomId && onApplyNewPersona && (
+                <div className="p-2 border-t border-slate-100 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPersonaSwitch(false);
+                      onApplyNewPersona();
+                    }}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 transition flex items-center justify-center gap-1.5"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>申请新角色入群</span>
+                  </button>
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>

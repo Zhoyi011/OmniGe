@@ -21,7 +21,8 @@ import { socketService } from '../../services/socket';
 import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
 import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
-import TranslatableMessage from './TranslatableMessage';
+import { useMessageTranslation } from '../../hooks/useMessageTranslation';
+import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
 import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff, Upload } from 'lucide-react';
@@ -248,7 +249,11 @@ const MessageBubble: React.FC<{
   translatingMsgId: string | null;
   onLongPress: (message: Message, position: { x: number; y: number }) => void;
   onReply: (message: Message) => void;
-}> = React.memo(({ message, isSelf, isMobile, navigate, selectedPersona, onTranslate, translatingMsgId, onLongPress, onReply }) => {
+  onRegisterTranslate?: (
+    msgId: string,
+    ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
+  ) => void;
+}> = React.memo(({ message, isSelf, isMobile, navigate, selectedPersona, onLongPress, onReply, onRegisterTranslate }) => {
   const urls = extractUrls(message.content);
   const [swipeOffset, setSwipeOffset] = useState(0);
   const dragRef = useRef<HTMLDivElement>(null);
@@ -257,6 +262,32 @@ const MessageBubble: React.FC<{
   const [patTarget, setPatTarget] = useState<{ id: string; name: string } | null>(null);
   const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDoubleClickRef = useRef(false);
+  const { containerRef: translationContainerRef, controller: translation } =
+    useMessageTranslation({
+      content: message.content,
+      isAudio: message.isAudio,
+      isOwn: isSelf,
+    });
+
+  useEffect(() => {
+    if (!onRegisterTranslate || !message._id) return;
+    onRegisterTranslate(message._id, {
+      toggleTranslate: () => {
+        void translation.handleTranslate();
+      },
+      isTranslated: translation.isTranslated,
+      isTranslatable: translation.isTranslatable,
+    });
+    return () => {
+      onRegisterTranslate(message._id, null);
+    };
+  }, [
+    message._id,
+    onRegisterTranslate,
+    translation.handleTranslate,
+    translation.isTranslatable,
+    translation.isTranslated,
+  ]);
   
   const musicCheck = useMemo(() => {
     try {
@@ -395,10 +426,6 @@ const MessageBubble: React.FC<{
     return {};
   }, [swipeOffset]);
 
-  const replyButtonClasses = `hidden sm:inline-flex items-center justify-center absolute top-1/2 -translate-y-1/2 p-2 rounded-full bg-blue-500 text-white shadow-md hover:bg-blue-600 transition-all duration-200 z-10 ${
-    isSelf ? '-left-12' : '-right-12'
-  }`;
-
   const roomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
 
   return (
@@ -421,7 +448,7 @@ const MessageBubble: React.FC<{
           />
         )}
         
-        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[84%] sm:max-w-[75%]`}>
+        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[88%] sm:max-w-[75%]`}>
           {!isSelf && (
             <div 
               onClick={() => {
@@ -466,106 +493,107 @@ const MessageBubble: React.FC<{
             </div>
           )}
           
-          <motion.div
-            ref={dragRef}
-            drag={isMobile ? "x" : false}
-            dragConstraints={{ left: isSelf ? -80 : 0, right: isSelf ? 0 : 80 }}
-            dragElastic={0.5}
-            dragMomentum={false}
-            onDrag={handleDrag}
-            onDragEnd={handleDragEnd}
-            style={getBubbleStyle()}
-            className={getBubbleClasses()}
-            {...longPressProps}
-            whileHover={{ scale: 1.01 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+          <div
+            ref={translationContainerRef}
+            className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+              isSelf ? 'flex-row-reverse' : 'flex-row'
+            }`}
           >
-            {replyPreview && (
-              <div
-                className={
-                  musicCheck
-                    ? 'mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm'
-                    : `mb-2 pb-2 border-b ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
-                }
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {replyPreview.thumbUrl && (
-                    <img
-                      src={replyPreview.thumbUrl}
-                      alt={replyPreview.badge || '引用'}
-                      className="w-6 h-6 rounded object-cover shrink-0"
-                    />
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1 mb-0.5">
-                      <svg
-                        className={`w-3 h-3 shrink-0 ${
-                          musicCheck || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
-                        }`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-                      </svg>
-                      <span
-                        className={`text-[10px] font-medium ${
+            <motion.div
+              ref={dragRef}
+              drag={isMobile ? "x" : false}
+              dragConstraints={{ left: isSelf ? -80 : 0, right: isSelf ? 0 : 80 }}
+              dragElastic={0.5}
+              dragMomentum={false}
+              onDrag={handleDrag}
+              onDragEnd={handleDragEnd}
+              style={getBubbleStyle()}
+              className={getBubbleClasses()}
+              {...longPressProps}
+              whileHover={{ scale: 1.01 }}
+              transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+            >
+              {replyPreview && (
+                <div
+                  className={
+                    musicCheck
+                      ? 'mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm'
+                      : `mb-2 pb-2 border-b ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
+                  }
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {replyPreview.thumbUrl && (
+                      <img
+                        src={replyPreview.thumbUrl}
+                        alt={replyPreview.badge || '引用'}
+                        className="w-6 h-6 rounded object-cover shrink-0"
+                      />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1 mb-0.5">
+                        <svg
+                          className={`w-3 h-3 shrink-0 ${
+                            musicCheck || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
+                          }`}
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+                        </svg>
+                        <span
+                          className={`text-[10px] font-medium ${
+                            musicCheck || !isSelf
+                              ? 'text-gray-500 dark:text-gray-400'
+                              : 'text-blue-100'
+                          }`}
+                        >
+                          回复{replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
+                        </span>
+                      </div>
+                      <p
+                        className={`text-xs truncate ${
                           musicCheck || !isSelf
-                            ? 'text-gray-500 dark:text-gray-400'
-                            : 'text-blue-100'
+                            ? 'text-gray-600 dark:text-gray-300'
+                            : 'text-blue-50/95'
                         }`}
                       >
-                        回复{replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
-                      </span>
+                        {replyPreview.text}
+                      </p>
                     </div>
-                    <p
-                      className={`text-xs truncate ${
-                        musicCheck || !isSelf
-                          ? 'text-gray-600 dark:text-gray-300'
-                          : 'text-blue-50/95'
-                      }`}
-                    >
-                      {replyPreview.text}
-                    </p>
                   </div>
                 </div>
+              )}
+              
+              <TranslatableMessage 
+                content={message.content}
+                isOwn={isSelf}
+                isAudio={message.isAudio}
+                audioUrl={message.audioUrl}
+                audioDuration={message.audioDuration}
+                controller={translation}
+                className={`break-words whitespace-pre-wrap ${
+                  isSelf 
+                    ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
+                    : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
+                }`}
+              />
+              
+              {!musicCheck && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
+              
+              <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+                <span className={`text-[10px] ${musicCheck ? 'text-gray-400 dark:text-gray-500 px-1' : isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
+                  {formatBubbleTime(new Date(message.createdAt))}
+                </span>
               </div>
-            )}
-            
-            <TranslatableMessage 
-              content={message.content}
-              isOwn={isSelf}
-              isAudio={message.isAudio}
-              audioUrl={message.audioUrl}
-              audioDuration={message.audioDuration}
-              className={`break-words whitespace-pre-wrap ${
-                isSelf 
-                  ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
-                  : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
-              }`}
-            />
-            
-            {!musicCheck && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
-            
-            <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-              <span className={`text-[10px] ${musicCheck ? 'text-gray-400 dark:text-gray-500 px-1' : isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
-                {formatBubbleTime(new Date(message.createdAt))}
-              </span>
-            </div>
-          </motion.div>
+            </motion.div>
 
-          <motion.button
-            initial={{ opacity: 0, scale: 0.8 }}
-            whileHover={{ scale: 1.1, opacity: 1 }}
-            whileTap={{ scale: 0.9 }}
-            onClick={() => onReply(message)}
-            className={`${replyButtonClasses} opacity-0 group-hover:opacity-100 transition-all duration-200 hover:scale-110 active:scale-95`}
-            title="回复"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-            </svg>
-          </motion.button>
+            <BubbleOuterActions
+              isOwn={isSelf}
+              translation={translation}
+              onReply={() => onReply(message)}
+            />
+          </div>
         </div>
 
         {isSelf && selectedPersona && (
@@ -640,6 +668,22 @@ const MessageList: React.FC<{
   const { t } = useI18n();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
+  const translateRegistryRef = useRef<
+    Map<string, { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean }>
+  >(new Map());
+  const registerTranslateControl = useCallback(
+    (
+      msgId: string,
+      ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
+    ) => {
+      if (ctrl) {
+        translateRegistryRef.current.set(msgId, ctrl);
+      } else {
+        translateRegistryRef.current.delete(msgId);
+      }
+    },
+    []
+  );
   const [contextMenu, setContextMenu] = useState<{
     visible: boolean;
     x: number;
@@ -774,6 +818,17 @@ const MessageList: React.FC<{
       { key: 'reply', label: t('chat.reply'), onClick: () => onReply(message) },
       { key: 'share', label: t('chat.share'), onClick: () => handleShare(message) },
     ];
+
+    const translateCtrl = message._id ? translateRegistryRef.current.get(message._id) : undefined;
+    if (translateCtrl?.isTranslatable) {
+      items.splice(1, 0, {
+        key: 'translate',
+        label: translateCtrl.isTranslated
+          ? t('translate.restore', '还原原文')
+          : t('translate.action', '智能翻译'),
+        onClick: () => translateCtrl.toggleTranslate(),
+      });
+    }
     
     if (roomId && (isRoomAdmin || isRoomOwner)) {
       const isPinned = pinnedMessages.some(pm => pm.messageId?.toString() === message._id?.toString());
@@ -1072,6 +1127,7 @@ const MessageList: React.FC<{
                     translatingMsgId={translatingMsgId}
                     onLongPress={handleMessageLongPress}
                     onReply={onReply}
+                    onRegisterTranslate={registerTranslateControl}
                   />
                 );
               })()}
@@ -1109,7 +1165,6 @@ const ChatHome = () => {
     rooms,
     pendingRooms,
     unreadTotal,
-    switchPersona,
     friends,
     userInfo,
     refreshRooms,
@@ -1135,8 +1190,6 @@ const ChatHome = () => {
     userInfo ? { ...userInfo, uid: userInfo._id } : null
   );
   const [messages, setMessages] = useState<Message[]>([]);
-  const [personas, setPersonas] = useState<Persona[]>([]);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
   const [selectedRoom, setSelectedRoom] = useState<Room | null>(null);
   const [selectedPersona, setSelectedPersona] = useState<Persona | null>(null);
   const [roomPersonas, setRoomPersonas] = useState<Persona[]>([]);
@@ -2008,22 +2061,58 @@ const ChatHome = () => {
     setAiSuggestion(null);
   }, []);
 
-  const saveLastUsedPersona = useCallback((personaId: string) => {
-    localStorage.setItem('lastUsedPersonaId', personaId);
+  const saveRoomSpeakerPersona = useCallback((targetRoomId: string, personaId: string) => {
+    try {
+      localStorage.setItem(`omnige_room_speaker_${targetRoomId}`, personaId);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
-  const loadAvailablePersonas = useCallback(async () => {
-    if (!selectedRoom) return;
-    try {
-      const list = await personaApi.getMyPersonas();
-      const arr = Array.isArray(list) ? list : [];
-      const available = arr.filter((p: Persona) => p && p.status === 'approved');
-      setAvailablePersonas(available);
-    } catch (error) {
-      console.error('加载可用角色失败:', error);
+  const loadRoomPersonas = useCallback(async () => {
+    const targetRoomId = selectedRoom?._id;
+    if (!targetRoomId) {
+      setRoomPersonas([]);
       setAvailablePersonas([]);
+      setSelectedPersona(null);
+      return;
+    }
+    try {
+      const joined = await roomApi.getMyRoomJoinedPersonas(targetRoomId);
+      if (selectedRoomRef.current?._id !== targetRoomId) return;
+
+      setRoomPersonas(joined);
+      setAvailablePersonas(joined);
+
+      if (joined.length === 0) {
+        setSelectedPersona(null);
+        return;
+      }
+
+      let storedRoomPid: string | null = null;
+      try {
+        storedRoomPid = localStorage.getItem(`omnige_room_speaker_${targetRoomId}`);
+      } catch {
+        storedRoomPid = null;
+      }
+
+      const currentPersonaObj = selectedPersonaRef.current;
+      const preferredPersona =
+        (currentPersonaObj && joined.find((p) => p._id === currentPersonaObj._id)) ||
+        (storedRoomPid && joined.find((p) => p._id === storedRoomPid)) ||
+        joined[0];
+      setSelectedPersona(preferredPersona);
+    } catch (error) {
+      console.error('加载群内已加入角色失败:', error);
+      setRoomPersonas([]);
+      setAvailablePersonas([]);
+      setSelectedPersona(null);
     }
   }, [selectedRoom?._id]);
+
+  const loadAvailablePersonas = useCallback(async () => {
+    await loadRoomPersonas();
+  }, [loadRoomPersonas]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -2036,41 +2125,31 @@ const ChatHome = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
-    if (selectedRoom?._id) {
-      loadAvailablePersonas();
-    }
-  }, [selectedRoom?._id, loadAvailablePersonas]);
-
   const handleQuickSwitchPersona = useCallback(async (persona: Persona) => {
     if (!selectedRoom) return;
-    
+
+    const isJoinedInRoom = roomPersonas.some((p) => p._id === persona._id);
+    if (!isJoinedInRoom) {
+      toast.error('该角色尚未加入当前群聊，请先申请入群');
+      return;
+    }
+
     if (selectedPersona?._id === persona._id) {
       setShowPersonaQuickSwitch(false);
       return;
     }
-    
-    try {
-      const success = await switchPersona(persona);
-      if (success) {
-        setSelectedPersona(persona);
-        setCurrentPersona(persona);
-        saveLastUsedPersona(persona._id);
-        
-        if (selectedRoom && user) {
-          socketService.switchPersona(user.uid || user._id, persona._id);
-        }
-        
-        toast.success(`已切换至 ${persona.displayName || persona.name}`, { icon: '🎭', duration: 2000 });
-        setShowPersonaQuickSwitch(false);
-        setPersonaSearchTerm('');
-      } else {
-        toast.error('切换失败');
-      }
-    } catch (err: any) {
-      toast.error(err.message || '切换失败');
+
+    setSelectedPersona(persona);
+    saveRoomSpeakerPersona(selectedRoom._id, persona._id);
+
+    if (user) {
+      socketService.switchPersona(user.uid || user._id, persona._id);
     }
-  }, [selectedRoom, selectedPersona, user, saveLastUsedPersona, switchPersona]);
+
+    toast.success(`群内发言已切换至 ${persona.displayName || persona.name}`, { icon: '🎭', duration: 2000 });
+    setShowPersonaQuickSwitch(false);
+    setPersonaSearchTerm('');
+  }, [selectedRoom, roomPersonas, selectedPersona, user, saveRoomSpeakerPersona]);
 
   const { personaCount } = useQuickSwitchPersona({
     enabled: selectedRoom !== null && availablePersonas.length > 1,
@@ -2129,17 +2208,19 @@ const ChatHome = () => {
   }, []);
 
   const handleSwitchRoomPersona = useCallback(async (persona: Persona) => {
-    setSelectedPersona(persona);
-    setCurrentPersona(persona);
-    saveLastUsedPersona(persona._id);
-    try {
-      await switchPersona(persona);
-      toast.success(`已切换至 ${persona.displayName || persona.name}`);
-    } catch (error) {
-      console.error('切换角色失败:', error);
-      toast.error('切换失败');
+    if (!selectedRoom) return;
+    const isJoinedInRoom = roomPersonas.some((p) => p._id === persona._id);
+    if (!isJoinedInRoom) {
+      toast.error('该角色尚未加入当前群聊，请先申请入群');
+      return;
     }
-  }, [saveLastUsedPersona, switchPersona]);
+    setSelectedPersona(persona);
+    saveRoomSpeakerPersona(selectedRoom._id, persona._id);
+    if (user) {
+      socketService.switchPersona(user.uid || user._id, persona._id);
+    }
+    toast.success(`群内发言已切换至 ${persona.displayName || persona.name}`);
+  }, [selectedRoom, roomPersonas, user, saveRoomSpeakerPersona]);
 
   // ========== 🎨 发送消息 ==========
   const handleSendMessage = useCallback(async (
@@ -2156,13 +2237,19 @@ const ChatHome = () => {
       return;
     }
     if (!isEmoji && !content.trim()) return;
-    const pid = personaId || selectedPersona?._id;
-    if (!pid) {
-      toast.error('请选择发言角色');
-      return;
-    }
-    
     const effectiveMode: 'character' | 'self' = msgSpeakerMode || speakerMode;
+    const candidatePid = personaId || selectedPersona?._id || null;
+    const joinedSpeakerPersona = candidatePid
+      ? roomPersonas.find((p) => p._id === candidatePid) || null
+      : null;
+
+    if (effectiveMode === 'character') {
+      if (!joinedSpeakerPersona) {
+        toast.error('当前角色尚未加入本群，请先申请角色入群后再发言');
+        return;
+      }
+    }
+    const pid = joinedSpeakerPersona ? joinedSpeakerPersona._id : null;
     let messageContent: string;
     if (isEmoji) {
       messageContent = '[表情]';
@@ -2316,7 +2403,7 @@ const ChatHome = () => {
       console.error('发送消息失败:', error);
       toast.error(error?.message || '发送失败，请稍后重试');
     }
-  }, [selectedRoom, selectedPersona, user, replyToMessage, speakerMode, roomAiMembers, openQuickByok]);
+  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode, roomAiMembers, openQuickByok]);
 
   // ========== 🎙️ 发送语音消息 ==========
   const handleSendAudio = useCallback(async (audioBlob: Blob, duration: number) => {
@@ -2324,8 +2411,11 @@ const ChatHome = () => {
       toast.error('请先选择聊天室');
       return;
     }
-    if (!selectedPersona) {
-      toast.error('请选择发言角色');
+    const joinedSpeaker = selectedPersona
+      ? roomPersonas.find((p) => p._id === selectedPersona._id) || null
+      : null;
+    if (speakerMode === 'character' && !joinedSpeaker) {
+      toast.error('当前角色尚未加入本群，请先申请角色入群后再发言');
       return;
     }
     
@@ -2337,13 +2427,13 @@ const ChatHome = () => {
       }
       
       const currentReplyId = replyToMessage?._id;
-      if (selectedPersona) {
-        socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
+      if (joinedSpeaker) {
+        socketService.cachePersonaSummary(joinedSpeaker as unknown as Record<string, any>);
       }
       const { message } = await roomApi.sendMessageWithReply(
         selectedRoom._id,
         '[语音消息]',
-        selectedPersona._id,
+        joinedSpeaker?._id || null,
         {
           isAction: false,
           replyToId: currentReplyId,
@@ -2353,15 +2443,19 @@ const ChatHome = () => {
           speakMode: speakerMode,
           metadata: {
             speakerMode,
-            personaName: selectedPersona.name,
-            personaDisplayName: selectedPersona.displayName || selectedPersona.name,
-            personaAvatar: selectedPersona.avatar,
-            personaCategory: selectedPersona.category,
-            personaRoleMode: selectedPersona.roleMode,
-            personaAiOrigin: selectedPersona.aiOrigin ?? null,
-            personaInstanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
-            personaAvatarFrame:
-              selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+            ...(joinedSpeaker
+              ? {
+                  personaName: joinedSpeaker.name,
+                  personaDisplayName: joinedSpeaker.displayName || joinedSpeaker.name,
+                  personaAvatar: joinedSpeaker.avatar,
+                  personaCategory: joinedSpeaker.category,
+                  personaRoleMode: joinedSpeaker.roleMode,
+                  personaAiOrigin: joinedSpeaker.aiOrigin ?? null,
+                  personaInstanceNumber: joinedSpeaker.instanceNumber ?? joinedSpeaker.sameNameNumber ?? null,
+                  personaAvatarFrame:
+                    joinedSpeaker.avatarFrame || joinedSpeaker.equipped?.avatarFrame || null,
+                }
+              : {}),
           },
         }
       );
@@ -2370,11 +2464,11 @@ const ChatHome = () => {
       setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
       setReplyToMessage(null);
       toast.success('语音消息已发送');
-    } catch (error) {
+    } catch (error: any) {
       console.error('发送语音消息失败:', error);
-      toast.error('发送失败，请重试');
+      toast.error(error?.message || '发送失败，请重试');
     }
-  }, [selectedRoom, selectedPersona, user, replyToMessage, speakerMode]);
+  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
 
   // ========== 🎵 分享音乐 ==========
   const handleShareMusic = useCallback(async (music: any) => {
@@ -2382,8 +2476,11 @@ const ChatHome = () => {
       toast.error('请先选择聊天室');
       return;
     }
-    if (!selectedPersona) {
-      toast.error('请选择发言角色');
+    const joinedSpeaker = selectedPersona
+      ? roomPersonas.find((p) => p._id === selectedPersona._id) || null
+      : null;
+    if (speakerMode === 'character' && !joinedSpeaker) {
+      toast.error('当前角色尚未加入本群，请先申请角色入群后再分享音乐');
       return;
     }
     
@@ -2403,26 +2500,32 @@ const ChatHome = () => {
     };
     
     try {
-      socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
+      if (joinedSpeaker) {
+        socketService.cachePersonaSummary(joinedSpeaker as unknown as Record<string, any>);
+      }
       const { message } = await roomApi.sendMessageWithReply(
         selectedRoom._id,
         JSON.stringify(musicData),
-        selectedPersona._id,
+        joinedSpeaker?._id || null,
         {
           isAction: false,
           replyToId: replyToMessage?._id,
           speakMode: speakerMode,
           metadata: {
             speakerMode,
-            personaName: selectedPersona.name,
-            personaDisplayName: selectedPersona.displayName || selectedPersona.name,
-            personaAvatar: selectedPersona.avatar,
-            personaCategory: selectedPersona.category,
-            personaRoleMode: selectedPersona.roleMode,
-            personaAiOrigin: selectedPersona.aiOrigin ?? null,
-            personaInstanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
-            personaAvatarFrame:
-              selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+            ...(joinedSpeaker
+              ? {
+                  personaName: joinedSpeaker.name,
+                  personaDisplayName: joinedSpeaker.displayName || joinedSpeaker.name,
+                  personaAvatar: joinedSpeaker.avatar,
+                  personaCategory: joinedSpeaker.category,
+                  personaRoleMode: joinedSpeaker.roleMode,
+                  personaAiOrigin: joinedSpeaker.aiOrigin ?? null,
+                  personaInstanceNumber: joinedSpeaker.instanceNumber ?? joinedSpeaker.sameNameNumber ?? null,
+                  personaAvatarFrame:
+                    joinedSpeaker.avatarFrame || joinedSpeaker.equipped?.avatarFrame || null,
+                }
+              : {}),
           },
         }
       );
@@ -2435,7 +2538,7 @@ const ChatHome = () => {
       console.error('分享音乐失败:', error);
       toast.error(error?.message || '分享歌曲失败');
     }
-  }, [selectedRoom, selectedPersona, user, replyToMessage]);
+  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
 
   // ========== 🧧 打开红包 ==========
   const handleOpenRedPacket = useCallback((redPacketId: string) => {
@@ -2445,7 +2548,7 @@ const ChatHome = () => {
 
   // ========== 加载消息 ==========
   const loadInitialMessages = useCallback(async () => {
-    if (!selectedRoom || !selectedPersona || !user) return;
+    if (!selectedRoom || !user) return;
     
     const targetRoomId = selectedRoom._id;
     const isRoomChanged = currentRoomIdRef.current !== targetRoomId;
@@ -2556,7 +2659,7 @@ const ChatHome = () => {
             setInitialLoadEpoch((n) => n + 1);
           }
         }
-        socketService.joinRoom(targetRoomId, user.uid, selectedPersona._id);
+        socketService.joinRoom(targetRoomId, user.uid, selectedPersonaRef.current?._id || '');
       }
     } catch (err) { 
       console.error('❌ [loadInitialMessages] 加载消息失败:', err); 
@@ -2565,7 +2668,7 @@ const ChatHome = () => {
         setLoading(false);
       }
     }
-  }, [selectedRoom?._id, selectedPersona?._id, user?.uid, initialUnreadCount]);
+  }, [selectedRoom?._id, user?.uid, initialUnreadCount]);
 
   const loadMoreMessages = useCallback(async () => {
     if (!selectedRoom || isLoadingMore || !hasMoreMessages || !oldestMessageDate) {
@@ -2705,49 +2808,10 @@ const ChatHome = () => {
           localStorage.setItem('userId', userInfo._id);
           console.log('✅ 已保存 userId:', userInfo._id);
         }
-        const [personasData, activePersonaRes] = await Promise.all([
-          personaApi.getMyPersonas().catch(() => []),
-          roomApi.getActivePersona().catch(() => ({ activePersona: null }))
-        ]);
-        const personasList = Array.isArray(personasData) ? personasData : (Array.isArray((personasData as any)?.personas) ? (personasData as any).personas : []);
-        const approved = personasList.filter((p: Persona) => p && p.status === 'approved');
-        setPersonas(approved);
-        
-        if (activePersonaRes && activePersonaRes.activePersona) {
-          setSelectedPersona(activePersonaRes.activePersona.personaId || activePersonaRes.activePersona);
-        } else if (approved.length > 0) {
-          const lastUsedId = localStorage.getItem('lastUsedPersonaId');
-          if (lastUsedId) {
-            const lastUsed = approved.find(p => p._id === lastUsedId);
-            if (lastUsed) {
-              await roomApi.setActivePersona(lastUsed._id);
-              setSelectedPersona(lastUsed);
-            } else {
-              await roomApi.setActivePersona(approved[0]._id);
-              setSelectedPersona(approved[0]);
-            }
-          } else {
-            await roomApi.setActivePersona(approved[0]._id);
-            setSelectedPersona(approved[0]);
-          }
-        }
       } catch (err: any) { setError(err.message || '加载失败'); } finally { setLoading(false); }
     };
     loadData();
   }, [authChecked, user]);
-
-  useEffect(() => {
-    const handlePersonaChanged = (e: CustomEvent) => {
-      const newPersona = e.detail;
-      if (newPersona) {
-        setSelectedPersona(newPersona);
-        setCurrentPersona(newPersona);
-      }
-    };
-    
-    window.addEventListener('personaChanged', handlePersonaChanged as EventListener);
-    return () => window.removeEventListener('personaChanged', handlePersonaChanged as EventListener);
-  }, []);
 
   // 监听 URL 参数 roomId，自动选择对应的已加入群聊房间
   useEffect(() => {
@@ -2948,7 +3012,7 @@ const ChatHome = () => {
     }
 
     try {
-      const [{ data: roomRow }, { data: memberRow }] = await Promise.all([
+      const [{ data: roomRow }, { data: memberRows }] = await Promise.all([
         supabase
           .from('rooms')
           .select('creator_user_id')
@@ -2959,15 +3023,15 @@ const ChatHome = () => {
           .select('role')
           .eq('room_id', selectedRoom._id)
           .eq('user_id', uid)
-          .eq('status', 'active')
-          .maybeSingle(),
+          .eq('status', 'active'),
       ]);
 
+      const roles = (memberRows || []).map((r: any) => String(r.role || 'member'));
       const ownerFlag =
         roomRow?.creator_user_id === uid ||
         selectedRoom.creatorUserId === uid ||
-        memberRow?.role === 'owner';
-      const adminFlag = ownerFlag || memberRow?.role === 'admin';
+        roles.includes('owner');
+      const adminFlag = ownerFlag || roles.includes('admin');
       setIsRoomOwner(Boolean(ownerFlag));
       setIsRoomAdmin(Boolean(adminFlag));
 
@@ -3014,26 +3078,14 @@ const ChatHome = () => {
     }
   }, [selectedRoom?._id]);
 
-  const loadRoomPersonas = useCallback(async () => {
-    if (!selectedRoom?._id) return;
-    try {
-      const data = await personaApi.getMyPersonas();
-      if (Array.isArray(data) && data.length > 0) {
-        const approved = data.filter((p: Persona) => p && p.status === 'approved');
-        setRoomPersonas(approved);
-        const currentPersonaObj = selectedPersonaRef.current;
-        if (approved.length > 0 && !approved.find((p: Persona) => p._id === currentPersonaObj?._id)) {
-          setSelectedPersona(approved[0]);
-        }
-      }
-    } catch (error) { console.error('加载群 Persona 失败:', error); }
-  }, [selectedRoom?._id]);
-
   useEffect(() => {
     if (selectedRoom?._id) {
-      loadRoomPersonas();
-      loadRoomAiMembers();
+      void loadRoomPersonas();
+      void loadRoomAiMembers();
     } else {
+      setRoomPersonas([]);
+      setAvailablePersonas([]);
+      setSelectedPersona(null);
       setRoomAiMembers([]);
     }
   }, [selectedRoom?._id, loadRoomPersonas, loadRoomAiMembers]);
@@ -3042,6 +3094,7 @@ const ChatHome = () => {
     const handleFocusRefresh = () => {
       void loadRoomAiMembers();
       void loadRoomPermissions();
+      void loadRoomPersonas();
     };
     window.addEventListener('focus', handleFocusRefresh);
     window.addEventListener('omnige:room-ai-updated', handleFocusRefresh);
@@ -3049,7 +3102,7 @@ const ChatHome = () => {
       window.removeEventListener('focus', handleFocusRefresh);
       window.removeEventListener('omnige:room-ai-updated', handleFocusRefresh);
     };
-  }, [loadRoomAiMembers, loadRoomPermissions]);
+  }, [loadRoomAiMembers, loadRoomPermissions, loadRoomPersonas]);
 
   // ========== Socket 连接与事件（不破坏全局 Friend / AppData 监听器） ==========
   useEffect(() => {
@@ -3290,10 +3343,9 @@ const ChatHome = () => {
 
   useEffect(() => {
     const roomIdStr = selectedRoom?._id;
-    const personaIdStr = selectedPersona?._id;
     const uidStr = user?.uid;
 
-    if (!roomIdStr || !personaIdStr || !uidStr) return;
+    if (!roomIdStr || !uidStr) return;
     
     initialScrollSettledRef.current = false;
     setHasMoreMessages(true);
@@ -3307,34 +3359,12 @@ const ChatHome = () => {
         socketService.leaveRoom(roomIdStr); 
       }
     };
-  }, [selectedRoom?._id, selectedPersona?._id, user?.uid]);
+  }, [selectedRoom?._id, user?.uid, loadInitialMessages]);
 
   // ========== 选择房间等 ==========
   const handleSelectRoom = useCallback(async (room: Room) => {
-    let persona = selectedPersona;
-    
-    if (!persona) {
-      const lastUsedId = localStorage.getItem('lastUsedPersonaId');
-      if (lastUsedId && personas.length > 0) {
-        persona = personas.find(p => p._id === lastUsedId);
-        if (persona) {
-          try {
-            await switchPersona(persona);
-            setSelectedPersona(persona);
-          } catch (e) {
-            console.error('恢复角色失败:', e);
-          }
-        }
-      }
-    }
-    
-    if (!persona) { 
-      toast.error('请先选择一个角色'); 
-      return; 
-    }
-
     navigate(`/chat/${room._id}`);
-  }, [selectedPersona, personas, switchPersona, navigate]);
+  }, [navigate]);
 
   const handleBackToList = useCallback(() => { 
     setShowChatWindow(false); 
@@ -3924,7 +3954,14 @@ const ChatHome = () => {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   </>
-                ) : '请先选择角色'}
+                ) : (
+                  <>
+                    <span className="truncate">未选入群角色</span>
+                    <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -4222,6 +4259,7 @@ const ChatHome = () => {
           roomPersonas={roomPersonas}
           onSwitchPersona={handleSwitchRoomPersona}
           onLoadRoomPersonas={loadRoomPersonas}
+          onApplyNewPersona={() => selectedRoom && navigate(`/join/${selectedRoom._id}`)}
           placeholder="输入消息... "
           aiSuggestion={aiSuggestion}
           onUseSuggestion={handleClearSuggestion}
@@ -4299,6 +4337,7 @@ const ChatHome = () => {
                   personas={availablePersonas}
                   currentPersona={selectedPersona}
                   onSelect={handleQuickSwitchPersona}
+                  onApplyNewPersona={() => selectedRoom && navigate(`/join/${selectedRoom._id}`)}
                   onClose={() => {
                     setShowPersonaQuickSwitch(false);
                     setPersonaSearchTerm('');
