@@ -1,5 +1,7 @@
 // client/src/services/Notification.ts
-// 浏览器与 PWA 原生系统通知服务（优先 Service Worker registration.showNotification，降级 new Notification）
+// 浏览器与 PWA 原生系统通知服务（优先 Service Worker registration.showNotification，降级 new Notification；集成 Capacitor LocalNotifications 原生通知）
+
+import { isCapacitorNative } from '../lib/supabase';
 
 interface Message {
   _id: string;
@@ -111,8 +113,42 @@ class NotificationService {
     }
   }
 
+  private nativePermState: 'granted' | 'denied' | 'prompt' = 'prompt';
+  private nativeListenerInitialized = false;
+
   initNotification() {
     if (typeof window === 'undefined') return;
+
+    if (isCapacitorNative()) {
+      if (!this.nativeListenerInitialized) {
+        this.nativeListenerInitialized = true;
+        import('@capacitor/local-notifications')
+          .then(({ LocalNotifications }) => {
+            void LocalNotifications.checkPermissions().then((res) => {
+              this.nativePermState = res.display === 'granted' ? 'granted' : res.display === 'denied' ? 'denied' : 'prompt';
+              window.dispatchEvent(
+                new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
+              );
+            });
+            LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+              const extra = event.notification.extra as { url?: string; openMailbox?: boolean } | undefined;
+              this.handleNotificationAction(extra?.url, Boolean(extra?.openMailbox));
+            }).catch(() => {});
+            LocalNotifications.createChannel({
+              id: 'omnige_chat_channel',
+              name: '万物阁聊天通知',
+              description: '群聊与私聊消息高优先级通知',
+              importance: 5,
+              visibility: 1,
+              sound: 'default',
+              vibration: true,
+            }).catch(() => {});
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
     if (!this.swListenerBound && 'serviceWorker' in navigator) {
       this.swListenerBound = true;
       navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
@@ -184,15 +220,32 @@ class NotificationService {
   }
 
   isSystemNotificationSupported(): boolean {
-    return (
-      typeof window !== 'undefined' &&
-      ('Notification' in window || ('serviceWorker' in navigator && 'PushManager' in window))
-    );
+    return true;
   }
 
   getPermissionStatus(): NotificationPermission | 'unsupported' {
-    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    if (isCapacitorNative()) {
+      return this.nativePermState as NotificationPermission;
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'prompt';
     return window.Notification.permission;
+  }
+
+  async checkPermissionAsync(): Promise<NotificationPermission | 'unsupported'> {
+    if (isCapacitorNative()) {
+      try {
+        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        const res = await LocalNotifications.checkPermissions();
+        this.nativePermState = res.display === 'granted' ? 'granted' : res.display === 'denied' ? 'denied' : 'prompt';
+        window.dispatchEvent(
+          new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
+        );
+        return this.nativePermState as NotificationPermission;
+      } catch {
+        return 'prompt';
+      }
+    }
+    return this.getPermissionStatus();
   }
 
   async showSystemNotification(
@@ -204,10 +257,47 @@ class NotificationService {
       if (this.config.vibrationEnabled) this.vibrate([120, 40, 120]);
     }
     if (!this.config.desktopEnabled || !this.isSystemNotificationSupported()) return false;
-    if (this.getPermissionStatus() !== 'granted') return false;
 
     const targetUrl = options?.url || '/chat';
     const openMailbox = Boolean(options?.openMailbox);
+
+    if (isCapacitorNative()) {
+      try {
+        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        const perm = await LocalNotifications.checkPermissions();
+        if (perm.display !== 'granted') {
+          const req = await LocalNotifications.requestPermissions();
+          this.nativePermState = req.display === 'granted' ? 'granted' : 'denied';
+          window.dispatchEvent(
+            new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
+          );
+          if (req.display !== 'granted') return false;
+        } else {
+          this.nativePermState = 'granted';
+        }
+
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              title,
+              body: options?.body || '',
+              id: Math.floor(Math.random() * 2000000000) + 1,
+              channelId: 'omnige_chat_channel',
+              extra: {
+                url: targetUrl,
+                openMailbox,
+              },
+            },
+          ],
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    if (this.getPermissionStatus() !== 'granted') return false;
+
     const nativeRest: NotificationOptions = { ...(options || {}) };
     delete (nativeRest as SystemNotificationExtraOptions).url;
     delete (nativeRest as SystemNotificationExtraOptions).openMailbox;
@@ -271,9 +361,10 @@ class NotificationService {
     avatar?: string;
     messageId?: string;
   }) {
-    const title = params.roomName ? `${params.roomName} · ${params.senderName}` : params.senderName;
+    const title = params.roomName || '万物阁群聊';
+    const body = `${params.senderName}: ${params.content || '发来了一条新消息'}`;
     await this.showSystemNotification(title, {
-      body: params.content || '发来了一条新消息',
+      body,
       icon: params.avatar || '/pwa-192x192.png',
       tag: `room-${params.roomId}`,
       url: `/chat/${params.roomId}`,
@@ -385,6 +476,19 @@ class NotificationService {
   }
 
   async requestPermission(): Promise<boolean> {
+    if (isCapacitorNative()) {
+      try {
+        const { LocalNotifications } = await import('@capacitor/local-notifications');
+        const req = await LocalNotifications.requestPermissions();
+        this.nativePermState = req.display === 'granted' ? 'granted' : 'denied';
+        window.dispatchEvent(
+          new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
+        );
+        return req.display === 'granted';
+      } catch {
+        return false;
+      }
+    }
     if (typeof window === 'undefined' || !('Notification' in window)) return false;
     if (window.Notification.permission === 'granted') return true;
     try {

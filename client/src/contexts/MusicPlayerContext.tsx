@@ -25,6 +25,7 @@ import { ByokRequiredError } from '../utils/aiProxyClient';
 import { useByokPrompt } from './ByokPromptContext';
 import toast from 'react-hot-toast';
 import type { PlaybackOrigin } from './ChatOriginContext';
+import { isCapacitorNative } from '../lib/supabase';
 
 export interface GlobalMusicTrack {
   id?: string;
@@ -472,31 +473,6 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return () => window.removeEventListener('message', handleMessage);
   }, [currentTrack, duration, reportTimeAndDuration]);
 
-  // Wall-clock interpolation fallback for Bilibili / embeds / throttled WebViews
-  useEffect(() => {
-    if (!isPlaying || !currentTrack) return;
-    if (currentTrack.platform === 'audio') return;
-
-    const timer = setInterval(() => {
-      // If YouTube iframe delivered fresh remote timestamp within last 1.2s, skip local tick
-      if (
-        currentTrack.platform === 'youtube' &&
-        Date.now() - lastRemoteTickAtRef.current < 1200
-      ) {
-        return;
-      }
-      setCurrentTime((prev) => {
-        const next = prev + 0.25;
-        if (duration > 0 && next >= duration) {
-          return duration;
-        }
-        return next;
-      });
-    }, 250);
-
-    return () => clearInterval(timer);
-  }, [isPlaying, currentTrack, duration]);
-
   const togglePlayPause = useCallback(() => {
     if (!currentTrack) return;
     const nextPlaying = !isPlaying;
@@ -536,6 +512,119 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     },
     [currentTrack, duration, postYouTubeCommand]
   );
+
+  const stopAndClose = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    activeTrackKeyRef.current = null;
+    setCurrentTrack(null);
+    setOrigin(null);
+    setIsPlaying(false);
+    setIsBuffering(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsLyricsOpen(false);
+    setIsVideoOpen(false);
+    setMinimized(false);
+    setLyricsState(INITIAL_LYRICS_STATE);
+  }, []);
+
+  // MediaSession API integration for lock screen and notification media controls
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (!currentTrack) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: lyricsState.normalizedTitle || currentTrack.title,
+        artist: lyricsState.normalizedArtist || currentTrack.artist,
+        album: currentTrack.channelName || '万物阁音乐卡片',
+        artwork: currentTrack.coverUrl
+          ? [{ src: currentTrack.coverUrl, sizes: '512x512', type: 'image/jpeg' }]
+          : [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+      });
+
+      navigator.mediaSession.setActionHandler('play', () => {
+        if (!isPlayingRef.current) togglePlayPause();
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        if (isPlayingRef.current) togglePlayPause();
+      });
+      navigator.mediaSession.setActionHandler('stop', () => {
+        stopAndClose();
+      });
+      navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') {
+          seekTo(details.seekTime);
+        }
+      });
+    } catch {
+      // ignore mediaSession errors in restricted environments
+    }
+
+    return () => {
+      try {
+        navigator.mediaSession.setActionHandler('play', null);
+        navigator.mediaSession.setActionHandler('pause', null);
+        navigator.mediaSession.setActionHandler('stop', null);
+        navigator.mediaSession.setActionHandler('seekto', null);
+      } catch {
+        // ignore
+      }
+    };
+  }, [currentTrack, lyricsState.normalizedTitle, lyricsState.normalizedArtist, togglePlayPause, stopAndClose, seekTo]);
+
+  // Capacitor Android background audio keepalive when app goes to background
+  useEffect(() => {
+    if (!isCapacitorNative()) return;
+    let removeListener: (() => void) | undefined;
+    import('@capacitor/app')
+      .then(async ({ App }) => {
+        const handle = await App.addListener('appStateChange', ({ isActive }) => {
+          if (!isActive && isPlayingRef.current && currentTrackRef.current) {
+            if (audioRef.current && audioRef.current.paused) {
+              void audioRef.current.play().catch(() => {});
+            }
+          }
+        });
+        removeListener = () => handle.remove();
+      })
+      .catch(() => {});
+
+    return () => {
+      if (removeListener) removeListener();
+    };
+  }, []);
+
+  // Wall-clock interpolation fallback for Bilibili / embeds / throttled WebViews
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) return;
+    if (currentTrack.platform === 'audio') return;
+
+    const timer = setInterval(() => {
+      // If YouTube iframe delivered fresh remote timestamp within last 1.2s, skip local tick
+      if (
+        currentTrack.platform === 'youtube' &&
+        Date.now() - lastRemoteTickAtRef.current < 1200
+      ) {
+        return;
+      }
+      setCurrentTime((prev) => {
+        const next = prev + 0.25;
+        if (duration > 0 && next >= duration) {
+          return duration;
+        }
+        return next;
+      });
+    }, 250);
+
+    return () => clearInterval(timer);
+  }, [isPlaying, currentTrack, duration]);
 
   const playTrack = useCallback(
     (rawTrack: GlobalMusicTrack, trackOrigin?: PlaybackOrigin | null) => {
@@ -583,23 +672,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [currentTrack, loadLyricsForTrack, location.pathname, location.search, origin, togglePlayPause]
   );
 
-  const stopAndClose = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
-    activeTrackKeyRef.current = null;
-    setCurrentTrack(null);
-    setOrigin(null);
-    setIsPlaying(false);
-    setIsBuffering(false);
-    setCurrentTime(0);
-    setDuration(0);
-    setIsLyricsOpen(false);
-    setIsVideoOpen(false);
-    setMinimized(false);
-    setLyricsState(INITIAL_LYRICS_STATE);
-  }, []);
+
 
   const findAndSaveLyricsWithAi = useCallback(
     async (forceRefresh = false) => {

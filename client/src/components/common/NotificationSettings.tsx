@@ -9,6 +9,9 @@ const NotificationSettings: React.FC = () => {
 
   useEffect(() => {
     notificationService.initNotification();
+    void notificationService.checkPermissionAsync?.().then((status) => {
+      if (status) setPermissionStatus(status);
+    });
     return notificationService.subscribePermissionChange((nextStatus) => {
       setPermissionStatus(nextStatus);
     });
@@ -46,13 +49,8 @@ const NotificationSettings: React.FC = () => {
 
   const requestPermission = async () => {
     const status = notificationService.getPermissionStatus();
-    if (status === 'unsupported') {
-      toast.error('当前容器/浏览器不支持 Web 系统通知，仅支持站内提示音与标题闪烁');
-      setPermissionStatus('unsupported');
-      return;
-    }
     if (status === 'denied') {
-      toast.error('通知权限已被浏览器拒绝，请在浏览器地址栏设置或手机应用通知管理中重新开启');
+      toast.error('通知权限已被拒绝，请在系统设置中允许通知');
       return;
     }
     const granted = await notificationService.requestPermission();
