@@ -864,6 +864,26 @@ export const roomApi = {
       throw new Error('消息内容不能为空');
     }
 
+    let personaName = options?.metadata?.personaName;
+    let personaDisplayName = options?.metadata?.personaDisplayName;
+    let personaAvatar = options?.metadata?.personaAvatar;
+    if (personaId && (!personaName || !personaDisplayName)) {
+      try {
+        const { data: pData } = await supabase
+          .from('personas')
+          .select('name, display_name, avatar_url')
+          .eq('id', personaId)
+          .maybeSingle();
+        if (pData) {
+          personaName = pData.name;
+          personaDisplayName = pData.display_name || pData.name;
+          personaAvatar = pData.avatar_url;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     const basePayload = {
       room_id: roomId,
       user_id: user.id,
@@ -886,6 +906,9 @@ export const roomApi = {
         ...(options?.metadata || {}),
         speakerMode: resolvedSpeakMode,
         ...(resolvedAiPersonaId ? { aiPersonaId: resolvedAiPersonaId } : {}),
+        ...(personaName ? { personaName } : {}),
+        ...(personaDisplayName ? { personaDisplayName } : {}),
+        ...(personaAvatar ? { personaAvatar } : {}),
       },
     };
 

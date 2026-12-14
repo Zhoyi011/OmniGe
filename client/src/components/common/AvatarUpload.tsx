@@ -33,7 +33,6 @@ const AvatarUpload: React.FC<Props> = ({
 
   const [preview, setPreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -93,17 +92,6 @@ const AvatarUpload: React.FC<Props> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleDelete = () => {
-    setDeleting(true);
-    setPreview(DEFAULT_AVATAR_URL);
-    toast.success('已恢复默认头像');
-    onUpload(DEFAULT_AVATAR_URL);
-    window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
-    setDeleting(false);
-    setTimeout(() => {
-      onClose();
-    }, 200);
-  };
 
   return (
     <motion.div
@@ -153,16 +141,6 @@ const AvatarUpload: React.FC<Props> = ({
               {uploading ? '上传中...' : '选择图片并裁剪'}
             </button>
 
-            {(currentAvatar || preview) && (
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={deleting}
-                className="w-full min-h-[44px] border border-rose-300 dark:border-rose-700 text-rose-500 py-2.5 rounded-xl font-medium hover:bg-rose-50 dark:hover:bg-rose-900/20 transition disabled:opacity-50"
-              >
-                {deleting ? '删除中...' : '删除头像'}
-              </button>
-            )}
 
             <button
               type="button"

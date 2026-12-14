@@ -207,8 +207,8 @@ export function mapDbMessage(row: Record<string, any>): Message {
         }
       : {
           _id: String(persona?.id || row.persona_id || ''),
-          name: String(persona?.name || '旅人'),
-          displayName: String(persona?.display_name || persona?.name || '旅人'),
+          name: String(persona?.name || metadata.personaName || '旅人'),
+          displayName: String(persona?.display_name || persona?.name || metadata.personaDisplayName || metadata.personaName || '旅人'),
           avatar: resolvePersonaAvatar({
             id: persona?.id ? String(persona.id) : row.persona_id ? String(row.persona_id) : null,
             linkedId: row.ai_persona_id
@@ -216,10 +216,10 @@ export function mapDbMessage(row: Record<string, any>): Message {
               : metadata.aiPersonaId
               ? String(metadata.aiPersonaId)
               : null,
-            name: persona?.name ? String(persona.name) : null,
+            name: persona?.name || metadata.personaName ? String(persona?.name || metadata.personaName) : null,
             category: pCategory,
             isAi: isAiReply,
-            avatarUrl: persona?.avatar_url ? String(persona.avatar_url) : null,
+            avatarUrl: persona?.avatar_url || metadata.personaAvatar ? String(persona?.avatar_url || metadata.personaAvatar) : null,
           }),
           category: pCategory,
           roleMode: persona?.role_mode === 'oc' ? 'oc' : 'normal',
