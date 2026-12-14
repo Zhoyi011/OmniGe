@@ -11,7 +11,7 @@ import React, {
   type ReactNode,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import type { Room, Persona, User, Message } from '../services/api';
+import { formatRoomLastMessagePreview, type Room, type Persona, type User, type Message } from '../services/api';
 import {
   isSupabaseConfigured,
   mapSupabaseUserToAppUser,
@@ -23,6 +23,7 @@ import { mapDbPersona, mapDbRoom } from '../services/mappers';
 import { friendApi } from '../services/friendApi';
 import { statsApi } from '../services/statsApi';
 import { socketService } from '../services/socket';
+import { notificationService } from '../services/Notification';
 
 export type { Room, Persona, User, Message };
 
@@ -202,6 +203,18 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const lastSessionKeyRef = React.useRef<string>('');
+  const seenRoomMsgIdsRef = React.useRef<Set<string>>(new Set());
+  const seenNotifIdsRef = React.useRef<Set<string>>(new Set());
+  const currentUserIdRef = React.useRef<string | null>(null);
+  const currentPersonaIdRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    currentUserIdRef.current = authSession?.user?.id || null;
+  }, [authSession?.user?.id]);
+
+  useEffect(() => {
+    currentPersonaIdRef.current = currentPersona?._id || null;
+  }, [currentPersona?._id]);
 
   const refreshPersonas = useCallback(
     async (uidOverride?: string, activeIdOverride?: string | null) => {
@@ -305,6 +318,76 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         } else if (pendingIdSet.has(mapped._id)) {
           pending.push(mapped);
         }
+      }
+
+      if (joined.length > 0) {
+        await Promise.all(
+          joined.map(async (room) => {
+            const lastReadAt = lastReadByRoom.get(room._id);
+            const [latestRes, countRes, unreadRes] = await Promise.all([
+              supabase
+                .from('messages')
+                .select(
+                  'id, room_id, content, is_action, is_recalled, is_emoji, is_audio, metadata, created_at, personas:persona_id(id, name, display_name)'
+                )
+                .eq('room_id', room._id)
+                .eq('is_deleted', false)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle(),
+              supabase
+                .from('messages')
+                .select('id', { count: 'exact', head: true })
+                .eq('room_id', room._id)
+                .eq('is_deleted', false),
+              lastReadAt
+                ? supabase
+                    .from('messages')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('room_id', room._id)
+                    .eq('is_deleted', false)
+                    .gt('created_at', lastReadAt)
+                    .neq('user_id', uid)
+                : Promise.resolve({ count: 0 }),
+            ]);
+
+            if (typeof countRes.count === 'number') {
+              room.messageCount = countRes.count;
+            }
+            if (typeof (unreadRes as any)?.count === 'number') {
+              room.unreadCount = (unreadRes as any).count;
+            }
+
+            const last = latestRes.data as any;
+            if (last) {
+              const lastId = String(last.id);
+              seenRoomMsgIdsRef.current.add(lastId);
+              const meta =
+                last.metadata && typeof last.metadata === 'object' ? last.metadata : {};
+              room.lastMessage = {
+                _id: lastId,
+                content: formatRoomLastMessagePreview(last),
+                senderName: String(
+                  last.personas?.display_name ||
+                    last.personas?.name ||
+                    meta.personaDisplayName ||
+                    meta.personaName ||
+                    meta.aiPersonaName ||
+                    '旅人'
+                ),
+                createdAt: String(last.created_at),
+                isAction: Boolean(last.is_action),
+                isRecalled: Boolean(last.is_recalled),
+              };
+            }
+          })
+        );
+
+        joined.sort((a, b) => {
+          const ta = new Date(a.lastMessage?.createdAt || a.updatedAt || a.createdAt).getTime();
+          const tb = new Date(b.lastMessage?.createdAt || b.updatedAt || b.createdAt).getTime();
+          return tb - ta;
+        });
       }
 
       setRooms(joined);
@@ -572,21 +655,142 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('refreshData', handleRefreshEvent);
 
+    const handleRoomActivityMessage = (rawMsg: any, fromSelfEvent = false) => {
+      if (!rawMsg) return;
+      const msgRoomId =
+        typeof rawMsg.roomId === 'string' ? rawMsg.roomId : rawMsg.roomId?._id || rawMsg.room_id;
+      const msgId = String(rawMsg._id || rawMsg.id || '');
+      if (!msgRoomId || !msgId) return;
+
+      const isNewMessageId = !seenRoomMsgIdsRef.current.has(msgId);
+      if (isNewMessageId) {
+        seenRoomMsgIdsRef.current.add(msgId);
+        if (seenRoomMsgIdsRef.current.size > 500) {
+          const oldest = seenRoomMsgIdsRef.current.values().next().value;
+          if (oldest) seenRoomMsgIdsRef.current.delete(oldest);
+        }
+      }
+
+      const senderUid = String(rawMsg.userId?._id || rawMsg.user_id || '');
+      const senderPid = String(rawMsg.personaId?._id || rawMsg.persona_id || '');
+      const isSelf =
+        fromSelfEvent ||
+        (Boolean(currentUserIdRef.current) && senderUid === currentUserIdRef.current) ||
+        (Boolean(currentPersonaIdRef.current) && senderPid === currentPersonaIdRef.current);
+
+      const senderName = String(
+        rawMsg.personaId?.displayName ||
+          rawMsg.personaId?.name ||
+          rawMsg.metadata?.personaDisplayName ||
+          rawMsg.metadata?.personaName ||
+          rawMsg.metadata?.aiPersonaName ||
+          '旅人'
+      );
+      const previewText = formatRoomLastMessagePreview({
+        content: rawMsg.content,
+        isAction: rawMsg.isAction,
+        isRecalled: rawMsg.isRecalled,
+        isEmoji: rawMsg.isEmoji,
+        isAudio: rawMsg.isAudio,
+      });
+      const createdAt = String(rawMsg.createdAt || new Date().toISOString());
+
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+      const isViewingThisRoom = currentPath === `/chat/${msgRoomId}`;
+      const isPageBackground =
+        typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+
+      let matchedRoomName: string | undefined;
+
+      setRooms((prev) => {
+        const idx = prev.findIndex((r) => r._id === msgRoomId);
+        if (idx === -1) return prev;
+        const target = prev[idx];
+        matchedRoomName = target.name;
+
+        const nextRoom: Room = {
+          ...target,
+          updatedAt: createdAt,
+          messageCount: isNewMessageId ? (target.messageCount || 0) + 1 : target.messageCount || 0,
+          unreadCount:
+            isNewMessageId && !isSelf && (!isViewingThisRoom || isPageBackground)
+              ? (target.unreadCount || 0) + 1
+              : target.unreadCount || 0,
+          lastMessage: {
+            _id: msgId,
+            content: previewText,
+            senderName,
+            createdAt,
+            isAction: Boolean(rawMsg.isAction),
+            isRecalled: Boolean(rawMsg.isRecalled),
+          },
+        };
+
+        const rest = prev.filter((_, i) => i !== idx);
+        return [nextRoom, ...rest];
+      });
+
+      if (isNewMessageId && !isSelf && (isPageBackground || !isViewingThisRoom)) {
+        void notificationService.notifyRoomMessage({
+          roomId: msgRoomId,
+          roomName: matchedRoomName,
+          senderName,
+          content: previewText,
+          avatar: rawMsg.personaId?.avatar || undefined,
+          messageId: msgId,
+        });
+        if (typeof document !== 'undefined' && document.hidden) {
+          notificationService.startTitleFlashing(`💬 ${senderName}`, 1);
+        }
+      }
+    };
+
+    const handleRealtimeNewMessage = (msg: any) => handleRoomActivityMessage(msg, false);
+    const handleBackgroundRoomMessage = (msg: any) => handleRoomActivityMessage(msg, false);
+    const handleLocalRoomMessageSent = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail) handleRoomActivityMessage(detail, true);
+    };
+    const handleRoomMarkedRead = (e: Event) => {
+      const targetRoomId = (e as CustomEvent<{ roomId?: string }>).detail?.roomId;
+      if (!targetRoomId) return;
+      setRooms((prev) =>
+        prev.map((r) => (r._id === targetRoomId ? { ...r, unreadCount: 0 } : r))
+      );
+    };
+
     const handleRealtimeNotif = (row: any) => {
       if (!row) return;
-      setNotifications((prev) => [
-        {
-          _id: String(row.id || `notif-${Date.now()}`),
-          type: String(row.type || 'system'),
-          message: String(row.message || ''),
-          read: Boolean(row.is_read),
-          createdAt: String(row.created_at || new Date().toISOString()),
-        },
-        ...prev,
-      ]);
-      setUnreadTotal((prev) => prev + 1);
+      const notifId = String(row.id || `notif-${Date.now()}`);
+      if (seenNotifIdsRef.current.has(notifId)) return;
+      seenNotifIdsRef.current.add(notifId);
+
+      const mappedNotif: Notification = {
+        _id: notifId,
+        type: String(row.type || 'system'),
+        message: String(row.message || ''),
+        read: Boolean(row.is_read),
+        createdAt: String(row.created_at || new Date().toISOString()),
+        metadata: row.metadata || {},
+      };
+
+      setNotifications((prev) => [mappedNotif, ...prev]);
+      if (!mappedNotif.read) {
+        setUnreadTotal((prev) => prev + 1);
+        void notificationService.notifySystemNotice({
+          id: notifId,
+          type: mappedNotif.type,
+          title: typeof row.title === 'string' ? row.title : undefined,
+          message: mappedNotif.message,
+        });
+      }
     };
+
     socketService.on('notification', handleRealtimeNotif);
+    socketService.on('new-message', handleRealtimeNewMessage);
+    socketService.on('background-room-message', handleBackgroundRoomMessage);
+    window.addEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
+    window.addEventListener('omnige:room-marked-read', handleRoomMarkedRead);
 
     return () => {
       mounted = false;
@@ -596,6 +800,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('refreshData', handleRefreshEvent);
       socketService.off('notification', handleRealtimeNotif);
+      socketService.off('new-message', handleRealtimeNewMessage);
+      socketService.off('background-room-message', handleBackgroundRoomMessage);
+      window.removeEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
+      window.removeEventListener('omnige:room-marked-read', handleRoomMarkedRead);
     };
   }, [refreshUserInfo, syncUserFromSession]);
 

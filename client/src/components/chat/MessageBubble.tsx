@@ -1,5 +1,5 @@
 // client/src/components/chat/MessageBubble.tsx
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { motion, type PanInfo } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { useLongPress } from '../../hooks/useLongPress';
@@ -9,8 +9,9 @@ import { LevelBadge } from '../common/LevelBadge';
 import TranslatableMessage from './TranslatableMessage';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import PatPanel from './PatPanel';
-import { type Message, type Persona } from '../../services/api';
+import { type Message, type Persona, type ReplyToInfo } from '../../services/api';
 import { extractUrls } from '../../utils/linkParser';
+import { parseReplyPreview } from '../../utils/replyPreview';
 import toast from 'react-hot-toast';
 
 // ========== 辅助函数 ==========
@@ -93,21 +94,56 @@ const patMessageVariants = {
 
 // ========== 子组件：回复预览 ==========
 const ReplyPreview: React.FC<{
-  replyTo: { content: string; isRecalled: boolean; isDeleted: boolean };
+  replyTo: ReplyToInfo;
   isSelf: boolean;
-}> = ({ replyTo, isSelf }) => {
-  const isHidden = replyTo.isRecalled || replyTo.isDeleted;
+  isMusicCard?: boolean;
+}> = ({ replyTo, isSelf, isMusicCard = false }) => {
+  const preview = useMemo(() => parseReplyPreview(replyTo), [replyTo]);
   return (
-    <div className="mb-2 pb-2 border-b border-gray-200 dark:border-gray-700">
-      <div className="flex items-center gap-1 mb-1">
-        <svg className="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-        </svg>
-        <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400">回复</span>
+    <div
+      className={
+        isMusicCard
+          ? 'mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm'
+          : `mb-2 pb-2 border-b ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
+      }
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        {preview.thumbUrl && (
+          <img
+            src={preview.thumbUrl}
+            alt={preview.badge || '引用'}
+            className="w-6 h-6 rounded object-cover shrink-0"
+          />
+        )}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1 mb-0.5">
+            <svg
+              className={`w-3 h-3 shrink-0 ${
+                isMusicCard || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
+              }`}
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+            </svg>
+            <span
+              className={`text-[10px] font-medium ${
+                isMusicCard || !isSelf ? 'text-gray-500 dark:text-gray-400' : 'text-blue-100'
+              }`}
+            >
+              回复{preview.badge ? ` · ${preview.badge}` : ''}
+            </span>
+          </div>
+          <p
+            className={`text-xs truncate ${
+              isMusicCard || !isSelf ? 'text-gray-600 dark:text-gray-300' : 'text-blue-50/95'
+            }`}
+          >
+            {preview.text}
+          </p>
+        </div>
       </div>
-      <p className={`text-xs truncate ${isSelf ? 'text-blue-200' : 'text-gray-500 dark:text-gray-400'}`}>
-        {isHidden ? '[消息已不可见]' : replyTo.content}
-      </p>
     </div>
   );
 };
@@ -413,7 +449,8 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
             {message.replyTo && (
               <ReplyPreview 
                 replyTo={message.replyTo} 
-                isSelf={isSelf} 
+                isSelf={isSelf}
+                isMusicCard={isMusicMessage(message.content)}
               />
             )}
             

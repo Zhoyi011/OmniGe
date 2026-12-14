@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Bot, Plus, X, Check, Clock } from 'lucide-react';
+import { Bot, Plus, X, Check, Clock, History, Archive } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useGroupPermission } from '../../hooks/useGroupPermission';
@@ -13,6 +13,10 @@ import { groupAiService, type RoomAiMember } from '../../services/groupAiService
 import { type AIPersona } from '../../types/ai';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
 import SmartBackButton from '../common/SmartBackButton';
+import { useAppData } from '../../contexts/AppDataContext';
+import { chatArchiveDb, type RoomArchiveStats } from '../../services/chatArchiveDb';
+import { p2pHistorySync, type P2PRoomPeer } from '../../services/p2pHistorySync';
+import { P2PFeedConfirmModal, RoomArchiveModal } from './P2PHistorySyncModal';
 
 const pageVariants = {
   initial: { opacity: 0, y: 20 },
@@ -37,6 +41,7 @@ const GroupDetail = () => {
   const { isMobile } = useResponsive();
   const { isLoading, members, creatorName, isOwner, isAdmin, currentPersonaId } =
     useGroupPermission(roomId);
+  const { userInfo, currentPersona } = useAppData();
   const [room, setRoom] = useState<any>(null);
   const [showAllMembers, setShowAllMembers] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
@@ -48,6 +53,10 @@ const GroupDetail = () => {
   const [showInviteAiModal, setShowInviteAiModal] = useState(false);
   const [availableAIs, setAvailableAIs] = useState<AIPersona[]>([]);
   const [aiBusyId, setAiBusyId] = useState<string | null>(null);
+  const [localStats, setLocalStats] = useState<RoomArchiveStats | null>(null);
+  const [p2pPeers, setP2pPeers] = useState<P2PRoomPeer[]>([]);
+  const [feedTargetMember, setFeedTargetMember] = useState<(typeof members)[number] | null>(null);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
 
   const loadRoomDetails = useCallback(async () => {
     if (!roomId) return;
@@ -79,7 +88,42 @@ const GroupDetail = () => {
 
   useEffect(() => {
     void loadRoomDetails();
-  }, [loadRoomDetails]);
+    if (roomId) {
+      void chatArchiveDb.getRoomArchiveStats(roomId).then(setLocalStats);
+    }
+  }, [loadRoomDetails, roomId]);
+
+  useEffect(() => {
+    if (!roomId || !userInfo?._id) return;
+    const release = p2pHistorySync.joinRoom(roomId, room?.name || '群聊', {
+      userId: userInfo._id,
+      personaId: currentPersona?._id,
+      personaName:
+        currentPersona?.displayName ||
+        currentPersona?.name ||
+        userInfo.displayName ||
+        userInfo.username ||
+        '旅人',
+      personaAvatar: currentPersona?.avatar,
+    });
+    const syncPeers = () => setP2pPeers(p2pHistorySync.getPeers(roomId));
+    syncPeers();
+    const unsub = p2pHistorySync.subscribe(syncPeers);
+    return () => {
+      unsub();
+      release();
+    };
+  }, [
+    roomId,
+    room?.name,
+    userInfo?._id,
+    userInfo?.displayName,
+    userInfo?.username,
+    currentPersona?._id,
+    currentPersona?.displayName,
+    currentPersona?.name,
+    currentPersona?.avatar,
+  ]);
 
   const openInviteModal = async () => {
     setShowInviteAiModal(true);
@@ -289,7 +333,7 @@ const GroupDetail = () => {
                 return null;
               })()}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => setActiveTab('members')}
@@ -304,6 +348,14 @@ const GroupDetail = () => {
                 >
                   <Bot className="w-4 h-4" />
                   <span>{isOwner || isAdmin ? '邀请 AI 入群' : '申请 AI 入群'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowArchiveModal(true)}
+                  className="col-span-2 sm:col-span-1 flex items-center justify-center gap-2 min-h-[44px] py-3 bg-slate-100 dark:bg-slate-800 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition text-sm font-medium"
+                >
+                  <Archive className="w-4 h-4" />
+                  <span>历史归档与 P2P 同步</span>
                 </button>
               </div>
             </motion.div>
@@ -462,44 +514,73 @@ const GroupDetail = () => {
                       </div>
                     </div>
                   ))}
-                  {(showAllMembers ? normalMembers : normalMembers.slice(0, 10)).map((member) => (
-                    <div
-                      key={member._id}
-                      className="p-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
-                    >
-                      {member.personaId?.avatar ? (
-                        <img
-                          src={member.personaId.avatar}
-                          alt={member.personaId.displayName || member.personaId.name}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-full object-cover shrink-0"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-slate-400 to-slate-500 flex items-center justify-center text-white font-bold shrink-0">
-                          {(member.personaId?.displayName || member.personaId?.name || '?').charAt(0)}
+                  {(showAllMembers ? normalMembers : normalMembers.slice(0, 10)).map((member) => {
+                    const isSelf =
+                      (userInfo?._id && member.userId === userInfo._id) ||
+                      (currentPersonaId && member.personaId?._id === currentPersonaId);
+                    const canSyncToMember = Boolean(
+                      !isSelf && member.userId && localStats && localStats.count > 0
+                    );
+                    const isNewer = Boolean(
+                      localStats?.earliestAt &&
+                        member.joinedAt &&
+                        Date.parse(member.joinedAt) > Date.parse(localStats.earliestAt) + 60_000
+                    );
+                    return (
+                      <div
+                        key={member._id}
+                        className="p-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
+                      >
+                        {member.personaId?.avatar ? (
+                          <img
+                            src={member.personaId.avatar}
+                            alt={member.personaId.displayName || member.personaId.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-full object-cover shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-slate-400 to-slate-500 flex items-center justify-center text-white font-bold shrink-0">
+                            {(member.personaId?.displayName || member.personaId?.name || '?').charAt(0)}
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {member.personaId?.displayName || member.personaId?.name}
+                            </span>
+                            {member.personaId && (
+                              <RoleIdentityBadges
+                                category={member.personaId.category}
+                                roleMode={member.personaId.roleMode}
+                                aiOrigin={member.personaId.aiOrigin}
+                                instanceNumber={member.personaId.instanceNumber}
+                                sameNameNumber={member.personaId.sameNameNumber}
+                              />
+                            )}
+                            {isNewer && (
+                              <span className="text-[11px] text-sky-600 dark:text-sky-400 font-medium">
+                                · 新成员
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            {new Date(member.joinedAt).toLocaleDateString()} 加入
+                          </p>
                         </div>
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                            {member.personaId?.displayName || member.personaId?.name}
-                          </span>
-                          {member.personaId && (
-                            <RoleIdentityBadges
-                              category={member.personaId.category}
-                              roleMode={member.personaId.roleMode}
-                              aiOrigin={member.personaId.aiOrigin}
-                              instanceNumber={member.personaId.instanceNumber}
-                              sameNameNumber={member.personaId.sameNameNumber}
-                            />
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          {new Date(member.joinedAt).toLocaleDateString()} 加入
-                        </p>
+                        {canSyncToMember && (
+                          <button
+                            type="button"
+                            onClick={() => setFeedTargetMember(member)}
+                            className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-900/30 hover:bg-sky-100 text-sky-600 dark:text-sky-300 font-medium shrink-0 transition"
+                            title="向 TA 同步完整历史记录"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            <span>同步历史</span>
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {normalMembers.length > 10 && !showAllMembers && (
                     <div className="p-3 text-center">
                       <button
@@ -660,6 +741,41 @@ const GroupDetail = () => {
         targetId={roomId!}
         targetName={room?.name || '未知群聊'}
       />
+
+      {roomId && feedTargetMember && feedTargetMember.userId && (
+        <P2PFeedConfirmModal
+          isOpen={true}
+          onClose={() => setFeedTargetMember(null)}
+          roomId={roomId}
+          roomName={room?.name || '群聊'}
+          targetUserId={feedTargetMember.userId}
+          targetName={
+            feedTargetMember.personaId?.displayName ||
+            feedTargetMember.personaId?.name ||
+            '群友'
+          }
+          targetJoinedAt={feedTargetMember.joinedAt}
+          localStats={localStats}
+          onlinePeer={p2pPeers.find((p) => p.userId === feedTargetMember.userId)}
+        />
+      )}
+
+      {roomId && userInfo?._id && (
+        <RoomArchiveModal
+          isOpen={showArchiveModal}
+          onClose={() => setShowArchiveModal(false)}
+          roomId={roomId}
+          roomName={room?.name || '群聊'}
+          selfUserId={userInfo._id}
+          selfName={
+            currentPersona?.displayName ||
+            currentPersona?.name ||
+            userInfo.displayName ||
+            userInfo.username ||
+            '旅人'
+          }
+        />
+      )}
     </motion.div>
   );
 };

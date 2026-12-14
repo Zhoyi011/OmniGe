@@ -17,6 +17,7 @@ class SocketService {
   private roomChannels: Map<string, RealtimeChannel> = new Map();
   private dmChannels: Map<string, RealtimeChannel> = new Map();
   private personaSummaryCache: Map<string, Record<string, any>> = new Map();
+  private hydratedMessageIds: Set<string> = new Set();
   private userChannel: RealtimeChannel | null = null;
   private connectedUserId: string | null = null;
   private currentRoomId: string | null = null;
@@ -124,6 +125,20 @@ class SocketService {
           void this.hydrateAndEmitPrivateMessage(payload.new as Record<string, any>, 'dm-inbox-message');
         }
       )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+        },
+        (payload) => {
+          const raw = payload.new as Record<string, any> | undefined;
+          if (!raw?.id || !raw?.room_id) return;
+          if (String(raw.room_id) === this.currentRoomId) return;
+          void this.hydrateAndEmitMessage(raw, 'background-room-message');
+        }
+      )
       .subscribe();
 
     this.userChannel = channel;
@@ -179,7 +194,26 @@ class SocketService {
     });
   }
 
-  private async hydrateAndEmitMessage(rawRow: Record<string, any>) {
+  private markHydratedMessageId(id: string): boolean {
+    if (!id) return true;
+    if (this.hydratedMessageIds.has(id)) return false;
+    this.hydratedMessageIds.add(id);
+    if (this.hydratedMessageIds.size > 300) {
+      const oldest = this.hydratedMessageIds.values().next().value;
+      if (oldest) this.hydratedMessageIds.delete(oldest);
+    }
+    return true;
+  }
+
+  private async hydrateAndEmitMessage(
+    rawRow: Record<string, any>,
+    eventName: 'new-message' | 'background-room-message' = 'new-message'
+  ) {
+    const rawId = rawRow?.id ? String(rawRow.id) : '';
+    if (rawId && !this.markHydratedMessageId(rawId)) {
+      return;
+    }
+
     try {
       let hydratedRow: Record<string, any> | null = null;
       const { data } = await supabase
@@ -212,7 +246,7 @@ class SocketService {
         }
       }
 
-      this.emit('new-message', mapDbMessage(targetRow));
+      this.emit(eventName, mapDbMessage(targetRow));
       return;
     } catch {
       // fallback below
@@ -225,7 +259,7 @@ class SocketService {
         fallbackRow.personas = cached;
       }
     }
-    this.emit('new-message', mapDbMessage(fallbackRow));
+    this.emit(eventName, mapDbMessage(fallbackRow));
   }
 
   private async hydrateAndEmitPrivateMessage(

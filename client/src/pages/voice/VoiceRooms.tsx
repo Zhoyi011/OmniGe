@@ -1,16 +1,41 @@
-import React, { useEffect, useState } from 'react';
+// client/src/pages/voice/VoiceRooms.tsx
+// 万物阁语音房大厅：统一万物阁清新蓝白/深色设计语言，支持三端响应式、分类检索、观影控播预设与一键开播
+
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import {
+  BookOpen,
+  ChevronRight,
+  Film,
+  Gamepad2,
+  Globe,
+  Loader2,
+  Lock,
+  MessageSquare,
+  Mic,
+  Music,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
+import { voiceApi, type VoiceRoom } from '../../services/api';
+import type { WatchControlMode } from '../../services/voiceTypes';
 
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const obj = url as { image?: unknown; name?: unknown };
+    urlStr = typeof obj.image === 'string' ? obj.image : typeof obj.name === 'string' ? obj.name : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -18,45 +43,40 @@ const getFrameNameFromUrl = (url: any): string | null => {
   }
   return urlStr.toLowerCase();
 };
-import { voiceApi, type VoiceRoom } from '../../services/api';
-import { 
-  Mic, 
-  Plus, 
-  MessageSquare, 
-  Music, 
-  Gamepad2, 
-  BookOpen, 
-  Sparkles, 
-  Users, 
-  ChevronRight, 
-  Lock, 
-  Globe,
-  Loader2,
-  Settings
-} from 'lucide-react';
-import toast from 'react-hot-toast';
+
+const CATEGORIES = [
+  { id: 'all', label: '全部', icon: Sparkles },
+  { id: 'chat', label: '聊天闲谈', icon: MessageSquare },
+  { id: 'music', label: '音乐会', icon: Music },
+  { id: 'rp', label: '语C房', icon: Sparkles },
+  { id: 'game', label: '开黑房', icon: Gamepad2 },
+  { id: 'study', label: '自习室', icon: BookOpen },
+] as const;
 
 export const VoiceRooms: React.FC = () => {
   const navigate = useNavigate();
-  const { currentPersona, userInfo } = useAppData();
+  const { currentPersona } = useAppData();
+
   const [rooms, setRooms] = useState<VoiceRoom[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [searchText, setSearchText] = useState('');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  
-  // 表单状态
+
+  // 创建表单状态
   const [roomName, setRoomName] = useState('');
   const [roomDesc, setRoomDesc] = useState('');
   const [category, setCategory] = useState<'chat' | 'music' | 'game' | 'study' | 'rp'>('chat');
   const [isPublic, setIsPublic] = useState(true);
+  const [watchControlMode, setWatchControlMode] = useState<WatchControlMode>('host_only');
   const [creating, setCreating] = useState(false);
 
-  // 获取激活的语音房
   const fetchRooms = async () => {
     try {
       setLoading(true);
       const data = await voiceApi.getRooms();
       setRooms(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('获取语音房列表失败:', err);
       toast.error('获取语音房间列表失败');
     } finally {
@@ -65,13 +85,41 @@ export const VoiceRooms: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchRooms();
+    let cancelled = false;
+    voiceApi
+      .getRooms()
+      .then((data) => {
+        if (!cancelled) setRooms(data);
+      })
+      .catch((err: unknown) => {
+        console.error('获取语音房列表失败:', err);
+        if (!cancelled) toast.error('获取语音房间列表失败');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const filteredRooms = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return rooms.filter((r) => {
+      if (activeCategory !== 'all' && r.category !== activeCategory) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.description.toLowerCase().includes(q) ||
+        r.creatorName.toLowerCase().includes(q)
+      );
+    });
+  }, [activeCategory, rooms, searchText]);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentPersona) {
-      toast.error('您必须先选择或创建一个角色才能创建语音房');
+      toast.error('请先选择或创建一个角色后再创建语音房');
       return;
     }
     if (!roomName.trim()) {
@@ -85,21 +133,21 @@ export const VoiceRooms: React.FC = () => {
         name: roomName.trim(),
         description: roomDesc.trim(),
         category,
-        isPublic
+        isPublic,
+        personaId: currentPersona._id,
+        watchControlMode,
       });
-      toast.success('🎉 语音房创建成功！');
+      toast.success('语音房已开启');
       setIsCreateModalOpen(false);
-      // 清空表单
       setRoomName('');
       setRoomDesc('');
       setCategory('chat');
       setIsPublic(true);
-      
-      // 进入新房间
+      setWatchControlMode('host_only');
       navigate(`/voice-room/${newRoom._id}`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('创建语音房出错:', err);
-      toast.error(err.message || '创建语音房失败');
+      toast.error(err instanceof Error ? err.message : '创建语音房失败');
     } finally {
       setCreating(false);
     }
@@ -107,276 +155,365 @@ export const VoiceRooms: React.FC = () => {
 
   const getCategoryIcon = (cat: string) => {
     switch (cat) {
-      case 'music': return <Music className="w-4 h-4" />;
-      case 'game': return <Gamepad2 className="w-4 h-4" />;
-      case 'study': return <BookOpen className="w-4 h-4" />;
-      case 'rp': return <Sparkles className="w-4 h-4" />;
-      default: return <MessageSquare className="w-4 h-4" />;
+      case 'music':
+        return <Music className="w-3.5 h-3.5" />;
+      case 'game':
+        return <Gamepad2 className="w-3.5 h-3.5" />;
+      case 'study':
+        return <BookOpen className="w-3.5 h-3.5" />;
+      case 'rp':
+        return <Sparkles className="w-3.5 h-3.5" />;
+      default:
+        return <MessageSquare className="w-3.5 h-3.5" />;
     }
   };
 
   const getCategoryLabel = (cat: string) => {
     switch (cat) {
-      case 'music': return '音乐会';
-      case 'game': return '开黑房';
-      case 'study': return '自习室';
-      case 'rp': return '语C房';
-      default: return '聊天闲谈';
+      case 'music':
+        return '音乐会';
+      case 'game':
+        return '开黑房';
+      case 'study':
+        return '自习室';
+      case 'rp':
+        return '语C房';
+      default:
+        return '聊天闲谈';
     }
   };
 
   return (
-    <div className="min-h-screen text-white bg-gradient-to-b from-slate-900 via-purple-950 to-slate-900 pb-24 relative overflow-hidden">
-      {/* 梦幻星尘背景效果 */}
-      <div className="absolute top-[-20%] left-[-10%] w-[600px] h-[600px] rounded-full bg-purple-600/20 blur-[140px] pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[700px] h-[700px] rounded-full bg-pink-600/20 blur-[150px] pointer-events-none" />
-      <div className="absolute top-[30%] right-[20%] w-[400px] h-[400px] rounded-full bg-indigo-600/15 blur-[120px] pointer-events-none" />
-
-      {/* 顶部标题栏 */}
-      <header className="sticky top-0 z-10 backdrop-blur-md bg-black/30 border-b border-white/5 px-4 py-4 sm:px-6">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
+    <div
+      data-unified-ui="true"
+      className="min-h-[100dvh] bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 pb-20 safe-bottom flex flex-col"
+    >
+      {/* 顶部标题栏：统一万物阁风格 */}
+      <header className="sticky top-0 z-20 safe-top bg-white/85 dark:bg-slate-900/90 backdrop-blur-md border-b border-sky-100 dark:border-slate-800 px-3 sm:px-6 py-3">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <SmartBackButton
               fallback="/chat"
               variant="glass"
-              className="!rounded-full !bg-transparent !border-transparent hover:!bg-white/10"
-              iconClassName="w-5 h-5 text-zinc-300"
-              title="返回"
-              ariaLabel="返回"
+              className="!rounded-xl !bg-sky-50 dark:!bg-slate-800 !border-sky-100 dark:!border-slate-700 hover:!bg-sky-100 dark:hover:!bg-slate-700 min-w-[40px] min-h-[40px]"
+              iconClassName="w-5 h-5 text-slate-600 dark:text-slate-300"
+              title="返回聊天"
+              ariaLabel="返回聊天"
             />
-            <div className="flex items-center gap-2">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-violet-600 to-fuchsia-600 flex items-center justify-center shadow-lg shadow-violet-500/20">
-                <Mic className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-violet-200 to-fuchsia-300">
-                  星海语音房
-                </h1>
-                <p className="text-xs text-zinc-400">允许多人上座，开麦畅快倾听与交流</p>
-              </div>
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 text-white flex items-center justify-center shadow-sm shrink-0">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 truncate">
+                万物阁语音房
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                声网实时连麦 · 多人同步观影 · 共享音乐
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {currentPersona && (
-              <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs text-zinc-300">
-                <div className="w-6 h-6 flex items-center justify-center">
-                  <AvatarFrame
-                    avatarUrl={currentPersona.avatar || ''}
-                    frameName={getFrameNameFromUrl(currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame)}
-                    size="sm"
-                  />
-                </div>
-                <span>当前角色：{currentPersona.displayName || currentPersona.name}</span>
+              <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-50/80 dark:bg-slate-800 border border-sky-100 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
+                <AvatarFrame
+                  avatarUrl={currentPersona.avatar || ''}
+                  frameName={getFrameNameFromUrl(
+                    currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame
+                  )}
+                  size="sm"
+                />
+                <span className="truncate max-w-[120px]">
+                  {currentPersona.displayName || currentPersona.name}
+                </span>
               </div>
             )}
+
             <button
+              type="button"
+              onClick={fetchRooms}
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-white dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition cursor-pointer"
+              title="刷新房间列表"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-sky-500' : ''}`} />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsCreateModalOpen(true)}
-              className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 active:scale-95 text-white text-sm font-semibold rounded-xl shadow-lg shadow-violet-600/30 transition-all cursor-pointer"
+              className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 active:scale-95 text-white text-xs sm:text-sm font-semibold shadow-sm flex items-center gap-1.5 transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>创建语音房</span>
+              <span>创建房间</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* 核心内容区 */}
-      <main className="max-w-6xl mx-auto px-4 py-8 relative z-10">
-        {loading ? (
-          <div className="min-h-[50vh] flex flex-col items-center justify-center gap-3">
-            <Loader2 className="w-8 h-8 text-violet-500 animate-spin" />
-            <p className="text-zinc-500 text-sm">正在检索声波轨道...</p>
+      {/* 搜索与分类栏 */}
+      <div className="max-w-6xl w-full mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {CATEGORIES.map((cat) => {
+              const Icon = cat.icon;
+              const active = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setActiveCategory(cat.id)}
+                  className={`shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
+                    active
+                      ? 'bg-sky-500 text-white border-sky-500 shadow-sm'
+                      : 'bg-white/90 dark:bg-slate-900/90 text-slate-600 dark:text-slate-300 border-sky-100 dark:border-slate-800 hover:border-sky-300'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{cat.label}</span>
+                </button>
+              );
+            })}
           </div>
-        ) : rooms.length === 0 ? (
-          <div className="min-h-[50vh] flex flex-col items-center justify-center text-center p-8 border border-purple-500/30 rounded-3xl bg-slate-900/60 backdrop-blur-xl shadow-2xl shadow-purple-950/60 relative overflow-hidden">
-            <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-purple-600/30 via-pink-500/20 to-indigo-600/30 flex items-center justify-center mb-5 border border-pink-400/30 shadow-lg shadow-purple-500/40 animate-pulse">
-              <Mic className="w-10 h-10 text-pink-300 drop-shadow-[0_0_12px_rgba(236,72,153,0.8)]" />
+
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜索房间名或房主..."
+              className="w-full h-10 pl-9 pr-3 rounded-xl bg-white/90 dark:bg-slate-900 border border-sky-100 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 房间网格 */}
+      <main className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 flex-1">
+        {loading ? (
+          <div className="min-h-[45dvh] flex flex-col items-center justify-center gap-3">
+            <Loader2 className="w-8 h-8 text-sky-500 animate-spin" />
+            <p className="text-slate-500 dark:text-slate-400 text-sm">正在加载语音房间...</p>
+          </div>
+        ) : filteredRooms.length === 0 ? (
+          <div className="min-h-[45dvh] rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-800 p-8 flex flex-col items-center justify-center text-center shadow-sm">
+            <div className="w-16 h-16 rounded-2xl bg-sky-50 dark:bg-sky-900/30 border border-sky-100 dark:border-sky-800 flex items-center justify-center mb-4">
+              <Mic className="w-8 h-8 text-sky-500" />
             </div>
-            <h3 className="text-xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-purple-200 via-pink-200 to-indigo-200">
-              星空中一片静谧 · 尚无开启中的语音房
+            <h3 className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100">
+              {rooms.length === 0 ? '暂无开启中的语音房' : '没有匹配的语音房'}
             </h3>
-            <p className="text-sm text-purple-200/80 mt-2 max-w-md leading-relaxed font-medium">
-              漫漫星海，等待你的声波共鸣。现在就开播或创建一个专属语音房间，与大家畅游星空吧！
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 max-w-md">
+              {rooms.length === 0
+                ? '创建一个专属语音空间，邀请好友连麦聊天、同步观看 YouTube / B站 视频或共享音乐。'
+                : '试试切换分类筛选或清空搜索关键词。'}
             </p>
-            <div className="flex items-center gap-4 mt-6">
-              <button
-                onClick={() => setIsCreateModalOpen(true)}
-                className="px-6 py-3 bg-gradient-to-r from-purple-600 via-pink-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 text-white font-bold text-sm rounded-2xl shadow-lg shadow-purple-500/40 border border-pink-400/30 transition-all cursor-pointer flex items-center gap-2"
-              >
-                <Mic className="w-4 h-4" />
-                <span>立即开播</span>
-              </button>
-              <button
-                onClick={() => setIsCreateModalOpen(true)}
-                className="px-6 py-3 bg-slate-800/80 hover:bg-slate-700/80 active:scale-95 text-purple-200 font-bold text-sm rounded-2xl border border-purple-500/30 transition-all cursor-pointer flex items-center gap-2 shadow-lg shadow-purple-900/20"
-              >
-                <Plus className="w-4 h-4 text-pink-400" />
-                <span>+ 创建语音房</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setIsCreateModalOpen(true)}
+              className="mt-5 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 text-white text-sm font-semibold shadow-sm flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>立即创建语音房</span>
+            </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {rooms.map((room) => (
-              <div 
-                key={room._id}
-                onClick={() => navigate(`/voice-room/${room._id}`)}
-                className="group relative rounded-2xl bg-gradient-to-b from-white/[0.05] to-transparent hover:from-white/[0.08] border border-white/10 hover:border-violet-500/30 transition-all duration-300 p-5 flex flex-col justify-between cursor-pointer shadow-lg hover:shadow-violet-500/5 active:scale-[0.98]"
-              >
-                {/* 顶栏：分类 tag + 在线人数 */}
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-violet-500/10 text-violet-300 border border-violet-500/20 text-xs">
-                    {getCategoryIcon(room.category)}
-                    <span>{getCategoryLabel(room.category)}</span>
-                  </div>
-                  
-                  <div className="flex items-center gap-1 text-xs text-zinc-400">
-                    <Users className="w-3.5 h-3.5" />
-                    <span>麦上 8 座</span>
-                  </div>
-                </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredRooms.map((room) => {
+              const isWatching = Boolean(room.state?.watchParty?.enabled && room.state?.watchParty?.videoId);
+              return (
+                <div
+                  key={room._id}
+                  onClick={() => navigate(`/voice-room/${room._id}`)}
+                  className="group rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-600 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:shadow-md transition cursor-pointer active:scale-[0.99]"
+                >
+                  {/* 顶行：零胶囊分隔式纯文本元信息 */}
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-1.5 text-sky-600 dark:text-sky-400 font-semibold">
+                      {getCategoryIcon(room.category)}
+                      <span>
+                        {getCategoryLabel(room.category)} · {room.isPublic ? '公开' : '私密'}
+                      </span>
+                    </div>
 
-                {/* 房间名称 & 介绍 */}
-                <div className="mb-6">
-                  <h3 className="text-lg font-bold group-hover:text-violet-300 transition-colors line-clamp-1">
-                    {room.name}
-                  </h3>
-                  <p className="text-zinc-400 text-sm mt-1.5 line-clamp-2 h-10">
-                    {room.description || '房主很神秘，什么介绍都没写～'}
-                  </p>
-                </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isWatching && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                          <Film className="w-3 h-3" />
+                          <span>观影中</span>
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5" />
+                        <span>8麦位</span>
+                      </span>
+                    </div>
+                  </div>
 
-                {/* 底部：房主信息 & 进入房间按钮 */}
-                <div className="flex items-center justify-between border-t border-white/5 pt-4">
-                  <div className="flex items-center gap-2">
-                    <div className="w-9 h-9 flex items-center justify-center">
+                  {/* 标题与简介 */}
+                  <div>
+                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors line-clamp-1">
+                      {room.name}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2 min-h-[2.5rem]">
+                      {room.description || '欢迎进房连麦畅聊、一起看视频听歌～'}
+                    </p>
+                  </div>
+
+                  {/* 底部：房主信息 + 进入按钮 */}
+                  <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-3">
+                    <div className="flex items-center gap-2 min-w-0">
                       <AvatarFrame
                         avatarUrl={room.creatorAvatar || ''}
                         frameName={getFrameNameFromUrl(room.creatorAvatarFrame)}
                         size="sm"
                       />
+                      <div className="min-w-0">
+                        <p className="text-[11px] text-slate-400">房主</p>
+                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[140px]">
+                          {room.creatorName}
+                        </p>
+                      </div>
                     </div>
-                    <div className="text-left">
-                      <p className="text-xs text-zinc-500">房主</p>
-                      <p className="text-xs text-zinc-300 font-medium line-clamp-1 max-w-[120px]">
-                        {room.creatorName}
-                      </p>
-                    </div>
-                  </div>
 
-                  <div className="flex items-center gap-0.5 text-xs text-violet-400 font-medium group-hover:translate-x-1 transition-transform">
-                    <span>进入房间</span>
-                    <ChevronRight className="w-4 h-4" />
+                    <div className="flex items-center gap-1 text-xs font-semibold text-sky-600 dark:text-sky-400 group-hover:translate-x-0.5 transition-transform">
+                      <span>进入房间</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </main>
 
-      {/* 创建房间 Modal 弹窗 */}
+      {/* 创建房间弹窗 */}
       {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-white/10 overflow-hidden shadow-2xl shadow-violet-950/20">
-            {/* 弹窗头部 */}
-            <div className="px-6 py-5 border-b border-white/5 flex items-center justify-between">
-              <h2 className="text-lg font-bold bg-clip-text text-transparent bg-gradient-to-r from-violet-200 to-fuchsia-200">
-                创建全新语音房
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm animate-fade-in">
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-sky-50/60 dark:bg-slate-800/60 flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">
+                创建万物阁语音房
               </h2>
-              <button 
+              <button
+                type="button"
                 onClick={() => setIsCreateModalOpen(false)}
-                className="text-zinc-500 hover:text-white transition-colors cursor-pointer"
+                className="min-w-[40px] min-h-[40px] rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* 弹窗表单 */}
-            <form onSubmit={handleCreateRoom} className="p-6 space-y-5">
-              {/* 房间名称 */}
+            <form onSubmit={handleCreateRoom} className="p-5 space-y-4 max-h-[80dvh] overflow-y-auto">
               <div className="space-y-1.5">
-                <label className="text-xs text-zinc-400 font-medium block">房间名称 <span className="text-red-400">*</span></label>
-                <input 
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                  房间名称 <span className="text-rose-500">*</span>
+                </label>
+                <input
                   type="text"
                   maxLength={40}
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
-                  placeholder="给语音房间起个响亮的名字吧..."
-                  className="w-full px-4 py-2.5 bg-black/30 border border-white/10 focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/30 rounded-xl text-sm placeholder-zinc-500 outline-none transition-all"
+                  placeholder="给语音房起个温柔好记的名字..."
+                  className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
                   required
                 />
               </div>
 
-              {/* 房间介绍 */}
               <div className="space-y-1.5">
-                <label className="text-xs text-zinc-400 font-medium block">房间介绍 (选填)</label>
-                <textarea 
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                  房间公告 / 介绍（选填）
+                </label>
+                <textarea
                   value={roomDesc}
                   onChange={(e) => setRoomDesc(e.target.value)}
-                  placeholder="欢迎进来一起听歌聊天、吹水哈拉～"
-                  className="w-full px-4 py-2.5 bg-black/30 border border-white/10 focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/30 rounded-xl text-sm placeholder-zinc-500 outline-none transition-all h-20 resize-none"
+                  placeholder="欢迎进来连麦聊天、一起看番听歌～"
+                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400 h-20 resize-none"
                 />
               </div>
 
-              {/* 房间分类 */}
               <div className="space-y-1.5">
-                <label className="text-xs text-zinc-400 font-medium block">房间分类</label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                  房间分类
+                </label>
                 <div className="grid grid-cols-5 gap-2">
-                  {(['chat', 'music', 'game', 'study', 'rp'] as const).map((cat) => (
+                  {(['chat', 'music', 'rp', 'game', 'study'] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setCategory(cat)}
-                      className={`py-2 rounded-lg border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
-                        category === cat 
-                          ? 'border-violet-500 bg-violet-600/15 text-violet-300' 
-                          : 'border-white/5 bg-black/20 hover:border-white/10 text-zinc-400'
+                      className={`py-2 px-1 rounded-xl border flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                        category === cat
+                          ? 'border-sky-500 bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-300 font-semibold'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                       }`}
                     >
                       {getCategoryIcon(cat)}
-                      <span className="text-[10px]">{getCategoryLabel(cat)}</span>
+                      <span className="text-[11px]">{getCategoryLabel(cat)}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* 隐私设置 */}
-              <div className="flex items-center justify-between bg-black/20 p-3 rounded-xl border border-white/5">
-                <div className="flex items-center gap-2">
-                  {isPublic ? <Globe className="w-4 h-4 text-violet-400" /> : <Lock className="w-4 h-4 text-fuchsia-400" />}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                  同步观影控播权限
+                </label>
+                <select
+                  value={watchControlMode}
+                  onChange={(e) => setWatchControlMode(e.target.value as WatchControlMode)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 outline-none focus:border-sky-400"
+                >
+                  <option value="host_only">仅房主可点（最稳妥防误触）</option>
+                  <option value="host_and_admin">房主和房管可点</option>
+                  <option value="host_admin_speaker">房主、房管和麦上成员可点</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-2.5">
+                  {isPublic ? (
+                    <Globe className="w-4 h-4 text-sky-500" />
+                  ) : (
+                    <Lock className="w-4 h-4 text-amber-500" />
+                  )}
                   <div>
-                    <h4 className="text-xs font-semibold text-zinc-300">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                       {isPublic ? '公开房间' : '私密房间'}
-                    </h4>
-                    <p className="text-[10px] text-zinc-500">
-                      {isPublic ? '房间将对星空中的所有人可见' : '仅持有链接或邀请的用户可进'}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {isPublic ? '所有人可在大厅浏览并加入' : '仅可通过房间链接进入'}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsPublic(!isPublic)}
-                  className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer ${isPublic ? 'bg-violet-600' : 'bg-zinc-700'}`}
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer ${
+                    isPublic ? 'bg-sky-500' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
                 >
-                  <div className={`bg-white w-5 h-5 rounded-full shadow-md transform transition-transform ${isPublic ? 'translate-x-5' : 'translate-x-0'}`} />
+                  <div
+                    className={`bg-white w-5 h-5 rounded-full shadow transition-transform ${
+                      isPublic ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
                 </button>
               </div>
 
-              {/* 确定创建按钮 */}
-              <div className="flex items-center gap-3 pt-4 border-t border-white/5">
+              <div className="flex items-center gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsCreateModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-white/10 hover:bg-white/5 active:scale-95 transition-all text-sm font-medium text-zinc-400 hover:text-white cursor-pointer"
+                  className="flex-1 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={creating}
-                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-50 active:scale-95 transition-all text-sm font-semibold flex items-center justify-center gap-1.5 shadow-lg shadow-violet-600/25 cursor-pointer"
+                  className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
                 >
                   {creating && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>{creating ? '开启中...' : '确认开播'}</span>

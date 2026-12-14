@@ -24,7 +24,8 @@ import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import TranslatableMessage from './TranslatableMessage';
 import PatPanel from './PatPanel';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing } from 'lucide-react';
+import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff, Upload } from 'lucide-react';
+import { parseReplyPreview } from '../../utils/replyPreview';
 import MusicSearchModal from './MusicSearchModal';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
 import { musicApi } from '../../services/musicApi';
@@ -49,6 +50,18 @@ import { groupAiService, type RoomAiMember } from '../../services/groupAiService
 import { useI18n } from '../../i18n/I18nContext';
 import AddFriendModal from '../friends/AddFriendModal';
 import FriendRequests from '../friends/FriendRequests';
+import {
+  chatArchiveDb,
+  archivedToChatMessage,
+  CLOUD_RETENTION_MS,
+  type RoomArchiveStats,
+} from '../../services/chatArchiveDb';
+import {
+  p2pHistorySync,
+  type P2PRoomPeer,
+  type P2PTransferSession,
+} from '../../services/p2pHistorySync';
+import { RoomArchiveModal } from './P2PHistorySyncModal';
 
 // [ChatHome] 组件模块加载
 
@@ -159,24 +172,63 @@ const ReplyPreviewBar: React.FC<{
   replyTo: ReplyToInfo;
   onCancel: () => void;
 }> = ({ replyTo, onCancel }) => {
-  const isHidden = replyTo.isRecalled || replyTo.isDeleted;
+  const preview = useMemo(() => parseReplyPreview(replyTo), [replyTo]);
+
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: -20 }}
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -20 }}
-      className="flex items-center gap-2 px-3 py-2 bg-sky-50/90 dark:bg-sky-950/30 rounded-xl border border-sky-200/80 dark:border-sky-800/60 mb-2"
+      exit={{ opacity: 0, y: 6 }}
+      className="flex items-center gap-2.5 px-3 py-2 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl border border-slate-200/80 dark:border-slate-700/80 border-l-[3px] border-l-sky-500 shadow-sm mb-1.5"
     >
-      <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-      </svg>
+      {preview.thumbUrl ? (
+        <img
+          src={preview.thumbUrl}
+          alt={preview.badge || '回复缩略图'}
+          className="w-8 h-8 rounded-lg object-cover shrink-0 border border-black/5 dark:border-white/10"
+        />
+      ) : preview.kind === 'music' ? (
+        <div className="w-8 h-8 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+          <Music2 className="w-4 h-4" />
+        </div>
+      ) : preview.kind === 'gift' ? (
+        <div className="w-8 h-8 rounded-lg bg-pink-500/10 text-pink-600 dark:text-pink-400 flex items-center justify-center shrink-0">
+          <Gift className="w-4 h-4" />
+        </div>
+      ) : preview.kind === 'redpacket' ? (
+        <div className="w-8 h-8 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+          <Coins className="w-4 h-4" />
+        </div>
+      ) : preview.kind === 'audio' ? (
+        <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+          <Mic className="w-4 h-4" />
+        </div>
+      ) : preview.kind === 'emoji' ? (
+        <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+          <Smile className="w-4 h-4" />
+        </div>
+      ) : (
+        <svg className="w-4 h-4 text-sky-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+        </svg>
+      )}
       <div className="flex-1 min-w-0">
-        <span className="text-xs font-medium text-blue-600 dark:text-blue-400">回复消息</span>
-        <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-          {isHidden ? '[消息已不可见]' : replyTo.content}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">回复消息</span>
+          {preview.badge && (
+            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">· {preview.badge}</span>
+          )}
+        </div>
+        <p className="text-xs text-slate-600 dark:text-slate-300 truncate leading-snug">
+          {preview.text}
         </p>
       </div>
-      <button onClick={onCancel} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
+      <button
+        type="button"
+        onClick={onCancel}
+        className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-700/60 transition shrink-0"
+        title="取消回复"
+      >
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
         </svg>
@@ -238,7 +290,10 @@ const MessageBubble: React.FC<{
     return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
   }, []);
 
-  const isReplyHidden = message.replyTo && (message.replyTo.isRecalled || message.replyTo.isDeleted);
+  const replyPreview = useMemo(
+    () => (message.replyTo ? parseReplyPreview(message.replyTo) : null),
+    [message.replyTo]
+  );
 
   const getFrameName = useCallback((): string | null => {
     const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
@@ -425,17 +480,55 @@ const MessageBubble: React.FC<{
             whileHover={{ scale: 1.01 }}
             transition={{ type: 'spring', stiffness: 400, damping: 25 }}
           >
-            {message.replyTo && (
-              <div className="mb-2 pb-2 border-b border-gray-200 dark:border-gray-700">
-                <div className="flex items-center gap-1 mb-1">
-                  <svg className="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-                  </svg>
-                  <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400">回复</span>
+            {replyPreview && (
+              <div
+                className={
+                  musicCheck
+                    ? 'mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm'
+                    : `mb-2 pb-2 border-b ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
+                }
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {replyPreview.thumbUrl && (
+                    <img
+                      src={replyPreview.thumbUrl}
+                      alt={replyPreview.badge || '引用'}
+                      className="w-6 h-6 rounded object-cover shrink-0"
+                    />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1 mb-0.5">
+                      <svg
+                        className={`w-3 h-3 shrink-0 ${
+                          musicCheck || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
+                        }`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+                      </svg>
+                      <span
+                        className={`text-[10px] font-medium ${
+                          musicCheck || !isSelf
+                            ? 'text-gray-500 dark:text-gray-400'
+                            : 'text-blue-100'
+                        }`}
+                      >
+                        回复{replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
+                      </span>
+                    </div>
+                    <p
+                      className={`text-xs truncate ${
+                        musicCheck || !isSelf
+                          ? 'text-gray-600 dark:text-gray-300'
+                          : 'text-blue-50/95'
+                      }`}
+                    >
+                      {replyPreview.text}
+                    </p>
+                  </div>
                 </div>
-                <p className={`text-xs truncate ${isSelf ? 'text-blue-200' : 'text-gray-500 dark:text-gray-400'}`}>
-                  {isReplyHidden ? '[消息已不可见]' : message.replyTo.content}
-                </p>
               </div>
             )}
             
@@ -506,21 +599,15 @@ const MessageBubble: React.FC<{
 
 MessageBubble.displayName = 'MessageBubble';
 
-// ========== Virtual Message Item Wrapper for extreme performance with thousands of messages ==========
+// ========== Message Item Wrapper ==========
 const VirtualMessageItem: React.FC<{
   id: string;
   children: React.ReactNode;
   estimatedHeight?: number;
   keepAlive?: boolean;
-}> = ({ id, children, estimatedHeight = 90 }) => {
+}> = ({ id, children }) => {
   return (
-    <div
-      id={`msg-${id}`}
-      style={{
-        contentVisibility: 'auto',
-        containIntrinsicSize: `auto ${estimatedHeight}px`,
-      }}
-    >
+    <div id={`msg-${id}`}>
       {children}
     </div>
   );
@@ -547,7 +634,9 @@ const MessageList: React.FC<{
   onUnpinMessage?: (messageId: string) => void;
   isRoomAdmin?: boolean;
   isRoomOwner?: boolean;
-}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false }) => {
+  initialLoadEpoch?: number;
+  onInitialScrollSettled?: () => void;
+}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false, initialLoadEpoch = 0, onInitialScrollSettled }) => {
   const { t } = useI18n();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
@@ -561,6 +650,7 @@ const MessageList: React.FC<{
   const lastMessageIdRef = useRef<string | null>(null);
   const prevRoomIdRef = useRef<string | undefined>(undefined);
   const hasScrolledInitialRef = useRef<boolean>(false);
+  const handledEpochRef = useRef<number>(-1);
 
   useEffect(() => {
     // 切换聊天室时重置
@@ -568,6 +658,7 @@ const MessageList: React.FC<{
       lastMessageIdRef.current = null;
       prevRoomIdRef.current = roomId;
       hasScrolledInitialRef.current = false;
+      handledEpochRef.current = -1;
     }
 
     if (messages.length === 0) {
@@ -577,82 +668,89 @@ const MessageList: React.FC<{
 
     const lastMsg = messages[messages.length - 1];
     const prevLastMsgId = lastMessageIdRef.current;
+    let raf1 = 0;
+    let raf2 = 0;
 
-    if (!hasScrolledInitialRef.current) {
-      // 首次加载当前聊天室消息（或切换房间后的首次渲染/数据填充）
+    const scrollToBottomInstant = () => {
+      const container = messagesContainerRef.current;
+      if (!container) return;
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
+      container.scrollTop = container.scrollHeight;
+    };
+
+    const isInitialOrServerRefresh =
+      !hasScrolledInitialRef.current || handledEpochRef.current !== initialLoadEpoch;
+
+    if (isInitialOrServerRefresh) {
+      const isVeryFirstForRoom = !hasScrolledInitialRef.current;
+      const container = messagesContainerRef.current;
+      const wasNearBottom =
+        isVeryFirstForRoom ||
+        !container ||
+        container.scrollHeight - container.scrollTop - container.clientHeight < 220;
+
       hasScrolledInitialRef.current = true;
-      
-      if (initialUnreadCount > 0 && lastSeenAt) {
-        const firstUnread = messages.find(m => new Date(m.createdAt) > new Date(lastSeenAt));
-        if (firstUnread) {
-          setTimeout(() => {
-            const element = document.getElementById(`msg-${firstUnread._id}`);
-            if (element) {
-              element.scrollIntoView({ behavior: 'auto', block: 'center' });
-            } else {
-              const container = messagesContainerRef.current;
-              if (container) {
-                container.scrollTop = container.scrollHeight;
+      handledEpochRef.current = initialLoadEpoch;
+
+      if (wasNearBottom) {
+        raf1 = requestAnimationFrame(() => {
+          raf2 = requestAnimationFrame(() => {
+            if (isVeryFirstForRoom && initialUnreadCount > 0 && lastSeenAt) {
+              const firstUnread = messages.find(
+                (m) => new Date(m.createdAt) > new Date(lastSeenAt)
+              );
+              const element = firstUnread
+                ? document.getElementById(`msg-${firstUnread._id}`)
+                : null;
+              if (element) {
+                element.scrollIntoView({ behavior: 'auto', block: 'center' });
+              } else {
+                scrollToBottomInstant();
               }
+            } else {
+              scrollToBottomInstant();
             }
-          }, 80);
-        } else {
-          setTimeout(() => {
-            const container = messagesContainerRef.current;
-            if (container) {
-              container.scrollTop = container.scrollHeight;
-            }
-          }, 80);
-          setTimeout(() => {
-            const container = messagesContainerRef.current;
-            if (container) {
-              container.scrollTop = container.scrollHeight;
-            }
-          }, 350);
-        }
+            onInitialScrollSettled?.();
+          });
+        });
       } else {
-        setTimeout(() => {
-          const container = messagesContainerRef.current;
-          if (container) {
-            container.scrollTop = container.scrollHeight;
-          }
-        }, 80);
-        setTimeout(() => {
-          const container = messagesContainerRef.current;
-          if (container) {
-            container.scrollTop = container.scrollHeight;
-          }
-        }, 350);
+        onInitialScrollSettled?.();
       }
     } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
       // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
       const isSelf = selectedPersona && lastMsg.personaId?._id === selectedPersona._id;
-      let shouldScroll = false;
-      
-      if (isSelf) {
-        shouldScroll = true;
-      } else {
-        // 他人发送的消息，仅当用户已经接近底部时才自动滚
-        const container = messagesEndRef.current?.parentElement;
-        if (container) {
-          const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 300;
-          if (isNearBottom) {
-            shouldScroll = true;
-          }
-        } else {
-          shouldScroll = true;
-        }
-      }
+      const container = messagesContainerRef.current;
+      const isNearBottom =
+        !container ||
+        container.scrollHeight - container.scrollTop - container.clientHeight < 180;
 
-      if (shouldScroll) {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      if (isSelf || isNearBottom) {
+        raf1 = requestAnimationFrame(() => {
+          raf2 = requestAnimationFrame(() => {
+            scrollToBottomInstant();
+          });
+        });
       }
     }
 
     if (lastMsg) {
       lastMessageIdRef.current = lastMsg._id;
     }
-  }, [messages, selectedPersona, roomId, initialUnreadCount, lastSeenAt, messagesContainerRef]);
+
+    return () => {
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [
+    messages,
+    selectedPersona,
+    roomId,
+    initialUnreadCount,
+    lastSeenAt,
+    messagesContainerRef,
+    initialLoadEpoch,
+    onInitialScrollSettled,
+  ]);
 
   const handleShare = useCallback(async (message: Message) => {
     try {
@@ -1684,12 +1782,25 @@ const ChatHome = () => {
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [oldestMessageDate, setOldestMessageDate] = useState<string | null>(null);
+  const [initialLoadEpoch, setInitialLoadEpoch] = useState(0);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+
+  // 🆕 群历史归档 & P2P 补位状态
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
+  const [localArchiveStats, setLocalArchiveStats] = useState<RoomArchiveStats | null>(null);
+  const [p2pPeers, setP2pPeers] = useState<P2PRoomPeer[]>([]);
+  const [p2pSessions, setP2pSessions] = useState<P2PTransferSession[]>([]);
+  const [isRequestingBackfill, setIsRequestingBackfill] = useState(false);
 
   // 🆕 WhatsApp-style smooth infinite scroll refs and layout effect
   const isPrependingRef = useRef(false);
   const prevScrollHeightRef = useRef(0);
   const prevScrollTopRef = useRef(0);
+  const initialScrollSettledRef = useRef(false);
+
+  const handleInitialScrollSettled = useCallback(() => {
+    initialScrollSettledRef.current = true;
+  }, []);
 
   React.useLayoutEffect(() => {
     if (isPrependingRef.current && messagesContainerRef.current) {
@@ -1699,6 +1810,106 @@ const ChatHome = () => {
       isPrependingRef.current = false;
     }
   }, [messages]);
+
+  const syncLocalHistoryIntoTimeline = useCallback(async (targetRoomId: string) => {
+    if (!targetRoomId || currentRoomIdRef.current !== targetRoomId) return;
+    const stats = await chatArchiveDb.getRoomArchiveStats(targetRoomId);
+    setLocalArchiveStats(stats);
+
+    const allArchived = await chatArchiveDb.getAllRoomMessages(targetRoomId);
+    if (allArchived.length === 0) return;
+
+    const container = messagesContainerRef.current;
+    if (container) {
+      isPrependingRef.current = true;
+      prevScrollHeightRef.current = container.scrollHeight;
+      prevScrollTopRef.current = container.scrollTop;
+    }
+
+    setMessages((prev) => {
+      const mergedMap = new Map<string, Message>();
+      for (const arch of allArchived) {
+        mergedMap.set(arch.id, archivedToChatMessage(arch));
+      }
+      for (const m of prev) {
+        // 保留云端完整头像/角色徽章字段
+        mergedMap.set(m._id, m);
+      }
+      const sorted = Array.from(mergedMap.values()).sort(
+        (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+      );
+      if (sorted.length > 0) {
+        setOldestMessageDate(sorted[0].createdAt);
+      }
+      return sorted;
+    });
+  }, []);
+
+  useEffect(() => {
+    const rid = selectedRoom?._id;
+    const uid = user?.uid || user?._id;
+    if (!rid || !uid) {
+      setP2pPeers([]);
+      setP2pSessions([]);
+      setLocalArchiveStats(null);
+      return;
+    }
+
+    const release = p2pHistorySync.joinRoom(rid, selectedRoom.name || '群聊', {
+      userId: String(uid),
+      personaId: selectedPersona?._id,
+      personaName:
+        selectedPersona?.displayName ||
+        selectedPersona?.name ||
+        user.displayName ||
+        user.username ||
+        '旅人',
+      personaAvatar: selectedPersona?.avatar,
+    });
+
+    const syncP2P = () => {
+      setP2pPeers(p2pHistorySync.getPeers(rid));
+      setP2pSessions(p2pHistorySync.getSessions(rid));
+    };
+    syncP2P();
+    void chatArchiveDb.getRoomArchiveStats(rid).then(setLocalArchiveStats);
+
+    const unsub = p2pHistorySync.subscribe(syncP2P);
+    const onArchiveUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string; stats?: RoomArchiveStats }>).detail;
+      if (detail?.roomId === rid) {
+        if (detail.stats) setLocalArchiveStats(detail.stats);
+        else void chatArchiveDb.getRoomArchiveStats(rid).then(setLocalArchiveStats);
+      }
+    };
+    const onSyncCompleted = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string }>).detail;
+      if (detail?.roomId === rid) {
+        void syncLocalHistoryIntoTimeline(rid);
+      }
+    };
+
+    window.addEventListener('omnige:archive-updated', onArchiveUpdated);
+    window.addEventListener('omnige:p2p-sync-completed', onSyncCompleted);
+    return () => {
+      unsub();
+      window.removeEventListener('omnige:archive-updated', onArchiveUpdated);
+      window.removeEventListener('omnige:p2p-sync-completed', onSyncCompleted);
+      release();
+    };
+  }, [
+    selectedRoom?._id,
+    selectedRoom?.name,
+    user?.uid,
+    user?._id,
+    user?.displayName,
+    user?.username,
+    selectedPersona?._id,
+    selectedPersona?.displayName,
+    selectedPersona?.name,
+    selectedPersona?.avatar,
+    syncLocalHistoryIntoTimeline,
+  ]);
 
   // 🆕 未读消息与回到最底部导航状态
   const [lastSeenAt, setLastSeenAt] = useState<string | null>(null);
@@ -2030,6 +2241,7 @@ const ChatHome = () => {
         },
       });
 
+      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
       setMessages((prev) => {
         const next = prev.some((m) => m._id === message._id) ? prev : [...prev, message];
         try {
@@ -2154,6 +2366,7 @@ const ChatHome = () => {
         }
       );
 
+      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
       setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
       setReplyToMessage(null);
       toast.success('语音消息已发送');
@@ -2213,6 +2426,7 @@ const ChatHome = () => {
           },
         }
       );
+      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
       setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
       setReplyToMessage(null);
       toast.success(`🎵 分享歌曲: ${music.title}`);
@@ -2275,9 +2489,47 @@ const ChatHome = () => {
           );
           
           if (uniqueMessages.length > 0) {
-            setMessages(uniqueMessages);
-            setOldestMessageDate(uniqueMessages[0].createdAt);
-            setHasMoreMessages(response.hasMore);
+            void chatArchiveDb
+              .upsertMessages(targetRoomId, uniqueMessages, 'cloud', { silent: true })
+              .then(() => chatArchiveDb.getRoomArchiveStats(targetRoomId))
+              .then((stats) => {
+                if (currentRoomIdRef.current === targetRoomId) {
+                  setLocalArchiveStats(stats);
+                }
+              })
+              .catch(() => {});
+
+            let mergedMessages = uniqueMessages;
+            let effectiveHasMore = response.hasMore;
+
+            if (!response.hasMore && uniqueMessages.length < 40) {
+              const localOlder = await chatArchiveDb.getMessagesRange(targetRoomId, {
+                beforeIso: uniqueMessages[0].createdAt,
+                limit: 40 - uniqueMessages.length,
+              });
+              if (localOlder.length > 0) {
+                const map = new Map<string, Message>();
+                for (const item of localOlder) {
+                  map.set(item.id, archivedToChatMessage(item));
+                }
+                for (const msg of uniqueMessages) {
+                  map.set(msg._id, msg);
+                }
+                mergedMessages = Array.from(map.values()).sort(
+                  (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+                );
+                const evenOlder = await chatArchiveDb.getMessagesRange(targetRoomId, {
+                  beforeIso: mergedMessages[0].createdAt,
+                  limit: 1,
+                });
+                effectiveHasMore = evenOlder.length > 0;
+              }
+            }
+
+            setMessages(mergedMessages);
+            setOldestMessageDate(mergedMessages[0].createdAt);
+            setHasMoreMessages(effectiveHasMore);
+            setInitialLoadEpoch((n) => n + 1);
             
             // 2. 将加载的消息存入本地储存
             try {
@@ -2286,9 +2538,22 @@ const ChatHome = () => {
               console.warn('❌ 写入本地消息缓存失败:', e);
             }
           } else {
-            // 如果 API 返回空数组，但已有缓存/已存消息，保持原 state 不做无故清空覆盖
-            setMessages(prev => (prev.length > 0 ? prev : []));
-            setHasMoreMessages(false);
+            const localLatest = await chatArchiveDb.getMessagesRange(targetRoomId, { limit: 40 });
+            if (localLatest.length > 0) {
+              const restored = localLatest.slice(-40).map(archivedToChatMessage);
+              const earlierCheck = await chatArchiveDb.getMessagesRange(targetRoomId, {
+                beforeIso: restored[0].createdAt,
+                limit: 1,
+              });
+              setMessages(restored);
+              setOldestMessageDate(restored[0].createdAt);
+              setHasMoreMessages(earlierCheck.length > 0);
+            } else {
+              // 如果 API 返回空数组，但已有缓存/已存消息，保持原 state 不做无故清空覆盖
+              setMessages(prev => (prev.length > 0 ? prev : []));
+              setHasMoreMessages(false);
+            }
+            setInitialLoadEpoch((n) => n + 1);
           }
         }
         socketService.joinRoom(targetRoomId, user.uid, selectedPersona._id);
@@ -2317,25 +2582,50 @@ const ChatHome = () => {
     setIsLoadingMore(true);
     
     try {
-      const response = await roomApi.getMessagesWithLimit(
-        selectedRoom._id, 
-        40, 
-        oldestMessageDate
+      const [response, localOlder] = await Promise.all([
+        roomApi
+          .getMessagesWithLimit(selectedRoom._id, 40, oldestMessageDate)
+          .catch(() => ({ messages: [] as Message[], hasMore: false })),
+        chatArchiveDb.getMessagesRange(selectedRoom._id, {
+          beforeIso: oldestMessageDate,
+          limit: 40,
+        }),
+      ]);
+
+      const cloudMessages = Array.isArray(response?.messages) ? response.messages : [];
+      if (cloudMessages.length > 0) {
+        void chatArchiveDb.upsertMessages(selectedRoom._id, cloudMessages, 'cloud', { silent: true });
+      }
+
+      const combinedMap = new Map<string, Message>();
+      for (const item of localOlder) {
+        combinedMap.set(item.id, archivedToChatMessage(item));
+      }
+      for (const msg of cloudMessages) {
+        combinedMap.set(msg._id, msg);
+      }
+      const combinedSorted = Array.from(combinedMap.values()).sort(
+        (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
       );
-      
-      if (response.messages && response.messages.length > 0) {
-        // 在触发状态更新之前保存状态和标志位
+
+      if (combinedSorted.length > 0) {
         isPrependingRef.current = true;
         prevScrollHeightRef.current = previousScrollHeight;
         prevScrollTopRef.current = previousScrollTop;
 
         setMessages(prev => {
           const existingIds = new Set(prev.map(m => m._id));
-          const newMessages = response.messages.filter(m => !existingIds.has(m._id));
+          const newMessages = combinedSorted.filter(m => !existingIds.has(m._id));
           return [...newMessages, ...prev];
         });
-        setOldestMessageDate(response.messages[0].createdAt);
-        setHasMoreMessages(response.hasMore);
+        const newOldest = combinedSorted[0].createdAt;
+        setOldestMessageDate(newOldest);
+
+        const evenOlderLocal = await chatArchiveDb.getMessagesRange(selectedRoom._id, {
+          beforeIso: newOldest,
+          limit: 1,
+        });
+        setHasMoreMessages(Boolean(response?.hasMore) || evenOlderLocal.length > 0);
       } else {
         setHasMoreMessages(false);
       }
@@ -2351,7 +2641,13 @@ const ChatHome = () => {
     if (!container) return;
 
     const handleScroll = () => {
-      if (container.scrollTop <= 100 && hasMoreMessages && !isLoadingMore) {
+      if (!initialScrollSettledRef.current) return;
+      if (
+        container.scrollTop <= 100 &&
+        hasMoreMessages &&
+        !isLoadingMore &&
+        container.scrollHeight > container.clientHeight + 40
+      ) {
         loadMoreMessages();
       }
       
@@ -2587,6 +2883,7 @@ const ChatHome = () => {
       try {
         const response = await roomApi.getMessagesWithLimit(activeRoom._id, 30);
         if (response && Array.isArray(response.messages) && response.messages.length > 0) {
+          void chatArchiveDb.upsertMessages(activeRoom._id, response.messages, 'cloud', { silent: true });
           setMessages((prev) => {
             const incomingById = new Map<string, Message>();
             for (const m of response.messages) {
@@ -2774,6 +3071,9 @@ const ChatHome = () => {
 
       // 仅将属于当前已打开群聊的消息合入当前对话窗口，防止串房
       if (!msgRoomId || !activeRoom || msgRoomId === activeRoom._id) {
+        if (activeRoom) {
+          void chatArchiveDb.upsertMessages(activeRoom._id, [message], 'cloud', { silent: true });
+        }
         setMessages((prev) => {
           const existingIdx = prev.findIndex((m) => m._id === message._id);
           let updated: Message[];
@@ -2995,6 +3295,7 @@ const ChatHome = () => {
 
     if (!roomIdStr || !personaIdStr || !uidStr) return;
     
+    initialScrollSettledRef.current = false;
     setHasMoreMessages(true);
     setIsLoadingMore(false);
     setOldestMessageDate(null);
@@ -3572,7 +3873,7 @@ const ChatHome = () => {
 
     return (
       <div className="h-full min-h-0 min-w-0 flex flex-col bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
-        <div style={headerStyle} className={`tour-room-header backdrop-blur-xl px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center gap-2 sm:gap-3 flex-shrink-0 shadow-sm transition-all duration-300 ${headerClass}`}>
+        <div style={headerStyle} className={`tour-room-header backdrop-blur-xl px-2.5 sm:px-4 py-2 sm:py-2 flex items-center gap-2 sm:gap-3 flex-shrink-0 shadow-sm transition-all duration-300 ${headerClass}`}>
           {isMobile && (
             <button
               type="button"
@@ -3589,19 +3890,19 @@ const ChatHome = () => {
               </svg>
             </button>
           )}
-          <div className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
             <div className="relative flex-shrink-0">
               {selectedRoom?.avatar ? (
                 <img
                   src={selectedRoom.avatar}
                   alt={selectedRoom.name}
                   referrerPolicy="no-referrer"
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover shadow-md border border-white/40"
+                  className="w-9 h-9 rounded-full object-cover shadow-md border border-white/40"
                 />
               ) : (
                 <div 
                   style={accentBgStyle} 
-                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-white font-bold shadow-md ${!selectedRoom?.accentColor ? 'bg-gradient-to-br from-blue-400 to-cyan-500' : ''}`}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center text-white font-bold shadow-md ${!selectedRoom?.accentColor ? 'bg-gradient-to-br from-blue-400 to-cyan-500' : ''}`}
                 >
                   {selectedRoom?.name?.charAt(0) || '?'}
                 </div>
@@ -3609,7 +3910,7 @@ const ChatHome = () => {
               {selectedRoom?.onlineCount ? <div className="absolute -bottom-1 -right-1 bg-emerald-500 text-white text-[10px] px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800">{selectedRoom.onlineCount}</div> : null}
             </div>
             <div className="min-w-0 flex-1 overflow-hidden">
-              <h2 className={`font-medium text-sm sm:text-base truncate ${hasCustomBg ? 'text-white font-bold' : 'text-gray-800 dark:text-gray-200'}`} style={!hasCustomBg ? accentStyle : {}}>
+              <h2 className={`font-medium text-sm sm:text-[15px] leading-tight truncate ${hasCustomBg ? 'text-white font-bold' : 'text-gray-800 dark:text-gray-200'}`} style={!hasCustomBg ? accentStyle : {}}>
                 {selectedRoom?.name || '请选择聊天室'}
               </h2>
               <button 
@@ -3634,21 +3935,21 @@ const ChatHome = () => {
                   setShowSearchBar(!showSearchBar);
                   if (showSearchBar) setSearchQuery('');
                 }} 
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition ${showSearchBar ? (hasCustomBg ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400') : (hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400')}`} 
+                className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center p-2 sm:p-1.5 rounded-full transition ${showSearchBar ? (hasCustomBg ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400') : (hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400')}`} 
                 title="搜索当前房间消息"
               >
-                <Search className="w-5 h-5" />
+                <Search className="w-5 h-5 sm:w-[18px] sm:h-[18px]" />
               </button>
             )}
             {selectedRoom && (isRoomAdmin || isRoomOwner) && (
-              <button onClick={() => navigate(`/room/${selectedRoom._id}/pending`)} className={`min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition relative ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="待审核申请">
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+              <button onClick={() => navigate(`/room/${selectedRoom._id}/pending`)} className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center p-2 sm:p-1.5 rounded-full transition relative ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="待审核申请">
+                <svg className="w-5 h-5 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                 {pendingCount > 0 && <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{pendingCount > 99 ? '99+' : pendingCount}</span>}
               </button>
             )}
             {selectedRoom && (
-              <button onClick={() => setShowRoomMenu(!showRoomMenu)} className={`min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="群菜单">
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
+              <button onClick={() => setShowRoomMenu(!showRoomMenu)} className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center p-2 sm:p-1.5 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="群菜单">
+                <svg className="w-5 h-5 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
               </button>
             )}
           </div>
@@ -3718,8 +4019,101 @@ const ChatHome = () => {
         <div className="flex-1 relative flex flex-col min-h-0 overflow-hidden">
           <div 
             ref={messagesContainerRef}
-            className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-3 sm:p-4 space-y-4 bg-inherit"
+            className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-3 sm:px-5 sm:py-3.5 space-y-3 bg-inherit"
           >
+            {isLoadingMore && (
+              <div className="text-center py-2">
+                <span className="text-xs text-slate-400">正在加载更早的消息...</span>
+              </div>
+            )}
+
+            {selectedRoom && !isLoadingMore && !hasMoreMessages && (() => {
+              const oldestMs = oldestMessageDate ? Date.parse(oldestMessageDate) : Date.now();
+              const isPast30Days = Date.now() - oldestMs >= CLOUD_RETENTION_MS - 24 * 60 * 60 * 1000;
+              const assistPeers = p2pPeers.filter((p) => p.allowAssist);
+              const rangeSession = p2pSessions.find((s) => s.mode === 'range') || null;
+              const boundaryIso = oldestMessageDate || new Date(Date.now() - CLOUD_RETENTION_MS).toISOString();
+              return (
+                <div className="mx-auto max-w-md bg-white/85 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3.5 text-center space-y-2 shadow-sm">
+                  <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <History className="w-3.5 h-3.5 text-sky-500" />
+                    <span>
+                      {isPast30Days
+                        ? '已到达 30 天云端保留边界'
+                        : '云端及本地暂未见更早历史'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {oldestMessageDate
+                      ? `当前最早记录：${new Date(oldestMessageDate).toLocaleString()} · 本地已持久归档 ${localArchiveStats?.count || messages.length} 条`
+                      : `本地已持久归档 ${localArchiveStats?.count || messages.length} 条`}
+                  </p>
+                  {rangeSession && (
+                    <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 text-left space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        <span className="flex items-center gap-1">
+                          {rangeSession.status === 'timeout' || rangeSession.status === 'failed' ? (
+                            <WifiOff className="w-3.5 h-3.5 text-amber-500" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3 text-sky-500 animate-spin" />
+                          )}
+                          <span>
+                            {rangeSession.status === 'completed'
+                              ? `已从 ${rangeSession.peerName} 补拉 ${rangeSession.insertedMessages} 条缺失记录`
+                              : rangeSession.status === 'timeout' || rangeSession.status === 'failed'
+                              ? '点对点补拉连接超时/中断'
+                              : `正在从 ${rangeSession.peerName} 补拉（${rangeSession.completedChunks}/${Math.max(1, rangeSession.totalChunks)} 片）`}
+                          </span>
+                        </span>
+                      </div>
+                      {rangeSession.errorMessage && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                          {rangeSession.errorMessage}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex items-center justify-center gap-2 pt-0.5 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={isRequestingBackfill || assistPeers.length === 0}
+                      onClick={async () => {
+                        setIsRequestingBackfill(true);
+                        try {
+                          await p2pHistorySync.requestMissingRange({
+                            roomId: selectedRoom._id,
+                            roomName: selectedRoom.name,
+                            endIso: boundaryIso,
+                          });
+                          toast.success('已向在线老成员发起 30 天+ 历史补拉');
+                        } catch (err: any) {
+                          toast.error(err?.message || '发起补拉失败');
+                        } finally {
+                          setIsRequestingBackfill(false);
+                        }
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold disabled:opacity-45 transition inline-flex items-center gap-1.5"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>
+                        {assistPeers.length > 0
+                          ? `向在线群友补拉缺失段 (${assistPeers.length} 人)`
+                          : '暂无在线协助成员可补拉'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowArchiveModal(true)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>导入/管理备份</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             <ChatOriginProvider
               value={
                 selectedRoom
@@ -3752,18 +4146,10 @@ const ChatHome = () => {
                 onUnpinMessage={handleUnpinMessage}
                 isRoomAdmin={isRoomAdmin}
                 isRoomOwner={isRoomOwner}
+                initialLoadEpoch={initialLoadEpoch}
+                onInitialScrollSettled={handleInitialScrollSettled}
               />
             </ChatOriginProvider>
-            {isLoadingMore && (
-              <div className="text-center py-2">
-                <span className="text-xs text-gray-400">加载更早的消息...</span>
-              </div>
-            )}
-            {!hasMoreMessages && messages.length > 0 && (
-              <div className="text-center py-2">
-                <span className="text-xs text-gray-400">✨ 已到底部 ✨</span>
-              </div>
-            )}
           </div>
 
           {/* Floating Actions for Navigation */}
@@ -3802,7 +4188,10 @@ const ChatHome = () => {
                 _id: replyToMessage._id,
                 content: replyToMessage.content,
                 isRecalled: replyToMessage.isRecalled || false,
-                isDeleted: replyToMessage.isDeleted || false
+                isDeleted: replyToMessage.isDeleted || false,
+                isAudio: replyToMessage.isAudio || false,
+                isEmoji: replyToMessage.isEmoji || false,
+                emojiUrl: replyToMessage.emojiUrl,
               }}
               onCancel={handleCancelReply}
             />
@@ -3930,7 +4319,7 @@ const ChatHome = () => {
       {isDesktop && (
         <DesktopLayout>
           <div className="flex-1 min-h-0 flex min-w-0">
-            <div className="w-80 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
+            <div className="w-[264px] xl:w-[296px] border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
               {renderChatList()}
             </div>
             <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
@@ -3967,6 +4356,10 @@ const ChatHome = () => {
               onClick={(e) => e.stopPropagation()}>
               <button onClick={() => { navigate(`/group/${selectedRoom._id}`); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition">群资料</button>
               <button onClick={() => { navigate(`/room/${selectedRoom._id}/members`); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition">成员列表</button>
+              <button onClick={() => { setShowArchiveModal(true); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-900/30 flex items-center gap-2.5 transition">
+                <Archive className="w-4 h-4" />
+                <span>历史归档与 P2P 同步</span>
+              </button>
               {(isRoomAdmin || isRoomOwner) && <button onClick={() => { navigate(`/group/${selectedRoom._id}/settings`); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-3 transition">群管理</button>}
               <div className="border-t border-gray-100 dark:border-gray-700 my-1"></div>
               <button onClick={() => { handleReport(); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-900/30 flex items-center gap-3 transition">举报群组</button>
@@ -3975,6 +4368,27 @@ const ChatHome = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {selectedRoom && (user?.uid || user?._id) && (
+        <RoomArchiveModal
+          isOpen={showArchiveModal}
+          onClose={() => setShowArchiveModal(false)}
+          roomId={selectedRoom._id}
+          roomName={selectedRoom.name}
+          selfUserId={String(user.uid || user._id)}
+          selfName={
+            selectedPersona?.displayName ||
+            selectedPersona?.name ||
+            user.displayName ||
+            user.username ||
+            '旅人'
+          }
+          oldestLoadedIso={oldestMessageDate}
+          onArchiveImported={() => {
+            void syncLocalHistoryIntoTimeline(selectedRoom._id);
+          }}
+        />
+      )}
 
       {/* 创建房间弹窗（挂载于根节点，避免响应式断点切换丢失状态） */}
       {showCreateRoom && (

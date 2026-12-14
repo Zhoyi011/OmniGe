@@ -62,10 +62,12 @@ if (fs.existsSync(appGradlePath)) {
   console.log(`✅ [configure-android] Updated build.gradle (versionName=${rawVersion}, versionCode=${versionCode})`);
 }
 
-// 2. Patch AndroidManifest.xml with com.omnige.app://auth/callback deep link
+// 2. Patch AndroidManifest.xml with com.omnige.app://auth/callback deep link & audio permissions
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf-8');
+  let manifestChanged = false;
+
   if (!manifest.includes('android:scheme="com.omnige.app"')) {
     const deepLinkFilter = `
             <intent-filter>
@@ -75,8 +77,112 @@ if (fs.existsSync(manifestPath)) {
                 <data android:scheme="com.omnige.app" android:host="auth" />
             </intent-filter>`;
     manifest = manifest.replace(/(<\/activity>)/, `${deepLinkFilter}\n        $1`);
-    fs.writeFileSync(manifestPath, manifest, 'utf-8');
+    manifestChanged = true;
     console.log('✅ [configure-android] Added com.omnige.app deep-link intent filter to AndroidManifest.xml');
+  }
+
+  const requiredPermissions = [
+    '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+    '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+    '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
+    '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
+  ];
+  const missingPermissions = requiredPermissions.filter((perm) => {
+    const nameMatch = perm.match(/android:name="([^"]+)"/);
+    return nameMatch ? !manifest.includes(nameMatch[1]) : false;
+  });
+
+  if (missingPermissions.length > 0) {
+    const permBlock = `\n    <!-- OMNIGE_VOICE_PERMISSIONS -->\n    ${missingPermissions.join('\n    ')}\n`;
+    if (manifest.includes('<application')) {
+      manifest = manifest.replace(/(\s*<application\b)/, `${permBlock}$1`);
+    } else {
+      manifest = manifest.replace(/(<\/manifest>)/, `${permBlock}$1`);
+    }
+    manifestChanged = true;
+    console.log(`✅ [configure-android] Added ${missingPermissions.length} audio permissions to AndroidManifest.xml`);
+  }
+
+  if (manifestChanged) {
+    fs.writeFileSync(manifestPath, manifest, 'utf-8');
+  }
+}
+
+// 2b. Patch MainActivity.java so Android WebView grants WebRTC AUDIO_CAPTURE when RECORD_AUDIO is granted
+const javaSrcDir = path.join(androidDir, 'app', 'src', 'main', 'java');
+function findMainActivityFile(dir) {
+  if (!fs.existsSync(dir)) return null;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const nested = findMainActivityFile(full);
+      if (nested) return nested;
+    } else if (entry.isFile() && entry.name === 'MainActivity.java') {
+      return full;
+    }
+  }
+  return null;
+}
+
+const mainActivityJavaPath = findMainActivityFile(javaSrcDir);
+if (mainActivityJavaPath) {
+  let javaCode = fs.readFileSync(mainActivityJavaPath, 'utf-8');
+  if (!javaCode.includes('OMNIGE_VOICE_PERMISSIONS')) {
+    const pkgMatch = javaCode.match(/^package\s+([^;]+);/m);
+    const packageDecl = pkgMatch ? `package ${pkgMatch[1]};` : 'package com.omnige.app;';
+    const patchedJava = `${packageDecl}
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.webkit.PermissionRequest;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
+
+public class MainActivity extends BridgeActivity {
+    // OMNIGE_VOICE_PERMISSIONS
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {
+                    boolean wantsAudioOnly = request != null && request.getResources() != null;
+                    if (wantsAudioOnly) {
+                        for (String res : request.getResources()) {
+                            if (!PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                wantsAudioOnly = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (
+                        wantsAudioOnly &&
+                        ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                            == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        MainActivity.this.runOnUiThread(() -> {
+                            try {
+                                request.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                            } catch (IllegalStateException ignored) {
+                                // Request already handled
+                            }
+                        });
+                        return;
+                    }
+                    super.onPermissionRequest(request);
+                }
+            });
+        }
+    }
+}
+`;
+    fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
+    console.log('✅ [configure-android] Patched MainActivity.java for WebView WebRTC audio permissions');
   }
 }
 

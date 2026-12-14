@@ -1,0 +1,346 @@
+// client/src/services/voiceRealtimeService.ts
+// 语音房权威状态同步服务（Supabase Postgres RPC + Realtime postgres_changes + Presence 在线感知）
+
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import {
+  createDefaultWatchPartyState,
+  type VoiceRoomMember,
+  type VoiceRoomMessage,
+  type VoiceRoomState,
+  type VoiceSeat,
+  type WatchControlMode,
+} from './voiceTypes';
+
+function buildEmptySeats(): VoiceSeat[] {
+  return Array.from({ length: 8 }, (_, index) => ({
+    index,
+    persona: null,
+    userId: null,
+    muted: false,
+    isLocked: false,
+    isMutedByHost: false,
+  }));
+}
+
+export function normalizeVoiceRoomState(
+  roomId: string,
+  creatorId: string,
+  rawState: unknown,
+  members: VoiceRoomMember[] = []
+): VoiceRoomState {
+  const s = (rawState && typeof rawState === 'object' ? rawState : {}) as Record<string, unknown>;
+  const rawSeats = Array.isArray(s.seats) ? s.seats : [];
+  const seats: VoiceSeat[] =
+    rawSeats.length === 8
+      ? rawSeats.map((rawItem: unknown, idx: number) => {
+          const item = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as Record<
+            string,
+            unknown
+          >;
+          return {
+            index: typeof item.index === 'number' ? item.index : idx,
+            persona: (item.persona as VoiceSeat['persona']) || null,
+            userId: item.userId ? String(item.userId) : null,
+            muted: Boolean(item.muted),
+            isLocked: Boolean(item.isLocked),
+            isMutedByHost: Boolean(item.isMutedByHost),
+          };
+        })
+      : buildEmptySeats();
+
+  const rawWatch = (
+    s.watchParty && typeof s.watchParty === 'object' ? s.watchParty : {}
+  ) as Record<string, unknown>;
+  const defaults = createDefaultWatchPartyState();
+  const controlMode: WatchControlMode =
+    rawWatch.controlMode === 'host_and_admin' || rawWatch.controlMode === 'host_admin_speaker'
+      ? rawWatch.controlMode
+      : 'host_only';
+
+  return {
+    roomId: String(s.roomId || roomId),
+    creatorId: String(s.creatorId || creatorId || ''),
+    members,
+    seats,
+    hostSeat: (s.hostSeat as VoiceRoomState['hostSeat']) || null,
+    intimacySeatEnabled: Boolean(s.intimacySeatEnabled),
+    intimacySeat: (s.intimacySeat as VoiceRoomState['intimacySeat']) || null,
+    intimacySeatApplicants: Array.isArray(s.intimacySeatApplicants)
+      ? (s.intimacySeatApplicants as VoiceRoomState['intimacySeatApplicants'])
+      : [],
+    admins: Array.isArray(s.admins) ? s.admins.map(String) : [],
+    sharedMusic: (s.sharedMusic as VoiceRoomState['sharedMusic']) || null,
+    watchParty: {
+      ...defaults,
+      ...rawWatch,
+      enabled: Boolean(rawWatch.enabled),
+      controlMode,
+      platform:
+        rawWatch.platform === 'youtube' || rawWatch.platform === 'bilibili'
+          ? rawWatch.platform
+          : null,
+      videoId: typeof rawWatch.videoId === 'string' ? rawWatch.videoId : '',
+      part: Number(rawWatch.part || 1),
+      rawUrl: typeof rawWatch.rawUrl === 'string' ? rawWatch.rawUrl : '',
+      title: typeof rawWatch.title === 'string' ? rawWatch.title : '',
+      isPlaying: Boolean(rawWatch.isPlaying),
+      baseTime: Number(rawWatch.baseTime || 0),
+      updatedAt: Number(rawWatch.updatedAt || Date.now()),
+      updatedBy: (rawWatch.updatedBy as VoiceRoomState['watchParty']['updatedBy']) || null,
+    },
+  };
+}
+
+function mapDbVoiceMessage(row: Record<string, unknown>): VoiceRoomMessage {
+  return {
+    id: String(row.id),
+    roomId: String(row.room_id),
+    userId: row.user_id ? String(row.user_id) : null,
+    personaId: row.persona_id ? String(row.persona_id) : null,
+    sender: String(row.sender_name || '旅人'),
+    senderAvatar: row.sender_avatar ? String(row.sender_avatar) : '',
+    content: String(row.content || ''),
+    msgType:
+      row.msg_type === 'system' || row.msg_type === 'gift' ? row.msg_type : 'text',
+    metadata:
+      row.metadata && typeof row.metadata === 'object'
+        ? (row.metadata as Record<string, unknown>)
+        : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export interface VoiceRoomSubscriptionHandlers {
+  onStateChange: (state: VoiceRoomState) => void;
+  onRoomClosed: (reason?: string) => void;
+  onMessageReceived: (message: VoiceRoomMessage) => void;
+  onGiftEffect?: (payload: {
+    senderName: string;
+    targetName: string;
+    giftName: string;
+    giftImage?: string;
+    diamondCost?: number;
+  }) => void;
+}
+
+class VoiceRealtimeService {
+  private channels: Map<string, RealtimeChannel> = new Map();
+  private memberSnapshots: Map<string, VoiceRoomMember[]> = new Map();
+  private rawStateSnapshots: Map<string, { creatorId: string; rawState: unknown }> = new Map();
+
+  async initRoomState(roomId: string, creatorId: string): Promise<VoiceRoomState> {
+    const { data, error } = await supabase.rpc('rpc_voice_room_action', {
+      p_room_id: roomId,
+      p_action: 'init_state',
+      p_payload: {},
+    });
+    if (error) throw error;
+    this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    return normalizeVoiceRoomState(
+      roomId,
+      creatorId,
+      data,
+      this.memberSnapshots.get(roomId) || []
+    );
+  }
+
+  async performAction(
+    roomId: string,
+    creatorId: string,
+    action: string,
+    payload: Record<string, unknown> = {}
+  ): Promise<VoiceRoomState> {
+    const { data, error } = await supabase.rpc('rpc_voice_room_action', {
+      p_room_id: roomId,
+      p_action: action,
+      p_payload: payload,
+    });
+    if (error) throw new Error(error.message || '语音房操作失败');
+    this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    return normalizeVoiceRoomState(
+      roomId,
+      creatorId,
+      data,
+      this.memberSnapshots.get(roomId) || []
+    );
+  }
+
+  async fetchRecentMessages(roomId: string, limit = 60): Promise<VoiceRoomMessage[]> {
+    const { data, error } = await supabase
+      .from('voice_room_messages')
+      .select('*')
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+    return (data || []).reverse().map((r) => mapDbVoiceMessage(r as Record<string, unknown>));
+  }
+
+  async sendMessage(params: {
+    roomId: string;
+    userId: string;
+    personaId?: string | null;
+    senderName: string;
+    senderAvatar?: string;
+    content: string;
+    msgType?: 'text' | 'system' | 'gift';
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    const { error } = await supabase.from('voice_room_messages').insert({
+      room_id: params.roomId,
+      user_id: params.userId,
+      persona_id: params.personaId || null,
+      sender_name: params.senderName,
+      sender_avatar: params.senderAvatar || '',
+      content: params.content,
+      msg_type: params.msgType || 'text',
+      metadata: params.metadata || {},
+    });
+    if (error) throw new Error(error.message || '发送语音房消息失败');
+  }
+
+  async updatePresencePersona(
+    roomId: string,
+    member: VoiceRoomMember
+  ): Promise<void> {
+    const ch = this.channels.get(roomId);
+    if (!ch) return;
+    await ch.track({
+      ...member,
+      joinedAt: member.joinedAt || new Date().toISOString(),
+    });
+  }
+
+  subscribeRoom(
+    roomId: string,
+    creatorId: string,
+    initialMember: VoiceRoomMember,
+    handlers: VoiceRoomSubscriptionHandlers
+  ): () => void {
+    if (!isSupabaseConfigured || !roomId) {
+      return () => {};
+    }
+
+    this.unsubscribeRoom(roomId);
+
+    const channel = supabase.channel(`voice-room:${roomId}`, {
+      config: {
+        presence: { key: initialMember.userId },
+      },
+    });
+
+    const emitMerged = () => {
+      const snap = this.rawStateSnapshots.get(roomId);
+      if (!snap) return;
+      handlers.onStateChange(
+        normalizeVoiceRoomState(
+          roomId,
+          snap.creatorId,
+          snap.rawState,
+          this.memberSnapshots.get(roomId) || []
+        )
+      );
+    };
+
+    channel
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'voice_rooms',
+          filter: `id=eq.${roomId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Record<string, unknown>;
+          if (updated.is_active === false) {
+            handlers.onRoomClosed('closed');
+            return;
+          }
+          this.rawStateSnapshots.set(roomId, {
+            creatorId: String(updated.creator_user_id || creatorId || ''),
+            rawState: updated.state,
+          });
+          emitMerged();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'voice_room_messages',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          const msg = mapDbVoiceMessage(payload.new as Record<string, unknown>);
+          handlers.onMessageReceived(msg);
+          if (msg.msgType === 'gift' && msg.metadata && handlers.onGiftEffect) {
+            handlers.onGiftEffect({
+              senderName: msg.sender,
+              targetName: String(msg.metadata.targetName || '全麦嘉宾'),
+              giftName: String(msg.metadata.giftName || '礼物'),
+              giftImage: msg.metadata.giftImage ? String(msg.metadata.giftImage) : undefined,
+              diamondCost: Number(msg.metadata.diamondCost || 0),
+            });
+          }
+        }
+      )
+      .on('presence', { event: 'sync' }, () => {
+        const presenceState = channel.presenceState<VoiceRoomMember>();
+        const list: VoiceRoomMember[] = [];
+        const seenUsers = new Set<string>();
+        Object.entries(presenceState).forEach(([, entries]) => {
+          const latest = entries[entries.length - 1];
+          if (!latest || !latest.userId || seenUsers.has(latest.userId)) return;
+          seenUsers.add(latest.userId);
+          list.push({
+            _id: String(latest._id || ''),
+            userId: String(latest.userId),
+            name: String(latest.name || '旅人'),
+            displayName: String(latest.displayName || latest.name || '旅人'),
+            avatar: latest.avatar || DEFAULT_AVATAR_URL,
+            avatarFrame: latest.avatarFrame,
+            sameNameNumber: latest.sameNameNumber,
+            title: latest.title,
+            joinedAt: latest.joinedAt,
+          });
+        });
+        this.memberSnapshots.set(roomId, list);
+        emitMerged();
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({
+            ...initialMember,
+            joinedAt: new Date().toISOString(),
+          });
+        }
+      });
+
+    this.channels.set(roomId, channel);
+
+    return () => {
+      this.unsubscribeRoom(roomId);
+    };
+  }
+
+  unsubscribeRoom(roomId: string) {
+    const ch = this.channels.get(roomId);
+    if (ch) {
+      try {
+        void ch.untrack();
+      } catch {
+        // ignore
+      }
+      void supabase.removeChannel(ch);
+      this.channels.delete(roomId);
+    }
+    this.memberSnapshots.delete(roomId);
+    this.rawStateSnapshots.delete(roomId);
+  }
+}
+
+export const voiceRealtimeService = new VoiceRealtimeService();

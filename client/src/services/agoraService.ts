@@ -1,167 +1,290 @@
-// @ts-ignore - 忽略类型声明问题
-import AgoraRTC from 'agora-rtc-sdk-ng';
+// client/src/services/agoraService.ts
+// 声网 Agora RTC 客户端服务：支持 audience/host 动态切换、音量波纹采集、麦克风设备切换及移动端自动播放解锁
+import AgoraRTC, {
+  type IAgoraRTCClient,
+  type IAgoraRTCRemoteUser,
+  type IMicrophoneAudioTrack,
+  type IRemoteAudioTrack,
+  type MicrophoneAudioTrackInitConfig,
+} from 'agora-rtc-sdk-ng';
+import type { VoiceAudioDevice } from './voiceTypes';
 
 class AgoraService {
-  private client: any = null;
-  private localAudioTrack: any = null;
-  private remoteUsers: Map<any, any> = new Map();
+  private client: IAgoraRTCClient | null = null;
+  private localAudioTrack: IMicrophoneAudioTrack | null = null;
+  private remoteUsers: Map<number | string, IRemoteAudioTrack> = new Map();
   private isJoined = false;
   private isAudioPublished = false;
-  private onUserJoinedCallback: ((uid: any) => void) | null = null;
-  private onUserLeftCallback: ((uid: any) => void) | null = null;
-  private onConnectionStateChangeCallback: ((curState: string, revState: string, reason: string) => void) | null = null;
+  private preferredDeviceId: string = '';
 
-  async init(appId: string) {
-    console.log('🎙️ 初始化 Agora Service...');
-    
+  private onUserJoinedCallback: ((uid: number | string) => void) | null = null;
+  private onUserLeftCallback: ((uid: number | string) => void) | null = null;
+  private onConnectionStateChangeCallback:
+    | ((curState: string, revState: string, reason: string) => void)
+    | null = null;
+  private onVolumeIndicatorCallback: ((levels: Map<number | string, number>) => void) | null = null;
+  private onAutoplayBlockedCallback: ((blocked: boolean) => void) | null = null;
+  private onDevicesChangedCallback: ((devices: VoiceAudioDevice[]) => void) | null = null;
+  private boundDeviceChangeHandler: (() => void) | null = null;
+
+  async init(appId?: string) {
     if (!AgoraRTC) {
-      console.error('AgoraRTC SDK 未加载');
-      return;
+      throw new Error('AgoraRTC SDK 未加载');
     }
-    
-    AgoraRTC.setLogLevel(1); // 1 = info, 2 = warning, 3 = error
-    
-    // 如果已经有客户端，先销毁
+    if (appId !== undefined && !appId.trim()) {
+      throw new Error('Agora AppID 不能为空');
+    }
+
+    AgoraRTC.setLogLevel(2); // warning & error
+
     if (this.client) {
-      this.destroy();
+      await this.destroy();
     }
 
-    this.client = AgoraRTC.createClient({ 
-      mode: 'live', 
+    this.client = AgoraRTC.createClient({
+      mode: 'live',
       codec: 'vp8',
-      role: 'audience' // 默认作为观众加入，听到声音但不发言
+      role: 'audience',
     });
 
-    this.client.on('connection-state-change', (curState: string, revState: string, reason: string) => {
-      console.log(`🔌 [Agora] 连接状态发生变化: 从 ${revState} 变为 ${curState}, 原因: ${reason}`);
-      this.onConnectionStateChangeCallback?.(curState, revState, reason);
-    });
-    
-    this.client.on('user-joined', async (user: any) => {
-      console.log('👤 [Agora] 远程用户加入频道:', user.uid);
+    AgoraRTC.onAudioAutoplayFailed = () => {
+      this.onAutoplayBlockedCallback?.(true);
+    };
+
+    AgoraRTC.onMicrophoneChanged = () => {
+      void this.emitMicrophoneList();
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      this.boundDeviceChangeHandler = () => {
+        void this.emitMicrophoneList();
+      };
+      navigator.mediaDevices.addEventListener('devicechange', this.boundDeviceChangeHandler);
+    }
+
+    this.client.on(
+      'connection-state-change',
+      (curState: string, revState: string, reason?: string) => {
+        this.onConnectionStateChangeCallback?.(curState, revState, reason || '');
+      }
+    );
+
+    this.client.on('user-joined', (user: IAgoraRTCRemoteUser) => {
       this.onUserJoinedCallback?.(user.uid);
     });
-    
-    this.client.on('user-left', (user: any) => {
-      console.log('👋 [Agora] 远程用户离开频道:', user.uid);
+
+    this.client.on('user-left', (user: IAgoraRTCRemoteUser) => {
+      const track = this.remoteUsers.get(user.uid);
+      if (track) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
       this.remoteUsers.delete(user.uid);
       this.onUserLeftCallback?.(user.uid);
     });
-    
-    // 当其他主播开麦发布音频时
-    this.client.on('user-published', async (user: any, mediaType: string) => {
-      if (mediaType === 'audio') {
+
+    this.client.on(
+      'user-published',
+      async (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video' | 'datachannel') => {
+        if (mediaType !== 'audio' || !this.client) return;
         try {
-          console.log('📡 [Agora] 远程用户发布音频，开始订阅:', user.uid);
-          await this.client?.subscribe(user, mediaType);
+          await this.client.subscribe(user, mediaType);
           const remoteAudioTrack = user.audioTrack;
           if (remoteAudioTrack) {
             this.remoteUsers.set(user.uid, remoteAudioTrack);
-            remoteAudioTrack.play();
-            console.log('🔊 [Agora] 成功播放远程用户音频:', user.uid);
+            try {
+              remoteAudioTrack.play();
+            } catch {
+              this.onAutoplayBlockedCallback?.(true);
+            }
           }
         } catch (err) {
           console.error('[Agora] 订阅音频轨道失败:', err);
         }
       }
-    });
+    );
 
-    this.client.on('user-unpublished', (user: any, mediaType: string) => {
-      if (mediaType === 'audio') {
-        console.log('🔇 [Agora] 远程用户取消发布音频:', user.uid);
+    this.client.on(
+      'user-unpublished',
+      (user: IAgoraRTCRemoteUser, mediaType: 'audio' | 'video' | 'datachannel') => {
+        if (mediaType !== 'audio') return;
         const track = this.remoteUsers.get(user.uid);
         if (track) {
-          track.stop();
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
           this.remoteUsers.delete(user.uid);
         }
       }
-    });
-    
-    console.log('✅ Agora Service 初始化完成');
+    );
+
+    // 启用音量指示器，采集本地与远端说话波纹电平 (0-100)
+    try {
+      this.client.enableAudioVolumeIndicator();
+      this.client.on(
+        'volume-indicator',
+        (volumes: Array<{ uid: number | string; level: number }>) => {
+          const map = new Map<number | string, number>();
+          for (const item of volumes || []) {
+            map.set(item.uid, Number(item.level || 0));
+          }
+          this.onVolumeIndicatorCallback?.(map);
+        }
+      );
+    } catch {
+      // ignore if unsupported in environment
+    }
   }
 
-  // 1. 仅加入语音频道 (此时为观众模式，不申请/不占用麦克风权限)
+  private async emitMicrophoneList() {
+    const list = await this.getMicrophones();
+    this.onDevicesChangedCallback?.(list);
+  }
+
+  async getMicrophones(): Promise<VoiceAudioDevice[]> {
+    try {
+      const mics = (await AgoraRTC.getMicrophones()) as Array<{
+        deviceId: string;
+        label: string;
+      }>;
+      return (mics || []).map((m, idx) => ({
+        deviceId: m.deviceId,
+        label: m.label?.trim() || `麦克风设备 ${idx + 1}`,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  getPreferredDeviceId(): string {
+    return this.preferredDeviceId;
+  }
+
+  async setMicrophoneDevice(deviceId: string): Promise<boolean> {
+    this.preferredDeviceId = deviceId;
+    if (this.localAudioTrack && deviceId) {
+      try {
+        await this.localAudioTrack.setDevice(deviceId);
+        return true;
+      } catch (err) {
+        console.error('[Agora] 切换麦克风设备失败:', err);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async resumeAudioPlayback(): Promise<void> {
+    this.remoteUsers.forEach((track) => {
+      try {
+        track.play();
+      } catch {
+        // ignore
+      }
+    });
+    this.onAutoplayBlockedCallback?.(false);
+  }
+
   async joinChannel(appId: string, channelName: string, token: string | null, uid: number) {
     if (!this.client) {
-      console.log('⚠️ [Agora] 客户端未初始化，尝试重新初始化...');
       await this.init(appId);
     }
-    
+
     if (this.isJoined && this.client?.connectionState === 'CONNECTED') {
-      console.log('🎙️ [Agora] 已经加入频道，跳过 join');
       return true;
     }
 
     if (this.client && this.client.connectionState !== 'DISCONNECTED') {
       try {
-        console.log(`🔌 [Agora] 客户端处于非断开状态 (${this.client.connectionState})，先执行 leave...`);
         await this.client.leave();
-      } catch (e) {
-        console.warn('🔌 [Agora] 离开旧频道时异常:', e);
+      } catch {
+        // ignore
       }
       this.isJoined = false;
     }
-    
+
+    const numericUid = typeof uid === 'string' ? parseInt(uid, 10) : uid;
+    await this.client.setClientRole('audience');
+    await this.client.join(appId, channelName, token || null, numericUid);
+    this.isJoined = true;
+
     try {
-      const numericUid = typeof uid === 'string' ? parseInt(uid, 10) : uid;
-      console.log(`🎙️ [Agora] 正在加入频道: ${channelName}, 确认数字 UID: ${numericUid}`);
-      
-      // 设置角色为观众
-      await this.client.setClientRole('audience');
-      
-      // 加入频道
-      await this.client.join(appId, channelName, token, numericUid);
-      this.isJoined = true;
-      console.log('✅ [Agora] 成功作为观众加入语音频道:', channelName);
-      return true;
-    } catch (error: any) {
-      console.error('[Agora] 加入频道失败:', error);
-      this.isJoined = false;
-      throw error;
+      this.client.enableAudioVolumeIndicator();
+    } catch {
+      // ignore
     }
+
+    return true;
   }
 
-  // 2. 上麦发言：申请麦克风权限并发布本地音频
-  async publishMicrophone() {
+  async publishMicrophone(): Promise<boolean> {
     if (!this.client || !this.isJoined || this.client.connectionState !== 'CONNECTED') {
-      console.warn('[Agora] 尚未加入频道，跳过发布麦克风');
       return false;
     }
 
-    if (this.isAudioPublished) {
-      console.log('[Agora] 麦克风已在发布中');
+    if (this.isAudioPublished && this.localAudioTrack) {
       return true;
     }
 
     try {
-      console.log('🎙️ [Agora] 切换角色为 Host (主播)...');
       await this.client.setClientRole('host');
 
-      console.log('🎙️ [Agora] 正在创建本地麦克风轨道...');
-      this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+      const trackConfig: MicrophoneAudioTrackInitConfig = {
         encoderConfig: 'speech_standard',
-      });
+        AEC: true,
+        ANS: true,
+        AGC: true,
+      };
+      if (this.preferredDeviceId) {
+        trackConfig.microphoneId = this.preferredDeviceId;
+      }
 
-      console.log('🎙️ [Agora] 正在发布本地音频轨道...');
+      try {
+        this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
+      } catch (firstErr) {
+        if (trackConfig.microphoneId) {
+          delete trackConfig.microphoneId;
+          this.preferredDeviceId = '';
+          this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
+        } else {
+          throw firstErr;
+        }
+      }
+
       await this.client.publish(this.localAudioTrack);
       this.isAudioPublished = true;
-      console.log('✅ [Agora] 本地音频发布成功');
+      void this.emitMicrophoneList();
       return true;
     } catch (error) {
       console.error('[Agora] 创建/发布麦克风轨道失败:', error);
-      // 失败了就把角色恢复成观众
-      try { await this.client.setClientRole('audience'); } catch (e) {}
+      try {
+        if (this.localAudioTrack) {
+          this.localAudioTrack.stop();
+          this.localAudioTrack.close();
+          this.localAudioTrack = null;
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        await this.client.setClientRole('audience');
+      } catch {
+        // ignore
+      }
       return false;
     }
   }
 
-  // 3. 下麦：取消发布本地音频并【彻底释放】麦克风，移除浏览器录音图标
-  async unpublishMicrophone() {
+  async unpublishMicrophone(): Promise<void> {
     if (!this.client) return;
 
     try {
       if (this.isAudioPublished && this.localAudioTrack) {
-        console.log('🎙️ [Agora] 正在取消发布音频轨道...');
         await this.client.unpublish(this.localAudioTrack);
       }
     } catch (e) {
@@ -170,9 +293,8 @@ class AgoraService {
 
     try {
       if (this.localAudioTrack) {
-        console.log('🔌 [Agora] 正在关闭并释放本地音频轨道 (硬件占用释放)...');
-        this.localAudioTrack.stop(); // 停止播放
-        this.localAudioTrack.close(); // 彻底关闭
+        this.localAudioTrack.stop();
+        this.localAudioTrack.close();
         this.localAudioTrack = null;
       }
     } catch (e) {
@@ -180,80 +302,99 @@ class AgoraService {
     }
 
     try {
-      if (this.isJoined) {
-        console.log('🎙️ [Agora] 切换角色为 Audience (观众)...');
+      if (this.isJoined && this.client) {
         await this.client.setClientRole('audience');
       }
-    } catch (e) {
-      console.error('[Agora] 切换观众角色失败:', e);
+    } catch {
+      // ignore
     }
 
     this.isAudioPublished = false;
-    console.log('✅ [Agora] 本地麦克风已彻底下麦和释放');
   }
 
-  // 4. 彻底离开语音频道
-  async leaveChannel() {
-    console.log('🔌 [Agora] 离开语音频道中...');
-    
-    // 确保麦克风完全下麦并关闭
+  async leaveChannel(): Promise<void> {
     await this.unpublishMicrophone();
-    
+
     if (this.client && this.isJoined) {
       try {
         await this.client.leave();
-        console.log('🔌 [Agora] 成功离开 Agora 频道');
       } catch (error) {
         console.error('[Agora] 离开频道时出错:', error);
       }
     }
-    
+
     this.isJoined = false;
     this.remoteUsers.forEach((track) => {
-      try { track.stop(); } catch (e) {}
+      try {
+        track.stop();
+      } catch {
+        // ignore
+      }
     });
     this.remoteUsers.clear();
   }
 
-  // 5. 静音/取消静音本地音频轨道 (使用 setMuted 是最快速、最标准的做法)
-  async setMute(muted: boolean) {
-    if (this.localAudioTrack) {
-      try {
-        console.log(`🎙️ [Agora] 本地麦克风设置为: ${muted ? '静音' : '开启'}`);
-        await this.localAudioTrack.setMuted(muted);
-        return true;
-      } catch (err) {
-        console.error('[Agora] 设置静音状态出错:', err);
-        return false;
-      }
+  async setMute(muted: boolean): Promise<boolean> {
+    if (!this.localAudioTrack) return false;
+    try {
+      await this.localAudioTrack.setMuted(muted);
+      return true;
+    } catch (err) {
+      console.error('[Agora] 设置静音状态出错:', err);
+      return false;
     }
-    return false;
   }
 
   isMuted(): boolean {
-    return this.localAudioTrack ? this.localAudioTrack.muted : true;
+    return this.localAudioTrack ? Boolean(this.localAudioTrack.muted) : true;
   }
 
   getRemoteUserCount(): number {
     return this.remoteUsers.size;
   }
 
-  onUserJoined(callback: (uid: any) => void) {
+  onUserJoined(callback: ((uid: number | string) => void) | null) {
     this.onUserJoinedCallback = callback;
   }
 
-  onUserLeft(callback: (uid: any) => void) {
+  onUserLeft(callback: ((uid: number | string) => void) | null) {
     this.onUserLeftCallback = callback;
   }
 
-  onConnectionStateChange(callback: (curState: string, revState: string, reason: string) => void) {
+  onConnectionStateChange(
+    callback: ((curState: string, revState: string, reason: string) => void) | null
+  ) {
     this.onConnectionStateChangeCallback = callback;
   }
 
-  destroy() {
-    this.leaveChannel();
+  onVolumeIndicator(callback: ((levels: Map<number | string, number>) => void) | null) {
+    this.onVolumeIndicatorCallback = callback;
+  }
+
+  onAutoplayBlocked(callback: ((blocked: boolean) => void) | null) {
+    this.onAutoplayBlockedCallback = callback;
+  }
+
+  onDevicesChanged(callback: ((devices: VoiceAudioDevice[]) => void) | null) {
+    this.onDevicesChangedCallback = callback;
+  }
+
+  async destroy(): Promise<void> {
+    await this.leaveChannel();
+    if (
+      this.boundDeviceChangeHandler &&
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.removeEventListener
+    ) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.boundDeviceChangeHandler);
+      this.boundDeviceChangeHandler = null;
+    }
     if (this.client) {
-      try { this.client.removeAllListeners(); } catch (e) {}
+      try {
+        this.client.removeAllListeners();
+      } catch {
+        // ignore
+      }
       this.client = null;
     }
   }

@@ -66,8 +66,8 @@ const getFrameNameFromUrl = (url: any): string | null => {
 };
 
 const sidebarVariants: Variants = {
-  expanded: { width: 256, transition: { type: 'spring', damping: 24, stiffness: 300 } },
-  collapsed: { width: 76, transition: { type: 'spring', damping: 24, stiffness: 300 } },
+  expanded: { width: 224, transition: { type: 'spring', damping: 24, stiffness: 300 } },
+  collapsed: { width: 72, transition: { type: 'spring', damping: 24, stiffness: 300 } },
 };
 
 const tooltipVariants: Variants = {
@@ -135,6 +135,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path.startsWith('/voice-room/')) return t('nav.voiceRoomActiveDesc');
     return t('nav.defaultDesc');
   }, [location.pathname, t]);
+
+  const isChatRoute =
+    location.pathname === '/chat' ||
+    location.pathname.startsWith('/chat/') ||
+    location.pathname.startsWith('/private-chat/');
 
   const pageIcon = useMemo(() => {
     const path = location.pathname;
@@ -376,8 +381,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
 
         {/* Logo 头部 */}
         <div
-          className={`shrink-0 h-16 flex items-center ${
-            collapsed ? 'justify-center px-2' : 'px-5'
+          className={`shrink-0 h-14 flex items-center ${
+            collapsed ? 'justify-center px-2' : 'px-4'
           } border-b border-sky-100/80 dark:border-slate-800`}
         >
           <button
@@ -687,24 +692,40 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
 
       {/* 右侧弹性主内容区 */}
       <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        <header className="shrink-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 px-6 py-3 flex items-center justify-between gap-4 z-10">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-100 to-cyan-100 dark:from-sky-900/40 dark:to-cyan-900/40 flex items-center justify-center text-lg shrink-0">
+        <header
+          className={`shrink-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 flex items-center justify-between gap-4 z-10 ${
+            isChatRoute ? 'px-5 py-1.5' : 'px-6 py-2.5'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`rounded-xl bg-gradient-to-br from-sky-100 to-cyan-100 dark:from-sky-900/40 dark:to-cyan-900/40 flex items-center justify-center shrink-0 ${
+                isChatRoute ? 'w-7 h-7 text-sm' : 'w-9 h-9 text-lg'
+              }`}
+            >
               {pageIcon}
             </div>
             <div className="min-w-0">
-              <h1 className="text-base font-bold text-slate-800 dark:text-slate-100 truncate">
+              <h1
+                className={`font-bold text-slate-800 dark:text-slate-100 truncate ${
+                  isChatRoute ? 'text-sm' : 'text-base'
+                }`}
+              >
                 {pageTitle}
               </h1>
-              <p className="text-xs text-slate-400 dark:text-slate-500 truncate">{pageDescription}</p>
+              {!isChatRoute && (
+                <p className="text-xs text-slate-400 dark:text-slate-500 truncate">{pageDescription}</p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => openMoXiangGe()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/30 border border-amber-200/60 dark:border-amber-700/40 text-xs font-medium whitespace-nowrap transition"
+              className={`flex items-center gap-1.5 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/30 border border-amber-200/60 dark:border-amber-700/40 text-xs font-medium whitespace-nowrap transition ${
+                isChatRoute ? 'py-1' : 'py-1.5'
+              }`}
               title={t('nav.moxianggeTitle')}
             >
               <BookOpen className="w-4 h-4 shrink-0" />
@@ -714,7 +735,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => navigate('/voice-rooms')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+              className={`flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+                isChatRoute ? 'py-1' : 'py-1.5'
+              } ${
                 location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/')
                   ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-sm'
                   : 'bg-sky-50 dark:bg-slate-800 text-sky-600 dark:text-sky-400 hover:bg-sky-100 dark:hover:bg-slate-700'
@@ -728,7 +751,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => setShowQRScanner(true)}
-              className="tour-qr-scanner flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-50 dark:bg-slate-800 text-sky-600 dark:text-sky-400 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-100 dark:border-slate-700 text-xs font-medium whitespace-nowrap transition"
+              className={`tour-qr-scanner flex items-center gap-1.5 px-2.5 rounded-xl bg-sky-50 dark:bg-slate-800 text-sky-600 dark:text-sky-400 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-100 dark:border-slate-700 text-xs font-medium whitespace-nowrap transition ${
+                isChatRoute ? 'py-1' : 'py-1.5'
+              }`}
               title={t('nav.qrScanTitle')}
             >
               <QrCode className="w-4 h-4 shrink-0" />
@@ -738,7 +763,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => setShowQRGenerator(true)}
-              className="p-2 rounded-xl bg-sky-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-sky-100 dark:hover:bg-slate-700 transition"
+              className={`rounded-xl bg-sky-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-sky-100 dark:hover:bg-slate-700 transition ${
+                isChatRoute ? 'p-1.5' : 'p-2'
+              }`}
               title={t('nav.qrShare')}
             >
               <Share2 className="w-4 h-4" />
@@ -747,7 +774,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={enterAFKManually}
-              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+              className={`rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition ${
+                isChatRoute ? 'p-1.5' : 'p-2'
+              }`}
               title={t('nav.privacyModeTitle')}
             >
               <Lock className="w-4 h-4" />

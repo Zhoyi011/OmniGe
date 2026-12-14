@@ -1,7 +1,5 @@
 // ==================== 长按/右键检测 Hook ====================
-console.log('🔧 [useLongPress] 加载长按检测Hook');
-
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useEffect } from 'react';
 
 interface LongPressOptions {
   /** 长按触发时间（毫秒），默认500ms */
@@ -25,12 +23,17 @@ export const useLongPress = (options: LongPressOptions) => {
     onClick,
   } = options;
 
-  // ✅ 修复：使用 ReturnType<typeof setTimeout> 替代 NodeJS.Timeout
+  const onLongPressRef = useRef(onLongPress);
+  const onClickRef = useRef(onClick);
+
+  useEffect(() => {
+    onLongPressRef.current = onLongPress;
+    onClickRef.current = onClick;
+  }, [onLongPress, onClick]);
+
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isLongPressTriggeredRef = useRef(false);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
-
-  console.log(`📱 [useLongPress] 初始化: duration=${duration}ms`);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) {
@@ -54,16 +57,16 @@ export const useLongPress = (options: LongPressOptions) => {
     touchStartPosRef.current = pos;
     timerRef.current = setTimeout(() => {
       isLongPressTriggeredRef.current = true;
-      onLongPress?.(e, pos);
+      onLongPressRef.current?.(e, pos);
     }, duration);
-  }, [duration, enableMobile, onLongPress]);
+  }, [duration, enableMobile]);
 
   const handleTouchEnd = useCallback((e: React.TouchEvent) => {
     if (!isLongPressTriggeredRef.current) {
-      onClick?.(e);
+      onClickRef.current?.(e);
     }
     clearTimer();
-  }, [clearTimer, onClick]);
+  }, [clearTimer]);
 
   const handleTouchMove = useCallback(() => {
     if (timerRef.current) {
@@ -76,16 +79,16 @@ export const useLongPress = (options: LongPressOptions) => {
     touchStartPosRef.current = pos;
     timerRef.current = setTimeout(() => {
       isLongPressTriggeredRef.current = true;
-      onLongPress?.(e, pos);
+      onLongPressRef.current?.(e, pos);
     }, duration);
-  }, [duration, onLongPress]);
+  }, [duration]);
 
   const handleMouseUp = useCallback((e: React.MouseEvent) => {
     if (!isLongPressTriggeredRef.current) {
-      onClick?.(e);
+      onClickRef.current?.(e);
     }
     clearTimer();
-  }, [clearTimer, onClick]);
+  }, [clearTimer]);
 
   const handleMouseLeave = useCallback(() => {
     if (timerRef.current) {
@@ -98,9 +101,9 @@ export const useLongPress = (options: LongPressOptions) => {
       e.preventDefault();
       e.stopPropagation();
       const pos = getPosition(e);
-      onLongPress?.(e, pos);
+      onLongPressRef.current?.(e, pos);
     }
-  }, [enableContextMenu, onLongPress]);
+  }, [enableContextMenu]);
 
   const isMobile = typeof window !== 'undefined' && 'ontouchstart' in window;
 

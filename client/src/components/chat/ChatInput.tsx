@@ -639,20 +639,30 @@ const ChatInput: React.FC<ChatInputProps> = ({
           flex-shrink-0 transition-all duration-300 tour-chat-input-container
           ${isFocused ? 'shadow-lg' : 'shadow-sm'}
         `}
-        animate={{ paddingBottom: isKeyboardOpen ? Math.max(keyboardHeight - 40, 0) : 12 }}
+        animate={{
+          paddingBottom: isKeyboardOpen
+            ? Math.max(keyboardHeight - 40, 0)
+            : isMobile
+            ? 10
+            : 8,
+        }}
         transition={{ duration: 0.25, ease: 'easeOut' }}
-        style={{ paddingTop: 12, paddingLeft: 12, paddingRight: 12 }}
+        style={{
+          paddingTop: isMobile ? 10 : 8,
+          paddingLeft: isMobile ? 12 : 16,
+          paddingRight: isMobile ? 12 : 16,
+        }}
       >
         {/* 发言模式切换栏（角色说 / 本人说）与群内 @AI 快捷召唤 */}
         {(onSpeakerModeChange || roomAiMembers.length > 0 || aiThinkingNames.length > 0) && (
-          <div className="w-full max-w-full flex items-center justify-between gap-2 mb-2 px-1 overflow-x-auto scrollbar-none">
+          <div className="w-full max-w-full flex items-center justify-between gap-2 mb-1.5 px-1 overflow-x-auto scrollbar-none">
             <div className="flex items-center gap-1.5 shrink-0">
               {onSpeakerModeChange && (
                 <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
                   <button
                     type="button"
                     onClick={() => onSpeakerModeChange('character')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
+                    className={`px-2.5 py-0.5 sm:py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
                       speakerMode === 'character'
                         ? 'bg-sky-500 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
@@ -665,7 +675,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   <button
                     type="button"
                     onClick={() => onSpeakerModeChange('self')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
+                    className={`px-2.5 py-0.5 sm:py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
                       speakerMode === 'self'
                         ? 'bg-amber-500 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
@@ -948,7 +958,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 }}
                 onBlur={() => setIsFocused(false)}
                 placeholder={finalPlaceholder}
-                className={`w-full min-h-[42px] rounded-2xl ${isMobile ? 'pl-3.5 pr-10 py-2 text-base sm:text-sm' : 'px-4 py-2.5 text-sm'} transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
+                className={`w-full rounded-2xl ${isMobile ? 'min-h-[42px] pl-3.5 pr-10 py-2 text-base sm:text-sm' : 'min-h-[38px] px-4 py-2 text-sm'} transition-all duration-300 outline-none bg-gray-100 dark:bg-gray-800 ${isFocused ? 'bg-white dark:bg-gray-700 ring-2 ring-blue-500/50 shadow-md' : 'hover:bg-gray-50 dark:hover:bg-gray-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${aiSuggestion ? 'border-2 border-yellow-400/50' : ''}`}
                 disabled={disabled}
                 maxLength={2000}
                 autoComplete="off"

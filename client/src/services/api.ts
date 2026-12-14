@@ -261,6 +261,7 @@ export interface Room {
   headerBg?: string;
   accentColor?: string;
   lastMessage?: {
+    _id?: string;
     content: string;
     senderName: string;
     createdAt: string;
@@ -269,11 +270,60 @@ export interface Room {
   };
 }
 
+export function formatRoomLastMessagePreview(raw: {
+  content?: string | null;
+  is_action?: boolean;
+  is_recalled?: boolean;
+  is_emoji?: boolean;
+  is_audio?: boolean;
+  isAction?: boolean;
+  isRecalled?: boolean;
+  isEmoji?: boolean;
+  isAudio?: boolean;
+}): string {
+  const isRecalled = Boolean(raw.is_recalled ?? raw.isRecalled);
+  if (isRecalled) return '撤回了一条消息';
+  const isEmoji = Boolean(raw.is_emoji ?? raw.isEmoji);
+  if (isEmoji) return '[表情]';
+  const isAudio = Boolean(raw.is_audio ?? raw.isAudio);
+  if (isAudio) return '[语音消息]';
+
+  const text = String(raw.content || '').trim();
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.type === 'music') {
+          return `🎵 ${parsed.title || '分享音乐'}`;
+        }
+        if (parsed.type === 'gift') {
+          const giftTitle = parsed.itemName || parsed.giftName;
+          return `🎁 ${giftTitle ? `送出了 ${giftTitle}` : '送出一份礼物'}`;
+        }
+        if (
+          parsed.type === 'redpacket' ||
+          parsed.type === 'random' ||
+          parsed.type === 'fixed' ||
+          parsed.type === 'personal'
+        ) {
+          return `🧧 ${parsed.message || '发了一个红包'}`;
+        }
+      }
+    } catch {
+      // keep raw text fallback
+    }
+  }
+  return text;
+}
+
 export interface ReplyToInfo {
   _id: string;
   content: string;
   isRecalled: boolean;
   isDeleted: boolean;
+  isAudio?: boolean;
+  isEmoji?: boolean;
+  emojiUrl?: string;
 }
 
 export interface Message {
@@ -666,51 +716,56 @@ export const roomApi = {
       myPersonas[0] ||
       null;
 
-    // 填充每个房间最后一条消息（并发轻查询）
-    const roomIds = rooms.map((r) => r._id);
-    if (roomIds.length > 0) {
-      const { data: recentMsgs } = await supabase
-        .from('messages')
-        .select('room_id, content, is_action, is_recalled, metadata, created_at, personas:persona_id(id, name, display_name, avatar_url)')
-        .in('room_id', roomIds)
-        .eq('is_deleted', false)
-        .order('created_at', { ascending: false })
-        .limit(Math.max(20, roomIds.length * 3));
+    // 填充每个房间最后一条消息与消息总数（并发轻查询，避免单次 limit 漏掉低频群）
+    if (rooms.length > 0) {
+      await Promise.all(
+        rooms.map(async (room, idx) => {
+          const raw = rawRooms[idx] as any;
+          const myMember = raw?.room_members?.find((m: any) => m.user_id === user.id);
 
-      const latestByRoom = new Map<string, any>();
-      for (const m of recentMsgs || []) {
-        const rid = String((m as any).room_id);
-        if (!latestByRoom.has(rid)) {
-          latestByRoom.set(rid, m);
-        }
-      }
+          const [latestRes, countRes] = await Promise.all([
+            supabase
+              .from('messages')
+              .select('id, room_id, content, is_action, is_recalled, is_emoji, is_audio, metadata, created_at, personas:persona_id(id, name, display_name, avatar_url)')
+              .eq('room_id', room._id)
+              .eq('is_deleted', false)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle(),
+            supabase
+              .from('messages')
+              .select('id', { count: 'exact', head: true })
+              .eq('room_id', room._id)
+              .eq('is_deleted', false),
+          ]);
 
-      for (const room of rooms) {
-        const last = latestByRoom.get(room._id);
-        if (last) {
-          const meta = last.metadata && typeof last.metadata === 'object' ? last.metadata : {};
-          room.lastMessage = {
-            content: String(last.content || ''),
-            senderName: String(
-              last.personas?.display_name ||
-                last.personas?.name ||
-                meta.personaDisplayName ||
-                meta.personaName ||
-                meta.aiPersonaName ||
-                '旅人'
-            ),
-            createdAt: String(last.created_at),
-            isAction: Boolean(last.is_action),
-            isRecalled: Boolean(last.is_recalled),
-          };
-        }
-        const myMember = rawRooms
-          .find((r: any) => String(r.id) === room._id)
-          ?.room_members?.find((m: any) => m.user_id === user.id);
-        if (!myMember) {
-          room.unreadCount = 0;
-        }
-      }
+          room.messageCount = typeof countRes.count === 'number' ? countRes.count : 0;
+
+          const last = latestRes.data as any;
+          if (last) {
+            const meta = last.metadata && typeof last.metadata === 'object' ? last.metadata : {};
+            room.lastMessage = {
+              _id: String(last.id),
+              content: formatRoomLastMessagePreview(last),
+              senderName: String(
+                last.personas?.display_name ||
+                  last.personas?.name ||
+                  meta.personaDisplayName ||
+                  meta.personaName ||
+                  meta.aiPersonaName ||
+                  '旅人'
+              ),
+              createdAt: String(last.created_at),
+              isAction: Boolean(last.is_action),
+              isRecalled: Boolean(last.is_recalled),
+            };
+          }
+
+          if (!myMember) {
+            room.unreadCount = 0;
+          }
+        })
+      );
     }
 
     return { rooms, currentPersona };
@@ -815,7 +870,7 @@ export const roomApi = {
     if (replyIds.length > 0) {
       const { data: replyRows } = await supabase
         .from('messages')
-        .select('id, content, is_recalled, is_deleted')
+        .select('id, content, is_recalled, is_deleted, is_audio, is_emoji, emoji_url')
         .in('id', replyIds);
       for (const rr of replyRows || []) {
         replyMap.set(String(rr.id), {
@@ -823,6 +878,9 @@ export const roomApi = {
           content: String(rr.content || ''),
           isRecalled: Boolean(rr.is_recalled),
           isDeleted: Boolean(rr.is_deleted),
+          isAudio: Boolean(rr.is_audio),
+          isEmoji: Boolean(rr.is_emoji),
+          emojiUrl: rr.emoji_url ? String(rr.emoji_url) : undefined,
         });
       }
     }
@@ -1016,6 +1074,27 @@ export const roomApi = {
     }
 
     const msg = mapDbMessage(data as Record<string, any>);
+    if (options?.replyToId) {
+      const { data: replyRow } = await supabase
+        .from('messages')
+        .select('id, content, is_recalled, is_deleted, is_audio, is_emoji, emoji_url')
+        .eq('id', options.replyToId)
+        .maybeSingle();
+      if (replyRow) {
+        msg.replyTo = {
+          _id: String(replyRow.id),
+          content: String(replyRow.content || ''),
+          isRecalled: Boolean(replyRow.is_recalled),
+          isDeleted: Boolean(replyRow.is_deleted),
+          isAudio: Boolean(replyRow.is_audio),
+          isEmoji: Boolean(replyRow.is_emoji),
+          emojiUrl: replyRow.emoji_url ? String(replyRow.emoji_url) : undefined,
+        };
+      }
+    }
+    if (typeof window !== 'undefined' && /^[0-9a-f-]{36}$/i.test(roomId)) {
+      window.dispatchEvent(new CustomEvent('omnige:room-message-sent', { detail: msg }));
+    }
     return { success: true, message: msg };
   },
 
@@ -1128,6 +1207,9 @@ export const roomApi = {
       .update({ last_read_at: new Date().toISOString() })
       .eq('room_id', roomId)
       .eq('user_id', user.id);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('omnige:room-marked-read', { detail: { roomId } }));
+    }
     return { message: '已标记为已读' };
   },
 
@@ -1527,12 +1609,14 @@ export interface VoiceRoom {
   description: string;
   category: 'chat' | 'music' | 'game' | 'study' | 'rp';
   creatorId: string;
+  creatorPersonaId?: string;
   creatorName: string;
   creatorAvatar: string;
   creatorAvatarFrame?: string;
   isPublic: boolean;
   isActive: boolean;
   memberCount: number;
+  state?: Record<string, any>;
   createdAt: string;
 }
 
@@ -1553,9 +1637,16 @@ export const voiceApi = {
     description?: string;
     category?: string;
     isPublic?: boolean;
+    personaId?: string;
+    watchControlMode?: 'host_only' | 'host_and_admin' | 'host_admin_speaker';
   }): Promise<VoiceRoom> => {
     const user = await requireAuthUser();
-    const { activePersona } = await roomApi.getActivePersona().catch(() => ({ activePersona: null }));
+    let creatorPersonaId = data.personaId || null;
+    if (!creatorPersonaId) {
+      const { activePersona } = await roomApi.getActivePersona().catch(() => ({ activePersona: null }));
+      creatorPersonaId = activePersona?.personaId?._id || null;
+    }
+
     const { data: row, error } = await supabase
       .from('voice_rooms')
       .insert({
@@ -1563,14 +1654,30 @@ export const voiceApi = {
         description: (data.description || '').trim(),
         category: data.category || 'chat',
         creator_user_id: user.id,
-        creator_persona_id: activePersona?.personaId?._id || null,
+        creator_persona_id: creatorPersonaId,
         is_public: data.isPublic ?? true,
         is_active: true,
       })
       .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
       .single();
     if (error) throw error;
-    return mapDbVoiceRoom(row as Record<string, any>);
+
+    const mapped = mapDbVoiceRoom(row as Record<string, any>);
+    await supabase.rpc('rpc_voice_room_action', {
+      p_room_id: mapped._id,
+      p_action: 'init_state',
+      p_payload: {},
+    }).catch(() => {});
+
+    if (data.watchControlMode && data.watchControlMode !== 'host_only') {
+      await supabase.rpc('rpc_voice_room_action', {
+        p_room_id: mapped._id,
+        p_action: 'set_watch_control_mode',
+        p_payload: { controlMode: data.watchControlMode },
+      }).catch(() => {});
+    }
+
+    return mapped;
   },
 
   getRoomDetails: async (roomId: string): Promise<VoiceRoom> => {
@@ -1586,10 +1693,11 @@ export const voiceApi = {
 
   closeRoom: async (roomId: string) => {
     await requireAuthUser();
-    const { error } = await supabase
-      .from('voice_rooms')
-      .update({ is_active: false })
-      .eq('id', roomId);
+    const { error } = await supabase.rpc('rpc_voice_room_action', {
+      p_room_id: roomId,
+      p_action: 'close_room',
+      p_payload: {},
+    });
     if (error) throw error;
     return { message: '语音房已关闭' };
   },
@@ -1600,11 +1708,20 @@ export const voiceApi = {
       body: { roomId, uid },
     });
     if (error) {
-      return { appId: '', token: null as string | null };
+      return {
+        configured: false,
+        appId: '',
+        token: null as string | null,
+        tokenMode: 'error',
+        message: error.message || '获取语音配置失败',
+      };
     }
     return {
+      configured: Boolean(data?.configured && data?.appId),
       appId: String(data?.appId || ''),
       token: (data?.token as string | null) ?? null,
+      tokenMode: String(data?.tokenMode || 'unconfigured'),
+      message: typeof data?.message === 'string' ? data.message : undefined,
     };
   },
 };

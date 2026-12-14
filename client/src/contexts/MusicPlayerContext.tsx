@@ -227,9 +227,19 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     );
   }, []);
 
+  const currentTrackRef = useRef(currentTrack);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => {
+    currentTrackRef.current = currentTrack;
+  }, [currentTrack]);
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
   const notifyIframeLoaded = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
-    if (!win || !currentTrack || currentTrack.platform !== 'youtube') return;
+    const track = currentTrackRef.current;
+    if (!win || !track || track.platform !== 'youtube') return;
     try {
       win.postMessage(
         JSON.stringify({
@@ -241,7 +251,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       );
       setTimeout(() => {
         postYouTubeCommand('addEventListener', ['onStateChange']);
-        if (isPlaying) {
+        if (isPlayingRef.current) {
           postYouTubeCommand('playVideo');
         }
       }, 150);
@@ -249,7 +259,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       // ignore cross-origin postMessage errors
     }
     setIsBuffering(false);
-  }, [currentTrack, isPlaying, postYouTubeCommand]);
+  }, [postYouTubeCommand]);
 
   const reportTimeAndDuration = useCallback(
     (time?: number, dur?: number, playing?: boolean) => {

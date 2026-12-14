@@ -17,10 +17,13 @@ import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider } from './contexts/MusicPlayerContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
+import MailboxModal from './components/common/MailboxModal';
+import { notificationService } from './services/Notification';
 import { isCapacitorNative } from './lib/supabase';
 import { isTauriDesktop } from './utils/platform';
 import { useI18n } from './i18n/I18nContext';
 import CropStudioPage from './pages/CropStudioPage';
+import { P2PIncomingFeedOverlay } from './components/chat/P2PHistorySyncModal';
 
 const Router = isTauriDesktop() ? HashRouter : BrowserRouter;
 
@@ -164,6 +167,24 @@ function AppContent() {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
+  const [globalMailboxOpen, setGlobalMailboxOpen] = React.useState(false);
+
+  useEffect(() => {
+    notificationService.initNotification();
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('mailbox') === '1') {
+      params.delete('mailbox');
+      const nextSearch = params.toString();
+      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
+      const raf = requestAnimationFrame(() => setGlobalMailboxOpen(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    return undefined;
+  }, [location.pathname, location.search, navigate]);
+
   useEffect(() => {
     const handleShowToast = (e: CustomEvent) => {
       if (e.detail?.message) {
@@ -176,11 +197,16 @@ function AppContent() {
         navigate(detail.to, { replace: Boolean(detail.replace) });
       }
     };
+    const handleOpenMailbox = () => {
+      setGlobalMailboxOpen(true);
+    };
     window.addEventListener('showToast', handleShowToast as EventListener);
     window.addEventListener('omnige:navigate', handleGlobalNavigate);
+    window.addEventListener('omnige:open-mailbox', handleOpenMailbox);
     return () => {
       window.removeEventListener('showToast', handleShowToast as EventListener);
       window.removeEventListener('omnige:navigate', handleGlobalNavigate);
+      window.removeEventListener('omnige:open-mailbox', handleOpenMailbox);
     };
   }, [navigate]);
 
@@ -219,6 +245,8 @@ function AppContent() {
       <NavigationTracker />
       <PWAStatusPrompt />
       <GlobalMusicPlayerBar />
+      <MailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
+      {isAppReadyForAFK && <P2PIncomingFeedOverlay />}
 
       <AnimatePresence mode="wait" initial={false}>
         <motion.div

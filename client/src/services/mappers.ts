@@ -346,13 +346,15 @@ export function mapDbVoiceRoom(row: Record<string, any>): VoiceRoom {
     name: String(row.name || '语音聊天室'),
     description: String(row.description || ''),
     category: (row.category as VoiceRoom['category']) || 'chat',
-    creatorId: String(row.creator_persona_id || row.creator_user_id || ''),
+    creatorId: String(row.creator_user_id || ''),
+    creatorPersonaId: row.creator_persona_id ? String(row.creator_persona_id) : undefined,
     creatorName: String(creator?.display_name || creator?.name || '房主'),
     creatorAvatar: creator?.avatar_url || DEFAULT_AVATAR_URL,
     creatorAvatarFrame: equipped.avatarFrame || undefined,
     isPublic: row.is_public !== false,
     isActive: row.is_active !== false,
     memberCount: Number(row.member_count ?? 1),
+    state: row.state && typeof row.state === 'object' ? row.state : undefined,
     createdAt: String(row.created_at || new Date().toISOString()),
   };
 }
