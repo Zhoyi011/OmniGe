@@ -1,7 +1,15 @@
 // client/src/services/Notification.ts
-// 浏览器与 PWA 原生系统通知服务（优先 Service Worker registration.showNotification，降级 new Notification；集成 Capacitor LocalNotifications 原生通知）
+// 跨端系统通知服务：Capacitor 原生本地通知（零字面量导入，防 Rollup 报错）+ Web/PWA Service Worker + 浏览器 Notification 降级
 
 import { isCapacitorNative } from '../lib/supabase';
+import {
+  buildRoomNotificationPayload,
+  computeSafeNotificationId,
+  mapCapacitorPermissionDisplay,
+  parseNotificationNavigation,
+  type NormalizedNotificationPermission,
+  type NotificationNavigationTarget,
+} from './notificationHelpers';
 
 interface Message {
   _id: string;
@@ -39,45 +47,70 @@ export interface SystemNotificationExtraOptions extends NotificationOptions {
   url?: string;
   openMailbox?: boolean;
   silentAlert?: boolean;
+  group?: string;
 }
 
-interface CapacitorLocalNotificationItem {
+interface LocalNotificationScheduleItem {
+  id: number;
   title: string;
   body: string;
-  id: number;
   channelId?: string;
+  group?: string;
+  autoCancel?: boolean;
   extra?: Record<string, unknown>;
 }
 
-interface CapacitorLocalNotificationsPlugin {
+interface LocalNotificationActionEvent {
+  actionId?: string;
+  notification?: {
+    extra?: unknown;
+    data?: unknown;
+  };
+}
+
+interface LocalNotificationsBridge {
   checkPermissions: () => Promise<{ display?: string }>;
   requestPermissions: () => Promise<{ display?: string }>;
-  schedule: (options: { notifications: CapacitorLocalNotificationItem[] }) => Promise<unknown>;
-  addListener: (
-    eventName: 'localNotificationActionPerformed',
-    cb: (event: { notification?: { extra?: { url?: string; openMailbox?: boolean } } }) => void
-  ) => Promise<unknown>;
   createChannel: (channel: {
     id: string;
     name: string;
     description?: string;
     importance?: number;
     visibility?: number;
-    sound?: string;
     vibration?: boolean;
-  }) => Promise<unknown>;
+    lights?: boolean;
+    sound?: string;
+  }) => Promise<void>;
+  schedule: (options: { notifications: LocalNotificationScheduleItem[] }) => Promise<unknown>;
+  addListener: (
+    eventName: 'localNotificationActionPerformed',
+    listener: (event: LocalNotificationActionEvent) => void
+  ) => Promise<{ remove: () => Promise<void> }>;
+}
+
+interface CapacitorBridgeGlobal {
+  Plugins?: {
+    LocalNotifications?: LocalNotificationsBridge;
+  };
+  isNativePlatform?: () => boolean;
+  isPluginAvailable?: (name: string) => boolean;
+  registerPlugin?: <T>(pluginName: string) => T;
 }
 
 const PERMISSION_EVENT = 'omnige:notification-permission-changed';
+const CHAT_CHANNEL_ID = 'omnige_chat_channel';
 
 class NotificationService {
   private originalTitle: string;
   private interval: ReturnType<typeof setInterval> | null = null;
-  private unreadCount: number = 0;
+  private unreadCount = 0;
   private audioContext: AudioContext | null = null;
   private swListenerBound = false;
-  private nativePermState: 'granted' | 'denied' | 'prompt' = 'prompt';
+  private nativePermState: 'granted' | 'denied' | 'default' = 'default';
   private nativeListenerInitialized = false;
+  private nativeChannelReady = false;
+  private cachedNativePlugin: LocalNotificationsBridge | null = null;
+  private pendingNavigation: NotificationNavigationTarget | null = null;
   private config: NotificationConfig = {
     soundEnabled: true,
     desktopEnabled: true,
@@ -101,18 +134,6 @@ class NotificationService {
           this.stopTitleFlashing();
         }
       });
-    }
-  }
-
-  private async loadLocalNotifications(): Promise<CapacitorLocalNotificationsPlugin | null> {
-    try {
-      const pkg = ['@capacitor', 'local-notifications'].join('/');
-      const mod = (await import(/* @vite-ignore */ pkg)) as {
-        LocalNotifications?: CapacitorLocalNotificationsPlugin;
-      };
-      return mod?.LocalNotifications ?? null;
-    } catch {
-      return null;
     }
   }
 
@@ -140,21 +161,113 @@ class NotificationService {
     return { ...this.config };
   }
 
+  private emitPermissionChanged() {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
+    );
+  }
+
+  /**
+   * 安全加载 Capacitor LocalNotifications 原生插件：
+   * 1. 优先复用原生注入的 window.Capacitor.Plugins.LocalNotifications
+   * 2. 次选通过变量拼接动态导入（彻底规避 Vite/Rollup 静态解析报错）
+   * 3. 兜底使用 Capacitor.registerPlugin('LocalNotifications') 绑定原生桥接代理
+   */
+  private async resolveNativePlugin(): Promise<LocalNotificationsBridge | null> {
+    if (!isCapacitorNative() || typeof window === 'undefined') return null;
+    if (this.cachedNativePlugin) return this.cachedNativePlugin;
+
+    const cap = (window as unknown as { Capacitor?: CapacitorBridgeGlobal }).Capacitor;
+    if (cap?.Plugins?.LocalNotifications) {
+      this.cachedNativePlugin = cap.Plugins.LocalNotifications;
+      return this.cachedNativePlugin;
+    }
+
+    try {
+      const pluginPkg = ['@capacitor', 'local-notifications'].join('/');
+      const mod = (await import(/* @vite-ignore */ pluginPkg)) as {
+        LocalNotifications?: LocalNotificationsBridge;
+      };
+      if (mod?.LocalNotifications) {
+        this.cachedNativePlugin = mod.LocalNotifications;
+        return this.cachedNativePlugin;
+      }
+    } catch {
+      // Packaged WebView without import map falls through to Capacitor native bridge registration
+    }
+
+    if (typeof cap?.registerPlugin === 'function') {
+      try {
+        const plugin = cap.registerPlugin<LocalNotificationsBridge>('LocalNotifications');
+        if (plugin) {
+          this.cachedNativePlugin = plugin;
+          return plugin;
+        }
+      } catch {
+        // fall through to @capacitor/core dynamic registration
+      }
+    }
+
+    try {
+      const corePkg = ['@capacitor', 'core'].join('/');
+      const coreMod = (await import(/* @vite-ignore */ corePkg)) as {
+        registerPlugin?: <T>(pluginName: string) => T;
+      };
+      if (typeof coreMod?.registerPlugin === 'function') {
+        const plugin = coreMod.registerPlugin<LocalNotificationsBridge>('LocalNotifications');
+        if (plugin) {
+          this.cachedNativePlugin = plugin;
+          return plugin;
+        }
+      }
+    } catch {
+      // ignore if core package cannot be resolved
+    }
+
+    return null;
+  }
+
+  private async ensureNativeChannel(plugin: LocalNotificationsBridge): Promise<void> {
+    if (this.nativeChannelReady || typeof plugin.createChannel !== 'function') return;
+    this.nativeChannelReady = true;
+    try {
+      // 省略 sound 字段以使用 Android 系统默认高优先级通知铃声（传入不存在的 raw 文件名会导致静音）
+      await plugin.createChannel({
+        id: CHAT_CHANNEL_ID,
+        name: '万物阁聊天通知',
+        description: '群聊与私聊消息高优先级横幅与提示音通知',
+        importance: 5,
+        visibility: 1,
+        vibration: true,
+        lights: true,
+      });
+    } catch {
+      this.nativeChannelReady = false;
+    }
+  }
+
   private handleNotificationAction(url?: string, openMailbox?: boolean) {
     if (typeof window === 'undefined') return;
+    const target = parseNotificationNavigation({ url, openMailbox }, '/chat');
+    this.pendingNavigation = target;
     try {
       window.focus();
     } catch {
       // ignore focus error
     }
-    if (url) {
-      window.dispatchEvent(new CustomEvent('omnige:navigate', { detail: { to: url } }));
-    }
-    if (openMailbox) {
+    window.dispatchEvent(new CustomEvent('omnige:navigate', { detail: { to: target.url } }));
+    if (target.openMailbox) {
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('omnige:open-mailbox'));
       }, 60);
     }
+  }
+
+  consumePendingNavigation(): NotificationNavigationTarget | null {
+    const next = this.pendingNavigation;
+    this.pendingNavigation = null;
+    return next;
   }
 
   initNotification() {
@@ -163,32 +276,28 @@ class NotificationService {
     if (isCapacitorNative()) {
       if (!this.nativeListenerInitialized) {
         this.nativeListenerInitialized = true;
-        void this.loadLocalNotifications().then((LocalNotifications) => {
-          if (!LocalNotifications) return;
-          void LocalNotifications.checkPermissions()
+        void this.resolveNativePlugin().then((plugin) => {
+          if (!plugin) return;
+
+          void this.ensureNativeChannel(plugin);
+
+          void plugin
+            .checkPermissions()
             .then((res) => {
-              this.nativePermState =
-                res.display === 'granted' ? 'granted' : res.display === 'denied' ? 'denied' : 'prompt';
-              window.dispatchEvent(
-                new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
-              );
+              this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
+              this.emitPermissionChanged();
             })
             .catch(() => {});
 
-          LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
-            const extra = event.notification?.extra;
-            this.handleNotificationAction(extra?.url, Boolean(extra?.openMailbox));
-          }).catch(() => {});
-
-          LocalNotifications.createChannel({
-            id: 'omnige_chat_channel',
-            name: '万物阁聊天通知',
-            description: '群聊与私聊消息高优先级通知',
-            importance: 5,
-            visibility: 1,
-            sound: 'default',
-            vibration: true,
-          }).catch(() => {});
+          if (typeof plugin.addListener === 'function') {
+            void plugin
+              .addListener('localNotificationActionPerformed', (event) => {
+                const payload = event.notification?.extra ?? event.notification?.data;
+                const target = parseNotificationNavigation(payload, '/chat');
+                this.handleNotificationAction(target.url, target.openMailbox);
+              })
+              .catch(() => {});
+          }
         });
       }
       return;
@@ -197,7 +306,7 @@ class NotificationService {
     if (!this.swListenerBound && 'serviceWorker' in navigator) {
       this.swListenerBound = true;
       navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
-        const payload = event.data;
+        const payload = event.data as { type?: string; url?: string; openMailbox?: boolean } | null;
         if (payload?.type === 'NOTIFICATION_CLICK') {
           this.handleNotificationAction(payload.url, Boolean(payload.openMailbox));
         }
@@ -209,9 +318,7 @@ class NotificationService {
         .query({ name: 'notifications' as PermissionName })
         .then((permStatus) => {
           permStatus.onchange = () => {
-            window.dispatchEvent(
-              new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
-            );
+            this.emitPermissionChanged();
           };
         })
         .catch(() => {
@@ -220,7 +327,7 @@ class NotificationService {
     }
   }
 
-  subscribePermissionChange(cb: (status: NotificationPermission | 'unsupported') => void): () => void {
+  subscribePermissionChange(cb: (status: NormalizedNotificationPermission) => void): () => void {
     if (typeof window === 'undefined') return () => {};
     const handler = () => cb(this.getPermissionStatus());
     window.addEventListener(PERMISSION_EVENT, handler);
@@ -265,31 +372,29 @@ class NotificationService {
   }
 
   isSystemNotificationSupported(): boolean {
-    return true;
+    if (isCapacitorNative()) return true;
+    return typeof window !== 'undefined' && ('Notification' in window || 'serviceWorker' in navigator);
   }
 
-  getPermissionStatus(): NotificationPermission | 'unsupported' {
+  getPermissionStatus(): NormalizedNotificationPermission {
     if (isCapacitorNative()) {
-      return this.nativePermState as NotificationPermission;
+      return this.nativePermState;
     }
-    if (typeof window === 'undefined' || !('Notification' in window)) return 'prompt';
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return window.Notification.permission;
   }
 
-  async checkPermissionAsync(): Promise<NotificationPermission | 'unsupported'> {
+  async checkPermissionAsync(): Promise<NormalizedNotificationPermission> {
     if (isCapacitorNative()) {
       try {
-        const LocalNotifications = await this.loadLocalNotifications();
-        if (!LocalNotifications) return 'prompt';
-        const res = await LocalNotifications.checkPermissions();
-        this.nativePermState =
-          res.display === 'granted' ? 'granted' : res.display === 'denied' ? 'denied' : 'prompt';
-        window.dispatchEvent(
-          new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
-        );
-        return this.nativePermState as NotificationPermission;
+        const plugin = await this.resolveNativePlugin();
+        if (!plugin) return this.nativePermState;
+        const res = await plugin.checkPermissions();
+        this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
+        this.emitPermissionChanged();
+        return this.nativePermState;
       } catch {
-        return 'prompt';
+        return this.nativePermState;
       }
     }
     return this.getPermissionStatus();
@@ -305,37 +410,54 @@ class NotificationService {
     }
     if (!this.config.desktopEnabled || !this.isSystemNotificationSupported()) return false;
 
-    const targetUrl = options?.url || '/chat';
-    const openMailbox = Boolean(options?.openMailbox);
+    const target = parseNotificationNavigation(
+      { url: options?.url, openMailbox: options?.openMailbox },
+      '/chat'
+    );
 
     if (isCapacitorNative()) {
       try {
-        const LocalNotifications = await this.loadLocalNotifications();
-        if (!LocalNotifications) return false;
+        const plugin = await this.resolveNativePlugin();
+        if (!plugin) return false;
 
-        const perm = await LocalNotifications.checkPermissions();
-        if (perm.display !== 'granted') {
-          const req = await LocalNotifications.requestPermissions();
-          this.nativePermState = req.display === 'granted' ? 'granted' : 'denied';
-          window.dispatchEvent(
-            new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
-          );
-          if (req.display !== 'granted') return false;
+        await this.ensureNativeChannel(plugin);
+
+        const perm = await plugin.checkPermissions();
+        const current = mapCapacitorPermissionDisplay(perm?.display);
+        if (current !== 'granted') {
+          const req = await plugin.requestPermissions();
+          this.nativePermState = mapCapacitorPermissionDisplay(req?.display);
+          this.emitPermissionChanged();
+          if (this.nativePermState !== 'granted') return false;
         } else {
           this.nativePermState = 'granted';
+          this.emitPermissionChanged();
         }
 
-        await LocalNotifications.schedule({
+        const extraData: Record<string, unknown> = {
+          url: target.url,
+          openMailbox: target.openMailbox,
+        };
+        if (options?.data && typeof options.data === 'object') {
+          const dataRec = options.data as Record<string, unknown>;
+          if (typeof dataRec.roomId === 'string') extraData.roomId = dataRec.roomId;
+          if (typeof dataRec.messageId === 'string') extraData.messageId = dataRec.messageId;
+        }
+
+        const notifId = computeSafeNotificationId(
+          options?.tag ? `${options.tag}-${Date.now()}` : `${title}-${Date.now()}`
+        );
+
+        await plugin.schedule({
           notifications: [
             {
+              id: notifId,
               title,
               body: options?.body || '',
-              id: Math.floor(Math.random() * 2000000000) + 1,
-              channelId: 'omnige_chat_channel',
-              extra: {
-                url: targetUrl,
-                openMailbox,
-              },
+              channelId: CHAT_CHANNEL_ID,
+              group: options?.group || options?.tag,
+              autoCancel: true,
+              extra: extraData,
             },
           ],
         });
@@ -351,14 +473,15 @@ class NotificationService {
     delete (nativeRest as SystemNotificationExtraOptions).url;
     delete (nativeRest as SystemNotificationExtraOptions).openMailbox;
     delete (nativeRest as SystemNotificationExtraOptions).silentAlert;
+    delete (nativeRest as SystemNotificationExtraOptions).group;
 
     const mergedOptions: NotificationOptions = {
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
       ...nativeRest,
       data: {
-        url: targetUrl,
-        openMailbox,
+        url: target.url,
+        openMailbox: target.openMailbox,
         ...(nativeRest.data && typeof nativeRest.data === 'object' ? nativeRest.data : {}),
       },
     };
@@ -386,7 +509,7 @@ class NotificationService {
         const notification = new window.Notification(title, mergedOptions);
         notification.onclick = () => {
           notification.close();
-          this.handleNotificationAction(targetUrl, openMailbox);
+          this.handleNotificationAction(target.url, target.openMailbox);
         };
         if (this.config.autoCloseDelay > 0) {
           setTimeout(() => notification.close(), this.config.autoCloseDelay);
@@ -408,13 +531,13 @@ class NotificationService {
     avatar?: string;
     messageId?: string;
   }) {
-    const title = params.roomName || '万物阁群聊';
-    const body = `${params.senderName}: ${params.content || '发来了一条新消息'}`;
-    await this.showSystemNotification(title, {
-      body,
-      icon: params.avatar || '/pwa-192x192.png',
-      tag: `room-${params.roomId}`,
-      url: `/chat/${params.roomId}`,
+    const payload = buildRoomNotificationPayload(params);
+    await this.showSystemNotification(payload.title, {
+      body: payload.body,
+      icon: payload.icon,
+      tag: payload.tag,
+      group: payload.group,
+      url: payload.url,
       silentAlert: false,
       data: {
         roomId: params.roomId,
@@ -452,7 +575,7 @@ class NotificationService {
     });
   }
 
-  startTitleFlashing(message: string = '💬 新消息', count: number = this.unreadCount) {
+  startTitleFlashing(message = '💬 新消息', count: number = this.unreadCount) {
     if (!this.config.flashTitleEnabled || typeof document === 'undefined') return;
     this.unreadCount = count;
     if (this.interval) return;
@@ -526,14 +649,13 @@ class NotificationService {
   async requestPermission(): Promise<boolean> {
     if (isCapacitorNative()) {
       try {
-        const LocalNotifications = await this.loadLocalNotifications();
-        if (!LocalNotifications) return false;
-        const req = await LocalNotifications.requestPermissions();
-        this.nativePermState = req.display === 'granted' ? 'granted' : 'denied';
-        window.dispatchEvent(
-          new CustomEvent(PERMISSION_EVENT, { detail: this.getPermissionStatus() })
-        );
-        return req.display === 'granted';
+        const plugin = await this.resolveNativePlugin();
+        if (!plugin) return false;
+        await this.ensureNativeChannel(plugin);
+        const req = await plugin.requestPermissions();
+        this.nativePermState = mapCapacitorPermissionDisplay(req?.display);
+        this.emitPermissionChanged();
+        return this.nativePermState === 'granted';
       } catch {
         return false;
       }
@@ -542,7 +664,7 @@ class NotificationService {
     if (window.Notification.permission === 'granted') return true;
     try {
       const result = await window.Notification.requestPermission();
-      window.dispatchEvent(new CustomEvent(PERMISSION_EVENT, { detail: result }));
+      this.emitPermissionChanged();
       return result === 'granted';
     } catch {
       return false;
