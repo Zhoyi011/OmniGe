@@ -165,6 +165,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     lyricsState,
     activeLyricIndex,
     canReturnToOrigin,
+    backgroundNotice,
+    dismissBackgroundNotice,
     audioRef,
     iframeRef,
     togglePlayPause,
@@ -178,6 +180,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     returnToOrigin,
     notifyIframeLoaded,
     reportTimeAndDuration,
+    reportBuffering,
+    reportPlaybackError,
   } = useMusicPlayer();
 
   const hasTrack = Boolean(currentTrack);
@@ -659,9 +663,15 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             const el = e.currentTarget;
             reportTimeAndDuration(el.currentTime, el.duration, !el.paused);
           }}
+          onWaiting={() => reportBuffering(true)}
+          onPlaying={() => {
+            reportBuffering(false);
+            reportTimeAndDuration(undefined, undefined, true);
+          }}
           onPlay={() => reportTimeAndDuration(undefined, undefined, true)}
           onPause={() => reportTimeAndDuration(undefined, undefined, false)}
           onEnded={() => reportTimeAndDuration(duration, duration, false)}
+          onError={() => reportPlaybackError('该音频流暂无法加载，请切换音源或在原平台打开')}
         />
       )}
 
@@ -781,6 +791,24 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   title={currentTrack.title}
                 />
               </div>
+            </div>
+          )}
+
+          {/* Gentle Background Playback Compatibility Notice for Restricted Embedded Streams */}
+          {backgroundNotice && (
+            <div className="mx-4 mt-2.5 px-3 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] leading-snug flex items-start justify-between gap-2 shrink-0">
+              <div className="flex items-start gap-1.5 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
+                <span>{backgroundNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={dismissBackgroundNotice}
+                className="shrink-0 text-amber-600/80 hover:text-amber-800 dark:text-amber-300 dark:hover:text-white p-0.5 cursor-pointer"
+                aria-label="关闭后台播放提示"
+              >
+                <X className="w-3 h-3" />
+              </button>
             </div>
           )}
 

@@ -203,6 +203,15 @@ function AppContent() {
     window.addEventListener('showToast', handleShowToast as EventListener);
     window.addEventListener('omnige:navigate', handleGlobalNavigate);
     window.addEventListener('omnige:open-mailbox', handleOpenMailbox);
+
+    const pendingNav = notificationService.consumePendingNavigation();
+    if (pendingNav?.url) {
+      navigate(pendingNav.url);
+      if (pendingNav.openMailbox) {
+        setTimeout(() => setGlobalMailboxOpen(true), 60);
+      }
+    }
+
     return () => {
       window.removeEventListener('showToast', handleShowToast as EventListener);
       window.removeEventListener('omnige:navigate', handleGlobalNavigate);

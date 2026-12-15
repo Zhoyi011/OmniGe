@@ -87,6 +87,10 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    '<uses-permission android:name="android.permission.VIBRATE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
     '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
   ];
   const missingPermissions = requiredPermissions.filter((perm) => {
@@ -95,14 +99,29 @@ if (fs.existsSync(manifestPath)) {
   });
 
   if (missingPermissions.length > 0) {
-    const permBlock = `\n    <!-- OMNIGE_VOICE_PERMISSIONS -->\n    ${missingPermissions.join('\n    ')}\n`;
+    const permBlock = `\n    <!-- OMNIGE_NATIVE_PERMISSIONS -->\n    ${missingPermissions.join('\n    ')}\n`;
     if (manifest.includes('<application')) {
       manifest = manifest.replace(/(\s*<application\b)/, `${permBlock}$1`);
     } else {
       manifest = manifest.replace(/(<\/manifest>)/, `${permBlock}$1`);
     }
     manifestChanged = true;
-    console.log(`✅ [configure-android] Added ${missingPermissions.length} audio permissions to AndroidManifest.xml`);
+    console.log(`✅ [configure-android] Added ${missingPermissions.length} permissions to AndroidManifest.xml`);
+  }
+
+  if (!manifest.includes('.MediaPlaybackForegroundService')) {
+    const serviceDecl = `
+        <!-- OMNIGE_MEDIA_PLAYBACK_SERVICE -->
+        <service
+            android:name=".MediaPlaybackForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />`;
+    if (manifest.includes('</application>')) {
+      manifest = manifest.replace(/(<\/application>)/, `${serviceDecl}\n    $1`);
+      manifestChanged = true;
+      console.log('✅ [configure-android] Registered MediaPlaybackForegroundService in AndroidManifest.xml');
+    }
   }
 
   if (manifestChanged) {
@@ -110,7 +129,7 @@ if (fs.existsSync(manifestPath)) {
   }
 }
 
-// 2b. Patch MainActivity.java so Android WebView grants WebRTC AUDIO_CAPTURE when RECORD_AUDIO is granted
+// 2b. Patch MainActivity.java & inject MediaPlaybackForegroundService + MediaPlaybackPlugin
 const javaSrcDir = path.join(androidDir, 'app', 'src', 'main', 'java');
 function findMainActivityFile(dir) {
   if (!fs.existsSync(dir)) return null;
@@ -128,10 +147,572 @@ function findMainActivityFile(dir) {
 
 const mainActivityJavaPath = findMainActivityFile(javaSrcDir);
 if (mainActivityJavaPath) {
-  let javaCode = fs.readFileSync(mainActivityJavaPath, 'utf-8');
-  if (!javaCode.includes('OMNIGE_VOICE_PERMISSIONS')) {
-    const pkgMatch = javaCode.match(/^package\s+([^;]+);/m);
-    const packageDecl = pkgMatch ? `package ${pkgMatch[1]};` : 'package com.omnige.app;';
+  const existingJavaCode = fs.readFileSync(mainActivityJavaPath, 'utf-8');
+  const pkgMatch = existingJavaCode.match(/^package\s+([^;]+);/m);
+  const packageName = pkgMatch ? pkgMatch[1].trim() : 'com.omnige.app';
+  const packageDecl = `package ${packageName};`;
+  const appJavaDir = path.dirname(mainActivityJavaPath);
+
+  const mediaServiceJava = `${packageDecl}
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MediaPlaybackForegroundService extends Service {
+    public static final String CHANNEL_ID = "omnige_media_playback";
+    public static final int NOTIFICATION_ID = 7021;
+
+    public static final String ACTION_UPDATE = "com.omnige.app.action.MEDIA_UPDATE";
+    public static final String ACTION_TOGGLE_PLAY_PAUSE = "com.omnige.app.action.MEDIA_TOGGLE";
+    public static final String ACTION_STOP = "com.omnige.app.action.MEDIA_STOP";
+
+    public static final String EXTRA_TITLE = "title";
+    public static final String EXTRA_ARTIST = "artist";
+    public static final String EXTRA_ALBUM = "album";
+    public static final String EXTRA_COVER_URL = "coverUrl";
+    public static final String EXTRA_IS_PLAYING = "isPlaying";
+    public static final String EXTRA_DURATION = "duration";
+    public static final String EXTRA_CURRENT_TIME = "currentTime";
+
+    private MediaSession mediaSession;
+    private PowerManager.WakeLock wakeLock;
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
+
+    private String currentTitle = "万物阁音乐";
+    private String currentArtist = "正在播放";
+    private String currentAlbum = "万物阁";
+    private String currentCoverUrl = "";
+    private Bitmap cachedCoverBitmap = null;
+    private boolean currentIsPlaying = false;
+    private double currentDurationSec = 0;
+    private double currentTimeSec = 0;
+
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (currentIsPlaying) {
+                currentIsPlaying = false;
+                MediaPlaybackPlugin.setPlaybackActive(false);
+                MediaPlaybackPlugin.emitMediaAction("pause", null);
+                updateMediaSessionAndNotification();
+            }
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+
+        mediaSession = new MediaSession(this, "OmniGeMediaSession");
+        mediaSession.setCallback(new MediaSession.Callback() {
+            @Override
+            public void onPlay() {
+                currentIsPlaying = true;
+                MediaPlaybackPlugin.setPlaybackActive(true);
+                requestAudioFocusIfNeeded();
+                acquireWakeLockIfNeeded();
+                MediaPlaybackPlugin.emitMediaAction("play", null);
+                updateMediaSessionAndNotification();
+            }
+
+            @Override
+            public void onPause() {
+                currentIsPlaying = false;
+                MediaPlaybackPlugin.setPlaybackActive(false);
+                releaseWakeLock();
+                MediaPlaybackPlugin.emitMediaAction("pause", null);
+                updateMediaSessionAndNotification();
+            }
+
+            @Override
+            public void onStop() {
+                MediaPlaybackPlugin.setPlaybackActive(false);
+                MediaPlaybackPlugin.emitMediaAction("stop", null);
+                stopSelfCleanly();
+            }
+
+            @Override
+            public void onSeekTo(long pos) {
+                double sec = Math.max(0.0, pos / 1000.0);
+                currentTimeSec = sec;
+                MediaPlaybackPlugin.emitMediaAction("seekto", sec);
+                updateMediaSessionAndNotification();
+            }
+
+            @Override
+            public void onSkipToNext() {
+                MediaPlaybackPlugin.emitMediaAction("nexttrack", null);
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                MediaPlaybackPlugin.emitMediaAction("previoustrack", null);
+            }
+        });
+        mediaSession.setActive(true);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            return START_NOT_STICKY;
+        }
+        String action = intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            MediaPlaybackPlugin.setPlaybackActive(false);
+            MediaPlaybackPlugin.emitMediaAction("stop", null);
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_TOGGLE_PLAY_PAUSE.equals(action)) {
+            if (currentIsPlaying) {
+                currentIsPlaying = false;
+                MediaPlaybackPlugin.setPlaybackActive(false);
+                releaseWakeLock();
+                MediaPlaybackPlugin.emitMediaAction("pause", null);
+            } else {
+                currentIsPlaying = true;
+                MediaPlaybackPlugin.setPlaybackActive(true);
+                requestAudioFocusIfNeeded();
+                acquireWakeLockIfNeeded();
+                MediaPlaybackPlugin.emitMediaAction("play", null);
+            }
+            updateMediaSessionAndNotification();
+            return START_STICKY;
+        }
+
+        String nextTitle = intent.getStringExtra(EXTRA_TITLE);
+        String nextArtist = intent.getStringExtra(EXTRA_ARTIST);
+        String nextAlbum = intent.getStringExtra(EXTRA_ALBUM);
+        String nextCover = intent.getStringExtra(EXTRA_COVER_URL);
+        if (nextTitle != null && !nextTitle.isEmpty()) currentTitle = nextTitle;
+        if (nextArtist != null && !nextArtist.isEmpty()) currentArtist = nextArtist;
+        if (nextAlbum != null && !nextAlbum.isEmpty()) currentAlbum = nextAlbum;
+
+        currentIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true);
+        currentDurationSec = Math.max(0, intent.getDoubleExtra(EXTRA_DURATION, 0));
+        currentTimeSec = Math.max(0, intent.getDoubleExtra(EXTRA_CURRENT_TIME, 0));
+        MediaPlaybackPlugin.setPlaybackActive(currentIsPlaying);
+
+        if (currentIsPlaying) {
+            requestAudioFocusIfNeeded();
+            acquireWakeLockIfNeeded();
+        } else {
+            releaseWakeLock();
+        }
+
+        if (nextCover != null && !nextCover.equals(currentCoverUrl)) {
+            currentCoverUrl = nextCover;
+            cachedCoverBitmap = null;
+            fetchCoverBitmapAsync(nextCover);
+        }
+
+        updateMediaSessionAndNotification();
+        return START_STICKY;
+    }
+
+    private void fetchCoverBitmapAsync(final String urlStr) {
+        if (urlStr == null || urlStr.trim().isEmpty()) return;
+        artworkExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(3000);
+                conn.setReadTimeout(3000);
+                conn.setInstanceFollowRedirects(true);
+                conn.connect();
+                if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                    try (InputStream is = conn.getInputStream()) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                        Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
+                        if (raw != null) {
+                            int maxDim = 256;
+                            int w = raw.getWidth();
+                            int h = raw.getHeight();
+                            Bitmap scaled = raw;
+                            if (w > maxDim || h > maxDim) {
+                                float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
+                                scaled = Bitmap.createScaledBitmap(raw, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+                                if (scaled != raw) raw.recycle();
+                            }
+                            final Bitmap finalBmp = scaled;
+                            mainHandler.post(() -> {
+                                if (urlStr.equals(currentCoverUrl)) {
+                                    cachedCoverBitmap = finalBmp;
+                                    updateMediaSessionAndNotification();
+                                }
+                            });
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // ignore artwork fetch error
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private void updateMediaSessionAndNotification() {
+        if (mediaSession == null) return;
+
+        MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationSec > 0 ? Math.round(currentDurationSec * 1000.0) : -1L);
+        if (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled()) {
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cachedCoverBitmap);
+        }
+        mediaSession.setMetadata(metaBuilder.build());
+
+        long actions = PlaybackState.ACTION_PLAY
+            | PlaybackState.ACTION_PAUSE
+            | PlaybackState.ACTION_PLAY_PAUSE
+            | PlaybackState.ACTION_STOP
+            | PlaybackState.ACTION_SEEK_TO
+            | PlaybackState.ACTION_SKIP_TO_NEXT
+            | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+
+        PlaybackState state = new PlaybackState.Builder()
+            .setActions(actions)
+            .setState(
+                currentIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                Math.round(currentTimeSec * 1000.0),
+                currentIsPlaying ? 1.0f : 0.0f
+            )
+            .build();
+        mediaSession.setPlaybackState(state);
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        Intent launchIntent = new Intent(this, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, launchIntent, piFlags);
+
+        Intent toggleIntent = new Intent(this, MediaPlaybackForegroundService.class);
+        toggleIntent.setAction(ACTION_TOGGLE_PLAY_PAUSE);
+        PendingIntent togglePi = PendingIntent.getService(this, 1, toggleIntent, piFlags);
+
+        Intent stopIntent = new Intent(this, MediaPlaybackForegroundService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(this, 2, stopIntent, piFlags);
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? new Notification.Builder(this, CHANNEL_ID)
+            : new Notification.Builder(this);
+
+        int smallIcon = getApplicationInfo().icon != 0
+            ? getApplicationInfo().icon
+            : android.R.drawable.ic_media_play;
+
+        Notification.Action playPauseAction = new Notification.Action.Builder(
+            currentIsPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+            currentIsPlaying ? "暂停" : "播放",
+            togglePi
+        ).build();
+
+        Notification.Action stopAction = new Notification.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "关闭",
+            stopPi
+        ).build();
+
+        builder
+            .setContentTitle(currentTitle)
+            .setContentText(currentArtist)
+            .setSubText(currentAlbum)
+            .setSmallIcon(smallIcon)
+            .setContentIntent(contentIntent)
+            .setOngoing(currentIsPlaying)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(playPauseAction)
+            .addAction(stopAction)
+            .setStyle(new Notification.MediaStyle()
+                .setMediaSession(mediaSession.getSessionToken())
+                .setShowActionsInCompactView(0, 1));
+
+        if (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled()) {
+            builder.setLargeIcon(cachedCoverBitmap);
+        }
+
+        Notification notification = builder.build();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "万物阁音乐后台播放",
+                    NotificationManager.IMPORTANCE_LOW
+                );
+                channel.setDescription("保持音乐在后台或锁屏状态下持续播放，并提供媒体控制");
+                channel.setShowBadge(false);
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void requestAudioFocusIfNeeded() {
+        if (audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest == null) {
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build();
+            }
+            audioManager.requestAudioFocus(audioFocusRequest);
+        } else {
+            @SuppressWarnings("deprecation")
+            int ignored = audioManager.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            );
+        }
+    }
+
+    private void releaseAudioFocus() {
+        if (audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            }
+        } else {
+            @SuppressWarnings("deprecation")
+            int ignored = audioManager.abandonAudioFocus(audioFocusListener);
+        }
+    }
+
+    private void acquireWakeLockIfNeeded() {
+        if (wakeLock == null) {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OmniGe::MediaPlaybackWakeLock");
+                wakeLock.setReferenceCounted(false);
+            }
+        }
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            wakeLock.acquire(4 * 60 * 60 * 1000L);
+        }
+    }
+
+    private void releaseWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (RuntimeException ignored) {
+                // ignore already released
+            }
+        }
+    }
+
+    private void stopSelfCleanly() {
+        currentIsPlaying = false;
+        releaseWakeLock();
+        releaseAudioFocus();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            @SuppressWarnings("deprecation")
+            boolean ignored = true;
+            stopForeground(ignored);
+        }
+        stopSelf();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        MediaPlaybackPlugin.setPlaybackActive(false);
+        stopSelfCleanly();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onDestroy() {
+        MediaPlaybackPlugin.setPlaybackActive(false);
+        releaseWakeLock();
+        releaseAudioFocus();
+        if (mediaSession != null) {
+            mediaSession.setActive(false);
+            mediaSession.release();
+            mediaSession = null;
+        }
+        artworkExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
+`;
+
+  const mediaPluginJava = `${packageDecl}
+
+import android.content.Context;
+import android.content.Intent;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.lang.ref.WeakReference;
+
+@CapacitorPlugin(name = "MediaPlayback")
+public class MediaPlaybackPlugin extends Plugin {
+    private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
+    private static volatile boolean playbackActive = false;
+
+    public static boolean isPlaybackActive() {
+        return playbackActive;
+    }
+
+    public static void setPlaybackActive(boolean active) {
+        playbackActive = active;
+    }
+
+    public static void emitMediaAction(String action, Double seekTime) {
+        MediaPlaybackPlugin plugin = activeInstance.get();
+        if (plugin == null) return;
+        JSObject payload = new JSObject();
+        payload.put("action", action);
+        if (seekTime != null) {
+            payload.put("seekTime", seekTime);
+        }
+        plugin.notifyListeners("mediaAction", payload);
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = new WeakReference<>(this);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        playbackActive = false;
+        activeInstance = new WeakReference<>(null);
+        super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void startOrUpdate(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        String title = call.getString("title", "万物阁音乐");
+        String artist = call.getString("artist", "正在播放");
+        String album = call.getString("album", "万物阁");
+        String coverUrl = call.getString("coverUrl", "");
+        boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", true));
+        double duration = call.getDouble("duration", 0.0);
+        double currentTime = call.getDouble("currentTime", 0.0);
+
+        playbackActive = isPlaying;
+
+        Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
+        intent.setAction(MediaPlaybackForegroundService.ACTION_UPDATE);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_TITLE, title);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_ARTIST, artist);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_ALBUM, album);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_COVER_URL, coverUrl);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_IS_PLAYING, isPlaying);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_DURATION, duration);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_CURRENT_TIME, currentTime);
+
+        try {
+            ContextCompat.startForegroundService(ctx, intent);
+        } catch (RuntimeException err) {
+            try {
+                ctx.startService(intent);
+            } catch (RuntimeException ignored) {
+                // ignore background start restriction fallback
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stop(PluginCall call) {
+        playbackActive = false;
+        Context ctx = getContext();
+        if (ctx != null) {
+            try {
+                ctx.stopService(new Intent(ctx, MediaPlaybackForegroundService.class));
+            } catch (RuntimeException ignored) {
+                // ignore stop errors
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("active", playbackActive);
+        call.resolve(ret);
+    }
+}
+`;
+
+  fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackForegroundService.java'), mediaServiceJava, 'utf-8');
+  fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackPlugin.java'), mediaPluginJava, 'utf-8');
+  console.log('✅ [configure-android] Generated MediaPlaybackForegroundService.java & MediaPlaybackPlugin.java');
+
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V2')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
@@ -143,11 +724,13 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_VOICE_PERMISSIONS
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V2
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(MediaPlaybackPlugin.class);
         super.onCreate(savedInstanceState);
         if (this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
                 @Override
                 public void onPermissionRequest(final PermissionRequest request) {
@@ -179,10 +762,28 @@ public class MainActivity extends BridgeActivity {
             });
         }
     }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (MediaPlaybackPlugin.isPlaybackActive() && this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().onResume();
+            this.bridge.getWebView().resumeTimers();
+        }
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        if (MediaPlaybackPlugin.isPlaybackActive() && this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().onResume();
+            this.bridge.getWebView().resumeTimers();
+        }
+    }
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java for WebView WebRTC audio permissions');
+    console.log('✅ [configure-android] Patched MainActivity.java with MediaPlaybackPlugin + background audio keepalive');
   }
 }
 

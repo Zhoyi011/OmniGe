@@ -1,20 +1,37 @@
 // client/src/components/common/NotificationSettings.tsx
 import React, { useEffect, useState } from 'react';
 import { notificationService } from '../../services/Notification';
+import { isCapacitorNative } from '../../lib/supabase';
 import toast from 'react-hot-toast';
 
 const NotificationSettings: React.FC = () => {
   const [config, setConfig] = useState(notificationService.getConfig());
   const [permissionStatus, setPermissionStatus] = useState(() => notificationService.getPermissionStatus());
+  const isNativeApk = isCapacitorNative();
 
   useEffect(() => {
     notificationService.initNotification();
-    void notificationService.checkPermissionAsync?.().then((status) => {
-      if (status) setPermissionStatus(status);
-    });
-    return notificationService.subscribePermissionChange((nextStatus) => {
+    const syncNativePerm = () => {
+      void notificationService.checkPermissionAsync().then((status) => {
+        if (status) setPermissionStatus(status);
+      });
+    };
+    syncNativePerm();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncNativePerm();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncNativePerm);
+    const unsub = notificationService.subscribePermissionChange((nextStatus) => {
       setPermissionStatus(nextStatus);
     });
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncNativePerm);
+    };
   }, []);
 
   const updateConfig = (key: keyof typeof config, value: boolean | number) => {
@@ -36,7 +53,7 @@ const NotificationSettings: React.FC = () => {
       }
     }
     const shown = await notificationService.showSystemNotification('万物阁测试通知', {
-      body: '提示音与系统原生通知工作正常！点击可快速回到聊天大厅。',
+      body: '溫迪: 提示音与系统原生通知工作正常！点击可快速回到聊天大厅。',
       url: '/chat',
       silentAlert: true,
     });
@@ -49,14 +66,17 @@ const NotificationSettings: React.FC = () => {
 
   const requestPermission = async () => {
     const status = notificationService.getPermissionStatus();
-    if (status === 'denied') {
-      toast.error('通知权限已被拒绝，请在系统设置中允许通知');
+    if (status === 'denied' && !isNativeApk) {
+      toast.error('通知权限已被拒绝，请在浏览器或系统设置中允许通知');
       return;
     }
     const granted = await notificationService.requestPermission();
-    setPermissionStatus(notificationService.getPermissionStatus());
+    const nextStatus = notificationService.getPermissionStatus();
+    setPermissionStatus(nextStatus);
     if (granted) {
       toast.success('系统通知权限已开启');
+    } else if (nextStatus === 'denied') {
+      toast.error('通知权限已被系统拦截，请在系统应用设置中开启「万物阁」通知权限');
     } else {
       toast.error('通知权限未开启');
     }
@@ -66,7 +86,7 @@ const NotificationSettings: React.FC = () => {
     <div className="space-y-4">
       <div className="flex justify-between items-center">
         <div>
-          <span className="text-gray-700 dark:text-gray-300">系统原生通知（桌面 / 安卓 PWA）</span>
+          <span className="text-gray-700 dark:text-gray-300">系统原生通知（桌面 / APK / PWA）</span>
           <p className="text-xs text-gray-400">后台或切换群聊时弹出系统通知栏提醒</p>
         </div>
         <button
@@ -140,9 +160,11 @@ const NotificationSettings: React.FC = () => {
 
       <div className="text-xs text-gray-400 text-center pt-2">
         {permissionStatus === 'granted'
-          ? '✅ 系统通知权限已开启（支持桌面弹窗与安卓 PWA 通知栏）'
+          ? isNativeApk
+            ? '✅ 系统原生通知权限已开启（支持 Android 状态栏横幅与点击直达群聊）'
+            : '✅ 系统通知权限已开启（支持桌面弹窗与安卓 PWA 通知栏）'
           : permissionStatus === 'denied'
-          ? '🚫 通知权限已被浏览器拦截，请在浏览器/系统设置中允许通知'
+          ? '🚫 通知权限已被系统或浏览器拦截，请在系统应用设置中允许通知'
           : permissionStatus === 'unsupported'
           ? 'ℹ️ 当前环境不支持系统弹窗通知'
           : '⚠️ 尚未授予通知权限，点击上方「开启通知权限」即可启用'}

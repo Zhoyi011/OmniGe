@@ -207,6 +207,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   const seenNotifIdsRef = React.useRef<Set<string>>(new Set());
   const currentUserIdRef = React.useRef<string | null>(null);
   const currentPersonaIdRef = React.useRef<string | null>(null);
+  const roomsRef = React.useRef<Room[]>([]);
 
   useEffect(() => {
     currentUserIdRef.current = authSession?.user?.id || null;
@@ -215,6 +216,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   useEffect(() => {
     currentPersonaIdRef.current = currentPersona?._id || null;
   }, [currentPersona?._id]);
+
+  useEffect(() => {
+    roomsRef.current = rooms;
+  }, [rooms]);
 
   const refreshPersonas = useCallback(
     async (uidOverride?: string, activeIdOverride?: string | null) => {
@@ -699,18 +704,30 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
       const createdAt = String(rawMsg.createdAt || new Date().toISOString());
 
-      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+      const currentPath =
+        typeof window !== 'undefined'
+          ? window.location.hash?.startsWith('#/')
+            ? window.location.hash.slice(1).split('?')[0]
+            : window.location.pathname
+          : '';
       const isViewingThisRoom = currentPath === `/chat/${msgRoomId}`;
       const isPageBackground =
-        typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+        typeof document !== 'undefined' &&
+        (document.hidden || document.visibilityState !== 'visible' || !document.hasFocus());
 
-      let matchedRoomName: string | undefined;
+      const rawRoomName =
+        typeof rawMsg.roomId === 'object' && rawMsg.roomId && typeof rawMsg.roomId.name === 'string'
+          ? rawMsg.roomId.name
+          : typeof rawMsg.roomName === 'string'
+          ? rawMsg.roomName
+          : undefined;
+      const matchedRoomName =
+        rawRoomName || roomsRef.current.find((r) => r._id === msgRoomId)?.name;
 
       setRooms((prev) => {
         const idx = prev.findIndex((r) => r._id === msgRoomId);
         if (idx === -1) return prev;
         const target = prev[idx];
-        matchedRoomName = target.name;
 
         const nextRoom: Room = {
           ...target,
