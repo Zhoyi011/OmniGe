@@ -19,6 +19,7 @@ export type NativeMediaActionType =
 export interface NativeMediaActionEvent {
   action: NativeMediaActionType;
   seekTime?: number;
+  sessionId?: number;
 }
 
 export interface NativePlaybackStateEvent {
@@ -28,6 +29,7 @@ export interface NativePlaybackStateEvent {
   duration: number;
   audioUrl?: string;
   error?: string;
+  sessionId?: number;
 }
 
 export interface NativeMediaPlaybackPayload {
@@ -41,6 +43,7 @@ export interface NativeMediaPlaybackPayload {
   audioUrl?: string;
   useNativeAudio?: boolean;
   forceReloadAudio?: boolean;
+  sessionId?: number;
 }
 
 interface MediaPlaybackPluginBridge {
@@ -145,6 +148,10 @@ export function sanitizeNativeMediaPayload(
       Number.isFinite(payload.currentTime) && payload.currentTime >= 0 ? payload.currentTime : 0,
   };
 
+  if (typeof payload.sessionId === 'number' && Number.isFinite(payload.sessionId) && payload.sessionId > 0) {
+    base.sessionId = Math.floor(payload.sessionId);
+  }
+
   if (
     payload.audioUrl !== undefined ||
     payload.useNativeAudio !== undefined ||
@@ -157,6 +164,61 @@ export function sanitizeNativeMediaPayload(
   }
 
   return base;
+}
+
+export function shouldAcceptNativeMediaAction(params: {
+  action: NativeMediaActionType;
+  eventSessionId?: number;
+  activeSessionId: number;
+  hasActiveTrack: boolean;
+  hasNativeSession: boolean;
+  nowMs: number;
+  lastPlayStartedAtMs: number;
+}): boolean {
+  if (!params.hasActiveTrack) {
+    return false;
+  }
+
+  const hasValidEventSession =
+    typeof params.eventSessionId === 'number' &&
+    Number.isFinite(params.eventSessionId) &&
+    params.eventSessionId > 0;
+
+  if (hasValidEventSession && params.eventSessionId !== params.activeSessionId) {
+    return false;
+  }
+
+  if (params.action === 'stop') {
+    if (!params.hasNativeSession) {
+      return false;
+    }
+    if (!hasValidEventSession && params.nowMs - params.lastPlayStartedAtMs < 1500) {
+      return false;
+    }
+  }
+
+  if (params.action === 'ended' && !hasValidEventSession && params.nowMs - params.lastPlayStartedAtMs < 800) {
+    return false;
+  }
+
+  return true;
+}
+
+export function shouldAcceptNativePlaybackState(params: {
+  eventSessionId?: number;
+  activeSessionId: number;
+  hasActiveTrack: boolean;
+}): boolean {
+  if (!params.hasActiveTrack) return false;
+  if (
+    typeof params.eventSessionId === 'number' &&
+    Number.isFinite(params.eventSessionId) &&
+    params.eventSessionId > 0 &&
+    params.eventSessionId !== params.activeSessionId
+  ) {
+    return false;
+  }
+  return true;
 }
 
 class NativeMediaService {

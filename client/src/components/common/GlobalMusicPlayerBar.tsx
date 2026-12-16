@@ -25,7 +25,7 @@ import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
 
 const EDGE_MARGIN_PX = 12;
-const DRAG_THRESHOLD_PX = 6;
+const DRAG_THRESHOLD_PX = 10;
 const STORAGE_KEY_PLAYER_ANCHOR = 'omnige_global_player_anchor_v1';
 
 interface SafeInsets {
@@ -568,7 +568,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
   if (!currentTrack) return null;
 
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-  const shouldHideForKeyboard = isKeyboardOpen && !isMinimized;
+  const shouldHideForKeyboard =
+    isKeyboardOpen && !isMinimized && !isLyricsOpen && !isVideoOpen && !playbackError;
 
   const drawerPositionClass =
     drawerLayout.placement === 'top'

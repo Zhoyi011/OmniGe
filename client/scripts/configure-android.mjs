@@ -205,6 +205,8 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String ACTION_PREV = "com.omnige.app.action.MEDIA_PREV";
     public static final String ACTION_NEXT = "com.omnige.app.action.MEDIA_NEXT";
     public static final String ACTION_STOP = "com.omnige.app.action.MEDIA_STOP";
+    public static final String ACTION_JS_STOP = "com.omnige.app.action.MEDIA_JS_STOP";
+    public static final String ACTION_DISMISS = "com.omnige.app.action.MEDIA_DISMISS";
 
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_ARTIST = "artist";
@@ -217,10 +219,17 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String EXTRA_USE_NATIVE_AUDIO = "useNativeAudio";
     public static final String EXTRA_FORCE_RELOAD = "forceReloadAudio";
     public static final String EXTRA_SEEK_SECONDS = "seekSeconds";
+    public static final String EXTRA_SESSION_SEQ = "sessionSeq";
     public static final String EXTRA_STARTED_AS_FOREGROUND = "startedAsForeground";
 
     private static final String DEFAULT_BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+
+    private static volatile boolean serviceRunning = false;
+
+    public static boolean isServiceRunning() {
+        return serviceRunning;
+    }
 
     private MediaSession mediaSession;
     private MediaPlayer mediaPlayer;
@@ -248,6 +257,7 @@ public class MediaPlaybackForegroundService extends Service {
     private boolean currentIsBuffering = false;
     private double currentDurationSec = 0;
     private double currentTimeSec = 0;
+    private long currentSessionSeq = 0L;
     private boolean isForegroundActive = false;
 
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = new AudioManager.OnAudioFocusChangeListener() {
@@ -309,7 +319,8 @@ public class MediaPlaybackForegroundService extends Service {
                         currentTimeSec,
                         currentDurationSec,
                         currentAudioUrl,
-                        null
+                        null,
+                        currentSessionSeq
                     );
                 }
             } catch (IllegalStateException ignored) {
@@ -323,6 +334,7 @@ public class MediaPlaybackForegroundService extends Service {
     @SuppressWarnings("deprecation")
     public void onCreate() {
         super.onCreate();
+        serviceRunning = true;
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         createNotificationChannel();
@@ -350,7 +362,7 @@ public class MediaPlaybackForegroundService extends Service {
                     currentIsPlaying = true;
                     MediaPlaybackPlugin.setPlaybackActive(true);
                     acquireLocksIfNeeded();
-                    MediaPlaybackPlugin.emitMediaAction("play", null);
+                    MediaPlaybackPlugin.emitMediaAction("play", null, currentSessionSeq);
                     updateMediaSessionAndNotification(false);
                 }
             }
@@ -363,15 +375,16 @@ public class MediaPlaybackForegroundService extends Service {
                     currentIsPlaying = false;
                     MediaPlaybackPlugin.setPlaybackActive(false);
                     releaseLocks();
-                    MediaPlaybackPlugin.emitMediaAction("pause", null);
+                    MediaPlaybackPlugin.emitMediaAction("pause", null, currentSessionSeq);
                     updateMediaSessionAndNotification(false);
                 }
             }
 
             @Override
             public void onStop() {
+                long stoppedSession = currentSessionSeq;
                 MediaPlaybackPlugin.setPlaybackActive(false);
-                MediaPlaybackPlugin.emitMediaAction("stop", null);
+                MediaPlaybackPlugin.emitMediaAction("stop", null, stoppedSession);
                 stopSelfCleanly();
             }
 
@@ -396,12 +409,12 @@ public class MediaPlaybackForegroundService extends Service {
 
             @Override
             public void onSkipToNext() {
-                MediaPlaybackPlugin.emitMediaAction("nexttrack", null);
+                MediaPlaybackPlugin.emitMediaAction("nexttrack", null, currentSessionSeq);
             }
 
             @Override
             public void onSkipToPrevious() {
-                MediaPlaybackPlugin.emitMediaAction("previoustrack", null);
+                MediaPlaybackPlugin.emitMediaAction("previoustrack", null, currentSessionSeq);
             }
         });
     }
@@ -414,18 +427,28 @@ public class MediaPlaybackForegroundService extends Service {
         String action = intent.getAction();
         boolean startedAsFg = intent.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false);
 
-        if (ACTION_STOP.equals(action)) {
+        if (ACTION_JS_STOP.equals(action) || ACTION_DISMISS.equals(action)) {
             MediaPlaybackPlugin.setPlaybackActive(false);
-            MediaPlaybackPlugin.emitMediaAction("stop", null);
+            stopSelfCleanly();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_STOP.equals(action)) {
+            long intentSessionSeq = intent.getLongExtra(EXTRA_SESSION_SEQ, 0L);
+            long activeSeq = MediaPlaybackPlugin.getActiveSessionSeq();
+            if (intentSessionSeq > 0L && activeSeq > 0L && intentSessionSeq != activeSeq) {
+                return START_STICKY;
+            }
+            MediaPlaybackPlugin.setPlaybackActive(false);
+            MediaPlaybackPlugin.emitMediaAction("stop", null, intentSessionSeq > 0L ? intentSessionSeq : currentSessionSeq);
             stopSelfCleanly();
             return START_NOT_STICKY;
         }
         if (ACTION_PREV.equals(action)) {
-            MediaPlaybackPlugin.emitMediaAction("previoustrack", null);
+            MediaPlaybackPlugin.emitMediaAction("previoustrack", null, currentSessionSeq);
             return START_STICKY;
         }
         if (ACTION_NEXT.equals(action)) {
-            MediaPlaybackPlugin.emitMediaAction("nexttrack", null);
+            MediaPlaybackPlugin.emitMediaAction("nexttrack", null, currentSessionSeq);
             return START_STICKY;
         }
         if (ACTION_PLAY.equals(action)) {
@@ -463,7 +486,7 @@ public class MediaPlaybackForegroundService extends Service {
                     currentIsPlaying = false;
                     MediaPlaybackPlugin.setPlaybackActive(false);
                     releaseLocks();
-                    MediaPlaybackPlugin.emitMediaAction("pause", null);
+                    MediaPlaybackPlugin.emitMediaAction("pause", null, currentSessionSeq);
                     updateMediaSessionAndNotification(startedAsFg);
                 }
             } else {
@@ -473,11 +496,16 @@ public class MediaPlaybackForegroundService extends Service {
                     currentIsPlaying = true;
                     MediaPlaybackPlugin.setPlaybackActive(true);
                     acquireLocksIfNeeded();
-                    MediaPlaybackPlugin.emitMediaAction("play", null);
+                    MediaPlaybackPlugin.emitMediaAction("play", null, currentSessionSeq);
                     updateMediaSessionAndNotification(startedAsFg);
                 }
             }
             return START_STICKY;
+        }
+
+        long incomingSessionSeq = intent.getLongExtra(EXTRA_SESSION_SEQ, 0L);
+        if (incomingSessionSeq > 0L) {
+            currentSessionSeq = incomingSessionSeq;
         }
 
         String nextTitle = intent.getStringExtra(EXTRA_TITLE);
@@ -655,7 +683,8 @@ public class MediaPlaybackForegroundService extends Service {
                         currentTimeSec,
                         currentDurationSec,
                         currentAudioUrl,
-                        null
+                        null,
+                        currentSessionSeq
                     );
                 }
             });
@@ -673,7 +702,8 @@ public class MediaPlaybackForegroundService extends Service {
                             currentTimeSec,
                             currentDurationSec,
                             currentAudioUrl,
-                            null
+                            null,
+                            currentSessionSeq
                         );
                     } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
                         currentIsBuffering = false;
@@ -684,7 +714,8 @@ public class MediaPlaybackForegroundService extends Service {
                             currentTimeSec,
                             currentDurationSec,
                             currentAudioUrl,
-                            null
+                            null,
+                            currentSessionSeq
                         );
                     }
                     return false;
@@ -711,9 +742,10 @@ public class MediaPlaybackForegroundService extends Service {
                         currentTimeSec,
                         currentDurationSec,
                         currentAudioUrl,
-                        null
+                        null,
+                        currentSessionSeq
                     );
-                    MediaPlaybackPlugin.emitMediaAction("ended", null);
+                    MediaPlaybackPlugin.emitMediaAction("ended", null, currentSessionSeq);
                 }
             });
 
@@ -722,6 +754,7 @@ public class MediaPlaybackForegroundService extends Service {
                 public boolean onError(MediaPlayer player, int what, int extra) {
                     if (mediaPlayer != player) return true;
                     String failedUrl = currentAudioUrl;
+                    long failedSession = currentSessionSeq;
                     releaseNativeMediaPlayer();
                     useNativeAudio = false;
                     currentAudioUrl = "";
@@ -735,7 +768,8 @@ public class MediaPlaybackForegroundService extends Service {
                         currentTimeSec,
                         currentDurationSec,
                         failedUrl,
-                        "native_media_error:" + what + ":" + extra
+                        "native_media_error:" + what + ":" + extra,
+                        failedSession
                     );
                     return true;
                 }
@@ -749,10 +783,12 @@ public class MediaPlaybackForegroundService extends Service {
                 currentTimeSec,
                 currentDurationSec,
                 currentAudioUrl,
-                null
+                null,
+                currentSessionSeq
             );
         } catch (Exception err) {
             String failedUrl = currentAudioUrl;
+            long failedSession = currentSessionSeq;
             releaseNativeMediaPlayer();
             useNativeAudio = false;
             currentAudioUrl = "";
@@ -766,7 +802,8 @@ public class MediaPlaybackForegroundService extends Service {
                 currentTimeSec,
                 currentDurationSec,
                 failedUrl,
-                "native_prepare_failed:" + err.getMessage()
+                "native_prepare_failed:" + err.getMessage(),
+                failedSession
             );
         }
     }
@@ -781,7 +818,7 @@ public class MediaPlaybackForegroundService extends Service {
             updateMediaSessionAndNotification(false);
             prepareNativeMediaPlayer(currentAudioUrl, currentTimeSec, true);
             if (emitActionToJs) {
-                MediaPlaybackPlugin.emitMediaAction("play", null);
+                MediaPlaybackPlugin.emitMediaAction("play", null, currentSessionSeq);
             }
             return;
         }
@@ -811,10 +848,11 @@ public class MediaPlaybackForegroundService extends Service {
             currentTimeSec,
             currentDurationSec,
             currentAudioUrl,
-            null
+            null,
+            currentSessionSeq
         );
         if (emitActionToJs) {
-            MediaPlaybackPlugin.emitMediaAction("play", null);
+            MediaPlaybackPlugin.emitMediaAction("play", null, currentSessionSeq);
         }
     }
 
@@ -841,10 +879,11 @@ public class MediaPlaybackForegroundService extends Service {
             currentTimeSec,
             currentDurationSec,
             currentAudioUrl,
-            null
+            null,
+            currentSessionSeq
         );
         if (emitActionToJs) {
-            MediaPlaybackPlugin.emitMediaAction("pause", null);
+            MediaPlaybackPlugin.emitMediaAction("pause", null, currentSessionSeq);
         }
     }
 
@@ -865,7 +904,7 @@ public class MediaPlaybackForegroundService extends Service {
         }
         updateMediaSessionAndNotification(false);
         if (emitActionToJs) {
-            MediaPlaybackPlugin.emitMediaAction("seekto", clamped);
+            MediaPlaybackPlugin.emitMediaAction("seekto", clamped, currentSessionSeq);
         }
     }
 
@@ -1153,7 +1192,14 @@ public class MediaPlaybackForegroundService extends Service {
 
         Intent stopIntent = new Intent(this, MediaPlaybackForegroundService.class);
         stopIntent.setAction(ACTION_STOP);
+        if (currentSessionSeq > 0L) {
+            stopIntent.putExtra(EXTRA_SESSION_SEQ, currentSessionSeq);
+        }
         PendingIntent stopPi = PendingIntent.getService(this, 2, stopIntent, piFlags);
+
+        Intent dismissIntent = new Intent(this, MediaPlaybackForegroundService.class);
+        dismissIntent.setAction(ACTION_DISMISS);
+        PendingIntent dismissPi = PendingIntent.getService(this, 5, dismissIntent, piFlags);
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(this, CHANNEL_ID)
@@ -1193,7 +1239,7 @@ public class MediaPlaybackForegroundService extends Service {
             .setSubText(currentAlbum)
             .setSmallIcon(smallIcon)
             .setContentIntent(contentIntent)
-            .setDeleteIntent(stopPi)
+            .setDeleteIntent(dismissPi)
             .setOngoing(currentIsPlaying)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -1309,6 +1355,7 @@ public class MediaPlaybackForegroundService extends Service {
     }
 
     private void stopSelfCleanly() {
+        serviceRunning = false;
         currentIsPlaying = false;
         currentIsBuffering = false;
         useNativeAudio = false;
@@ -1334,6 +1381,7 @@ public class MediaPlaybackForegroundService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        serviceRunning = false;
         MediaPlaybackPlugin.setPlaybackActive(false);
         stopSelfCleanly();
         super.onTaskRemoved(rootIntent);
@@ -1341,6 +1389,7 @@ public class MediaPlaybackForegroundService extends Service {
 
     @Override
     public void onDestroy() {
+        serviceRunning = false;
         MediaPlaybackPlugin.setPlaybackActive(false);
         releaseNativeMediaPlayer();
         releaseLocks();
@@ -1389,6 +1438,7 @@ import java.lang.ref.WeakReference;
 public class MediaPlaybackPlugin extends Plugin {
     private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean playbackActive = false;
+    private static volatile long activeSessionSeq = 0L;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static boolean isPlaybackActive() {
@@ -1399,14 +1449,24 @@ public class MediaPlaybackPlugin extends Plugin {
         playbackActive = active;
     }
 
-    public static void emitMediaAction(final String action, final Double seekTime) {
+    public static long getActiveSessionSeq() {
+        return activeSessionSeq;
+    }
+
+    public static void emitMediaAction(final String action, final Double seekTime, final long sessionSeq) {
         mainHandler.post(() -> {
+            if (sessionSeq > 0L && activeSessionSeq > 0L && sessionSeq != activeSessionSeq) {
+                return;
+            }
             MediaPlaybackPlugin plugin = activeInstance.get();
             if (plugin == null) return;
             JSObject payload = new JSObject();
             payload.put("action", action);
             if (seekTime != null) {
                 payload.put("seekTime", seekTime);
+            }
+            if (sessionSeq > 0L) {
+                payload.put("sessionId", sessionSeq);
             }
             plugin.notifyListeners("mediaAction", payload);
         });
@@ -1418,9 +1478,13 @@ public class MediaPlaybackPlugin extends Plugin {
         final double currentTime,
         final double duration,
         final String audioUrl,
-        final String error
+        final String error,
+        final long sessionSeq
     ) {
         mainHandler.post(() -> {
+            if (sessionSeq > 0L && activeSessionSeq > 0L && sessionSeq != activeSessionSeq) {
+                return;
+            }
             MediaPlaybackPlugin plugin = activeInstance.get();
             if (plugin == null) return;
             JSObject payload = new JSObject();
@@ -1433,6 +1497,9 @@ public class MediaPlaybackPlugin extends Plugin {
             }
             if (error != null && !error.isEmpty()) {
                 payload.put("error", error);
+            }
+            if (sessionSeq > 0L) {
+                payload.put("sessionId", sessionSeq);
             }
             plugin.notifyListeners("playbackState", payload);
         });
@@ -1490,6 +1557,12 @@ public class MediaPlaybackPlugin extends Plugin {
         String audioUrl = call.getString("audioUrl", "");
         boolean useNativeAudio = Boolean.TRUE.equals(call.getBoolean("useNativeAudio", false));
         boolean forceReloadAudio = Boolean.TRUE.equals(call.getBoolean("forceReloadAudio", false));
+        long incomingSessionSeq = Math.round(call.getDouble("sessionId", 0.0));
+        if (incomingSessionSeq > 0L) {
+            activeSessionSeq = incomingSessionSeq;
+        } else if (activeSessionSeq <= 0L) {
+            activeSessionSeq = 1L;
+        }
 
         playbackActive = isPlaying;
 
@@ -1505,6 +1578,7 @@ public class MediaPlaybackPlugin extends Plugin {
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_USE_NATIVE_AUDIO, useNativeAudio);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_FORCE_RELOAD, forceReloadAudio);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_SESSION_SEQ, activeSessionSeq);
 
         dispatchServiceIntent(ctx, intent, isPlaying);
         call.resolve();
@@ -1547,11 +1621,17 @@ public class MediaPlaybackPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         playbackActive = false;
+        activeSessionSeq = activeSessionSeq + 1L;
+        if (!MediaPlaybackForegroundService.isServiceRunning()) {
+            call.resolve();
+            return;
+        }
         Context ctx = getContext();
         if (ctx != null) {
             try {
+                // 使用 ACTION_JS_STOP 静默关闭后台服务，严禁回传 mediaAction("stop") 造成误关或无限回环
                 Intent stopIntent = new Intent(ctx, MediaPlaybackForegroundService.class);
-                stopIntent.setAction(MediaPlaybackForegroundService.ACTION_STOP);
+                stopIntent.setAction(MediaPlaybackForegroundService.ACTION_JS_STOP);
                 ctx.startService(stopIntent);
             } catch (RuntimeException err) {
                 try {

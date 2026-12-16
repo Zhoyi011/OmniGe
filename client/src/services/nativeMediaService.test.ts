@@ -6,6 +6,8 @@ import {
   isReliableBackgroundPlatform,
   normalizeNativeArtworkUrl,
   sanitizeNativeMediaPayload,
+  shouldAcceptNativeMediaAction,
+  shouldAcceptNativePlaybackState,
 } from './nativeMediaService.ts';
 
 test('isReliableBackgroundPlatform distinguishes direct audio from embedded web players', () => {
@@ -45,7 +47,7 @@ test('normalizeNativeArtworkUrl cleans protocol-relative, localhost, and data UR
   assert.equal(normalizeNativeArtworkUrl('https://p1.music.126.net/cover.jpg'), 'https://p1.music.126.net/cover.jpg');
 });
 
-test('sanitizeNativeMediaPayload populates safe defaults for Android foreground service', () => {
+test('sanitizeNativeMediaPayload populates safe defaults and sessionId for Android foreground service', () => {
   const sanitized = sanitizeNativeMediaPayload({
     title: '  ',
     artist: '',
@@ -75,9 +77,111 @@ test('sanitizeNativeMediaPayload populates safe defaults for Android foreground 
     audioUrl: '//cdn.example.com/song.mp3',
     useNativeAudio: true,
     forceReloadAudio: true,
+    sessionId: 7.9,
   });
   assert.equal(withNativeAudio.coverUrl, 'https://cdn.example.com/art.png');
   assert.equal(withNativeAudio.audioUrl, 'https://cdn.example.com/song.mp3');
   assert.equal(withNativeAudio.useNativeAudio, true);
   assert.equal(withNativeAudio.forceReloadAudio, true);
+  assert.equal(withNativeAudio.sessionId, 7);
 });
+
+test('shouldAcceptNativeMediaAction blocks stale stop/ended events that cause flash-and-close', () => {
+  // Rejects stop from an older track session
+  assert.equal(
+    shouldAcceptNativeMediaAction({
+      action: 'stop',
+      eventSessionId: 2,
+      activeSessionId: 3,
+      hasActiveTrack: true,
+      hasNativeSession: true,
+      nowMs: 10_000,
+      lastPlayStartedAtMs: 5_000,
+    }),
+    false
+  );
+
+  // Rejects un-tagged stop immediately after starting playback (defense against legacy bridge echo)
+  assert.equal(
+    shouldAcceptNativeMediaAction({
+      action: 'stop',
+      eventSessionId: undefined,
+      activeSessionId: 3,
+      hasActiveTrack: true,
+      hasNativeSession: true,
+      nowMs: 5_300,
+      lastPlayStartedAtMs: 5_000,
+    }),
+    false
+  );
+
+  // Rejects stop when no native session is active (e.g., external track or idle)
+  assert.equal(
+    shouldAcceptNativeMediaAction({
+      action: 'stop',
+      eventSessionId: 3,
+      activeSessionId: 3,
+      hasActiveTrack: true,
+      hasNativeSession: false,
+      nowMs: 10_000,
+      lastPlayStartedAtMs: 5_000,
+    }),
+    false
+  );
+
+  // Accepts legitimate user stop matching active session
+  assert.equal(
+    shouldAcceptNativeMediaAction({
+      action: 'stop',
+      eventSessionId: 3,
+      activeSessionId: 3,
+      hasActiveTrack: true,
+      hasNativeSession: true,
+      nowMs: 5_200,
+      lastPlayStartedAtMs: 5_000,
+    }),
+    true
+  );
+
+  // Rejects stale ended from previous track
+  assert.equal(
+    shouldAcceptNativeMediaAction({
+      action: 'ended',
+      eventSessionId: 1,
+      activeSessionId: 2,
+      hasActiveTrack: true,
+      hasNativeSession: true,
+      nowMs: 9_000,
+      lastPlayStartedAtMs: 8_500,
+    }),
+    false
+  );
+});
+
+test('shouldAcceptNativePlaybackState rejects stale session updates and idle states', () => {
+  assert.equal(
+    shouldAcceptNativePlaybackState({
+      eventSessionId: 1,
+      activeSessionId: 2,
+      hasActiveTrack: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativePlaybackState({
+      eventSessionId: 2,
+      activeSessionId: 2,
+      hasActiveTrack: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptNativePlaybackState({
+      eventSessionId: 2,
+      activeSessionId: 2,
+      hasActiveTrack: true,
+    }),
+    true
+  );
+});
+

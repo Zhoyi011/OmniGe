@@ -315,13 +315,26 @@ const MusicCard: React.FC<MusicCardProps> = ({
     e.stopPropagation();
   };
 
+  const blurActiveTextInput = () => {
+    if (typeof document === 'undefined') return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
+    ) {
+      active.blur();
+    }
+  };
+
   const handleTogglePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
+    blurActiveTextInput();
     playTrack(trackPayload, activeOrigin);
   };
 
   const handleToggleLyricsPanel = (e: React.MouseEvent) => {
     e.stopPropagation();
+    blurActiveTextInput();
     setLyricsExpanded((prev) => !prev);
   };
 
@@ -340,6 +353,7 @@ const MusicCard: React.FC<MusicCardProps> = ({
     if (isCurrentTrack) {
       seekTo(time);
     } else {
+      blurActiveTextInput();
       playTrack(trackPayload, activeOrigin);
     }
   };
