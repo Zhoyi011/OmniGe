@@ -20,6 +20,7 @@ import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import MailboxModal from './components/common/MailboxModal';
 import { notificationService } from './services/Notification';
 import { isCapacitorNative } from './lib/supabase';
+import { resolveCapacitorPlugin } from './utils/capacitorBridge';
 import { isTauriDesktop } from './utils/platform';
 import { useI18n } from './i18n/I18nContext';
 import CropStudioPage from './pages/CropStudioPage';
@@ -223,14 +224,32 @@ function AppContent() {
   useEffect(() => {
     if (!isCapacitorNative()) return;
 
+    let disposed = false;
     let removeListener: (() => Promise<void>) | undefined;
-    import('@capacitor/app')
-      .then(async ({ App: CapacitorApp }) => {
+
+    void resolveCapacitorPlugin<{
+      addListener: (
+        event: 'appUrlOpen',
+        cb: (data: { url?: string }) => void
+      ) => Promise<{ remove: () => Promise<void> }>;
+    }>({
+      pluginName: 'App',
+      scope: '@capacitor',
+      packageName: 'app',
+      exportKey: 'App',
+    }).then(async (CapacitorApp) => {
+      if (!CapacitorApp || disposed) return;
+      try {
         const handle = await CapacitorApp.addListener('appUrlOpen', async ({ url }) => {
           if (!url || !url.includes('auth/callback')) return;
           try {
-            const { Browser } = await import('@capacitor/browser');
-            await Browser.close();
+            const Browser = await resolveCapacitorPlugin<{ close: () => Promise<void> }>({
+              pluginName: 'Browser',
+              scope: '@capacitor',
+              packageName: 'browser',
+              exportKey: 'Browser',
+            });
+            await Browser?.close();
           } catch {
             // ignore browser close errors
           }
@@ -238,13 +257,18 @@ function AppContent() {
           const suffix = url.slice(idx + 'auth/callback'.length);
           navigate(`/auth/callback${suffix}`, { replace: true });
         });
-        removeListener = () => handle.remove();
-      })
-      .catch(() => {
+        if (disposed) {
+          void handle.remove().catch(() => {});
+        } else {
+          removeListener = () => handle.remove();
+        }
+      } catch {
         // non-Capacitor environment fallback
-      });
+      }
+    });
 
     return () => {
+      disposed = true;
       if (removeListener) void removeListener();
     };
   }, [navigate]);

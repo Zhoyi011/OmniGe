@@ -31,6 +31,19 @@ import {
   getBackgroundRestrictionNotice,
   nativeMediaService,
 } from '../services/nativeMediaService';
+import {
+  classifyPlayRejection,
+  describeAudioMediaError,
+  describeYouTubeErrorCode,
+  resolveAdjacentTrackIndex,
+  resolveToggleIntent,
+  resolveTrackEmbedConfig,
+  shouldAcceptAudioError,
+  shouldRunEmbedProgressTimer,
+  upsertTrackIntoQueue,
+  type ResolvedEmbedConfig,
+} from '../utils/musicPlayerHelpers';
+import { openLink } from '../utils/openLink';
 
 export interface GlobalMusicTrack {
   id?: string;
@@ -74,10 +87,20 @@ interface MusicPlayerContextValue {
   activeLyricIndex: number;
   canReturnToOrigin: boolean;
   backgroundNotice: string | null;
+  playbackError: string | null;
+  embedConfig: ResolvedEmbedConfig | null;
+  iframeReloadNonce: number;
+  trackQueue: GlobalMusicTrack[];
+  currentQueueIndex: number;
+  canPlayNext: boolean;
+  canPlayPrevious: boolean;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   getTrackKey: (track: Pick<GlobalMusicTrack, 'videoUrl' | 'platform' | 'id'>) => string;
   playTrack: (track: GlobalMusicTrack, trackOrigin?: PlaybackOrigin | null) => void;
+  enqueueTracks: (tracks: GlobalMusicTrack[]) => void;
+  playNext: () => void;
+  playPrevious: () => void;
   togglePlayPause: () => void;
   seekTo: (seconds: number) => void;
   stopAndClose: () => void;
@@ -94,6 +117,7 @@ interface MusicPlayerContextValue {
   reportBuffering: (buffering: boolean) => void;
   reportPlaybackError: (message?: string) => void;
   dismissBackgroundNotice: () => void;
+  clearPlaybackError: () => void;
 }
 
 const INITIAL_LYRICS_STATE: GlobalLyricsState = {
@@ -183,17 +207,33 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [isVideoOpen, setIsVideoOpen] = useState(false);
   const [isMinimized, setMinimized] = useState(false);
   const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
+  const [hasConfirmedRemotePlay, setHasConfirmedRemotePlay] = useState(false);
+  const [trackQueue, setTrackQueue] = useState<GlobalMusicTrack[]>([]);
+  const [currentQueueIndex, setCurrentQueueIndex] = useState<number>(-1);
   const [lyricsState, setLyricsState] = useState<GlobalLyricsState>(INITIAL_LYRICS_STATE);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastRemoteTickAtRef = useRef<number>(0);
   const lastPositionSyncAtRef = useRef<number>(0);
+  const lastNativePositionSyncAtRef = useRef<number>(0);
   const activeTrackKeyRef = useRef<string | null>(null);
   const warnedBgTrackKeyRef = useRef<string | null>(null);
   const lyricsStateRef = useRef<GlobalLyricsState>(INITIAL_LYRICS_STATE);
   const currentTimeRef = useRef<number>(0);
   const durationRef = useRef<number>(0);
+  const playRequestSeqRef = useRef<number>(0);
+  const isSwitchingTrackRef = useRef<boolean>(false);
+  const pendingAudioSrcRef = useRef<string | null>(null);
+  const iframeLoadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const youtubePlayConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const audioStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasConfirmedRemotePlayRef = useRef<boolean>(false);
+  const ytHandshakeReadyRef = useRef<boolean>(false);
+  const trackQueueRef = useRef<GlobalMusicTrack[]>([]);
+  const currentQueueIndexRef = useRef<number>(-1);
 
   useEffect(() => {
     lyricsStateRef.current = lyricsState;
@@ -207,10 +247,53 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     durationRef.current = duration;
   }, [duration]);
 
+  useEffect(() => {
+    hasConfirmedRemotePlayRef.current = hasConfirmedRemotePlay;
+  }, [hasConfirmedRemotePlay]);
+
+  useEffect(() => {
+    trackQueueRef.current = trackQueue;
+  }, [trackQueue]);
+
+  useEffect(() => {
+    currentQueueIndexRef.current = currentQueueIndex;
+  }, [currentQueueIndex]);
+
   const currentTrackKey = useMemo(
     () => (currentTrack ? buildTrackKey(currentTrack) : null),
     [currentTrack]
   );
+
+  const windowOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const embedConfig = useMemo(
+    () => resolveTrackEmbedConfig(currentTrack, windowOrigin),
+    [currentTrack, windowOrigin]
+  );
+  const embedConfigRef = useRef<ResolvedEmbedConfig | null>(embedConfig);
+  useEffect(() => {
+    embedConfigRef.current = embedConfig;
+  }, [embedConfig]);
+
+  const clearEmbedTimers = useCallback(() => {
+    if (iframeLoadTimeoutRef.current) {
+      clearTimeout(iframeLoadTimeoutRef.current);
+      iframeLoadTimeoutRef.current = null;
+    }
+    if (youtubePlayConfirmTimerRef.current) {
+      clearTimeout(youtubePlayConfirmTimerRef.current);
+      youtubePlayConfirmTimerRef.current = null;
+    }
+    if (audioStallTimerRef.current) {
+      clearTimeout(audioStallTimerRef.current);
+      audioStallTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearEmbedTimers();
+    };
+  }, [clearEmbedTimers]);
 
   // 监听来自卡片或外部的歌词保存/刷新事件，实时同步当前播放器歌词状态
   useEffect(() => {
@@ -395,10 +478,219 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
+  const clearPlaybackError = useCallback(() => {
+    setPlaybackError(null);
+  }, []);
+
+  const resetAudioElement = useCallback(() => {
+    pendingAudioSrcRef.current = null;
+    const el = audioRef.current;
+    if (!el) return;
+    isSwitchingTrackRef.current = true;
+    try {
+      el.pause();
+      if (el.getAttribute('src')) {
+        el.removeAttribute('src');
+        el.load();
+      }
+    } catch {
+      // ignore DOM reset error
+    } finally {
+      setTimeout(() => {
+        isSwitchingTrackRef.current = false;
+      }, 0);
+    }
+  }, []);
+
+  const clearAudioStallTimer = useCallback(() => {
+    if (audioStallTimerRef.current) {
+      clearTimeout(audioStallTimerRef.current);
+      audioStallTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAudioStallGuard = useCallback(
+    (seq: number) => {
+      clearAudioStallTimer();
+      audioStallTimerRef.current = setTimeout(() => {
+        if (playRequestSeqRef.current !== seq) return;
+        const el = audioRef.current;
+        if (!el || embedConfigRef.current?.kind !== 'audio') return;
+        if (!el.paused && el.readyState >= 2) {
+          setIsBuffering(false);
+          return;
+        }
+        setIsBuffering(false);
+        setIsPlaying(false);
+        const msg = '音频流缓冲超时或网络受限，请重试或切换音源';
+        setPlaybackError(msg);
+        toast.error(msg);
+      }, 12000);
+    },
+    [clearAudioStallTimer]
+  );
+
+  const startDirectAudioPlayback = useCallback(
+    (src: string, seq: number, resetPosition: boolean) => {
+      const el = audioRef.current;
+      if (!el) {
+        pendingAudioSrcRef.current = src;
+        return;
+      }
+      pendingAudioSrcRef.current = null;
+      clearEmbedTimers();
+      isSwitchingTrackRef.current = true;
+
+      try {
+        const currentAttr = el.getAttribute('src') || '';
+        const needsReload = currentAttr !== src || Boolean(el.error) || el.networkState === 3;
+        if (needsReload) {
+          try {
+            el.pause();
+          } catch {
+            // ignore
+          }
+          el.src = src;
+          el.load();
+        }
+        if (resetPosition) {
+          try {
+            el.currentTime = 0;
+          } catch {
+            // ignore before metadata
+          }
+        }
+      } finally {
+        isSwitchingTrackRef.current = false;
+      }
+
+      setIsBuffering(true);
+      setPlaybackError(null);
+      scheduleAudioStallGuard(seq);
+
+      try {
+        const playResult = el.play();
+        if (playResult && typeof playResult.then === 'function') {
+          void playResult
+            .then(() => {
+              if (playRequestSeqRef.current !== seq) return;
+              clearAudioStallTimer();
+              setIsPlaying(true);
+              setIsBuffering(false);
+              setPlaybackError(null);
+            })
+            .catch((err: unknown) => {
+              if (playRequestSeqRef.current !== seq) return;
+              clearAudioStallTimer();
+              const { kind, userMessage } = classifyPlayRejection(err);
+              if (kind === 'aborted') {
+                setIsBuffering(false);
+                return;
+              }
+              setIsPlaying(false);
+              setIsBuffering(false);
+              if (userMessage) {
+                setPlaybackError(userMessage);
+                toast.error(userMessage);
+              }
+            });
+        } else {
+          clearAudioStallTimer();
+          setIsPlaying(!el.paused);
+          setIsBuffering(false);
+        }
+      } catch (err) {
+        if (playRequestSeqRef.current !== seq) return;
+        clearAudioStallTimer();
+        const { kind, userMessage } = classifyPlayRejection(err);
+        setIsPlaying(false);
+        setIsBuffering(false);
+        if (kind !== 'aborted' && userMessage) {
+          setPlaybackError(userMessage);
+          toast.error(userMessage);
+        }
+      }
+    },
+    [clearAudioStallTimer, clearEmbedTimers, scheduleAudioStallGuard]
+  );
+
+  // Fallback flush if audioRef was not yet attached during initial synchronous call
+  useEffect(() => {
+    const pendingSrc = pendingAudioSrcRef.current;
+    if (pendingSrc && audioRef.current) {
+      startDirectAudioPlayback(pendingSrc, playRequestSeqRef.current, true);
+    }
+  }, [currentTrack, startDirectAudioPlayback]);
+
+  const scheduleIframeGuards = useCallback(
+    (seq: number, platform: MusicPlatform) => {
+      clearEmbedTimers();
+      iframeLoadTimeoutRef.current = setTimeout(() => {
+        if (playRequestSeqRef.current !== seq) return;
+        setIsBuffering(false);
+        if (platform === 'youtube') {
+          setIsPlaying(false);
+          const msg = 'YouTube 播放器加载超时，请点击「在原平台打开」或重试';
+          setPlaybackError(msg);
+          toast.error(msg);
+        } else {
+          setPlaybackError('播放器加载较慢，可点击「画面」查看或「在原平台打开」');
+        }
+      }, 10000);
+    },
+    [clearEmbedTimers]
+  );
+
+  const scheduleYouTubeAutoplayCheck = useCallback(
+    (seq: number) => {
+      if (youtubePlayConfirmTimerRef.current) {
+        clearTimeout(youtubePlayConfirmTimerRef.current);
+      }
+      youtubePlayConfirmTimerRef.current = setTimeout(() => {
+        if (playRequestSeqRef.current !== seq || !isPlayingRef.current) return;
+        const track = currentTrackRef.current;
+        if (!track || track.platform !== 'youtube') return;
+        // 若 YouTube 未确认进入 playing (state === 1) 且时间未推进，则说明自动播放受限或尚未开始
+        if (!hasConfirmedRemotePlayRef.current && lastRemoteTickAtRef.current === 0) {
+          setIsPlaying(false);
+          setIsBuffering(false);
+          setIsLyricsOpen(true);
+          setIsVideoOpen(true);
+          const msg = '浏览器拦截了自动播放，请点击展开画面中的播放按钮继续';
+          setPlaybackError(msg);
+          toast(msg, { icon: '▶️', duration: 4500 });
+        }
+      }, 2800);
+    },
+    []
+  );
+
   const notifyIframeLoaded = useCallback(() => {
-    const win = iframeRef.current?.contentWindow;
+    if (iframeLoadTimeoutRef.current) {
+      clearTimeout(iframeLoadTimeoutRef.current);
+      iframeLoadTimeoutRef.current = null;
+    }
+
     const track = currentTrackRef.current;
-    if (!win || !track || track.platform !== 'youtube') return;
+    const cfg = embedConfigRef.current;
+    if (!track || !cfg || cfg.kind !== 'iframe') {
+      setIsBuffering(false);
+      return;
+    }
+
+    // 所有 iframe 平台加载完成后都要解除缓冲状态，防止 Bilibili / 网易云 / Spotify 永远转圈
+    setIsBuffering(false);
+
+    if (track.platform !== 'youtube') {
+      hasConfirmedRemotePlayRef.current = true;
+      setHasConfirmedRemotePlay(true);
+      return;
+    }
+
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const seq = playRequestSeqRef.current;
+
     try {
       win.postMessage(
         JSON.stringify({
@@ -408,30 +700,57 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }),
         '*'
       );
+      ytHandshakeReadyRef.current = true;
       setTimeout(() => {
+        if (playRequestSeqRef.current !== seq) return;
         postYouTubeCommand('addEventListener', ['onStateChange']);
+        postYouTubeCommand('addEventListener', ['onError']);
         if (isPlayingRef.current) {
           postYouTubeCommand('playVideo');
+          scheduleYouTubeAutoplayCheck(seq);
         }
-      }, 150);
+      }, 160);
     } catch {
-      // ignore cross-origin postMessage errors
+      ytHandshakeReadyRef.current = false;
     }
-    setIsBuffering(false);
-  }, [postYouTubeCommand]);
+  }, [postYouTubeCommand, scheduleYouTubeAutoplayCheck]);
 
   const reportTimeAndDuration = useCallback(
     (time?: number, dur?: number, playing?: boolean) => {
-      lastRemoteTickAtRef.current = Date.now();
-      if (typeof time === 'number' && Number.isFinite(time) && time >= 0) {
-        setCurrentTime(time);
-      }
+      const track = currentTrackRef.current;
+      const isInitialUnstartedZeroTick =
+        track?.platform === 'youtube' &&
+        playing === undefined &&
+        !hasConfirmedRemotePlayRef.current &&
+        (time === undefined || time <= 0);
+
       if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
         setDuration(dur);
+      }
+
+      if (isInitialUnstartedZeroTick) {
+        return;
+      }
+
+      if (playing === true || (typeof time === 'number' && time > 0)) {
+        lastRemoteTickAtRef.current = Date.now();
+        hasConfirmedRemotePlayRef.current = true;
+        setHasConfirmedRemotePlay(true);
+        if (youtubePlayConfirmTimerRef.current) {
+          clearTimeout(youtubePlayConfirmTimerRef.current);
+          youtubePlayConfirmTimerRef.current = null;
+        }
+      }
+
+      if (typeof time === 'number' && Number.isFinite(time) && time >= 0) {
+        setCurrentTime(time);
       }
       if (typeof playing === 'boolean') {
         setIsPlaying(playing);
         setIsBuffering(false);
+        if (playing) {
+          setPlaybackError(null);
+        }
       }
     },
     []
@@ -441,17 +760,37 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setIsBuffering(buffering);
   }, []);
 
-  const reportPlaybackError = useCallback((message?: string) => {
-    setIsBuffering(false);
-    setIsPlaying(false);
-    if (message) {
-      toast.error(message);
-    }
-  }, []);
+  const reportPlaybackError = useCallback(
+    (message?: string) => {
+      clearEmbedTimers();
+      setIsBuffering(false);
+      setIsPlaying(false);
+      hasConfirmedRemotePlayRef.current = false;
+      setHasConfirmedRemotePlay(false);
+      const finalMsg = message || '该音源暂无法加载，请切换音源或在原平台打开';
+      setPlaybackError(finalMsg);
+      toast.error(finalMsg);
+    },
+    [clearEmbedTimers]
+  );
 
   const dismissBackgroundNotice = useCallback(() => {
     setBackgroundNotice(null);
   }, []);
+
+  const setPlaybackPlayingRef = useRef<(playing: boolean) => void>(() => {});
+  const seekToRef = useRef<(seconds: number) => void>(() => {});
+  const stopAndCloseRef = useRef<() => void>(() => {});
+  const playNextRef = useRef<() => void>(() => {});
+  const playPreviousRef = useRef<() => void>(() => {});
+
+  const mediaControlRef = useRef({
+    setPlaybackPlaying: (playing: boolean) => setPlaybackPlayingRef.current(playing),
+    seekTo: (seconds: number) => seekToRef.current(seconds),
+    stopAndClose: () => stopAndCloseRef.current(),
+    playNext: () => playNextRef.current(),
+    playPrevious: () => playPreviousRef.current(),
+  });
 
   // Listen to YouTube IFrame API messages globally
   useEffect(() => {
@@ -468,6 +807,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
         if (!data || typeof data !== 'object') return;
 
+        if (data.event === 'onError') {
+          const code = typeof data.info === 'number' ? data.info : undefined;
+          reportPlaybackError(describeYouTubeErrorCode(code));
+          return;
+        }
+
         if (data.event === 'infoDelivery' && data.info) {
           const info = data.info;
           const timeVal = typeof info.currentTime === 'number' ? info.currentTime : undefined;
@@ -475,6 +820,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const stateVal = typeof info.playerState === 'number' ? info.playerState : undefined;
           if (stateVal === 3) {
             setIsBuffering(true);
+          }
+          if (stateVal === 1 && youtubePlayConfirmTimerRef.current) {
+            clearTimeout(youtubePlayConfirmTimerRef.current);
+            youtubePlayConfirmTimerRef.current = null;
           }
           reportTimeAndDuration(
             timeVal,
@@ -487,12 +836,27 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (data.event === 'onStateChange') {
           const state = data.info;
           if (state === 1) {
+            if (youtubePlayConfirmTimerRef.current) {
+              clearTimeout(youtubePlayConfirmTimerRef.current);
+              youtubePlayConfirmTimerRef.current = null;
+            }
+            lastRemoteTickAtRef.current = Date.now();
+            hasConfirmedRemotePlayRef.current = true;
+            setHasConfirmedRemotePlay(true);
             setIsPlaying(true);
             setIsBuffering(false);
+            setPlaybackError(null);
           } else if (state === 2 || state === 0) {
             setIsPlaying(false);
             setIsBuffering(false);
-            if (state === 0 && duration > 0) setCurrentTime(duration);
+            if (state === 0) {
+              if (duration > 0) setCurrentTime(duration);
+              if (trackQueueRef.current.length > 1) {
+                setTimeout(() => {
+                  mediaControlRef.current.playNext();
+                }, 0);
+              }
+            }
           } else if (state === 3) {
             setIsBuffering(true);
           }
@@ -510,72 +874,144 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [currentTrack, duration, reportTimeAndDuration]);
+  }, [currentTrack, duration, reportPlaybackError, reportTimeAndDuration]);
 
   const setPlaybackPlaying = useCallback(
     (nextPlaying: boolean) => {
       const track = currentTrackRef.current;
-      if (!track) return;
+      const cfg = embedConfigRef.current;
+      if (!track || !cfg) return;
 
-      if (track.platform === 'audio' && audioRef.current) {
+      if (cfg.kind === 'external') {
+        setIsPlaying(false);
+        setIsBuffering(false);
+        openLink(track.videoUrl);
+        return;
+      }
+
+      if (cfg.kind === 'audio') {
         if (nextPlaying) {
-          void audioRef.current
-            .play()
-            .then(() => {
-              setIsPlaying(true);
-            })
-            .catch(() => {
-              setIsPlaying(false);
-              setIsBuffering(false);
-            });
+          const seq = ++playRequestSeqRef.current;
+          startDirectAudioPlayback(cfg.src, seq, Boolean(audioRef.current?.ended));
           return;
         }
-        audioRef.current.pause();
+        playRequestSeqRef.current += 1;
+        if (audioRef.current) {
+          audioRef.current.pause();
+        }
         setIsPlaying(false);
+        setIsBuffering(false);
         return;
       }
 
       if (track.platform === 'youtube') {
-        postYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
-        setIsPlaying(nextPlaying);
+        if (nextPlaying) {
+          const seq = ++playRequestSeqRef.current;
+          setPlaybackError(null);
+          setIsPlaying(true);
+          if (playbackError || !ytHandshakeReadyRef.current) {
+            setIsBuffering(true);
+            hasConfirmedRemotePlayRef.current = false;
+            setHasConfirmedRemotePlay(false);
+            ytHandshakeReadyRef.current = false;
+            setIframeReloadNonce((n) => n + 1);
+            scheduleIframeGuards(seq, 'youtube');
+          } else {
+            lastRemoteTickAtRef.current = 0;
+            hasConfirmedRemotePlayRef.current = false;
+            setHasConfirmedRemotePlay(false);
+            postYouTubeCommand('playVideo');
+            scheduleYouTubeAutoplayCheck(seq);
+          }
+          return;
+        }
+        clearEmbedTimers();
+        postYouTubeCommand('pauseVideo');
+        setIsPlaying(false);
+        setIsBuffering(false);
         return;
       }
 
-      setIsPlaying(nextPlaying);
+      // Bilibili / NetEase / Spotify / SoundCloud iframe:
+      // 播放时挂载 src 自动播放；暂停时切空以真正停止声音，再次播放时恢复 src
+      if (nextPlaying) {
+        const seq = ++playRequestSeqRef.current;
+        setPlaybackError(null);
+        setIsPlaying(true);
+        setIsBuffering(true);
+        hasConfirmedRemotePlayRef.current = true;
+        setHasConfirmedRemotePlay(true);
+        scheduleIframeGuards(seq, track.platform);
+      } else {
+        clearEmbedTimers();
+        setIsPlaying(false);
+        setIsBuffering(false);
+      }
     },
-    [postYouTubeCommand]
+    [
+      clearEmbedTimers,
+      playbackError,
+      postYouTubeCommand,
+      scheduleIframeGuards,
+      scheduleYouTubeAutoplayCheck,
+      startDirectAudioPlayback,
+    ]
   );
 
   const togglePlayPause = useCallback(() => {
-    if (!currentTrackRef.current) return;
-    setPlaybackPlaying(!isPlayingRef.current);
+    const track = currentTrackRef.current;
+    const cfg = embedConfigRef.current;
+    if (!track || !cfg) return;
+
+    const intent = resolveToggleIntent({
+      embedKind: cfg.kind,
+      isPlayingState: isPlayingRef.current,
+      audioPaused: audioRef.current?.paused,
+      audioEnded: audioRef.current?.ended,
+    });
+
+    if (intent === 'external') {
+      setIsPlaying(false);
+      setIsBuffering(false);
+      toast('该平台需在原平台播放，已为您打开链接', { icon: '🔗' });
+      openLink(track.videoUrl);
+      return;
+    }
+
+    setPlaybackPlaying(intent === 'play');
   }, [setPlaybackPlaying]);
 
   const seekTo = useCallback(
     (seconds: number) => {
-      if (!currentTrack) return;
+      const track = currentTrackRef.current;
+      const cfg = embedConfigRef.current;
+      if (!track || !cfg) return;
       const clamped = Math.max(0, duration > 0 ? Math.min(seconds, duration) : seconds);
       setCurrentTime(clamped);
 
-      if (currentTrack.platform === 'audio' && audioRef.current) {
+      if (cfg.kind === 'audio' && audioRef.current) {
         audioRef.current.currentTime = clamped;
         return;
       }
-      if (currentTrack.platform === 'youtube') {
+      if (track.platform === 'youtube') {
         postYouTubeCommand('seekTo', [clamped, true]);
       }
     },
-    [currentTrack, duration, postYouTubeCommand]
+    [duration, postYouTubeCommand]
   );
 
   const stopAndClose = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
+    playRequestSeqRef.current += 1;
+    clearEmbedTimers();
+    resetAudioElement();
     void nativeMediaService.stopForegroundPlayback();
     activeTrackKeyRef.current = null;
     warnedBgTrackKeyRef.current = null;
+    hasConfirmedRemotePlayRef.current = false;
+    ytHandshakeReadyRef.current = false;
+    setHasConfirmedRemotePlay(false);
+    setTrackQueue([]);
+    setCurrentQueueIndex(-1);
     setCurrentTrack(null);
     setOrigin(null);
     setIsPlaying(false);
@@ -586,21 +1022,28 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setIsVideoOpen(false);
     setMinimized(false);
     setBackgroundNotice(null);
+    setPlaybackError(null);
     setLyricsState(INITIAL_LYRICS_STATE);
+  }, [clearEmbedTimers, resetAudioElement]);
+
+  const enqueueTracks = useCallback((tracks: GlobalMusicTrack[]) => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    setTrackQueue((prev) => {
+      let nextQueue = [...prev];
+      for (const raw of tracks) {
+        if (!raw || !raw.videoUrl) continue;
+        const canonicalUrl = normalizeCanonicalVideoUrl(raw.videoUrl, raw.platform);
+        const normalized: GlobalMusicTrack = {
+          ...raw,
+          videoUrl: canonicalUrl || raw.videoUrl,
+        };
+        nextQueue = upsertTrackIntoQueue(nextQueue, normalized, buildTrackKey).queue;
+      }
+      return nextQueue;
+    });
   }, []);
 
-  const mediaControlRef = useRef({
-    setPlaybackPlaying,
-    seekTo,
-    stopAndClose,
-  });
-  useEffect(() => {
-    mediaControlRef.current = {
-      setPlaybackPlaying,
-      seekTo,
-      stopAndClose,
-    };
-  }, [setPlaybackPlaying, seekTo, stopAndClose]);
+
 
   // 1. 同步 MediaSession 元数据、动作回调与播放状态（锁屏/通知栏控制）
   useEffect(() => {
@@ -635,6 +1078,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       navigator.mediaSession.setActionHandler('stop', () => {
         mediaControlRef.current.stopAndClose();
       });
+      navigator.mediaSession.setActionHandler('nexttrack', () => {
+        mediaControlRef.current.playNext();
+      });
+      navigator.mediaSession.setActionHandler('previoustrack', () => {
+        mediaControlRef.current.playPrevious();
+      });
       navigator.mediaSession.setActionHandler('seekto', (details) => {
         if (typeof details.seekTime === 'number') {
           mediaControlRef.current.seekTo(details.seekTime);
@@ -657,6 +1106,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         navigator.mediaSession.setActionHandler('play', null);
         navigator.mediaSession.setActionHandler('pause', null);
         navigator.mediaSession.setActionHandler('stop', null);
+        navigator.mediaSession.setActionHandler('nexttrack', null);
+        navigator.mediaSession.setActionHandler('previoustrack', null);
         navigator.mediaSession.setActionHandler('seekto', null);
         navigator.mediaSession.setActionHandler('seekbackward', null);
         navigator.mediaSession.setActionHandler('seekforward', null);
@@ -666,39 +1117,54 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [currentTrack, isPlaying, lyricsState.normalizedTitle, lyricsState.normalizedArtist]);
 
-  // 2. 节流同步 MediaSession 进度条（每秒最多 1 次）
+  // 2. 节流同步 MediaSession 与原生前台服务进度条（浏览器 1Hz，Android 原生通知栏 ~2.2Hz）
   useEffect(() => {
     if (!currentTrack || !isPlaying) return;
     const now = Date.now();
-    if (now - lastPositionSyncAtRef.current < 950) return;
-    lastPositionSyncAtRef.current = now;
-
-    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
-      const posState = clampMediaPositionState(currentTime, duration);
-      if (posState) {
-        try {
-          navigator.mediaSession.setPositionState(posState);
-        } catch {
-          // ignore
+    if (now - lastPositionSyncAtRef.current >= 950) {
+      lastPositionSyncAtRef.current = now;
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        const posState = clampMediaPositionState(currentTime, duration);
+        if (posState) {
+          try {
+            navigator.mediaSession.setPositionState(posState);
+          } catch {
+            // ignore
+          }
         }
       }
+    }
+
+    if (isCapacitorNative() && now - lastNativePositionSyncAtRef.current >= 2200) {
+      lastNativePositionSyncAtRef.current = now;
+      void nativeMediaService.syncForegroundPlayback({
+        title: lyricsStateRef.current.normalizedTitle || currentTrack.title,
+        artist: lyricsStateRef.current.normalizedArtist || currentTrack.artist,
+        album: currentTrack.channelName || '万物阁音乐',
+        coverUrl: currentTrack.coverUrl,
+        isPlaying: true,
+        duration,
+        currentTime,
+      });
     }
   }, [currentTrack, currentTime, duration, isPlaying]);
 
   // 3. Capacitor Android 前台保活服务 (mediaPlayback) 启停同步 + 锁屏/通知栏按钮回调同步
   useEffect(() => {
     if (!isCapacitorNative()) return;
-    if (!currentTrack || !isPlaying) {
+    if (!currentTrack) {
       void nativeMediaService.stopForegroundPlayback();
       return;
     }
 
+    // 暂停态也保留锁屏通知卡片（更新为 isPlaying: false），仅在停止/关闭时彻底移除
+    lastNativePositionSyncAtRef.current = Date.now();
     void nativeMediaService.syncForegroundPlayback({
       title: lyricsState.normalizedTitle || currentTrack.title,
       artist: lyricsState.normalizedArtist || currentTrack.artist,
       album: currentTrack.channelName || '万物阁音乐',
       coverUrl: currentTrack.coverUrl,
-      isPlaying: true,
+      isPlaying,
       duration,
       currentTime: currentTimeRef.current,
     });
@@ -722,6 +1188,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           break;
         case 'stop':
           mediaControlRef.current.stopAndClose();
+          break;
+        case 'nexttrack':
+          mediaControlRef.current.playNext();
+          break;
+        case 'previoustrack':
+          mediaControlRef.current.playPrevious();
           break;
         case 'seekto':
           if (typeof event.seekTime === 'number') {
@@ -788,7 +1260,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       // 回到前台时校准真实音频状态，避免锁屏/系统挂起导致按钮与真实声音不同步
-      if (track.platform === 'audio' && audioRef.current) {
+      if (
+        embedConfigRef.current?.kind === 'audio' &&
+        audioRef.current &&
+        !isSwitchingTrackRef.current &&
+        audioRef.current.readyState >= 1
+      ) {
         const actuallyPlaying = !audioRef.current.paused && !audioRef.current.ended;
         setIsPlaying(actuallyPlaying);
       }
@@ -807,10 +1284,18 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [postYouTubeCommand]);
 
-  // Wall-clock interpolation fallback for Bilibili / embeds / throttled WebViews
+  // Wall-clock interpolation fallback only for confirmed active iframe embeds (never stalls 0:00->0:03 when unconfirmed/buffering)
   useEffect(() => {
     if (!isPlaying || !currentTrack) return;
-    if (currentTrack.platform === 'audio') return;
+    if (
+      !shouldRunEmbedProgressTimer(embedConfig?.kind, {
+        isBuffering,
+        platform: currentTrack.platform,
+        hasConfirmedRemotePlay,
+      })
+    ) {
+      return;
+    }
 
     const timer = setInterval(() => {
       if (
@@ -829,7 +1314,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }, 250);
 
     return () => clearInterval(timer);
-  }, [isPlaying, currentTrack, duration]);
+  }, [isPlaying, isBuffering, hasConfirmedRemotePlay, currentTrack, duration, embedConfig?.kind]);
 
   const playTrack = useCallback(
     (rawTrack: GlobalMusicTrack, trackOrigin?: PlaybackOrigin | null) => {
@@ -850,14 +1335,34 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         });
       }
 
-      if (activeTrackKeyRef.current === nextKey && currentTrack) {
+      if (activeTrackKeyRef.current === nextKey && currentTrackRef.current) {
         setMinimized(false);
         togglePlayPause();
         return;
       }
 
+      const nextEmbed = resolveTrackEmbedConfig(
+        track,
+        typeof window !== 'undefined' ? window.location.origin : ''
+      );
+      if (!nextEmbed) {
+        toast.error('无法识别该歌曲的播放链接');
+        return;
+      }
+
+      const seq = ++playRequestSeqRef.current;
+      clearEmbedTimers();
       activeTrackKeyRef.current = nextKey;
       lastRemoteTickAtRef.current = 0;
+      hasConfirmedRemotePlayRef.current = false;
+      ytHandshakeReadyRef.current = false;
+      setHasConfirmedRemotePlay(false);
+
+      const queueResult = upsertTrackIntoQueue(trackQueueRef.current, track, buildTrackKey);
+      trackQueueRef.current = queueResult.queue;
+      currentQueueIndexRef.current = queueResult.index;
+      setTrackQueue(queueResult.queue);
+      setCurrentQueueIndex(queueResult.index);
 
       const initialDuration =
         track.durationSeconds && track.durationSeconds > 0
@@ -867,16 +1372,84 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setCurrentTrack(track);
       setCurrentTime(0);
       setDuration(initialDuration);
-      setIsPlaying(true);
-      setIsBuffering(true);
       setIsVideoOpen(false);
       setMinimized(false);
+      setPlaybackError(null);
+      setIframeReloadNonce(0);
       setBackgroundNotice(getBackgroundRestrictionNotice(track.platform));
+
+      if (nextEmbed.kind === 'external') {
+        resetAudioElement();
+        setIsPlaying(false);
+        setIsBuffering(false);
+        setIsLyricsOpen(true);
+        const msg = '该平台链接暂不支持站内直接播放，请点击「在原平台打开」';
+        setPlaybackError(msg);
+        toast(msg, { icon: '🔗' });
+      } else if (nextEmbed.kind === 'audio') {
+        // 同步在用户点击手势调用栈内更新音源并调用 audio.play()，彻底消除异步挂载延迟与 autoplay 拦截
+        setIsPlaying(true);
+        setIsBuffering(true);
+        startDirectAudioPlayback(nextEmbed.src, seq, true);
+      } else {
+        resetAudioElement();
+        setIsPlaying(true);
+        setIsBuffering(true);
+        scheduleIframeGuards(seq, track.platform);
+      }
 
       void loadLyricsForTrack(track, nextKey);
     },
-    [currentTrack, loadLyricsForTrack, location.pathname, location.search, origin, togglePlayPause]
+    [
+      clearEmbedTimers,
+      loadLyricsForTrack,
+      location.pathname,
+      location.search,
+      origin,
+      resetAudioElement,
+      scheduleIframeGuards,
+      startDirectAudioPlayback,
+      togglePlayPause,
+    ]
   );
+
+  const stepQueue = useCallback(
+    (direction: 'next' | 'prev') => {
+      const queue = trackQueueRef.current;
+      if (queue.length === 0) return;
+      if (queue.length === 1) {
+        seekTo(0);
+        setPlaybackPlaying(true);
+        return;
+      }
+      const nextIdx = resolveAdjacentTrackIndex(
+        currentQueueIndexRef.current,
+        queue.length,
+        direction
+      );
+      const nextTrack = queue[nextIdx];
+      if (nextTrack) {
+        playTrack(nextTrack, origin);
+      }
+    },
+    [origin, playTrack, seekTo, setPlaybackPlaying]
+  );
+
+  const playNext = useCallback(() => {
+    stepQueue('next');
+  }, [stepQueue]);
+
+  const playPrevious = useCallback(() => {
+    stepQueue('prev');
+  }, [stepQueue]);
+
+  useEffect(() => {
+    setPlaybackPlayingRef.current = setPlaybackPlaying;
+    seekToRef.current = seekTo;
+    stopAndCloseRef.current = stopAndClose;
+    playNextRef.current = playNext;
+    playPreviousRef.current = playPrevious;
+  }, [setPlaybackPlaying, seekTo, stopAndClose, playNext, playPrevious]);
 
   const findAndSaveLyricsWithAi = useCallback(
     async (forceRefresh = false) => {
@@ -919,6 +1492,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return -1;
   }, [currentTime, lyricsState.lines, lyricsState.status]);
 
+  const canPlayNext = trackQueue.length > 1;
+  const canPlayPrevious = trackQueue.length > 1;
+
   const value = useMemo<MusicPlayerContextValue>(
     () => ({
       currentTrack,
@@ -935,10 +1511,20 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       activeLyricIndex,
       canReturnToOrigin,
       backgroundNotice,
+      playbackError,
+      embedConfig,
+      iframeReloadNonce,
+      trackQueue,
+      currentQueueIndex,
+      canPlayNext,
+      canPlayPrevious,
       audioRef,
       iframeRef,
       getTrackKey: buildTrackKey,
       playTrack,
+      enqueueTracks,
+      playNext,
+      playPrevious,
       togglePlayPause,
       seekTo,
       stopAndClose,
@@ -955,17 +1541,25 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       reportBuffering,
       reportPlaybackError,
       dismissBackgroundNotice,
+      clearPlaybackError,
     }),
     [
       activeLyricIndex,
       backgroundNotice,
+      canPlayNext,
+      canPlayPrevious,
       canReturnToOrigin,
+      clearPlaybackError,
+      currentQueueIndex,
       currentTime,
       currentTrack,
       currentTrackKey,
       dismissBackgroundNotice,
       duration,
+      embedConfig,
+      enqueueTracks,
       findAndSaveLyricsWithAi,
+      iframeReloadNonce,
       isBuffering,
       isLyricsOpen,
       isMinimized,
@@ -974,7 +1568,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       lyricsState,
       notifyIframeLoaded,
       origin,
+      playNext,
+      playPrevious,
       playTrack,
+      playbackError,
       reportBuffering,
       reportPlaybackError,
       reportTimeAndDuration,
@@ -983,10 +1580,104 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       seekTo,
       stopAndClose,
       togglePlayPause,
+      trackQueue,
     ]
   );
 
-  return <MusicPlayerContext.Provider value={value}>{children}</MusicPlayerContext.Provider>;
+  return (
+    <MusicPlayerContext.Provider value={value}>
+      {/* 全局常驻单一 <audio> 实例：跨切歌与最小化绝不卸载重建，保证用户手势调用栈内直接触发 play() */}
+      <audio
+        ref={audioRef}
+        playsInline
+        preload="auto"
+        className="hidden"
+        onLoadStart={() => {
+          if (!isSwitchingTrackRef.current && embedConfigRef.current?.kind === 'audio') {
+            setIsBuffering(true);
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          const el = e.currentTarget;
+          if (Number.isFinite(el.duration) && el.duration > 0) {
+            setDuration(el.duration);
+          }
+        }}
+        onCanPlay={(e) => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          clearAudioStallTimer();
+          const el = e.currentTarget;
+          if (!el.paused || !isPlayingRef.current) {
+            setIsBuffering(false);
+          }
+        }}
+        onTimeUpdate={(e) => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          clearAudioStallTimer();
+          const el = e.currentTarget;
+          if (Number.isFinite(el.currentTime) && el.currentTime >= 0) {
+            setCurrentTime(el.currentTime);
+          }
+          if (Number.isFinite(el.duration) && el.duration > 0) {
+            setDuration(el.duration);
+          }
+        }}
+        onWaiting={() => {
+          if (!isSwitchingTrackRef.current && embedConfigRef.current?.kind === 'audio') {
+            setIsBuffering(true);
+            scheduleAudioStallGuard(playRequestSeqRef.current);
+          }
+        }}
+        onPlaying={() => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          clearAudioStallTimer();
+          setIsPlaying(true);
+          setIsBuffering(false);
+          setPlaybackError(null);
+        }}
+        onPlay={() => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          setIsPlaying(true);
+          setPlaybackError(null);
+        }}
+        onPause={() => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          clearAudioStallTimer();
+          setIsPlaying(false);
+          setIsBuffering(false);
+        }}
+        onEnded={(e) => {
+          if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          clearAudioStallTimer();
+          const el = e.currentTarget;
+          const finalDur =
+            Number.isFinite(el.duration) && el.duration > 0 ? el.duration : durationRef.current;
+          setCurrentTime(finalDur);
+          setIsPlaying(false);
+          setIsBuffering(false);
+          if (trackQueueRef.current.length > 1) {
+            setTimeout(() => {
+              mediaControlRef.current.playNext();
+            }, 0);
+          }
+        }}
+        onError={(e) => {
+          clearAudioStallTimer();
+          const el = e.currentTarget;
+          const accept = shouldAcceptAudioError({
+            isSwitchingTrack: isSwitchingTrackRef.current,
+            activePlatform: currentTrackRef.current?.platform,
+            hasSrcAttribute: Boolean(el.getAttribute('src')),
+            embedKind: embedConfigRef.current?.kind,
+          });
+          if (!accept) return;
+          reportPlaybackError(describeAudioMediaError(el.error?.code));
+        }}
+      />
+      {children}
+    </MusicPlayerContext.Provider>
+  );
 };
 
 export function useMusicPlayer(): MusicPlayerContextValue {

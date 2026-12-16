@@ -13,6 +13,7 @@ import {
 import type { User } from '../services/api';
 import { DEFAULT_AVATAR_URL, DEFAULT_USER_EQUIPPED_ITEMS } from '../constants/assets';
 import { resolveSupabaseClientKey } from './supabaseKey';
+import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
 import {
   AUTH_CALLBACK_PATH,
   DEFAULT_CAPACITOR_SCHEME,
@@ -148,13 +149,23 @@ async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIfra
 
   if (native) {
     try {
-      const { Browser } = await import('@capacitor/browser');
-      await Browser.open({ url });
-      return { mode: 'native', url };
+      const Browser = await resolveCapacitorPlugin<{
+        open: (options: { url: string }) => Promise<void>;
+      }>({
+        pluginName: 'Browser',
+        scope: '@capacitor',
+        packageName: 'browser',
+        exportKey: 'Browser',
+      });
+      if (Browser) {
+        await Browser.open({ url });
+        return { mode: 'native', url };
+      }
     } catch {
-      window.location.href = url;
-      return { mode: 'redirect', url };
+      // fall through to browser redirect
     }
+    window.location.href = url;
+    return { mode: 'redirect', url };
   }
 
   if (inIframe) {
@@ -197,7 +208,22 @@ function isNativeGoogleCancelError(err: unknown): boolean {
 }
 
 async function signInWithNativeGoogle(): Promise<{ idToken?: string; cancelled?: boolean }> {
-  const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
+  const GoogleAuth = await resolveCapacitorPlugin<{
+    initialize: (opts: {
+      clientId: string;
+      scopes: string[];
+      grantOfflineAccess: boolean;
+    }) => Promise<void>;
+    signIn: () => Promise<{ authentication?: { idToken?: string }; idToken?: string }>;
+  }>({
+    pluginName: 'GoogleAuth',
+    scope: '@codetrix-studio',
+    packageName: 'capacitor-google-auth',
+    exportKey: 'GoogleAuth',
+  });
+  if (!GoogleAuth) {
+    throw new Error('Native GoogleAuth plugin unavailable');
+  }
   if (!googleAuthInitialized) {
     await GoogleAuth.initialize({
       clientId: getGoogleWebClientId(),
@@ -210,7 +236,7 @@ async function signInWithNativeGoogle(): Promise<{ idToken?: string; cancelled?:
   const googleUser = await GoogleAuth.signIn();
   const idToken =
     googleUser?.authentication?.idToken ||
-    (googleUser as unknown as { idToken?: string })?.idToken;
+    googleUser?.idToken;
   return { idToken };
 }
 
@@ -405,8 +431,13 @@ export async function unlinkOAuthIdentity(identity: UserIdentity): Promise<void>
 export async function signOutSupabase(): Promise<void> {
   if (isCapacitorNative() && googleAuthInitialized) {
     try {
-      const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
-      await GoogleAuth.signOut();
+      const GoogleAuth = await resolveCapacitorPlugin<{ signOut: () => Promise<void> }>({
+        pluginName: 'GoogleAuth',
+        scope: '@codetrix-studio',
+        packageName: 'capacitor-google-auth',
+        exportKey: 'GoogleAuth',
+      });
+      await GoogleAuth?.signOut();
     } catch {
       // ignore native Google signOut errors when GMS is unavailable
     }

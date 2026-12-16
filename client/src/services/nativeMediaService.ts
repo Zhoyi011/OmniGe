@@ -2,6 +2,7 @@
 // 跨平台后台音频保活、原生媒体通知栏桥接与 MediaSession 数值校验工具
 
 import { isCapacitorNative } from '../lib/supabase';
+import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
 import type { MusicPlatform } from './musicApi';
 
 export type NativeMediaActionType =
@@ -43,14 +44,6 @@ interface CapacitorAppPluginBridge {
     eventName: 'appStateChange',
     cb: (state: { isActive: boolean }) => void
   ) => Promise<{ remove: () => Promise<void> }>;
-}
-
-interface CapacitorGlobalLike {
-  Plugins?: {
-    MediaPlayback?: MediaPlaybackPluginBridge;
-    App?: CapacitorAppPluginBridge;
-  };
-  registerPlugin?: <T>(name: string) => T;
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -114,45 +107,21 @@ export function sanitizeNativeMediaPayload(
 class NativeMediaService {
   private cachedMediaPlugin: MediaPlaybackPluginBridge | null = null;
   private cachedAppPlugin: CapacitorAppPluginBridge | null = null;
-  private keepaliveCtx: AudioContext | null = null;
-  private keepaliveOsc: OscillatorNode | null = null;
 
   private async resolveMediaPlugin(): Promise<MediaPlaybackPluginBridge | null> {
     if (!isCapacitorNative() || typeof window === 'undefined') return null;
     if (this.cachedMediaPlugin) return this.cachedMediaPlugin;
 
-    const cap = (window as unknown as { Capacitor?: CapacitorGlobalLike }).Capacitor;
-    if (cap?.Plugins?.MediaPlayback) {
-      this.cachedMediaPlugin = cap.Plugins.MediaPlayback;
-      return this.cachedMediaPlugin;
-    }
+    const plugin = await resolveCapacitorPlugin<MediaPlaybackPluginBridge>({
+      pluginName: 'MediaPlayback',
+      scope: '@capacitor',
+      packageName: 'core',
+      exportKey: 'MediaPlayback',
+    });
 
-    if (typeof cap?.registerPlugin === 'function') {
-      try {
-        const plugin = cap.registerPlugin<MediaPlaybackPluginBridge>('MediaPlayback');
-        if (plugin) {
-          this.cachedMediaPlugin = plugin;
-          return plugin;
-        }
-      } catch {
-        // fall through
-      }
-    }
-
-    try {
-      const corePkg = ['@capacitor', 'core'].join('/');
-      const coreMod = (await import(/* @vite-ignore */ corePkg)) as {
-        registerPlugin?: <T>(name: string) => T;
-      };
-      if (typeof coreMod?.registerPlugin === 'function') {
-        const plugin = coreMod.registerPlugin<MediaPlaybackPluginBridge>('MediaPlayback');
-        if (plugin) {
-          this.cachedMediaPlugin = plugin;
-          return plugin;
-        }
-      }
-    } catch {
-      // ignore unavailable native plugin
+    if (plugin) {
+      this.cachedMediaPlugin = plugin;
+      return plugin;
     }
 
     return null;
@@ -162,100 +131,40 @@ class NativeMediaService {
     if (!isCapacitorNative() || typeof window === 'undefined') return null;
     if (this.cachedAppPlugin) return this.cachedAppPlugin;
 
-    const cap = (window as unknown as { Capacitor?: CapacitorGlobalLike }).Capacitor;
-    if (cap?.Plugins?.App) {
-      this.cachedAppPlugin = cap.Plugins.App;
-      return this.cachedAppPlugin;
-    }
+    const plugin = await resolveCapacitorPlugin<CapacitorAppPluginBridge>({
+      pluginName: 'App',
+      scope: '@capacitor',
+      packageName: 'app',
+      exportKey: 'App',
+    });
 
-    try {
-      const appPkg = ['@capacitor', 'app'].join('/');
-      const mod = (await import(/* @vite-ignore */ appPkg)) as {
-        App?: CapacitorAppPluginBridge;
-      };
-      if (mod?.App) {
-        this.cachedAppPlugin = mod.App;
-        return this.cachedAppPlugin;
-      }
-    } catch {
-      // fall through
-    }
-
-    if (typeof cap?.registerPlugin === 'function') {
-      try {
-        const plugin = cap.registerPlugin<CapacitorAppPluginBridge>('App');
-        if (plugin) {
-          this.cachedAppPlugin = plugin;
-          return plugin;
-        }
-      } catch {
-        // ignore
-      }
+    if (plugin) {
+      this.cachedAppPlugin = plugin;
+      return plugin;
     }
 
     return null;
   }
 
   /**
-   * 在原生播放期间保持 WebView AudioContext 活跃，防止切后台瞬间音频线程挂起；暂停/关闭时立即释放
+   * Keepalive no-op: 不再创建竞争焦点的静默 OscillatorNode / AudioContext，
+   * 后台播放完全依赖主 <audio> 与 Android MediaPlaybackForegroundService。
    */
   ensureAudioContextKeepalive(): void {
-    if (!isCapacitorNative() || typeof window === 'undefined') return;
-    try {
-      if (!this.keepaliveCtx) {
-        const winWithWebkit = window as Window & { webkitAudioContext?: typeof AudioContext };
-        const AudioCtx = window.AudioContext || winWithWebkit.webkitAudioContext;
-        if (!AudioCtx) return;
-        this.keepaliveCtx = new AudioCtx();
-      }
-      if (this.keepaliveCtx.state === 'suspended') {
-        void this.keepaliveCtx.resume().catch(() => {});
-      }
-      if (!this.keepaliveOsc) {
-        const osc = this.keepaliveCtx.createOscillator();
-        const gain = this.keepaliveCtx.createGain();
-        gain.gain.value = 0.00001;
-        osc.frequency.value = 1;
-        osc.connect(gain);
-        gain.connect(this.keepaliveCtx.destination);
-        osc.start();
-        this.keepaliveOsc = osc;
-      }
-    } catch {
-      // ignore AudioContext restriction
-    }
+    // intentional no-op
   }
 
   releaseAudioContextKeepalive(): void {
-    try {
-      if (this.keepaliveOsc) {
-        this.keepaliveOsc.stop();
-        this.keepaliveOsc.disconnect();
-        this.keepaliveOsc = null;
-      }
-    } catch {
-      this.keepaliveOsc = null;
-    }
-    try {
-      if (this.keepaliveCtx && this.keepaliveCtx.state !== 'closed') {
-        void this.keepaliveCtx.suspend().catch(() => {});
-      }
-    } catch {
-      // ignore
-    }
+    // intentional no-op
   }
 
   async syncForegroundPlayback(payload: NativeMediaPlaybackPayload): Promise<void> {
     if (!isCapacitorNative()) return;
     const sanitized = sanitizeNativeMediaPayload(payload);
-    if (!sanitized.isPlaying) {
-      await this.stopForegroundPlayback();
-      return;
-    }
-    this.ensureAudioContextKeepalive();
     try {
       const plugin = await this.resolveMediaPlugin();
       if (!plugin) return;
+      // 无论播放中还是暂停状态均同步给原生 MediaSession，暂停时保留锁屏/通知栏控制卡片不销毁
       await plugin.startOrUpdate(sanitized);
     } catch {
       // ignore unavailable native service in WebView previews

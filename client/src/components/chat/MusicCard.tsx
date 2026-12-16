@@ -87,6 +87,8 @@ const MusicCard: React.FC<MusicCardProps> = ({
   const {
     currentTrackKey,
     isPlaying,
+    isBuffering,
+    playbackError,
     currentTime,
     duration: globalDuration,
     activeLyricIndex,
@@ -175,6 +177,8 @@ const MusicCard: React.FC<MusicCardProps> = ({
   const thisTrackKey = useMemo(() => buildTrackKey(trackPayload), [trackPayload]);
   const isCurrentTrack = currentTrackKey === thisTrackKey;
   const isThisPlaying = isCurrentTrack && isPlaying;
+  const isThisBuffering = isCurrentTrack && isPlaying && isBuffering;
+  const isThisError = isCurrentTrack && Boolean(playbackError);
   const activeOrigin = explicitOrigin ?? contextOrigin;
 
   // 自动读取本地 IndexedDB / 共享云端存储中的已保存歌词（绝不自动触发 AI）
@@ -307,6 +311,10 @@ const MusicCard: React.FC<MusicCardProps> = ({
     };
   }, [runAiLyricsLookup]);
 
+  const stopGesturePropagation = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   const handleTogglePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
     playTrack(trackPayload, activeOrigin);
@@ -377,17 +385,15 @@ const MusicCard: React.FC<MusicCardProps> = ({
       {/* Top Track Header */}
       <div className="px-2.5 py-2 flex items-center gap-2.5">
         {/* Clickable Artwork + Title Area to toggle playback */}
-        <div
-          role="button"
-          tabIndex={0}
+        <button
+          type="button"
+          data-no-drag="true"
+          onPointerDown={stopGesturePropagation}
+          onMouseDown={stopGesturePropagation}
+          onTouchStart={stopGesturePropagation}
           onClick={handleTogglePlay}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              playTrack(trackPayload, activeOrigin);
-            }
-          }}
-          className="flex-1 min-w-0 flex items-center gap-2.5 cursor-pointer"
+          className="flex-1 min-w-0 flex items-center gap-2.5 cursor-pointer text-left"
+          aria-label={isThisPlaying ? `暂停 ${title}` : `播放 ${title}`}
         >
           <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 bg-slate-900/15 dark:bg-slate-700/60">
             {coverUrl && !imgFailed ? (
@@ -396,7 +402,7 @@ const MusicCard: React.FC<MusicCardProps> = ({
                 alt={title}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover pointer-events-none"
               />
             ) : (
               <div
@@ -406,18 +412,20 @@ const MusicCard: React.FC<MusicCardProps> = ({
                     : 'bg-gradient-to-br from-sky-500 to-cyan-500 text-white'
                 }`}
               >
-                <Disc3 className={`w-6 h-6 ${isThisPlaying ? 'animate-spin' : ''}`} />
+                <Disc3 className={`w-6 h-6 ${isThisPlaying && !isThisBuffering ? 'animate-spin' : ''}`} />
               </div>
             )}
 
             <div
               className={`absolute inset-0 flex items-center justify-center transition-opacity ${
-                isThisPlaying
+                isThisPlaying || isThisBuffering
                   ? 'bg-black/35 opacity-100'
                   : 'bg-black/30 opacity-0 group-hover:opacity-100'
               }`}
             >
-              {isThisPlaying ? (
+              {isThisBuffering ? (
+                <Loader2 className="w-4 h-4 text-white animate-spin drop-shadow" />
+              ) : isThisPlaying ? (
                 <Pause className="w-4 h-4 text-white drop-shadow" />
               ) : (
                 <Play className="w-4 h-4 text-white ml-0.5 drop-shadow" />
@@ -435,33 +443,56 @@ const MusicCard: React.FC<MusicCardProps> = ({
             </h4>
             <p
               className={`text-[11px] truncate mt-0.5 tabular-nums ${
-                isOwn ? 'text-sky-100' : 'text-slate-500 dark:text-slate-400'
+                isThisError
+                  ? isOwn
+                    ? 'text-rose-100 font-medium'
+                    : 'text-rose-500 dark:text-rose-400 font-medium'
+                  : isOwn
+                  ? 'text-sky-100'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {displayAuthor} · {platformLabel}
-              {durationBadge ? ` · ${durationBadge}` : ''}
+              {isThisError
+                ? playbackError
+                : `${displayAuthor} · ${platformLabel}${durationBadge ? ` · ${durationBadge}` : ''}`}
             </p>
           </div>
-        </div>
+        </button>
 
         {/* Play + External Actions */}
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div
+          data-no-drag="true"
+          className="flex items-center gap-0.5 shrink-0"
+          onPointerDown={stopGesturePropagation}
+          onMouseDown={stopGesturePropagation}
+          onTouchStart={stopGesturePropagation}
+        >
           <button
             type="button"
             onClick={handleTogglePlay}
             className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center transition active:scale-95 cursor-pointer ${
               isOwn
-                ? isThisPlaying
+                ? isThisError
+                  ? 'bg-rose-500 text-white shadow-sm'
+                  : isThisPlaying
                   ? 'bg-white text-sky-600 shadow-sm'
                   : 'bg-white/20 hover:bg-white/30 text-white'
+                : isThisError
+                ? 'bg-rose-500 text-white shadow-sm'
                 : isThisPlaying
                 ? 'bg-sky-500 text-white shadow-sm'
                 : 'bg-sky-50 dark:bg-slate-700 hover:bg-sky-100 dark:hover:bg-slate-600 text-sky-600 dark:text-sky-400'
             }`}
-            title={isThisPlaying ? '暂停' : '在全局播放器播放'}
+            title={isThisPlaying ? '暂停' : isThisError ? '重试播放' : '在全局播放器播放'}
             aria-label={isThisPlaying ? '暂停' : '播放'}
           >
-            {isThisPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            {isThisBuffering ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isThisPlaying ? (
+              <Pause className="w-4 h-4" />
+            ) : (
+              <Play className="w-4 h-4 ml-0.5" />
+            )}
           </button>
 
           <button
@@ -482,6 +513,10 @@ const MusicCard: React.FC<MusicCardProps> = ({
 
       {/* Bottom Lyrics Action Strip */}
       <div
+        data-no-drag="true"
+        onPointerDown={stopGesturePropagation}
+        onMouseDown={stopGesturePropagation}
+        onTouchStart={stopGesturePropagation}
         className={`px-2.5 py-1.5 border-t flex items-center justify-between gap-2 ${
           isOwn
             ? 'border-white/15 bg-black/10'

@@ -2,6 +2,7 @@
 // 跨端系统通知服务：Capacitor 原生本地通知（零字面量导入，防 Rollup 报错）+ Web/PWA Service Worker + 浏览器 Notification 降级
 
 import { isCapacitorNative } from '../lib/supabase';
+import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
 import {
   buildRoomNotificationPayload,
   computeSafeNotificationId,
@@ -88,15 +89,6 @@ interface LocalNotificationsBridge {
   ) => Promise<{ remove: () => Promise<void> }>;
 }
 
-interface CapacitorBridgeGlobal {
-  Plugins?: {
-    LocalNotifications?: LocalNotificationsBridge;
-  };
-  isNativePlatform?: () => boolean;
-  isPluginAvailable?: (name: string) => boolean;
-  registerPlugin?: <T>(pluginName: string) => T;
-}
-
 const PERMISSION_EVENT = 'omnige:notification-permission-changed';
 const CHAT_CHANNEL_ID = 'omnige_chat_channel';
 
@@ -168,61 +160,20 @@ class NotificationService {
     );
   }
 
-  /**
-   * 安全加载 Capacitor LocalNotifications 原生插件：
-   * 1. 优先复用原生注入的 window.Capacitor.Plugins.LocalNotifications
-   * 2. 次选通过变量拼接动态导入（彻底规避 Vite/Rollup 静态解析报错）
-   * 3. 兜底使用 Capacitor.registerPlugin('LocalNotifications') 绑定原生桥接代理
-   */
   private async resolveNativePlugin(): Promise<LocalNotificationsBridge | null> {
     if (!isCapacitorNative() || typeof window === 'undefined') return null;
     if (this.cachedNativePlugin) return this.cachedNativePlugin;
 
-    const cap = (window as unknown as { Capacitor?: CapacitorBridgeGlobal }).Capacitor;
-    if (cap?.Plugins?.LocalNotifications) {
-      this.cachedNativePlugin = cap.Plugins.LocalNotifications;
-      return this.cachedNativePlugin;
-    }
+    const plugin = await resolveCapacitorPlugin<LocalNotificationsBridge>({
+      pluginName: 'LocalNotifications',
+      scope: '@capacitor',
+      packageName: 'local-notifications',
+      exportKey: 'LocalNotifications',
+    });
 
-    try {
-      const pluginPkg = ['@capacitor', 'local-notifications'].join('/');
-      const mod = (await import(/* @vite-ignore */ pluginPkg)) as {
-        LocalNotifications?: LocalNotificationsBridge;
-      };
-      if (mod?.LocalNotifications) {
-        this.cachedNativePlugin = mod.LocalNotifications;
-        return this.cachedNativePlugin;
-      }
-    } catch {
-      // Packaged WebView without import map falls through to Capacitor native bridge registration
-    }
-
-    if (typeof cap?.registerPlugin === 'function') {
-      try {
-        const plugin = cap.registerPlugin<LocalNotificationsBridge>('LocalNotifications');
-        if (plugin) {
-          this.cachedNativePlugin = plugin;
-          return plugin;
-        }
-      } catch {
-        // fall through to @capacitor/core dynamic registration
-      }
-    }
-
-    try {
-      const corePkg = ['@capacitor', 'core'].join('/');
-      const coreMod = (await import(/* @vite-ignore */ corePkg)) as {
-        registerPlugin?: <T>(pluginName: string) => T;
-      };
-      if (typeof coreMod?.registerPlugin === 'function') {
-        const plugin = coreMod.registerPlugin<LocalNotificationsBridge>('LocalNotifications');
-        if (plugin) {
-          this.cachedNativePlugin = plugin;
-          return plugin;
-        }
-      }
-    } catch {
-      // ignore if core package cannot be resolved
+    if (plugin) {
+      this.cachedNativePlugin = plugin;
+      return plugin;
     }
 
     return null;

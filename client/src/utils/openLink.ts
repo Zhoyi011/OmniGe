@@ -1,5 +1,6 @@
 // client/src/utils/openLink.ts
 import { isCapacitorApp, isTauriDesktop } from './platform';
+import { resolveCapacitorPlugin } from './capacitorBridge';
 
 /**
  * 统一超链接打开逻辑（自动适配 Web / Capacitor / Tauri V2）
@@ -24,9 +25,18 @@ export async function openLink(url: string): Promise<void> {
 
   if (isCapacitorApp()) {
     try {
-      const { Browser } = await import('@capacitor/browser');
-      await Browser.open({ url: targetUrl });
-      return;
+      const Browser = await resolveCapacitorPlugin<{
+        open: (options: { url: string }) => Promise<void>;
+      }>({
+        pluginName: 'Browser',
+        scope: '@capacitor',
+        packageName: 'browser',
+        exportKey: 'Browser',
+      });
+      if (Browser) {
+        await Browser.open({ url: targetUrl });
+        return;
+      }
     } catch (err) {
       console.warn('[openLink] Capacitor Browser fallback to window.open:', err);
     }

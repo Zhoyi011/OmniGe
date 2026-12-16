@@ -17,9 +17,10 @@ import {
   AlertCircle,
   Loader2,
   GripVertical,
+  SkipBack,
+  SkipForward,
 } from 'lucide-react';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
-import { extractYouTubeVideoId, extractBilibiliBvid } from '../../services/musicApi';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
 
@@ -166,9 +167,16 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     activeLyricIndex,
     canReturnToOrigin,
     backgroundNotice,
+    playbackError,
+    embedConfig,
+    iframeReloadNonce,
+    canPlayNext,
+    canPlayPrevious,
     dismissBackgroundNotice,
-    audioRef,
+    clearPlaybackError,
     iframeRef,
+    playNext,
+    playPrevious,
     togglePlayPause,
     seekTo,
     stopAndClose,
@@ -179,8 +187,6 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     findAndSaveLyricsWithAi,
     returnToOrigin,
     notifyIframeLoaded,
-    reportTimeAndDuration,
-    reportBuffering,
     reportPlaybackError,
   } = useMusicPlayer();
 
@@ -264,76 +270,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     }
   }, [activeLyricIndex, isLyricsOpen, isMinimized, lyricsState.status]);
 
-  // Persistent embed URL computation (keyed solely by track videoUrl/platform/id so mode toggles NEVER reload media)
-  const trackId = currentTrack?.id;
-  const trackPlatform = currentTrack?.platform;
-  const trackVideoUrl = currentTrack?.videoUrl;
-
-  const embedConfig = useMemo(() => {
-    if (!trackVideoUrl || !trackPlatform) return null;
-    if (trackPlatform === 'youtube') {
-      const ytId = extractYouTubeVideoId(trackVideoUrl) || trackId;
-      if (!ytId) return null;
-      const originParam =
-        typeof window !== 'undefined' ? encodeURIComponent(window.location.origin) : '';
-      return {
-        kind: 'iframe' as const,
-        key: `yt-${ytId}`,
-        src: `https://www.youtube.com/embed/${ytId}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&modestbranding=1&origin=${originParam}`,
-        canExpandVideo: true,
-      };
+  const activeIframeSrc = useMemo(() => {
+    if (!embedConfig || embedConfig.kind !== 'iframe') return '';
+    if (!embedConfig.supportsJsPlaybackControl && !isPlaying) {
+      return 'about:blank';
     }
-    if (trackPlatform === 'bilibili') {
-      const bvid = extractBilibiliBvid(trackVideoUrl) || trackId;
-      if (!bvid) return null;
-      return {
-        kind: 'iframe' as const,
-        key: `bili-${bvid}`,
-        src: `https://www.bilibili.com/blackboard/html5mobileplayer.html?bvid=${encodeURIComponent(
-          bvid
-        )}&page=1&autoplay=1&danmaku=0`,
-        canExpandVideo: true,
-      };
+    if (currentTrack?.platform === 'youtube' && iframeReloadNonce > 0) {
+      const joiner = embedConfig.src.includes('?') ? '&' : '?';
+      return `${embedConfig.src}${joiner}_r=${iframeReloadNonce}`;
     }
-    if (trackPlatform === 'netease') {
-      const idMatch = trackVideoUrl.match(/[?&]id=(\d+)/);
-      if (idMatch?.[1]) {
-        return {
-          kind: 'iframe' as const,
-          key: `netease-${idMatch[1]}`,
-          src: `https://music.163.com/outchain/player?type=2&id=${idMatch[1]}&auto=1&height=66`,
-          canExpandVideo: true,
-        };
-      }
-    }
-    if (trackPlatform === 'spotify') {
-      const spMatch = trackVideoUrl.match(
-        /open\.spotify\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/
-      );
-      if (spMatch) {
-        return {
-          kind: 'iframe' as const,
-          key: `spotify-${spMatch[2]}`,
-          src: `https://open.spotify.com/embed/${spMatch[1]}/${spMatch[2]}`,
-          canExpandVideo: true,
-        };
-      }
-    }
-    if (trackPlatform === 'audio') {
-      return {
-        kind: 'audio' as const,
-        key: `audio-${trackVideoUrl}`,
-        src: trackVideoUrl,
-        canExpandVideo: false,
-      };
-    }
-    return {
-      kind: 'external' as const,
-      key: `ext-${trackVideoUrl}`,
-      src: trackVideoUrl,
-      canExpandVideo: false,
-    };
-  }, [trackId, trackPlatform, trackVideoUrl]);
+    return embedConfig.src;
+  }, [currentTrack?.platform, embedConfig, iframeReloadNonce, isPlaying]);
 
   // Safe viewport bounds (12px outer padding + platform safe areas)
   const safeBounds = useMemo(() => {
@@ -647,34 +594,6 @@ export const GlobalMusicPlayerBar: React.FC = () => {
         }}
       />
 
-      {/* Persistent Audio Element (for direct MP3/M4A/iTunes audio streams) */}
-      {embedConfig?.kind === 'audio' && (
-        <audio
-          ref={audioRef}
-          key={embedConfig.key}
-          src={embedConfig.src}
-          autoPlay
-          playsInline
-          onLoadedMetadata={(e) => {
-            const el = e.currentTarget;
-            reportTimeAndDuration(el.currentTime, el.duration, !el.paused);
-          }}
-          onTimeUpdate={(e) => {
-            const el = e.currentTarget;
-            reportTimeAndDuration(el.currentTime, el.duration, !el.paused);
-          }}
-          onWaiting={() => reportBuffering(true)}
-          onPlaying={() => {
-            reportBuffering(false);
-            reportTimeAndDuration(undefined, undefined, true);
-          }}
-          onPlay={() => reportTimeAndDuration(undefined, undefined, true)}
-          onPause={() => reportTimeAndDuration(undefined, undefined, false)}
-          onEnded={() => reportTimeAndDuration(duration, duration, false)}
-          onError={() => reportPlaybackError('该音频流暂无法加载，请切换音源或在原平台打开')}
-        />
-      )}
-
       {/* Draggable & Viewport-Clamped Floating Dock */}
       <div
         ref={dockRef}
@@ -692,7 +611,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             : 'transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
         } ${shouldHideForKeyboard ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       >
-        {/* Single Persistent Drawer + Media Shell (stays mounted across minimize/drawer direction switches) */}
+        {/* Single Persistent Drawer + Media Shell (stays mounted across minimize/drawer direction switches without clipping background iframes to 0x0) */}
         <div
           data-no-drag="true"
           aria-hidden={!isDrawerVisible}
@@ -704,11 +623,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
           className={
             isDrawerVisible
               ? `${drawerPositionClass} rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xl overflow-hidden flex flex-col`
-              : 'h-0 w-0 overflow-hidden opacity-0 pointer-events-none m-0 p-0 border-0'
+              : 'pointer-events-none absolute left-0 top-0 w-0 h-0 overflow-visible'
           }
         >
           {/* Drawer Header */}
-          <div className="px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+          <div
+            className={
+              isDrawerVisible
+                ? 'px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0'
+                : 'hidden'
+            }
+          >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
@@ -770,23 +695,30 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             </div>
           </div>
 
-          {/* Persistent IFrame Viewport (single instance, never remounted on mode switches) */}
+          {/* Persistent IFrame Viewport: keeps real 260x148 dimensions when collapsed so browser autoplay/media isn't suspended */}
           {embedConfig?.kind === 'iframe' && (
             <div
               className={
                 isVideoVisible
                   ? 'w-full aspect-video max-h-[180px] shrink-0 bg-black border-b border-slate-200/70 dark:border-slate-800 overflow-hidden flex items-center justify-center'
-                  : 'h-0 overflow-hidden opacity-0 pointer-events-none shrink-0'
+                  : `absolute bottom-0 ${
+                      resolvedPos.x < viewport.width / 2 ? 'left-0' : 'right-0'
+                    } w-[260px] h-[148px] opacity-[0.01] pointer-events-none -z-10 overflow-hidden`
               }
             >
-              <div className={isVideoVisible ? 'w-full h-full max-h-[180px]' : 'w-[320px] h-[180px]'}>
+              <div className={isVideoVisible ? 'w-full h-full max-h-[180px]' : 'w-[260px] h-[148px]'}>
                 <iframe
                   ref={iframeRef}
                   key={embedConfig.key}
-                  src={embedConfig.src}
-                  onLoad={notifyIframeLoaded}
+                  src={activeIframeSrc}
+                  onLoad={() => {
+                    if (activeIframeSrc && activeIframeSrc !== 'about:blank') {
+                      notifyIframeLoaded();
+                    }
+                  }}
+                  onError={() => reportPlaybackError('嵌入式播放器加载失败，请点击「在原平台打开」')}
                   className="w-full h-full border-0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
                   allowFullScreen
                   title={currentTrack.title}
                 />
@@ -794,8 +726,35 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             </div>
           )}
 
+          {/* Playback Error / Actionable Recovery Notice */}
+          {isDrawerVisible && playbackError && (
+            <div className="mx-4 mt-2.5 px-3 py-2 rounded-xl bg-rose-50/95 dark:bg-rose-950/45 border border-rose-200/80 dark:border-rose-800/70 text-rose-700 dark:text-rose-200 text-[11px] leading-snug flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-start gap-1.5 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-500" />
+                <span>{playbackError}</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={togglePlayPause}
+                  className="px-2 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-medium text-[10px] cursor-pointer transition"
+                >
+                  {embedConfig?.kind === 'external' ? '去原平台' : '重试'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearPlaybackError}
+                  className="text-rose-500/80 hover:text-rose-700 dark:text-rose-300 p-0.5 cursor-pointer"
+                  aria-label="关闭错误提示"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Gentle Background Playback Compatibility Notice for Restricted Embedded Streams */}
-          {backgroundNotice && (
+          {isDrawerVisible && backgroundNotice && (
             <div className="mx-4 mt-2.5 px-3 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] leading-snug flex items-start justify-between gap-2 shrink-0">
               <div className="flex items-start gap-1.5 min-w-0">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
@@ -816,7 +775,11 @@ export const GlobalMusicPlayerBar: React.FC = () => {
           <div
             ref={lyricsViewportRef}
             style={{ touchAction: 'pan-y' }}
-            className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-1.5 overscroll-contain"
+            className={
+              isDrawerVisible
+                ? 'flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-1.5 overscroll-contain'
+                : 'hidden'
+            }
           >
             {lyricsState.status === 'loading' && (
               <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -879,7 +842,13 @@ export const GlobalMusicPlayerBar: React.FC = () => {
           </div>
 
           {/* Scrubber Footer */}
-          <div className="px-4 py-2 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 space-y-1 shrink-0">
+          <div
+            className={
+              isDrawerVisible
+                ? 'px-4 py-2 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 space-y-1 shrink-0'
+                : 'hidden'
+            }
+          >
             <input
               type="range"
               min={0}
@@ -914,35 +883,56 @@ export const GlobalMusicPlayerBar: React.FC = () => {
           </div>
         </div>
 
-        {/* Minimized Disc Floating Bubble vs Floating Mini-Player Bar */}
+        {/* Minimized Disc Floating Capsule vs Floating Mini-Player Bar */}
         {isMinimized ? (
-          <button
-            type="button"
-            onClick={() => setMinimized(false)}
+          <div
             style={{ touchAction: 'none' }}
-            className={`min-w-[48px] min-h-[48px] px-3 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl flex items-center gap-2 transition-transform ${
-              isDragging ? 'scale-105 cursor-grabbing' : 'hover:scale-105 active:scale-95 cursor-grab'
+            className={`min-h-[48px] pl-2 pr-1.5 py-1.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl flex items-center gap-1.5 transition-transform ${
+              isDragging ? 'scale-105 cursor-grabbing' : 'cursor-grab'
             }`}
-            title="拖动调整位置，点击展开播放器"
-            aria-label="展开音乐悬浮条"
           >
-            <div className="relative w-8 h-8 rounded-full overflow-hidden bg-sky-500/15 shrink-0 pointer-events-none">
-              {currentTrack.coverUrl ? (
-                <img
-                  src={currentTrack.coverUrl}
-                  alt={currentTrack.title}
-                  referrerPolicy="no-referrer"
-                  className={`w-full h-full object-cover ${isPlaying ? 'animate-spin' : ''}`}
-                  style={isPlaying ? { animationDuration: '8s' } : undefined}
-                />
+            <button
+              type="button"
+              onClick={() => setMinimized(false)}
+              className="flex items-center gap-1.5 min-h-[36px] pr-1 rounded-full cursor-pointer hover:opacity-90 active:scale-95 transition"
+              title="拖动调整位置，点击展开播放器"
+              aria-label="展开音乐悬浮条"
+            >
+              <div className="relative w-8 h-8 rounded-full overflow-hidden bg-sky-500/15 shrink-0 pointer-events-none">
+                {currentTrack.coverUrl ? (
+                  <img
+                    src={currentTrack.coverUrl}
+                    alt={currentTrack.title}
+                    referrerPolicy="no-referrer"
+                    className={`w-full h-full object-cover ${isPlaying ? 'animate-spin' : ''}`}
+                    style={isPlaying ? { animationDuration: '8s' } : undefined}
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-sky-500">
+                    <Disc3 className={`w-4 h-4 ${isPlaying ? 'animate-spin' : ''}`} />
+                  </div>
+                )}
+              </div>
+              <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-300 pointer-events-none" />
+            </button>
+
+            <button
+              type="button"
+              data-no-drag="true"
+              onClick={togglePlayPause}
+              className="w-9 h-9 rounded-full bg-sky-500 hover:bg-sky-600 text-white shadow-sm flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+              title={isPlaying ? '暂停' : '播放'}
+              aria-label={isPlaying ? '暂停' : '播放'}
+            >
+              {isBuffering && isPlaying ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : isPlaying ? (
+                <Pause className="w-3.5 h-3.5" />
               ) : (
-                <div className="w-full h-full flex items-center justify-center text-sky-500">
-                  <Disc3 className={`w-4 h-4 ${isPlaying ? 'animate-spin' : ''}`} />
-                </div>
+                <Play className="w-3.5 h-3.5 ml-0.5" />
               )}
-            </div>
-            <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-300 pointer-events-none" />
-          </button>
+            </button>
+          </div>
         ) : (
           <div className="rounded-2xl bg-white/92 dark:bg-slate-900/92 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl shadow-slate-900/10 dark:shadow-black/40 overflow-hidden">
             {/* Top hairline progress track */}
@@ -998,19 +988,28 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   <div className="text-xs font-semibold text-slate-900 dark:text-white truncate group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
                     {currentTrack.title}
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
-                    {lyricsState.status === 'synced' && activeLyricIndex >= 0
+                  <div
+                    className={`text-[11px] truncate mt-0.5 tabular-nums ${
+                      playbackError
+                        ? 'text-rose-500 dark:text-rose-400 font-medium'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {playbackError
+                      ? playbackError
+                      : lyricsState.status === 'synced' && activeLyricIndex >= 0
                       ? lyricsState.lines[activeLyricIndex]?.text
                       : `${currentTrack.artist}${duration > 0 ? ` · ${formatClock(currentTime)}/${formatClock(duration)}` : ''}`}
                   </div>
                 </div>
               </button>
 
-              {/* Action Controls */}
-              <div className="flex items-center gap-0.5 shrink-0">
+              {/* Action Controls (data-no-drag prevents drag threshold from swallowing clicks) */}
+              <div data-no-drag="true" className="flex items-center gap-0.5 shrink-0">
                 {canReturnToOrigin && (
                   <button
                     type="button"
+                    data-no-drag="true"
                     onClick={returnToOrigin}
                     className="min-h-[40px] px-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/70 text-sky-600 dark:text-sky-400 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                     title={`回到${origin?.label || '原对话'}`}
@@ -1022,6 +1021,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
 
                 <button
                   type="button"
+                  data-no-drag="true"
                   onClick={toggleLyricsOpen}
                   className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition cursor-pointer ${
                     isLyricsOpen
@@ -1034,18 +1034,56 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   <ListMusic className="w-4 h-4" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={togglePlayPause}
-                  className="min-w-[44px] min-h-[44px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-sky-500 hover:bg-sky-600 text-white shadow-sm transition active:scale-95 cursor-pointer"
-                  title={isPlaying ? '暂停' : '播放'}
-                  aria-label={isPlaying ? '暂停' : '播放'}
-                >
-                  {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-                </button>
+                {canPlayPrevious && (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    onClick={playPrevious}
+                    className="min-w-[34px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                    title="上一首"
+                    aria-label="上一首"
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+                )}
 
                 <button
                   type="button"
+                  data-no-drag="true"
+                  onClick={togglePlayPause}
+                  className={`min-w-[44px] min-h-[44px] sm:min-w-[42px] sm:min-h-[42px] flex items-center justify-center rounded-xl text-white shadow-sm transition active:scale-95 cursor-pointer ${
+                    playbackError
+                      ? 'bg-rose-500 hover:bg-rose-600'
+                      : 'bg-sky-500 hover:bg-sky-600'
+                  }`}
+                  title={isPlaying ? '暂停' : playbackError ? '重试播放' : '播放'}
+                  aria-label={isPlaying ? '暂停' : '播放'}
+                >
+                  {isBuffering && isPlaying ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : isPlaying ? (
+                    <Pause className="w-4 h-4" />
+                  ) : (
+                    <Play className="w-4 h-4 ml-0.5" />
+                  )}
+                </button>
+
+                {canPlayNext && (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    onClick={playNext}
+                    className="min-w-[34px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                    title="下一首"
+                    aria-label="下一首"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-no-drag="true"
                   onClick={() => setMinimized(true)}
                   className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                   title="最小化悬浮条"
@@ -1056,6 +1094,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
 
                 <button
                   type="button"
+                  data-no-drag="true"
                   onClick={stopAndClose}
                   className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
                   title="关闭播放器"

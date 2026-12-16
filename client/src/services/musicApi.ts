@@ -6,6 +6,8 @@ import {
   normalizeMusicMetadataWithAi,
   type NormalizedTrackMetadata,
 } from './musicAiService';
+import { batchCheckSavedLyrics } from './lyricsCacheService';
+import { sortMusicSearchItemsByLyrics } from '../utils/musicPlayerHelpers';
 
 export type MusicPlatform =
   | 'youtube'
@@ -33,6 +35,8 @@ export interface MusicItem {
   normalizedTitle?: string;
   normalizedArtist?: string;
   cleanTitle?: string;
+  hasSavedLyrics?: boolean;
+  lyricsStorageOrigin?: 'indexeddb' | 'cloud';
 }
 
 export interface VideoInfoResponse {
@@ -139,7 +143,16 @@ export const musicApi = {
     if (/^https?:\/\//i.test(cleanQuery)) {
       const directMedia = await this.resolveMediaUrl(cleanQuery);
       if (directMedia) {
-        return { items: [directMedia], aiMeta: fallbackMeta };
+        const hits = await batchCheckSavedLyrics([directMedia]);
+        const hit = hits.get(0);
+        const enrichedDirect: MusicItem = hit?.hasSavedLyrics
+          ? {
+              ...directMedia,
+              hasSavedLyrics: true,
+              lyricsStorageOrigin: hit.storageOrigin,
+            }
+          : directMedia;
+        return { items: [enrichedDirect], aiMeta: fallbackMeta };
       }
     }
 
@@ -195,7 +208,20 @@ export const musicApi = {
       throw primaryErr instanceof Error ? primaryErr : new Error('音乐搜索服务暂不可用');
     }
 
-    return { items: merged, aiMeta };
+    // P3：优先排序已有本地/云端保存歌词的候选歌曲（纯缓存查询，绝不触发 AI）
+    const lyricsHits = await batchCheckSavedLyrics(merged);
+    const enriched = merged.map((item, idx) => {
+      const hit = lyricsHits.get(idx);
+      return hit?.hasSavedLyrics
+        ? {
+            ...item,
+            hasSavedLyrics: true,
+            lyricsStorageOrigin: hit.storageOrigin,
+          }
+        : item;
+    });
+
+    return { items: sortMusicSearchItemsByLyrics(enriched), aiMeta };
   },
 
   async getBilibiliInfo(videoId: string): Promise<VideoInfoResponse> {

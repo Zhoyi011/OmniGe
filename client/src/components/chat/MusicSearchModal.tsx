@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Disc3,
   Sparkles,
+  ListMusic,
 } from 'lucide-react';
 import {
   musicApi,
@@ -42,7 +43,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
   onSendLink,
   initialTab = 'music',
 }) => {
-  const [activeTab, setActiveTab] = useState<'music' | 'link'>(initialTab);
+  const [tabOverride, setTabOverride] = useState<'music' | 'link' | null>(null);
+  const activeTab = tabOverride ?? initialTab;
 
   // Music search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -63,13 +65,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
   const [isSendingLink, setIsSendingLink] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab(initialTab);
-    }
-  }, [isOpen, initialTab]);
-
   const resetAndClose = () => {
+    setTabOverride(null);
     setSearchQuery('');
     setResults([]);
     setAiMeta(null);
@@ -270,7 +267,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
   };
 
   const switchToLinkWithQuery = () => {
-    setActiveTab('link');
+    setTabOverride('link');
     if (searchQuery.trim() && /^https?:\/\//i.test(searchQuery.trim())) {
       setLinkInput(searchQuery.trim());
     }
@@ -300,7 +297,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
               <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('music')}
+                  onClick={() => setTabOverride('music')}
                   className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === 'music'
                       ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm'
@@ -312,7 +309,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('link')}
+                  onClick={() => setTabOverride('link')}
                   className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === 'link'
                       ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm'
@@ -481,9 +478,24 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                         className="w-12 h-12 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"
                       />
                       <div className="flex-1 min-w-0">
-                        <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {music.title}
-                        </h4>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {music.title}
+                          </h4>
+                          {music.hasSavedLyrics && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold shrink-0"
+                              title={
+                                music.lyricsStorageOrigin === 'cloud'
+                                  ? '全站共享曲库已有歌词'
+                                  : '本地缓存已有歌词'
+                              }
+                            >
+                              <ListMusic className="w-2.5 h-2.5" />
+                              <span>已有歌词</span>
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           {music.artist}
                           {music.playCount ? ` · ${formatNumber(music.playCount)} 播放` : ''}

@@ -3,6 +3,7 @@ import React, { useEffect } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { useAppData } from '../../contexts/AppDataContext';
 import { isCapacitorNative } from '../../lib/supabase';
+import { resolveCapacitorPlugin } from '../../utils/capacitorBridge';
 import {
   commitSmartBack,
   recordNavigation,
@@ -26,9 +27,22 @@ export const NavigationTracker: React.FC = () => {
   useEffect(() => {
     if (!isCapacitorNative()) return;
 
+    let disposed = false;
     let removeListener: (() => Promise<void>) | undefined;
-    import('@capacitor/app')
-      .then(async ({ App: CapacitorApp }) => {
+    void resolveCapacitorPlugin<{
+      addListener: (
+        event: 'backButton',
+        cb: (data: { canGoBack: boolean }) => void
+      ) => Promise<{ remove: () => Promise<void> }>;
+      exitApp: () => Promise<void>;
+    }>({
+      pluginName: 'App',
+      scope: '@capacitor',
+      packageName: 'app',
+      exportKey: 'App',
+    }).then(async (CapacitorApp) => {
+      if (!CapacitorApp || disposed) return;
+      try {
         const handle = await CapacitorApp.addListener('backButton', ({ canGoBack }) => {
           const cleanPath =
             location.pathname.length > 1 && location.pathname.endsWith('/')
@@ -53,13 +67,18 @@ export const NavigationTracker: React.FC = () => {
           commitSmartBack(resolution);
           navigate(resolution.target, { replace: resolution.strategy === 'fallback' });
         });
-        removeListener = () => handle.remove();
-      })
-      .catch(() => {
+        if (disposed) {
+          void handle.remove().catch(() => {});
+        } else {
+          removeListener = () => handle.remove();
+        }
+      } catch {
         // non-Capacitor fallback
-      });
+      }
+    });
 
     return () => {
+      disposed = true;
       if (removeListener) void removeListener();
     };
   }, [location.pathname, location.search, isAuthenticated, navigate]);

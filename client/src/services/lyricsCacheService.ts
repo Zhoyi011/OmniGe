@@ -914,3 +914,180 @@ export async function saveLyricsToStores(
   };
   return { record: finalRecord, savedCloud };
 }
+
+export interface BatchLyricsCheckHit {
+  hasSavedLyrics: boolean;
+  storageOrigin?: 'indexeddb' | 'cloud';
+}
+
+async function batchQueryCloudTrackKeys(
+  table: 'shared_lyrics' | 'shared_music_lyrics',
+  trackKeys: string[],
+  metaKeys: string[],
+  tableUnavailable: boolean,
+  markUnavailable: () => void
+): Promise<{ hitTrackKeys: Set<string>; hitMetaKeys: Set<string> }> {
+  const hitTrackKeys = new Set<string>();
+  const hitMetaKeys = new Set<string>();
+  if (tableUnavailable || (!trackKeys.length && !metaKeys.length)) {
+    return { hitTrackKeys, hitMetaKeys };
+  }
+
+  const queries: Promise<void>[] = [];
+  if (trackKeys.length > 0) {
+    queries.push(
+      Promise.resolve(
+        supabase.from(table).select('track_key,meta_key').in('track_key', trackKeys)
+      ).then(({ data, error }) => {
+        if (error) {
+          if (isMissingRelationError(error)) markUnavailable();
+          return;
+        }
+        if (Array.isArray(data)) {
+          for (const row of data as Array<{ track_key?: string; meta_key?: string }>) {
+            if (typeof row.track_key === 'string' && row.track_key) {
+              hitTrackKeys.add(row.track_key);
+            }
+            if (typeof row.meta_key === 'string' && row.meta_key) {
+              hitMetaKeys.add(row.meta_key);
+            }
+          }
+        }
+      })
+    );
+  }
+
+  if (metaKeys.length > 0) {
+    queries.push(
+      Promise.resolve(
+        supabase.from(table).select('track_key,meta_key').in('meta_key', metaKeys)
+      ).then(({ data, error }) => {
+        if (error) {
+          if (isMissingRelationError(error)) markUnavailable();
+          return;
+        }
+        if (Array.isArray(data)) {
+          for (const row of data as Array<{ track_key?: string; meta_key?: string }>) {
+            if (typeof row.track_key === 'string' && row.track_key) {
+              hitTrackKeys.add(row.track_key);
+            }
+            if (typeof row.meta_key === 'string' && row.meta_key) {
+              hitMetaKeys.add(row.meta_key);
+            }
+          }
+        }
+      })
+    );
+  }
+
+  await Promise.allSettled(queries);
+  return { hitTrackKeys, hitMetaKeys };
+}
+
+/**
+ * 批量检查搜索结果是否已有已保存歌词（仅检查内存、本地 IndexedDB 与共享云端曲库，绝不触发 AI）：
+ * 返回按输入数组索引对应的 Map<number, BatchLyricsCheckHit>。
+ */
+export async function batchCheckSavedLyrics(
+  items: TrackIdentityInput[],
+  timeoutMs = 1800
+): Promise<Map<number, BatchLyricsCheckHit>> {
+  const resultMap = new Map<number, BatchLyricsCheckHit>();
+  if (!Array.isArray(items) || items.length === 0) return resultMap;
+
+  const identities = items.map((item) => buildCanonicalTrackIdentity(item));
+  const pendingCloudIndices: number[] = [];
+
+  // 1. 先并发查内存 + 本地 IndexedDB（毫秒级）
+  await Promise.all(
+    identities.map(async (identity, idx) => {
+      try {
+        const local = await getLocalLyrics(identity);
+        if (local) {
+          resultMap.set(idx, {
+            hasSavedLyrics: true,
+            storageOrigin: local.storageOrigin || 'indexeddb',
+          });
+          return;
+        }
+      } catch {
+        // ignore local check error
+      }
+      pendingCloudIndices.push(idx);
+    })
+  );
+
+  // 2. 仅对本地未命中的候选曲目发起一次批量云端查表（带超时保护，不拖慢搜索体验）
+  if (pendingCloudIndices.length > 0 && isSupabaseConfigured) {
+    const trackKeySet = new Set<string>();
+    const metaKeySet = new Set<string>();
+    for (const idx of pendingCloudIndices) {
+      const ident = identities[idx];
+      for (const k of getLookupTrackKeys(ident.trackKey)) {
+        trackKeySet.add(k);
+      }
+      if (ident.metaKey) metaKeySet.add(ident.metaKey);
+    }
+
+    const trackKeys = Array.from(trackKeySet);
+    const metaKeys = Array.from(metaKeySet);
+
+    const cloudTask = Promise.all([
+      batchQueryCloudTrackKeys(
+        'shared_lyrics',
+        trackKeys,
+        metaKeys,
+        primaryCloudTableUnavailable,
+        () => {
+          primaryCloudTableUnavailable = true;
+        }
+      ),
+      batchQueryCloudTrackKeys(
+        'shared_music_lyrics',
+        trackKeys,
+        metaKeys,
+        legacyCloudTableUnavailable,
+        () => {
+          legacyCloudTableUnavailable = true;
+        }
+      ),
+    ]);
+
+    try {
+      const cloudRes = await Promise.race([
+        cloudTask,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+      ]);
+
+      if (cloudRes) {
+        const combinedTrackKeys = new Set<string>([
+          ...cloudRes[0].hitTrackKeys,
+          ...cloudRes[1].hitTrackKeys,
+        ]);
+        const combinedMetaKeys = new Set<string>([
+          ...cloudRes[0].hitMetaKeys,
+          ...cloudRes[1].hitMetaKeys,
+        ]);
+
+        for (const idx of pendingCloudIndices) {
+          const ident = identities[idx];
+          const matchedByTrack = getLookupTrackKeys(ident.trackKey).some((k) =>
+            combinedTrackKeys.has(k)
+          );
+          const matchedByMeta = Boolean(ident.metaKey && combinedMetaKeys.has(ident.metaKey));
+          if (matchedByTrack || matchedByMeta) {
+            resultMap.set(idx, {
+              hasSavedLyrics: true,
+              storageOrigin: 'cloud',
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore cloud lookup timeout/error
+    }
+  }
+
+  return resultMap;
+}
+

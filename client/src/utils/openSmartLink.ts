@@ -1,6 +1,7 @@
 // client/src/utils/openSmartLink.ts
 import toast from 'react-hot-toast';
 import { isCapacitorApp, isTauriDesktop } from './platform';
+import { resolveCapacitorPlugin } from './capacitorBridge';
 
 /**
  * 智能外链浏览器 (Web / PWA / Capacitor / Tauri V2)
@@ -25,9 +26,18 @@ export async function openSmartLink(url: string): Promise<void> {
 
   if (isCapacitorApp()) {
     try {
-      const { Browser } = await import('@capacitor/browser');
-      await Browser.open({ url: formattedUrl });
-      return;
+      const Browser = await resolveCapacitorPlugin<{
+        open: (options: { url: string }) => Promise<void>;
+      }>({
+        pluginName: 'Browser',
+        scope: '@capacitor',
+        packageName: 'browser',
+        exportKey: 'Browser',
+      });
+      if (Browser) {
+        await Browser.open({ url: formattedUrl });
+        return;
+      }
     } catch (err) {
       console.warn('⚠️ [SmartLink] Capacitor Browser fallback:', err);
     }
