@@ -288,6 +288,20 @@ export function shouldRunEmbedProgressTimer(
   return true;
 }
 
+export function resolveYouTubeRetryStrategy(params: {
+  hasHandshake: boolean;
+  hasFatalError: boolean;
+}): 'command' | 'reload' {
+  if (params.hasHandshake && !params.hasFatalError) {
+    return 'command';
+  }
+  return 'reload';
+}
+
+export function shouldExtendYouTubeAutoplayGrace(playerState?: number | null): boolean {
+  return playerState === 3;
+}
+
 export function upsertTrackIntoQueue<T>(
   queue: T[],
   track: T,

@@ -43,7 +43,9 @@ import {
   resolveAdjacentTrackIndex,
   resolveToggleIntent,
   resolveTrackEmbedConfig,
+  resolveYouTubeRetryStrategy,
   shouldAcceptAudioError,
+  shouldExtendYouTubeAutoplayGrace,
   shouldRunEmbedProgressTimer,
   upsertTrackIntoQueue,
   type ResolvedEmbedConfig,
@@ -237,9 +239,14 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const audioStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasConfirmedRemotePlayRef = useRef<boolean>(false);
   const ytHandshakeReadyRef = useRef<boolean>(false);
+  const iframeDomLoadedRef = useRef<boolean>(false);
+  const ytFatalErrorRef = useRef<boolean>(false);
+  const lastYtPlayerStateRef = useRef<number | null>(null);
+  const ytAutoplayGraceExtCountRef = useRef<number>(0);
   const trackQueueRef = useRef<GlobalMusicTrack[]>([]);
   const currentQueueIndexRef = useRef<number>(-1);
   const isUsingNativeAudioRef = useRef<boolean>(false);
+  const [isUsingNativeAudioState, setIsUsingNativeAudioState] = useState<boolean>(false);
   const nativeAudioDisabledForKeyRef = useRef<Set<string>>(new Set());
   const lastBackgroundTransitionAtRef = useRef<number>(0);
   const nativeSessionSeqRef = useRef<number>(0);
@@ -681,27 +688,41 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const scheduleYouTubeAutoplayCheck = useCallback(
-    (seq: number) => {
-      if (youtubePlayConfirmTimerRef.current) {
-        clearTimeout(youtubePlayConfirmTimerRef.current);
-      }
-      youtubePlayConfirmTimerRef.current = setTimeout(() => {
-        if (playRequestSeqRef.current !== seq || !isPlayingRef.current) return;
-        const track = currentTrackRef.current;
-        if (!track || track.platform !== 'youtube') return;
-        // 若 YouTube 未确认进入 playing (state === 1) 且时间未推进，则说明自动播放受限或尚未开始
-        if (!hasConfirmedRemotePlayRef.current && lastRemoteTickAtRef.current === 0) {
+    (seq: number, delayMs = 5200) => {
+      const runCheck = (targetSeq: number, currentDelay: number) => {
+        if (youtubePlayConfirmTimerRef.current) {
+          clearTimeout(youtubePlayConfirmTimerRef.current);
+        }
+        youtubePlayConfirmTimerRef.current = setTimeout(() => {
+          if (playRequestSeqRef.current !== targetSeq || !isPlayingRef.current) return;
+          const track = currentTrackRef.current;
+          if (!track || track.platform !== 'youtube') return;
+          if (hasConfirmedRemotePlayRef.current || lastRemoteTickAtRef.current > 0) return;
+
+          // 若播放器处于缓冲状态 (playerState === 3)，先延长等待，避免网速较慢时误判为自动播放拦截
+          if (
+            shouldExtendYouTubeAutoplayGrace(lastYtPlayerStateRef.current) &&
+            ytAutoplayGraceExtCountRef.current < 2
+          ) {
+            ytAutoplayGraceExtCountRef.current += 1;
+            postYouTubeCommand('playVideo');
+            runCheck(targetSeq, 4000);
+            return;
+          }
+
           setIsPlaying(false);
           setIsBuffering(false);
           setIsLyricsOpen(true);
           setIsVideoOpen(true);
-          const msg = '浏览器拦截了自动播放，请点击展开画面中的播放按钮继续';
+          const msg = '需点击上方画面中的播放按钮以继续播放';
           setPlaybackError(msg);
-          toast(msg, { icon: '▶️', duration: 4500 });
-        }
-      }, 2800);
+          toast(msg, { icon: '▶️', duration: 4000 });
+        }, currentDelay);
+      };
+
+      runCheck(seq, delayMs);
     },
-    []
+    [postYouTubeCommand]
   );
 
   const notifyIframeLoaded = useCallback(() => {
@@ -729,6 +750,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     const seq = playRequestSeqRef.current;
+    iframeDomLoadedRef.current = true;
 
     try {
       win.postMessage(
@@ -739,16 +761,16 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }),
         '*'
       );
-      ytHandshakeReadyRef.current = true;
       setTimeout(() => {
         if (playRequestSeqRef.current !== seq) return;
+        postYouTubeCommand('addEventListener', ['onReady']);
         postYouTubeCommand('addEventListener', ['onStateChange']);
         postYouTubeCommand('addEventListener', ['onError']);
         if (isPlayingRef.current) {
           postYouTubeCommand('playVideo');
-          scheduleYouTubeAutoplayCheck(seq);
+          scheduleYouTubeAutoplayCheck(seq, 5200);
         }
-      }, 160);
+      }, 180);
     } catch {
       ytHandshakeReadyRef.current = false;
     }
@@ -847,18 +869,45 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (!data || typeof data !== 'object') return;
 
         if (data.event === 'onError') {
+          ytFatalErrorRef.current = true;
           const code = typeof data.info === 'number' ? data.info : undefined;
           reportPlaybackError(describeYouTubeErrorCode(code));
           return;
         }
 
+        if (data.event === 'onReady' || data.event === 'initialDelivery') {
+          ytHandshakeReadyRef.current = true;
+          ytFatalErrorRef.current = false;
+          postYouTubeCommand('addEventListener', ['onStateChange']);
+          postYouTubeCommand('addEventListener', ['onError']);
+          const info = data.info && typeof data.info === 'object' ? data.info : null;
+          if (info && typeof info.duration === 'number' && info.duration > 0) {
+            reportTimeAndDuration(undefined, info.duration, undefined);
+          }
+          if (info && typeof info.playerState === 'number') {
+            lastYtPlayerStateRef.current = info.playerState;
+          }
+          if (isPlayingRef.current && !hasConfirmedRemotePlayRef.current) {
+            postYouTubeCommand('playVideo');
+          }
+          if (data.event === 'onReady') {
+            return;
+          }
+        }
+
         if (data.event === 'infoDelivery' && data.info) {
+          ytHandshakeReadyRef.current = true;
           const info = data.info;
           const timeVal = typeof info.currentTime === 'number' ? info.currentTime : undefined;
           const durVal = typeof info.duration === 'number' ? info.duration : undefined;
           const stateVal = typeof info.playerState === 'number' ? info.playerState : undefined;
-          if (stateVal === 3) {
-            setIsBuffering(true);
+          if (typeof stateVal === 'number') {
+            lastYtPlayerStateRef.current = stateVal;
+            if (stateVal === 3) {
+              setIsBuffering(true);
+            } else if (stateVal === 5 && isPlayingRef.current && !hasConfirmedRemotePlayRef.current) {
+              postYouTubeCommand('playVideo');
+            }
           }
           if (stateVal === 1 && youtubePlayConfirmTimerRef.current) {
             clearTimeout(youtubePlayConfirmTimerRef.current);
@@ -873,8 +922,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
 
         if (data.event === 'onStateChange') {
+          ytHandshakeReadyRef.current = true;
           const state = data.info;
+          if (typeof state === 'number') {
+            lastYtPlayerStateRef.current = state;
+          }
           if (state === 1) {
+            ytFatalErrorRef.current = false;
             if (youtubePlayConfirmTimerRef.current) {
               clearTimeout(youtubePlayConfirmTimerRef.current);
               youtubePlayConfirmTimerRef.current = null;
@@ -898,6 +952,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             }
           } else if (state === 3) {
             setIsBuffering(true);
+          } else if (state === 5 && isPlayingRef.current && !hasConfirmedRemotePlayRef.current) {
+            postYouTubeCommand('playVideo');
           }
         }
         if (data.event === 'onCurrentTime' && typeof data.info === 'number') {
@@ -913,7 +969,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [currentTrack, duration, reportPlaybackError, reportTimeAndDuration]);
+  }, [currentTrack, duration, postYouTubeCommand, reportPlaybackError, reportTimeAndDuration]);
 
   const setPlaybackPlaying = useCallback(
     (nextPlaying: boolean) => {
@@ -960,11 +1016,18 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const seq = ++playRequestSeqRef.current;
           setPlaybackError(null);
           setIsPlaying(true);
-          if (playbackError || !ytHandshakeReadyRef.current) {
+          ytAutoplayGraceExtCountRef.current = 0;
+          const retryMode = resolveYouTubeRetryStrategy({
+            hasHandshake: ytHandshakeReadyRef.current || iframeDomLoadedRef.current,
+            hasFatalError: ytFatalErrorRef.current,
+          });
+          if (retryMode === 'reload') {
             setIsBuffering(true);
             hasConfirmedRemotePlayRef.current = false;
             setHasConfirmedRemotePlay(false);
             ytHandshakeReadyRef.current = false;
+            iframeDomLoadedRef.current = false;
+            ytFatalErrorRef.current = false;
             setIframeReloadNonce((n) => n + 1);
             scheduleIframeGuards(seq, 'youtube');
           } else {
@@ -972,7 +1035,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             hasConfirmedRemotePlayRef.current = false;
             setHasConfirmedRemotePlay(false);
             postYouTubeCommand('playVideo');
-            scheduleYouTubeAutoplayCheck(seq);
+            scheduleYouTubeAutoplayCheck(seq, 3800);
           }
           return;
         }
@@ -1001,7 +1064,6 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     },
     [
       clearEmbedTimers,
-      playbackError,
       postYouTubeCommand,
       scheduleIframeGuards,
       scheduleYouTubeAutoplayCheck,
@@ -1063,6 +1125,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     lastPlayStartedAtRef.current = 0;
     clearEmbedTimers();
     isUsingNativeAudioRef.current = false;
+    setIsUsingNativeAudioState(false);
     lastNativeSyncedSigRef.current = '';
     resetAudioElement();
     if (activeNativeSessionStartedRef.current) {
@@ -1073,6 +1136,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     warnedBgTrackKeyRef.current = null;
     hasConfirmedRemotePlayRef.current = false;
     ytHandshakeReadyRef.current = false;
+    iframeDomLoadedRef.current = false;
+    ytFatalErrorRef.current = false;
+    lastYtPlayerStateRef.current = null;
+    ytAutoplayGraceExtCountRef.current = 0;
     setHasConfirmedRemotePlay(false);
     setTrackQueue([]);
     setCurrentQueueIndex(-1);
@@ -1109,12 +1176,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
 
 
-  // 1. 同步 Web/Tauri 浏览器 MediaSession；Capacitor 原生端统一由 MediaPlaybackForegroundService 接管，避免 WebView 双会话冲突导致控制中心显示“未在播放”
+  // 1. 同步浏览器 / WebView MediaSession：原生直链模式下清空 WebView 会话以防冲突；网页嵌页模式同步元数据使系统 MediaSession 与控制中心一致
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || isCapacitorNative()) {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
     }
-    if (!currentTrack) {
+    const nativeEngineOwnsSession = isCapacitorNative() && isUsingNativeAudioState;
+    if (!currentTrack || nativeEngineOwnsSession) {
       try {
         navigator.mediaSession.metadata = null;
         navigator.mediaSession.playbackState = 'none';
@@ -1181,13 +1249,19 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         // ignore
       }
     };
-  }, [currentTrack, isPlaying, lyricsState.normalizedTitle, lyricsState.normalizedArtist]);
+  }, [
+    currentTrack,
+    isPlaying,
+    isUsingNativeAudioState,
+    lyricsState.normalizedArtist,
+    lyricsState.normalizedTitle,
+  ]);
 
   // 2. 节流同步 MediaSession 与原生前台服务进度条（非原生音频引擎模式才需要 JS 定时回传进度）
   useEffect(() => {
     if (!currentTrack || !isPlaying || embedConfig?.kind === 'external') return;
     const now = Date.now();
-    if (!isCapacitorNative() && now - lastPositionSyncAtRef.current >= 950) {
+    if (!(isCapacitorNative() && isUsingNativeAudioState) && now - lastPositionSyncAtRef.current >= 950) {
       lastPositionSyncAtRef.current = now;
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         const posState = clampMediaPositionState(currentTime, duration);
@@ -1214,7 +1288,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         sessionId: nativeSessionSeqRef.current,
       });
     }
-  }, [currentTrack, currentTime, duration, embedConfig?.kind, isPlaying]);
+  }, [currentTrack, currentTime, duration, embedConfig?.kind, isPlaying, isUsingNativeAudioState]);
 
   // 3. Capacitor Android 前台保活服务 (mediaPlayback) 元数据/状态同步 + 锁屏/通知栏双向控制与进度回传
   useEffect(() => {
@@ -1353,6 +1427,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const key = activeTrackKeyRef.current || buildTrackKey(track);
         nativeAudioDisabledForKeyRef.current.add(key);
         isUsingNativeAudioRef.current = false;
+        setIsUsingNativeAudioState(false);
+        lastNativeSyncedSigRef.current = '';
         const seq = ++playRequestSeqRef.current;
         startDirectAudioPlayback(cfg.src, seq, false);
         return;
@@ -1414,17 +1490,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             void audioRef.current.play().catch(() => {});
           }
         } else if (track.platform !== 'audio') {
-          if (track.platform === 'youtube') {
-            postYouTubeCommand('playVideo');
-          }
           const restrictionNotice = getBackgroundRestrictionNotice(track.platform);
           if (restrictionNotice) {
             setBackgroundNotice(restrictionNotice);
-            const trackKey = activeTrackKeyRef.current || track.videoUrl;
-            if (warnedBgTrackKeyRef.current !== trackKey) {
-              warnedBgTrackKeyRef.current = trackKey;
-              toast(restrictionNotice, { icon: '🎵', duration: 4500 });
-            }
           }
         }
         return;
@@ -1454,7 +1522,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubApp();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [postYouTubeCommand, syncNativePlaybackDeduped]);
+  }, [syncNativePlaybackDeduped]);
 
   // Wall-clock interpolation fallback only for confirmed active iframe embeds (never stalls 0:00->0:03 when unconfirmed/buffering)
   useEffect(() => {
@@ -1530,6 +1598,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       lastRemoteTickAtRef.current = 0;
       hasConfirmedRemotePlayRef.current = false;
       ytHandshakeReadyRef.current = false;
+      iframeDomLoadedRef.current = false;
+      ytFatalErrorRef.current = false;
+      lastYtPlayerStateRef.current = null;
+      ytAutoplayGraceExtCountRef.current = 0;
       setHasConfirmedRemotePlay(false);
 
       const queueResult = upsertTrackIntoQueue(trackQueueRef.current, track, buildTrackKey);
@@ -1550,10 +1622,11 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setMinimized(false);
       setPlaybackError(null);
       setIframeReloadNonce(0);
-      setBackgroundNotice(getBackgroundRestrictionNotice(track.platform));
+      setBackgroundNotice(isCapacitorNative() ? getBackgroundRestrictionNotice(track.platform) : null);
 
       if (nextEmbed.kind === 'external') {
         isUsingNativeAudioRef.current = false;
+        setIsUsingNativeAudioState(false);
         resetAudioElement();
         setIsPlaying(false);
         setIsBuffering(false);
@@ -1565,6 +1638,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const useNative =
           isCapacitorNative() && !nativeAudioDisabledForKeyRef.current.has(nextKey);
         isUsingNativeAudioRef.current = useNative;
+        setIsUsingNativeAudioState(useNative);
         if (useNative) {
           resetAudioElement();
           setIsPlaying(true);
@@ -1593,6 +1667,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       } else {
         isUsingNativeAudioRef.current = false;
+        setIsUsingNativeAudioState(false);
         resetAudioElement();
         setIsPlaying(true);
         setIsBuffering(true);

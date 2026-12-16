@@ -370,11 +370,19 @@ public class MediaPlaybackForegroundService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
+        Intent launchIntent = new Intent(this, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent sessionActivityPi = PendingIntent.getActivity(this, 0, launchIntent, piFlags);
+        mediaSession.setSessionActivity(sessionActivityPi);
+
         Intent mediaButtonIntent = new Intent(this, MediaPlaybackForegroundService.class);
         mediaButtonIntent.setAction(ACTION_TOGGLE_PLAY_PAUSE);
-        PendingIntent mediaButtonPi = PendingIntent.getService(this, 9, mediaButtonIntent, piFlags);
+        mediaButtonIntent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true);
+        PendingIntent mediaButtonPi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? PendingIntent.getForegroundService(this, 9, mediaButtonIntent, piFlags)
+            : PendingIntent.getService(this, 9, mediaButtonIntent, piFlags);
         mediaSession.setMediaButtonReceiver(mediaButtonPi);
-        Log.i(TAG, "Service onCreate: MediaSession initialized, channel=" + CHANNEL_ID);
+        Log.i(TAG, "Service onCreate: MediaSession initialized with sessionActivity, channel=" + CHANNEL_ID);
 
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
@@ -450,6 +458,11 @@ public class MediaPlaybackForegroundService extends Service {
         String action = intent.getAction();
         boolean startedAsFg = intent.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false);
 
+        if (startedAsFg && !isForegroundActive) {
+            // Ensure startForeground() is satisfied immediately whenever woken via getForegroundService()
+            updateMediaSessionAndNotification(true);
+        }
+
         if (ACTION_JS_STOP.equals(action) || ACTION_DISMISS.equals(action)) {
             MediaPlaybackPlugin.setPlaybackActive(false);
             stopSelfCleanly();
@@ -468,10 +481,16 @@ public class MediaPlaybackForegroundService extends Service {
         }
         if (ACTION_PREV.equals(action)) {
             MediaPlaybackPlugin.emitMediaAction("previoustrack", null, currentSessionSeq);
+            if (!currentIsPlaying) {
+                updateMediaSessionAndNotification(false);
+            }
             return START_STICKY;
         }
         if (ACTION_NEXT.equals(action)) {
             MediaPlaybackPlugin.emitMediaAction("nexttrack", null, currentSessionSeq);
+            if (!currentIsPlaying) {
+                updateMediaSessionAndNotification(false);
+            }
             return START_STICKY;
         }
         if (ACTION_PLAY.equals(action)) {
@@ -993,6 +1012,7 @@ public class MediaPlaybackForegroundService extends Service {
     @SuppressWarnings("deprecation")
     private void requestAudioFocusForNativePlayer() {
         if (audioManager == null) return;
+        int result;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (audioFocusRequest == null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -1006,14 +1026,15 @@ public class MediaPlaybackForegroundService extends Service {
                     .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
                     .build();
             }
-            audioManager.requestAudioFocus(audioFocusRequest);
+            result = audioManager.requestAudioFocus(audioFocusRequest);
         } else {
-            audioManager.requestAudioFocus(
+            result = audioManager.requestAudioFocus(
                 audioFocusListener,
                 AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN
             );
         }
+        Log.i(TAG, "requestAudioFocusForNativePlayer: result=" + result);
     }
 
     @SuppressWarnings("deprecation")
@@ -1265,7 +1286,7 @@ public class MediaPlaybackForegroundService extends Service {
         syncSessionMetadata(false);
         PlaybackState state = buildPlaybackState();
         mediaSession.setPlaybackState(state);
-        if (!mediaSession.isActive()) {
+        if (currentIsPlaying || !mediaSession.isActive()) {
             mediaSession.setActive(true);
         }
     }
@@ -1277,13 +1298,6 @@ public class MediaPlaybackForegroundService extends Service {
             ? cachedCoverBitmap
             : getFallbackCoverBitmap();
 
-        syncSessionMetadata(true);
-        PlaybackState state = buildPlaybackState();
-        mediaSession.setPlaybackState(state);
-        if (!mediaSession.isActive()) {
-            mediaSession.setActive(true);
-        }
-
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
@@ -1292,18 +1306,35 @@ public class MediaPlaybackForegroundService extends Service {
         Intent launchIntent = new Intent(this, MainActivity.class);
         launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentIntent = PendingIntent.getActivity(this, 0, launchIntent, piFlags);
+        mediaSession.setSessionActivity(contentIntent);
+
+        syncSessionMetadata(true);
+        PlaybackState state = buildPlaybackState();
+        mediaSession.setPlaybackState(state);
+        if (currentIsPlaying || !mediaSession.isActive()) {
+            mediaSession.setActive(true);
+        }
 
         Intent prevIntent = new Intent(this, MediaPlaybackForegroundService.class);
         prevIntent.setAction(ACTION_PREV);
-        PendingIntent prevPi = PendingIntent.getService(this, 3, prevIntent, piFlags);
+        prevIntent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true);
+        PendingIntent prevPi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? PendingIntent.getForegroundService(this, 3, prevIntent, piFlags)
+            : PendingIntent.getService(this, 3, prevIntent, piFlags);
 
         Intent toggleIntent = new Intent(this, MediaPlaybackForegroundService.class);
         toggleIntent.setAction(ACTION_TOGGLE_PLAY_PAUSE);
-        PendingIntent togglePi = PendingIntent.getService(this, 1, toggleIntent, piFlags);
+        toggleIntent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true);
+        PendingIntent togglePi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? PendingIntent.getForegroundService(this, 1, toggleIntent, piFlags)
+            : PendingIntent.getService(this, 1, toggleIntent, piFlags);
 
         Intent nextIntent = new Intent(this, MediaPlaybackForegroundService.class);
         nextIntent.setAction(ACTION_NEXT);
-        PendingIntent nextPi = PendingIntent.getService(this, 4, nextIntent, piFlags);
+        nextIntent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true);
+        PendingIntent nextPi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? PendingIntent.getForegroundService(this, 4, nextIntent, piFlags)
+            : PendingIntent.getService(this, 4, nextIntent, piFlags);
 
         Intent stopIntent = new Intent(this, MediaPlaybackForegroundService.class);
         stopIntent.setAction(ACTION_STOP);
@@ -1895,11 +1926,12 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(drawableDir, 'ic_omnige_media.xml'), mediaSmallIconXml, 'utf-8');
   console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml for MediaStyle notification');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V4')) {
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V5')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -1910,7 +1942,7 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V4
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V5
     private static final String TAG = "OmniGeMedia";
 
     private void keepWebViewAliveIfPlaying(final String phase) {
@@ -1936,6 +1968,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaPlaybackPlugin.class);
         super.onCreate(savedInstanceState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin registered");
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -1985,7 +2018,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V4) with MediaPlaybackPlugin + renderer priority keepalive');
+    console.log('✅ [configure-android] Patched MainActivity.java (V5) with MediaPlaybackPlugin + STREAM_MUSIC + renderer priority keepalive');
   }
 }
 

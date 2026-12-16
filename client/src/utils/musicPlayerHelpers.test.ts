@@ -7,7 +7,9 @@ import {
   resolveAdjacentTrackIndex,
   resolveToggleIntent,
   resolveTrackEmbedConfig,
+  resolveYouTubeRetryStrategy,
   shouldAcceptAudioError,
+  shouldExtendYouTubeAutoplayGrace,
   shouldRunEmbedProgressTimer,
   sortMusicSearchItemsByLyrics,
   upsertTrackIntoQueue,
@@ -245,4 +247,25 @@ test('sortMusicSearchItemsByLyrics prioritizes saved-lyrics tracks while preserv
     ['2', '4', '1', '3']
   );
 });
+
+test('YouTube retry strategy prefers direct command when handshake is alive and extends grace while buffering', () => {
+  assert.equal(
+    resolveYouTubeRetryStrategy({ hasHandshake: true, hasFatalError: false }),
+    'command'
+  );
+  assert.equal(
+    resolveYouTubeRetryStrategy({ hasHandshake: false, hasFatalError: false }),
+    'reload'
+  );
+  assert.equal(
+    resolveYouTubeRetryStrategy({ hasHandshake: true, hasFatalError: true }),
+    'reload'
+  );
+
+  assert.equal(shouldExtendYouTubeAutoplayGrace(3), true);
+  assert.equal(shouldExtendYouTubeAutoplayGrace(5), false);
+  assert.equal(shouldExtendYouTubeAutoplayGrace(-1), false);
+  assert.equal(shouldExtendYouTubeAutoplayGrace(null), false);
+});
+
 

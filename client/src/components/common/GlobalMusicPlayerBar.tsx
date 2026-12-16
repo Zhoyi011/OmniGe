@@ -612,10 +612,9 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             : 'transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
         } ${shouldHideForKeyboard ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       >
-        {/* Single Persistent Drawer + Media Shell (stays mounted across minimize/drawer direction switches without clipping background iframes to 0x0) */}
+        {/* Single Persistent Drawer + Media Shell (stays mounted without w-0/aria-hidden/-z-10 occlusion so Android WebView/YouTube autoplay isn't throttled) */}
         <div
           data-no-drag="true"
-          aria-hidden={!isDrawerVisible}
           style={
             isDrawerVisible
               ? { maxHeight: `${drawerLayout.maxHeight}px`, touchAction: 'pan-y' }
@@ -624,11 +623,12 @@ export const GlobalMusicPlayerBar: React.FC = () => {
           className={
             isDrawerVisible
               ? `${drawerPositionClass} rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xl overflow-hidden flex flex-col`
-              : 'pointer-events-none absolute left-0 top-0 w-0 h-0 overflow-visible'
+              : 'pointer-events-none absolute left-0 top-0 overflow-visible'
           }
         >
           {/* Drawer Header */}
           <div
+            aria-hidden={!isDrawerVisible}
             className={
               isDrawerVisible
                 ? 'px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0'
@@ -696,15 +696,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             </div>
           </div>
 
-          {/* Persistent IFrame Viewport: keeps real 260x148 dimensions when collapsed so browser autoplay/media isn't suspended */}
+          {/* Persistent IFrame Viewport: keeps non-occluded 260x148 dimensions inside viewport so browser/YouTube autoplay isn't blocked */}
           {embedConfig?.kind === 'iframe' && (
             <div
               className={
                 isVideoVisible
                   ? 'w-full aspect-video max-h-[180px] shrink-0 bg-black border-b border-slate-200/70 dark:border-slate-800 overflow-hidden flex items-center justify-center'
-                  : `absolute bottom-0 ${
+                  : `absolute ${
+                      resolvedPos.y < viewport.height / 2 ? 'top-0' : 'bottom-0'
+                    } ${
                       resolvedPos.x < viewport.width / 2 ? 'left-0' : 'right-0'
-                    } w-[260px] h-[148px] opacity-[0.01] pointer-events-none -z-10 overflow-hidden`
+                    } w-[260px] h-[148px] opacity-[0.02] pointer-events-none z-0 overflow-hidden`
               }
             >
               <div className={isVideoVisible ? 'w-full h-full max-h-[180px]' : 'w-[260px] h-[148px]'}>
@@ -719,7 +721,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   }}
                   onError={() => reportPlaybackError('嵌入式播放器加载失败，请点击「在原平台打开」')}
                   className="w-full h-full border-0"
-                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen; web-share"
+                  referrerPolicy="strict-origin-when-cross-origin"
                   allowFullScreen
                   title={currentTrack.title}
                 />
