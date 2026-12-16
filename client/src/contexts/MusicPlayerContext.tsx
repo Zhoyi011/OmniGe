@@ -26,12 +26,15 @@ import { useByokPrompt } from './ByokPromptContext';
 import toast from 'react-hot-toast';
 import type { PlaybackOrigin } from './ChatOriginContext';
 import { isCapacitorNative } from '../lib/supabase';
+import { notificationService } from '../services/Notification';
 import {
+  buildNativeMediaSyncSignature,
   clampMediaPositionState,
   getBackgroundRestrictionNotice,
   nativeMediaService,
   shouldAcceptNativeMediaAction,
   shouldAcceptNativePlaybackState,
+  type NativeMediaPlaybackPayload,
 } from '../services/nativeMediaService';
 import {
   classifyPlayRejection,
@@ -242,6 +245,34 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const nativeSessionSeqRef = useRef<number>(0);
   const activeNativeSessionStartedRef = useRef<boolean>(false);
   const lastPlayStartedAtRef = useRef<number>(0);
+  const lastNativeSyncedSigRef = useRef<string>('');
+  const hasPromptedMediaNotifPermRef = useRef<boolean>(false);
+
+  const syncNativePlaybackDeduped = useCallback(
+    (payload: NativeMediaPlaybackPayload, force = false) => {
+      if (!isCapacitorNative()) return;
+      const sig = buildNativeMediaSyncSignature(payload);
+      if (!force && activeNativeSessionStartedRef.current && sig === lastNativeSyncedSigRef.current) {
+        return;
+      }
+      lastNativeSyncedSigRef.current = sig;
+      lastNativePositionSyncAtRef.current = Date.now();
+      activeNativeSessionStartedRef.current = true;
+      void nativeMediaService.syncForegroundPlayback(payload).then(async (res) => {
+        if (res?.notificationsEnabled === false && !hasPromptedMediaNotifPermRef.current) {
+          hasPromptedMediaNotifPermRef.current = true;
+          const granted = await notificationService.requestPermission();
+          if (!granted) {
+            toast('请开启系统通知权限，以便控制中心与锁屏显示音乐控制卡片', {
+              icon: '🔔',
+              duration: 4500,
+            });
+          }
+        }
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     lyricsStateRef.current = lyricsState;
@@ -1032,6 +1063,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     lastPlayStartedAtRef.current = 0;
     clearEmbedTimers();
     isUsingNativeAudioRef.current = false;
+    lastNativeSyncedSigRef.current = '';
     resetAudioElement();
     if (activeNativeSessionStartedRef.current) {
       activeNativeSessionStartedRef.current = false;
@@ -1172,21 +1204,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (
       isCapacitorNative() &&
       !isUsingNativeAudioRef.current &&
-      now - lastNativePositionSyncAtRef.current >= 2200
+      (duration > 0 || currentTime > 0) &&
+      now - lastNativePositionSyncAtRef.current >= 3000
     ) {
       lastNativePositionSyncAtRef.current = now;
-      activeNativeSessionStartedRef.current = true;
-      void nativeMediaService.syncForegroundPlayback({
-        title: lyricsStateRef.current.normalizedTitle || currentTrack.title,
-        artist: lyricsStateRef.current.normalizedArtist || currentTrack.artist,
-        album: currentTrack.channelName || '万物阁音乐',
-        coverUrl: currentTrack.coverUrl,
-        isPlaying: true,
-        duration,
+      void nativeMediaService.syncNativePosition({
         currentTime,
-        audioUrl: '',
-        useNativeAudio: false,
-        forceReloadAudio: false,
+        duration,
         sessionId: nativeSessionSeqRef.current,
       });
     }
@@ -1196,6 +1220,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     if (!isCapacitorNative()) return;
     if (!currentTrack || embedConfig?.kind === 'external') {
+      lastNativeSyncedSigRef.current = '';
       if (activeNativeSessionStartedRef.current) {
         activeNativeSessionStartedRef.current = false;
         void nativeMediaService.stopForegroundPlayback();
@@ -1204,9 +1229,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
 
     // 暂停态也保留锁屏通知卡片（更新为 isPlaying: false），仅在停止/关闭或外链时彻底移除
-    lastNativePositionSyncAtRef.current = Date.now();
-    activeNativeSessionStartedRef.current = true;
-    void nativeMediaService.syncForegroundPlayback({
+    syncNativePlaybackDeduped({
       title: lyricsState.normalizedTitle || currentTrack.title,
       artist: lyricsState.normalizedArtist || currentTrack.artist,
       album: currentTrack.channelName || '万物阁音乐',
@@ -1227,6 +1250,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     isPlaying,
     lyricsState.normalizedArtist,
     lyricsState.normalizedTitle,
+    syncNativePlaybackDeduped,
   ]);
 
   useEffect(() => {
@@ -1369,9 +1393,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         lastBackgroundTransitionAtRef.current = Date.now();
         if (!isPlayingRef.current || embedConfigRef.current?.kind === 'external') return;
 
-        if (!isUsingNativeAudioRef.current) {
-          activeNativeSessionStartedRef.current = true;
-          void nativeMediaService.syncForegroundPlayback({
+        if (!activeNativeSessionStartedRef.current) {
+          syncNativePlaybackDeduped({
             title: lyricsStateRef.current.normalizedTitle || track.title,
             artist: lyricsStateRef.current.normalizedArtist || track.artist,
             album: track.channelName || '万物阁音乐',
@@ -1379,8 +1402,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             isPlaying: true,
             duration: durationRef.current,
             currentTime: currentTimeRef.current,
-            audioUrl: '',
-            useNativeAudio: false,
+            audioUrl: isUsingNativeAudioRef.current ? embedConfigRef.current?.src || '' : '',
+            useNativeAudio: isUsingNativeAudioRef.current,
             forceReloadAudio: false,
             sessionId: nativeSessionSeqRef.current,
           });
@@ -1431,7 +1454,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubApp();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [postYouTubeCommand]);
+  }, [postYouTubeCommand, syncNativePlaybackDeduped]);
 
   // Wall-clock interpolation fallback only for confirmed active iframe embeds (never stalls 0:00->0:03 when unconfirmed/buffering)
   useEffect(() => {
@@ -1546,21 +1569,22 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           resetAudioElement();
           setIsPlaying(true);
           setIsBuffering(true);
-          lastNativePositionSyncAtRef.current = Date.now();
-          activeNativeSessionStartedRef.current = true;
-          void nativeMediaService.syncForegroundPlayback({
-            title: track.title,
-            artist: track.artist,
-            album: track.channelName || '万物阁音乐',
-            coverUrl: track.coverUrl,
-            isPlaying: true,
-            duration: initialDuration,
-            currentTime: 0,
-            audioUrl: nextEmbed.src,
-            useNativeAudio: true,
-            forceReloadAudio: true,
-            sessionId: nativeSessionId,
-          });
+          syncNativePlaybackDeduped(
+            {
+              title: track.title,
+              artist: track.artist,
+              album: track.channelName || '万物阁音乐',
+              coverUrl: track.coverUrl,
+              isPlaying: true,
+              duration: initialDuration,
+              currentTime: 0,
+              audioUrl: nextEmbed.src,
+              useNativeAudio: true,
+              forceReloadAudio: true,
+              sessionId: nativeSessionId,
+            },
+            true
+          );
         } else {
           // 同步在用户点击手势调用栈内更新音源并调用 audio.play()，彻底消除异步挂载延迟与 autoplay 拦截
           setIsPlaying(true);
@@ -1586,6 +1610,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       resetAudioElement,
       scheduleIframeGuards,
       startDirectAudioPlayback,
+      syncNativePlaybackDeduped,
       togglePlayPause,
     ]
   );

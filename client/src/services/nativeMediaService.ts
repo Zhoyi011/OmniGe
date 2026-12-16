@@ -46,8 +46,14 @@ export interface NativeMediaPlaybackPayload {
   sessionId?: number;
 }
 
+export interface NativeMediaSyncResult {
+  notificationsEnabled?: boolean;
+  serviceRunning?: boolean;
+}
+
 interface MediaPlaybackPluginBridge {
-  startOrUpdate: (payload: NativeMediaPlaybackPayload) => Promise<void>;
+  startOrUpdate: (payload: NativeMediaPlaybackPayload) => Promise<NativeMediaSyncResult | void>;
+  updatePosition?: (payload: { currentTime: number; duration?: number; sessionId?: number }) => Promise<void>;
   setPlaying?: (payload: { isPlaying: boolean }) => Promise<void>;
   seekTo?: (payload: { seconds: number }) => Promise<void>;
   stop: () => Promise<void>;
@@ -166,6 +172,21 @@ export function sanitizeNativeMediaPayload(
   return base;
 }
 
+export function buildNativeMediaSyncSignature(payload: NativeMediaPlaybackPayload): string {
+  const s = sanitizeNativeMediaPayload(payload);
+  return JSON.stringify([
+    s.sessionId ?? 0,
+    s.title,
+    s.artist,
+    s.album ?? '',
+    s.coverUrl ?? '',
+    s.isPlaying ? 1 : 0,
+    s.useNativeAudio ? 1 : 0,
+    s.audioUrl ?? '',
+    s.duration > 0 ? Math.round(s.duration) : 0,
+  ]);
+}
+
 export function shouldAcceptNativeMediaAction(params: {
   action: NativeMediaActionType;
   eventSessionId?: number;
@@ -275,16 +296,46 @@ class NativeMediaService {
     // intentional no-op
   }
 
-  async syncForegroundPlayback(payload: NativeMediaPlaybackPayload): Promise<void> {
-    if (!isCapacitorNative()) return;
+  async syncForegroundPlayback(
+    payload: NativeMediaPlaybackPayload
+  ): Promise<NativeMediaSyncResult | null> {
+    if (!isCapacitorNative()) return null;
     const sanitized = sanitizeNativeMediaPayload(payload);
     try {
       const plugin = await this.resolveMediaPlugin();
-      if (!plugin) return;
+      if (!plugin) return null;
       // 无论播放中还是暂停状态均同步给原生 MediaSession，暂停时保留锁屏/通知栏控制卡片不销毁
-      await plugin.startOrUpdate(sanitized);
+      const res = await plugin.startOrUpdate(sanitized);
+      return res && typeof res === 'object' ? res : null;
     } catch {
       // ignore unavailable native service in WebView previews
+      return null;
+    }
+  }
+
+  async syncNativePosition(payload: {
+    currentTime: number;
+    duration?: number;
+    sessionId?: number;
+  }): Promise<void> {
+    if (!isCapacitorNative()) return;
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin || typeof plugin.updatePosition !== 'function') return;
+      await plugin.updatePosition({
+        currentTime:
+          Number.isFinite(payload.currentTime) && payload.currentTime >= 0 ? payload.currentTime : 0,
+        duration:
+          typeof payload.duration === 'number' && Number.isFinite(payload.duration) && payload.duration > 0
+            ? payload.duration
+            : 0,
+        sessionId:
+          typeof payload.sessionId === 'number' && Number.isFinite(payload.sessionId) && payload.sessionId > 0
+            ? Math.floor(payload.sessionId)
+            : undefined,
+      });
+    } catch {
+      // ignore unavailable native position sync
     }
   }
 

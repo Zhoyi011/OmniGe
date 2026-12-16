@@ -184,6 +184,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Base64;
+import android.util.Log;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -194,10 +195,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MediaPlaybackForegroundService extends Service {
-    public static final String CHANNEL_ID = "omnige_media_playback";
+    private static final String TAG = "OmniGeMedia";
+    public static final String CHANNEL_ID = "omnige_media_playback_v2";
     public static final int NOTIFICATION_ID = 7021;
 
     public static final String ACTION_UPDATE = "com.omnige.app.action.MEDIA_UPDATE";
+    public static final String ACTION_SYNC_POSITION = "com.omnige.app.action.MEDIA_SYNC_POSITION";
     public static final String ACTION_TOGGLE_PLAY_PAUSE = "com.omnige.app.action.MEDIA_TOGGLE";
     public static final String ACTION_PLAY = "com.omnige.app.action.MEDIA_PLAY";
     public static final String ACTION_PAUSE = "com.omnige.app.action.MEDIA_PAUSE";
@@ -226,9 +229,14 @@ public class MediaPlaybackForegroundService extends Service {
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
     private static volatile boolean serviceRunning = false;
+    private static volatile boolean foregroundActiveState = false;
 
     public static boolean isServiceRunning() {
         return serviceRunning;
+    }
+
+    public static boolean isForegroundActiveState() {
+        return serviceRunning && foregroundActiveState;
     }
 
     private MediaSession mediaSession;
@@ -259,6 +267,9 @@ public class MediaPlaybackForegroundService extends Service {
     private double currentTimeSec = 0;
     private long currentSessionSeq = 0L;
     private boolean isForegroundActive = false;
+    private boolean notificationPosted = false;
+    private long lastMetadataDurationMs = -1L;
+    private long lastSessionPositionSyncAtMs = 0L;
 
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = new AudioManager.OnAudioFocusChangeListener() {
         @Override
@@ -322,6 +333,11 @@ public class MediaPlaybackForegroundService extends Service {
                         null,
                         currentSessionSeq
                     );
+                    long nowMs = SystemClock.elapsedRealtime();
+                    if (nowMs - lastSessionPositionSyncAtMs >= 3000L) {
+                        lastSessionPositionSyncAtMs = nowMs;
+                        updateMediaSessionPositionOnly();
+                    }
                 }
             } catch (IllegalStateException ignored) {
                 // ignore transient player read failure
@@ -343,6 +359,12 @@ public class MediaPlaybackForegroundService extends Service {
         mediaSession.setFlags(
             MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
         );
+        mediaSession.setPlaybackToLocal(
+            new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+        );
 
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -352,6 +374,7 @@ public class MediaPlaybackForegroundService extends Service {
         mediaButtonIntent.setAction(ACTION_TOGGLE_PLAY_PAUSE);
         PendingIntent mediaButtonPi = PendingIntent.getService(this, 9, mediaButtonIntent, piFlags);
         mediaSession.setMediaButtonReceiver(mediaButtonPi);
+        Log.i(TAG, "Service onCreate: MediaSession initialized, channel=" + CHANNEL_ID);
 
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
@@ -503,10 +526,37 @@ public class MediaPlaybackForegroundService extends Service {
             return START_STICKY;
         }
 
+        if (ACTION_SYNC_POSITION.equals(action)) {
+            long incomingSessionSeq = intent.getLongExtra(EXTRA_SESSION_SEQ, 0L);
+            if (incomingSessionSeq > 0L && currentSessionSeq > 0L && incomingSessionSeq != currentSessionSeq) {
+                return START_STICKY;
+            }
+            double incomingDuration = Math.max(0.0, intent.getDoubleExtra(EXTRA_DURATION, 0.0));
+            double incomingTime = Math.max(0.0, intent.getDoubleExtra(EXTRA_CURRENT_TIME, 0.0));
+            currentTimeSec = incomingTime;
+            if (incomingDuration > 0) {
+                currentDurationSec = incomingDuration;
+            }
+            if (notificationPosted) {
+                updateMediaSessionPositionOnly();
+            } else {
+                updateMediaSessionAndNotification(startedAsFg);
+            }
+            return START_STICKY;
+        }
+
         long incomingSessionSeq = intent.getLongExtra(EXTRA_SESSION_SEQ, 0L);
         if (incomingSessionSeq > 0L) {
             currentSessionSeq = incomingSessionSeq;
         }
+
+        String prevTitle = currentTitle;
+        String prevArtist = currentArtist;
+        String prevAlbum = currentAlbum;
+        String prevCover = currentCoverUrl;
+        boolean prevIsPlaying = currentIsPlaying;
+        boolean prevIsBuffering = currentIsBuffering;
+        boolean prevUseNative = useNativeAudio;
 
         String nextTitle = intent.getStringExtra(EXTRA_TITLE);
         String nextArtist = intent.getStringExtra(EXTRA_ARTIST);
@@ -532,6 +582,16 @@ public class MediaPlaybackForegroundService extends Service {
                 fetchCoverBitmapAsync(safeNextCover);
             }
         }
+
+        boolean metadataOrStateChanged =
+            !notificationPosted ||
+            startedAsFg != isForegroundActive ||
+            !currentTitle.equals(prevTitle) ||
+            !currentArtist.equals(prevArtist) ||
+            !currentAlbum.equals(prevAlbum) ||
+            !currentCoverUrl.equals(prevCover) ||
+            nextIsPlaying != prevIsPlaying ||
+            nextUseNativeAudio != prevUseNative;
 
         String safeNextAudio = nextAudioUrl != null ? nextAudioUrl.trim() : "";
         if (nextUseNativeAudio && !safeNextAudio.isEmpty()) {
@@ -559,8 +619,10 @@ public class MediaPlaybackForegroundService extends Service {
                     resumeNativeAudio(false);
                 } else if (!nextIsPlaying && currentIsPlaying) {
                     pauseNativeAudio(false);
-                } else {
+                } else if (metadataOrStateChanged || currentIsBuffering != prevIsBuffering) {
                     updateMediaSessionAndNotification(startedAsFg);
+                } else {
+                    updateMediaSessionPositionOnly();
                 }
             }
             return START_STICKY;
@@ -575,7 +637,9 @@ public class MediaPlaybackForegroundService extends Service {
 
         currentIsPlaying = nextIsPlaying;
         currentIsBuffering = false;
-        currentDurationSec = incomingDuration;
+        if (incomingDuration > 0) {
+            currentDurationSec = incomingDuration;
+        }
         currentTimeSec = incomingTime;
         MediaPlaybackPlugin.setPlaybackActive(currentIsPlaying);
 
@@ -585,7 +649,11 @@ public class MediaPlaybackForegroundService extends Service {
             releaseLocks();
         }
 
-        updateMediaSessionAndNotification(startedAsFg);
+        if (metadataOrStateChanged || (startedAsFg && !isForegroundActive)) {
+            updateMediaSessionAndNotification(startedAsFg);
+        } else {
+            updateMediaSessionPositionOnly();
+        }
         return START_STICKY;
     }
 
@@ -753,6 +821,7 @@ public class MediaPlaybackForegroundService extends Service {
                 @Override
                 public boolean onError(MediaPlayer player, int what, int extra) {
                     if (mediaPlayer != player) return true;
+                    Log.e(TAG, "MediaPlayer.onError what=" + what + " extra=" + extra + " url=" + currentAudioUrl);
                     String failedUrl = currentAudioUrl;
                     long failedSession = currentSessionSeq;
                     releaseNativeMediaPlayer();
@@ -762,6 +831,7 @@ public class MediaPlaybackForegroundService extends Service {
                     currentIsBuffering = false;
                     MediaPlaybackPlugin.setPlaybackActive(false);
                     releaseLocks();
+                    updateMediaSessionAndNotification(false);
                     MediaPlaybackPlugin.emitPlaybackState(
                         false,
                         false,
@@ -775,6 +845,7 @@ public class MediaPlaybackForegroundService extends Service {
                 }
             });
 
+            Log.i(TAG, "prepareNativeMediaPlayer: setDataSource url=" + targetUrl);
             mp.setDataSource(getApplicationContext(), Uri.parse(targetUrl), buildCdnHeaders(targetUrl));
             mp.prepareAsync();
             MediaPlaybackPlugin.emitPlaybackState(
@@ -787,6 +858,7 @@ public class MediaPlaybackForegroundService extends Service {
                 currentSessionSeq
             );
         } catch (Exception err) {
+            Log.e(TAG, "prepareNativeMediaPlayer failed: " + err.getMessage(), err);
             String failedUrl = currentAudioUrl;
             long failedSession = currentSessionSeq;
             releaseNativeMediaPlayer();
@@ -796,6 +868,7 @@ public class MediaPlaybackForegroundService extends Service {
             currentIsBuffering = false;
             MediaPlaybackPlugin.setPlaybackActive(false);
             releaseLocks();
+            updateMediaSessionAndNotification(false);
             MediaPlaybackPlugin.emitPlaybackState(
                 false,
                 false,
@@ -1120,31 +1193,8 @@ public class MediaPlaybackForegroundService extends Service {
         });
     }
 
-    private void updateMediaSessionAndNotification(boolean startedAsFg) {
-        if (mediaSession == null) return;
-
-        Bitmap activeArt = (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled())
-            ? cachedCoverBitmap
-            : getFallbackCoverBitmap();
-
-        MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, currentTitle)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, currentArtist)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, currentAlbum);
-        if (currentDurationSec > 0) {
-            metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, Math.round(currentDurationSec * 1000.0));
-        }
-        if (activeArt != null && !activeArt.isRecycled()) {
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, activeArt);
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, activeArt);
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, activeArt);
-        }
-        mediaSession.setMetadata(metaBuilder.build());
-
-        long actions = PlaybackState.ACTION_PLAY
+    private long getMediaSessionActions() {
+        return PlaybackState.ACTION_PLAY
             | PlaybackState.ACTION_PAUSE
             | PlaybackState.ACTION_PLAY_PAUSE
             | PlaybackState.ACTION_STOP
@@ -1153,17 +1203,82 @@ public class MediaPlaybackForegroundService extends Service {
             | PlaybackState.ACTION_SKIP_TO_PREVIOUS
             | PlaybackState.ACTION_REWIND
             | PlaybackState.ACTION_FAST_FORWARD;
+    }
 
-        float speed = currentIsPlaying ? (currentIsBuffering ? 0.0f : 1.0f) : 0.0f;
-        PlaybackState state = new PlaybackState.Builder()
-            .setActions(actions)
+    private PlaybackState buildPlaybackState() {
+        int pbState;
+        float speed;
+        if (!currentIsPlaying) {
+            pbState = PlaybackState.STATE_PAUSED;
+            speed = 0.0f;
+        } else if (currentIsBuffering && useNativeAudio) {
+            pbState = PlaybackState.STATE_BUFFERING;
+            speed = 0.0f;
+        } else {
+            pbState = PlaybackState.STATE_PLAYING;
+            speed = 1.0f;
+        }
+        return new PlaybackState.Builder()
+            .setActions(getMediaSessionActions())
             .setState(
-                currentIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                pbState,
                 Math.max(0L, Math.round(currentTimeSec * 1000.0)),
                 speed,
                 SystemClock.elapsedRealtime()
             )
             .build();
+    }
+
+    private void syncSessionMetadata(boolean forceUpdate) {
+        if (mediaSession == null) return;
+        long durMs = currentDurationSec > 0 ? Math.round(currentDurationSec * 1000.0) : -1L;
+        if (!forceUpdate && Math.abs(durMs - lastMetadataDurationMs) < 1000L) {
+            return;
+        }
+        lastMetadataDurationMs = durMs;
+
+        Bitmap activeArt = (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled())
+            ? cachedCoverBitmap
+            : getFallbackCoverBitmap();
+
+        MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, currentSessionSeq > 0L ? String.valueOf(currentSessionSeq) : "omnige-track")
+            .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, currentTitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, currentArtist)
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, currentAlbum);
+        if (durMs > 0L) {
+            metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs);
+        }
+        if (activeArt != null && !activeArt.isRecycled()) {
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, activeArt);
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, activeArt);
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, activeArt);
+        }
+        mediaSession.setMetadata(metaBuilder.build());
+    }
+
+    private void updateMediaSessionPositionOnly() {
+        if (mediaSession == null) return;
+        syncSessionMetadata(false);
+        PlaybackState state = buildPlaybackState();
+        mediaSession.setPlaybackState(state);
+        if (!mediaSession.isActive()) {
+            mediaSession.setActive(true);
+        }
+    }
+
+    private void updateMediaSessionAndNotification(boolean startedAsFg) {
+        if (mediaSession == null) return;
+
+        Bitmap activeArt = (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled())
+            ? cachedCoverBitmap
+            : getFallbackCoverBitmap();
+
+        syncSessionMetadata(true);
+        PlaybackState state = buildPlaybackState();
         mediaSession.setPlaybackState(state);
         if (!mediaSession.isActive()) {
             mediaSession.setActive(true);
@@ -1205,8 +1320,9 @@ public class MediaPlaybackForegroundService extends Service {
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
 
-        int smallIcon = getApplicationInfo().icon != 0
-            ? getApplicationInfo().icon
+        int customSmallIcon = getResources().getIdentifier("ic_omnige_media", "drawable", getPackageName());
+        int smallIcon = customSmallIcon != 0
+            ? customSmallIcon
             : android.R.drawable.ic_media_play;
 
         Notification.Action prevAction = new Notification.Action.Builder(
@@ -1258,6 +1374,21 @@ public class MediaPlaybackForegroundService extends Service {
         }
 
         Notification notification = builder.build();
+        boolean notifsEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.N ||
+            notificationManager == null ||
+            notificationManager.areNotificationsEnabled();
+
+        Log.i(
+            TAG,
+            "updateMediaSessionAndNotification: title=" + currentTitle
+                + " isPlaying=" + currentIsPlaying
+                + " useNativeAudio=" + useNativeAudio
+                + " pbState=" + state.getState()
+                + " speed=" + state.getPlaybackSpeed()
+                + " sessionActive=" + mediaSession.isActive()
+                + " notifsEnabled=" + notifsEnabled
+        );
+
         if (currentIsPlaying) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -1265,6 +1396,8 @@ public class MediaPlaybackForegroundService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
             isForegroundActive = true;
+            foregroundActiveState = true;
+            notificationPosted = true;
         } else {
             if (startedAsFg && !isForegroundActive) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1273,6 +1406,7 @@ public class MediaPlaybackForegroundService extends Service {
                     startForeground(NOTIFICATION_ID, notification);
                 }
                 isForegroundActive = true;
+                foregroundActiveState = true;
             }
             if (isForegroundActive) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -1283,9 +1417,11 @@ public class MediaPlaybackForegroundService extends Service {
                     stopForeground(removeNotification);
                 }
                 isForegroundActive = false;
+                foregroundActiveState = false;
             }
             if (notificationManager != null) {
                 notificationManager.notify(NOTIFICATION_ID, notification);
+                notificationPosted = true;
             }
         }
     }
@@ -1295,12 +1431,13 @@ public class MediaPlaybackForegroundService extends Service {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "万物阁音乐后台播放",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("保持音乐在后台或锁屏状态下持续播放，并提供媒体控制");
+            channel.setDescription("保持音乐在后台或锁屏状态下持续播放，并在控制中心显示媒体卡片");
             channel.setShowBadge(false);
             channel.setSound(null, null);
             channel.enableVibration(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             notificationManager.createNotificationChannel(channel);
         }
     }
@@ -1356,6 +1493,8 @@ public class MediaPlaybackForegroundService extends Service {
 
     private void stopSelfCleanly() {
         serviceRunning = false;
+        foregroundActiveState = false;
+        notificationPosted = false;
         currentIsPlaying = false;
         currentIsBuffering = false;
         useNativeAudio = false;
@@ -1382,6 +1521,7 @@ public class MediaPlaybackForegroundService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         serviceRunning = false;
+        foregroundActiveState = false;
         MediaPlaybackPlugin.setPlaybackActive(false);
         stopSelfCleanly();
         super.onTaskRemoved(rootIntent);
@@ -1390,6 +1530,8 @@ public class MediaPlaybackForegroundService extends Service {
     @Override
     public void onDestroy() {
         serviceRunning = false;
+        foregroundActiveState = false;
+        notificationPosted = false;
         MediaPlaybackPlugin.setPlaybackActive(false);
         releaseNativeMediaPlayer();
         releaseLocks();
@@ -1422,11 +1564,16 @@ public class MediaPlaybackForegroundService extends Service {
 
   const mediaPluginJava = `${packageDecl}
 
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
+import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -1436,6 +1583,7 @@ import java.lang.ref.WeakReference;
 
 @CapacitorPlugin(name = "MediaPlayback")
 public class MediaPlaybackPlugin extends Plugin {
+    private static final String TAG = "OmniGeMedia";
     private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean playbackActive = false;
     private static volatile long activeSessionSeq = 0L;
@@ -1447,6 +1595,27 @@ public class MediaPlaybackPlugin extends Plugin {
 
     public static void setPlaybackActive(boolean active) {
         playbackActive = active;
+        syncWebViewRendererPolicy(active);
+    }
+
+    private static void syncWebViewRendererPolicy(final boolean active) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        mainHandler.post(() -> {
+            MediaPlaybackPlugin plugin = activeInstance.get();
+            if (plugin == null) return;
+            Bridge bridge = plugin.getBridge();
+            if (bridge == null) return;
+            WebView webView = bridge.getWebView();
+            if (webView == null) return;
+            try {
+                webView.setRendererPriorityPolicy(
+                    active ? WebView.RENDERER_PRIORITY_IMPORTANT : WebView.RENDERER_PRIORITY_BOUND,
+                    !active
+                );
+            } catch (RuntimeException ignored) {
+                // ignore WebView renderer priority update errors
+            }
+        });
     }
 
     public static long getActiveSessionSeq() {
@@ -1505,37 +1674,52 @@ public class MediaPlaybackPlugin extends Plugin {
         });
     }
 
+    private static double safeDouble(PluginCall call, String key, double fallback) {
+        Double val = call.getDouble(key, fallback);
+        return val != null && !val.isNaN() && !val.isInfinite() ? val : fallback;
+    }
+
+    private boolean areAppNotificationsEnabled(Context ctx) {
+        if (ctx == null) return true;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        return nm == null || nm.areNotificationsEnabled();
+    }
+
     @Override
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+        Log.i(TAG, "MediaPlaybackPlugin loaded");
     }
 
     @Override
     protected void handleOnDestroy() {
-        playbackActive = false;
+        setPlaybackActive(false);
         activeInstance = new WeakReference<>(null);
         super.handleOnDestroy();
     }
 
     private void dispatchServiceIntent(Context ctx, Intent intent, boolean startAsForeground) {
-        intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, startAsForeground);
+        boolean shouldStartFg = startAsForeground && !MediaPlaybackForegroundService.isForegroundActiveState();
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, shouldStartFg);
         try {
-            if (startAsForeground) {
+            if (shouldStartFg) {
                 ContextCompat.startForegroundService(ctx, intent);
             } else {
                 ctx.startService(intent);
             }
         } catch (RuntimeException err) {
+            Log.w(TAG, "dispatchServiceIntent fallback: " + err.getMessage());
             try {
-                if (startAsForeground) {
+                if (shouldStartFg) {
                     ctx.startService(intent);
                 } else {
                     intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, true);
                     ContextCompat.startForegroundService(ctx, intent);
                 }
-            } catch (RuntimeException ignored) {
-                // ignore background start restriction fallback
+            } catch (RuntimeException innerErr) {
+                Log.e(TAG, "dispatchServiceIntent failed: " + innerErr.getMessage());
             }
         }
     }
@@ -1552,19 +1736,28 @@ public class MediaPlaybackPlugin extends Plugin {
         String album = call.getString("album", "万物阁");
         String coverUrl = call.getString("coverUrl", "");
         boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", true));
-        double duration = call.getDouble("duration", 0.0);
-        double currentTime = call.getDouble("currentTime", 0.0);
+        double duration = safeDouble(call, "duration", 0.0);
+        double currentTime = safeDouble(call, "currentTime", 0.0);
         String audioUrl = call.getString("audioUrl", "");
         boolean useNativeAudio = Boolean.TRUE.equals(call.getBoolean("useNativeAudio", false));
         boolean forceReloadAudio = Boolean.TRUE.equals(call.getBoolean("forceReloadAudio", false));
-        long incomingSessionSeq = Math.round(call.getDouble("sessionId", 0.0));
+        long incomingSessionSeq = Math.round(safeDouble(call, "sessionId", 0.0));
         if (incomingSessionSeq > 0L) {
             activeSessionSeq = incomingSessionSeq;
         } else if (activeSessionSeq <= 0L) {
             activeSessionSeq = 1L;
         }
 
-        playbackActive = isPlaying;
+        setPlaybackActive(isPlaying);
+        boolean notificationsEnabled = areAppNotificationsEnabled(ctx);
+        Log.i(
+            TAG,
+            "Plugin.startOrUpdate: title=" + title
+                + " isPlaying=" + isPlaying
+                + " useNativeAudio=" + useNativeAudio
+                + " notificationsEnabled=" + notificationsEnabled
+                + " sessionSeq=" + activeSessionSeq
+        );
 
         Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
         intent.setAction(MediaPlaybackForegroundService.ACTION_UPDATE);
@@ -1581,6 +1774,31 @@ public class MediaPlaybackPlugin extends Plugin {
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_SESSION_SEQ, activeSessionSeq);
 
         dispatchServiceIntent(ctx, intent, isPlaying);
+        JSObject ret = new JSObject();
+        ret.put("notificationsEnabled", notificationsEnabled);
+        ret.put("serviceRunning", MediaPlaybackForegroundService.isServiceRunning());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updatePosition(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null || !MediaPlaybackForegroundService.isServiceRunning()) {
+            call.resolve();
+            return;
+        }
+        double currentTime = safeDouble(call, "currentTime", 0.0);
+        double duration = safeDouble(call, "duration", 0.0);
+        long incomingSessionSeq = Math.round(safeDouble(call, "sessionId", 0.0));
+
+        Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
+        intent.setAction(MediaPlaybackForegroundService.ACTION_SYNC_POSITION);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_CURRENT_TIME, currentTime);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_DURATION, duration);
+        if (incomingSessionSeq > 0L) {
+            intent.putExtra(MediaPlaybackForegroundService.EXTRA_SESSION_SEQ, incomingSessionSeq);
+        }
+        dispatchServiceIntent(ctx, intent, false);
         call.resolve();
     }
 
@@ -1592,7 +1810,7 @@ public class MediaPlaybackPlugin extends Plugin {
             return;
         }
         boolean nextPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", true));
-        playbackActive = nextPlaying;
+        setPlaybackActive(nextPlaying);
         Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
         intent.setAction(
             nextPlaying
@@ -1610,7 +1828,7 @@ public class MediaPlaybackPlugin extends Plugin {
             call.resolve();
             return;
         }
-        double seconds = call.getDouble("seconds", 0.0);
+        double seconds = safeDouble(call, "seconds", 0.0);
         Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
         intent.setAction(MediaPlaybackForegroundService.ACTION_SEEK);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_SEEK_SECONDS, Math.max(0.0, seconds));
@@ -1620,7 +1838,7 @@ public class MediaPlaybackPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        playbackActive = false;
+        setPlaybackActive(false);
         activeSessionSeq = activeSessionSeq + 1L;
         if (!MediaPlaybackForegroundService.isServiceRunning()) {
             call.resolve();
@@ -1648,6 +1866,9 @@ public class MediaPlaybackPlugin extends Plugin {
     public void getStatus(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("active", playbackActive);
+        ret.put("serviceRunning", MediaPlaybackForegroundService.isServiceRunning());
+        ret.put("foregroundActive", MediaPlaybackForegroundService.isForegroundActiveState());
+        ret.put("notificationsEnabled", areAppNotificationsEnabled(getContext()));
         call.resolve(ret);
     }
 }
@@ -1657,12 +1878,31 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackPlugin.java'), mediaPluginJava, 'utf-8');
   console.log('✅ [configure-android] Generated MediaPlaybackForegroundService.java & MediaPlaybackPlugin.java');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V3')) {
+  // Ensure crisp monochrome notification icon drawable exists for MediaStyle smallIcon
+  const drawableDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'drawable');
+  fs.mkdirSync(drawableDir, { recursive: true });
+  const mediaSmallIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z" />
+</vector>
+`;
+  fs.writeFileSync(path.join(drawableDir, 'ic_omnige_media.xml'), mediaSmallIconXml, 'utf-8');
+  console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml for MediaStyle notification');
+
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V4')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
@@ -1670,25 +1910,33 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V3
-    private void keepWebViewAliveIfPlaying() {
-        if (!MediaPlaybackPlugin.isPlaybackActive() || this.bridge == null) return;
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V4
+    private static final String TAG = "OmniGeMedia";
+
+    private void keepWebViewAliveIfPlaying(final String phase) {
+        boolean active = MediaPlaybackPlugin.isPlaybackActive();
+        Log.i(TAG, "MainActivity." + phase + ": playbackActive=" + active);
+        if (!active || this.bridge == null) return;
         final WebView webView = this.bridge.getWebView();
         if (webView == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        }
         webView.onResume();
         webView.resumeTimers();
-        webView.post(() -> {
+        webView.postDelayed(() -> {
             if (MediaPlaybackPlugin.isPlaybackActive()) {
                 webView.onResume();
                 webView.resumeTimers();
             }
-        });
+        }, 120L);
     }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaPlaybackPlugin.class);
         super.onCreate(savedInstanceState);
+        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin registered");
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
@@ -1726,18 +1974,18 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        keepWebViewAliveIfPlaying();
+        keepWebViewAliveIfPlaying("onPause");
     }
 
     @Override
     public void onStop() {
         super.onStop();
-        keepWebViewAliveIfPlaying();
+        keepWebViewAliveIfPlaying("onStop");
     }
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V3) with MediaPlaybackPlugin + background audio keepalive');
+    console.log('✅ [configure-android] Patched MainActivity.java (V4) with MediaPlaybackPlugin + renderer priority keepalive');
   }
 }
 

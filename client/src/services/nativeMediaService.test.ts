@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildNativeMediaSyncSignature,
   clampMediaPositionState,
   getBackgroundRestrictionNotice,
   isReliableBackgroundPlatform,
@@ -184,4 +185,41 @@ test('shouldAcceptNativePlaybackState rejects stale session updates and idle sta
     true
   );
 });
+
+test('buildNativeMediaSyncSignature ignores currentTime-only ticks and detects track/play changes', () => {
+  const sig1 = buildNativeMediaSyncSignature({
+    title: 'Song A',
+    artist: 'Artist',
+    coverUrl: 'https://cdn.example.com/a.jpg',
+    isPlaying: true,
+    duration: 210,
+    currentTime: 5,
+    useNativeAudio: false,
+    sessionId: 4,
+  });
+  const sig2 = buildNativeMediaSyncSignature({
+    title: 'Song A',
+    artist: 'Artist',
+    coverUrl: 'https://cdn.example.com/a.jpg',
+    isPlaying: true,
+    duration: 210,
+    currentTime: 48,
+    useNativeAudio: false,
+    sessionId: 4,
+  });
+  const sigPaused = buildNativeMediaSyncSignature({
+    title: 'Song A',
+    artist: 'Artist',
+    coverUrl: 'https://cdn.example.com/a.jpg',
+    isPlaying: false,
+    duration: 210,
+    currentTime: 48,
+    useNativeAudio: false,
+    sessionId: 4,
+  });
+
+  assert.equal(sig1, sig2);
+  assert.notEqual(sig1, sigPaused);
+});
+
 
