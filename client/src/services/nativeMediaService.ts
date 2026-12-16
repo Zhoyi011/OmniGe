@@ -13,11 +13,21 @@ export type NativeMediaActionType =
   | 'nexttrack'
   | 'previoustrack'
   | 'seekbackward'
-  | 'seekforward';
+  | 'seekforward'
+  | 'ended';
 
 export interface NativeMediaActionEvent {
   action: NativeMediaActionType;
   seekTime?: number;
+}
+
+export interface NativePlaybackStateEvent {
+  isPlaying: boolean;
+  isBuffering: boolean;
+  currentTime: number;
+  duration: number;
+  audioUrl?: string;
+  error?: string;
 }
 
 export interface NativeMediaPlaybackPayload {
@@ -28,15 +38,24 @@ export interface NativeMediaPlaybackPayload {
   isPlaying: boolean;
   duration: number;
   currentTime: number;
+  audioUrl?: string;
+  useNativeAudio?: boolean;
+  forceReloadAudio?: boolean;
 }
 
 interface MediaPlaybackPluginBridge {
   startOrUpdate: (payload: NativeMediaPlaybackPayload) => Promise<void>;
+  setPlaying?: (payload: { isPlaying: boolean }) => Promise<void>;
+  seekTo?: (payload: { seconds: number }) => Promise<void>;
   stop: () => Promise<void>;
-  addListener: (
+  addListener: ((
     eventName: 'mediaAction',
     cb: (event: NativeMediaActionEvent) => void
-  ) => Promise<{ remove: () => Promise<void> }>;
+  ) => Promise<{ remove: () => Promise<void> }>) &
+    ((
+      eventName: 'playbackState',
+      cb: (event: NativePlaybackStateEvent) => void
+    ) => Promise<{ remove: () => Promise<void> }>);
 }
 
 interface CapacitorAppPluginBridge {
@@ -59,7 +78,7 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 /**
  * 判断音源平台是否支持无干扰持续后台播放：
- * - `audio`（直链音频）由浏览器/WebView 原生 <audio> 解码，配合前台服务可在后台与锁屏持续播放
+ * - `audio`（直链音频）由原生 MediaPlayer / <audio> 解码，配合前台服务可在后台与锁屏持续播放
  * - 第三方嵌入式网页播放器（YouTube / Bilibili / 网易云 / Spotify iframe）可能受原站 Page Visibility 策略限制在锁屏时被源站暂停
  */
 export function isReliableBackgroundPlatform(platform: MusicPlatform): boolean {
@@ -69,7 +88,30 @@ export function isReliableBackgroundPlatform(platform: MusicPlatform): boolean {
 export function getBackgroundRestrictionNotice(platform: MusicPlatform): string | null {
   if (isReliableBackgroundPlatform(platform)) return null;
   const label = PLATFORM_LABELS[platform] || '外部网页';
-  return `当前为 ${label} 网页嵌套音源，若锁屏或切后台后受原平台限制自动暂停，切回前台可继续播放或改用直链音频。`;
+  return `当前为 ${label} 网页嵌套音源：系统控制中心将保留曲目卡片，但锁屏/后台后可能受原站页面策略限制自动暂停；切回前台可继续或改用直链音频实现原生锁屏连播。`;
+}
+
+export function normalizeNativeArtworkUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) {
+    return trimmed;
+  }
+  const withProtocol = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  if (!/^https?:\/\//i.test(withProtocol)) {
+    // 相对路径（如 /pwa-192x192.png）或 capacitor:// 资源无法被 Java HttpURLConnection 直接拉取，交由原生应用图标兜底
+    return '';
+  }
+  try {
+    const parsed = new URL(withProtocol);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
 export function clampMediaPositionState(
@@ -92,16 +134,29 @@ export function clampMediaPositionState(
 export function sanitizeNativeMediaPayload(
   payload: NativeMediaPlaybackPayload
 ): NativeMediaPlaybackPayload {
-  return {
+  const base: NativeMediaPlaybackPayload = {
     title: (payload.title || '').trim() || '万物阁音乐',
     artist: (payload.artist || '').trim() || '正在播放',
     album: (payload.album || '').trim() || '万物阁',
-    coverUrl: (payload.coverUrl || '').trim(),
+    coverUrl: normalizeNativeArtworkUrl(payload.coverUrl),
     isPlaying: Boolean(payload.isPlaying),
     duration: Number.isFinite(payload.duration) && payload.duration > 0 ? payload.duration : 0,
     currentTime:
       Number.isFinite(payload.currentTime) && payload.currentTime >= 0 ? payload.currentTime : 0,
   };
+
+  if (
+    payload.audioUrl !== undefined ||
+    payload.useNativeAudio !== undefined ||
+    payload.forceReloadAudio !== undefined
+  ) {
+    const cleanAudioUrl = (payload.audioUrl || '').trim();
+    base.audioUrl = cleanAudioUrl.startsWith('//') ? `https:${cleanAudioUrl}` : cleanAudioUrl;
+    base.useNativeAudio = Boolean(payload.useNativeAudio && base.audioUrl);
+    base.forceReloadAudio = Boolean(payload.forceReloadAudio);
+  }
+
+  return base;
 }
 
 class NativeMediaService {
@@ -148,7 +203,7 @@ class NativeMediaService {
 
   /**
    * Keepalive no-op: 不再创建竞争焦点的静默 OscillatorNode / AudioContext，
-   * 后台播放完全依赖主 <audio> 与 Android MediaPlaybackForegroundService。
+   * 后台播放完全依赖 Android MediaPlaybackForegroundService 原生媒体通道。
    */
   ensureAudioContextKeepalive(): void {
     // intentional no-op
@@ -168,6 +223,34 @@ class NativeMediaService {
       await plugin.startOrUpdate(sanitized);
     } catch {
       // ignore unavailable native service in WebView previews
+    }
+  }
+
+  async setNativePlaying(isPlaying: boolean): Promise<void> {
+    if (!isCapacitorNative()) return;
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin) return;
+      if (typeof plugin.setPlaying === 'function') {
+        await plugin.setPlaying({ isPlaying: Boolean(isPlaying) });
+      }
+    } catch {
+      // ignore unavailable native method
+    }
+  }
+
+  async seekNativeTo(seconds: number): Promise<void> {
+    if (!isCapacitorNative()) return;
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin) return;
+      if (typeof plugin.seekTo === 'function') {
+        await plugin.seekTo({
+          seconds: Number.isFinite(seconds) && seconds >= 0 ? seconds : 0,
+        });
+      }
+    } catch {
+      // ignore unavailable native method
     }
   }
 
@@ -191,11 +274,46 @@ class NativeMediaService {
     void this.resolveMediaPlugin().then(async (plugin) => {
       if (!plugin || disposed) return;
       try {
-        const handle = await plugin.addListener('mediaAction', (event) => {
-          if (!disposed && event?.action) {
-            handler(event);
-          }
-        });
+        const handle = await Promise.resolve(
+          plugin.addListener('mediaAction', (event) => {
+            if (!disposed && event?.action) {
+              handler(event);
+            }
+          })
+        );
+        if (disposed) {
+          void handle.remove().catch(() => {});
+        } else {
+          removeHandle = () => handle.remove();
+        }
+      } catch {
+        // ignore listener failure
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (removeHandle) {
+        void removeHandle().catch(() => {});
+      }
+    };
+  }
+
+  subscribeNativePlaybackState(handler: (event: NativePlaybackStateEvent) => void): () => void {
+    if (!isCapacitorNative()) return () => {};
+    let disposed = false;
+    let removeHandle: (() => Promise<void>) | undefined;
+
+    void this.resolveMediaPlugin().then(async (plugin) => {
+      if (!plugin || disposed) return;
+      try {
+        const handle = await Promise.resolve(
+          plugin.addListener('playbackState', (event) => {
+            if (!disposed && event && typeof event.isPlaying === 'boolean') {
+              handler(event);
+            }
+          })
+        );
         if (disposed) {
           void handle.remove().catch(() => {});
         } else {
@@ -222,11 +340,13 @@ class NativeMediaService {
     void this.resolveAppPlugin().then(async (appPlugin) => {
       if (!appPlugin || disposed) return;
       try {
-        const handle = await appPlugin.addListener('appStateChange', ({ isActive }) => {
-          if (!disposed) {
-            handler(Boolean(isActive));
-          }
-        });
+        const handle = await Promise.resolve(
+          appPlugin.addListener('appStateChange', ({ isActive }) => {
+            if (!disposed) {
+              handler(Boolean(isActive));
+            }
+          })
+        );
         if (disposed) {
           void handle.remove().catch(() => {});
         } else {

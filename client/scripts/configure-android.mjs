@@ -168,17 +168,28 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.Base64;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -188,6 +199,9 @@ public class MediaPlaybackForegroundService extends Service {
 
     public static final String ACTION_UPDATE = "com.omnige.app.action.MEDIA_UPDATE";
     public static final String ACTION_TOGGLE_PLAY_PAUSE = "com.omnige.app.action.MEDIA_TOGGLE";
+    public static final String ACTION_PLAY = "com.omnige.app.action.MEDIA_PLAY";
+    public static final String ACTION_PAUSE = "com.omnige.app.action.MEDIA_PAUSE";
+    public static final String ACTION_SEEK = "com.omnige.app.action.MEDIA_SEEK";
     public static final String ACTION_PREV = "com.omnige.app.action.MEDIA_PREV";
     public static final String ACTION_NEXT = "com.omnige.app.action.MEDIA_NEXT";
     public static final String ACTION_STOP = "com.omnige.app.action.MEDIA_STOP";
@@ -199,9 +213,21 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String EXTRA_IS_PLAYING = "isPlaying";
     public static final String EXTRA_DURATION = "duration";
     public static final String EXTRA_CURRENT_TIME = "currentTime";
+    public static final String EXTRA_AUDIO_URL = "audioUrl";
+    public static final String EXTRA_USE_NATIVE_AUDIO = "useNativeAudio";
+    public static final String EXTRA_FORCE_RELOAD = "forceReloadAudio";
+    public static final String EXTRA_SEEK_SECONDS = "seekSeconds";
+    public static final String EXTRA_STARTED_AS_FOREGROUND = "startedAsForeground";
+
+    private static final String DEFAULT_BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
     private MediaSession mediaSession;
+    private MediaPlayer mediaPlayer;
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private NotificationManager notificationManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
@@ -210,36 +236,136 @@ public class MediaPlaybackForegroundService extends Service {
     private String currentArtist = "正在播放";
     private String currentAlbum = "万物阁";
     private String currentCoverUrl = "";
+    private String currentAudioUrl = "";
+    private boolean useNativeAudio = false;
+    private boolean mediaPrepared = false;
+    private boolean mediaPreparing = false;
+    private boolean pausedByTransientFocusLoss = false;
+    private int pendingSeekMs = -1;
     private Bitmap cachedCoverBitmap = null;
     private Bitmap fallbackCoverBitmap = null;
     private boolean currentIsPlaying = false;
+    private boolean currentIsBuffering = false;
     private double currentDurationSec = 0;
     private double currentTimeSec = 0;
+    private boolean isForegroundActive = false;
+
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = new AudioManager.OnAudioFocusChangeListener() {
+        @Override
+        public void onAudioFocusChange(int focusChange) {
+            if (!useNativeAudio || mediaPlayer == null) return;
+            switch (focusChange) {
+                case AudioManager.AUDIOFOCUS_LOSS:
+                    pausedByTransientFocusLoss = false;
+                    pauseNativeAudio(true);
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                    if (currentIsPlaying) {
+                        pausedByTransientFocusLoss = true;
+                        pauseNativeAudio(true);
+                    }
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                    try {
+                        mediaPlayer.setVolume(0.25f, 0.25f);
+                    } catch (IllegalStateException ignored) {
+                        // ignore
+                    }
+                    break;
+                case AudioManager.AUDIOFOCUS_GAIN:
+                    try {
+                        mediaPlayer.setVolume(1.0f, 1.0f);
+                    } catch (IllegalStateException ignored) {
+                        // ignore
+                    }
+                    if (pausedByTransientFocusLoss) {
+                        pausedByTransientFocusLoss = false;
+                        resumeNativeAudio(true);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    };
+
+    private final Runnable progressTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!useNativeAudio || mediaPlayer == null || !mediaPrepared || !currentIsPlaying) {
+                return;
+            }
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    int posMs = Math.max(0, mediaPlayer.getCurrentPosition());
+                    int durMs = mediaPlayer.getDuration();
+                    currentTimeSec = posMs / 1000.0;
+                    if (durMs > 0) {
+                        currentDurationSec = durMs / 1000.0;
+                    }
+                    MediaPlaybackPlugin.emitPlaybackState(
+                        true,
+                        currentIsBuffering,
+                        currentTimeSec,
+                        currentDurationSec,
+                        currentAudioUrl,
+                        null
+                    );
+                }
+            } catch (IllegalStateException ignored) {
+                // ignore transient player read failure
+            }
+            mainHandler.postDelayed(this, 500L);
+        }
+    };
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onCreate() {
         super.onCreate();
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         createNotificationChannel();
 
         mediaSession = new MediaSession(this, "OmniGeMediaSession");
+        mediaSession.setFlags(
+            MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+        );
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        Intent mediaButtonIntent = new Intent(this, MediaPlaybackForegroundService.class);
+        mediaButtonIntent.setAction(ACTION_TOGGLE_PLAY_PAUSE);
+        PendingIntent mediaButtonPi = PendingIntent.getService(this, 9, mediaButtonIntent, piFlags);
+        mediaSession.setMediaButtonReceiver(mediaButtonPi);
+
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
-                currentIsPlaying = true;
-                MediaPlaybackPlugin.setPlaybackActive(true);
-                acquireWakeLockIfNeeded();
-                MediaPlaybackPlugin.emitMediaAction("play", null);
-                updateMediaSessionAndNotification();
+                if (useNativeAudio) {
+                    resumeNativeAudio(true);
+                } else {
+                    currentIsPlaying = true;
+                    MediaPlaybackPlugin.setPlaybackActive(true);
+                    acquireLocksIfNeeded();
+                    MediaPlaybackPlugin.emitMediaAction("play", null);
+                    updateMediaSessionAndNotification(false);
+                }
             }
 
             @Override
             public void onPause() {
-                currentIsPlaying = false;
-                MediaPlaybackPlugin.setPlaybackActive(false);
-                releaseWakeLock();
-                MediaPlaybackPlugin.emitMediaAction("pause", null);
-                updateMediaSessionAndNotification();
+                if (useNativeAudio) {
+                    pauseNativeAudio(true);
+                } else {
+                    currentIsPlaying = false;
+                    MediaPlaybackPlugin.setPlaybackActive(false);
+                    releaseLocks();
+                    MediaPlaybackPlugin.emitMediaAction("pause", null);
+                    updateMediaSessionAndNotification(false);
+                }
             }
 
             @Override
@@ -252,9 +378,20 @@ public class MediaPlaybackForegroundService extends Service {
             @Override
             public void onSeekTo(long pos) {
                 double sec = Math.max(0.0, pos / 1000.0);
-                currentTimeSec = sec;
-                MediaPlaybackPlugin.emitMediaAction("seekto", sec);
-                updateMediaSessionAndNotification();
+                seekToPosition(sec, true);
+            }
+
+            @Override
+            public void onRewind() {
+                seekToPosition(Math.max(0.0, currentTimeSec - 10.0), true);
+            }
+
+            @Override
+            public void onFastForward() {
+                double target = currentDurationSec > 0
+                    ? Math.min(currentDurationSec, currentTimeSec + 10.0)
+                    : currentTimeSec + 10.0;
+                seekToPosition(target, true);
             }
 
             @Override
@@ -267,7 +404,6 @@ public class MediaPlaybackForegroundService extends Service {
                 MediaPlaybackPlugin.emitMediaAction("previoustrack", null);
             }
         });
-        mediaSession.setActive(true);
     }
 
     @Override
@@ -276,6 +412,8 @@ public class MediaPlaybackForegroundService extends Service {
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
+        boolean startedAsFg = intent.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false);
+
         if (ACTION_STOP.equals(action)) {
             MediaPlaybackPlugin.setPlaybackActive(false);
             MediaPlaybackPlugin.emitMediaAction("stop", null);
@@ -290,19 +428,55 @@ public class MediaPlaybackForegroundService extends Service {
             MediaPlaybackPlugin.emitMediaAction("nexttrack", null);
             return START_STICKY;
         }
-        if (ACTION_TOGGLE_PLAY_PAUSE.equals(action)) {
-            if (currentIsPlaying) {
-                currentIsPlaying = false;
-                MediaPlaybackPlugin.setPlaybackActive(false);
-                releaseWakeLock();
-                MediaPlaybackPlugin.emitMediaAction("pause", null);
+        if (ACTION_PLAY.equals(action)) {
+            if (useNativeAudio) {
+                resumeNativeAudio(false);
             } else {
                 currentIsPlaying = true;
                 MediaPlaybackPlugin.setPlaybackActive(true);
-                acquireWakeLockIfNeeded();
-                MediaPlaybackPlugin.emitMediaAction("play", null);
+                acquireLocksIfNeeded();
+                updateMediaSessionAndNotification(startedAsFg);
             }
-            updateMediaSessionAndNotification();
+            return START_STICKY;
+        }
+        if (ACTION_PAUSE.equals(action)) {
+            if (useNativeAudio) {
+                pauseNativeAudio(false);
+            } else {
+                currentIsPlaying = false;
+                MediaPlaybackPlugin.setPlaybackActive(false);
+                releaseLocks();
+                updateMediaSessionAndNotification(startedAsFg);
+            }
+            return START_STICKY;
+        }
+        if (ACTION_SEEK.equals(action)) {
+            double seekSec = Math.max(0.0, intent.getDoubleExtra(EXTRA_SEEK_SECONDS, 0.0));
+            seekToPosition(seekSec, false);
+            return START_STICKY;
+        }
+        if (ACTION_TOGGLE_PLAY_PAUSE.equals(action)) {
+            if (currentIsPlaying) {
+                if (useNativeAudio) {
+                    pauseNativeAudio(true);
+                } else {
+                    currentIsPlaying = false;
+                    MediaPlaybackPlugin.setPlaybackActive(false);
+                    releaseLocks();
+                    MediaPlaybackPlugin.emitMediaAction("pause", null);
+                    updateMediaSessionAndNotification(startedAsFg);
+                }
+            } else {
+                if (useNativeAudio) {
+                    resumeNativeAudio(true);
+                } else {
+                    currentIsPlaying = true;
+                    MediaPlaybackPlugin.setPlaybackActive(true);
+                    acquireLocksIfNeeded();
+                    MediaPlaybackPlugin.emitMediaAction("play", null);
+                    updateMediaSessionAndNotification(startedAsFg);
+                }
+            }
             return START_STICKY;
         }
 
@@ -310,22 +484,19 @@ public class MediaPlaybackForegroundService extends Service {
         String nextArtist = intent.getStringExtra(EXTRA_ARTIST);
         String nextAlbum = intent.getStringExtra(EXTRA_ALBUM);
         String nextCover = intent.getStringExtra(EXTRA_COVER_URL);
-        if (nextTitle != null && !nextTitle.isEmpty()) currentTitle = nextTitle;
-        if (nextArtist != null && !nextArtist.isEmpty()) currentArtist = nextArtist;
-        if (nextAlbum != null && !nextAlbum.isEmpty()) currentAlbum = nextAlbum;
+        String nextAudioUrl = intent.getStringExtra(EXTRA_AUDIO_URL);
+        boolean nextUseNativeAudio = intent.getBooleanExtra(EXTRA_USE_NATIVE_AUDIO, false);
+        boolean forceReloadAudio = intent.getBooleanExtra(EXTRA_FORCE_RELOAD, false);
 
-        currentIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true);
-        currentDurationSec = Math.max(0, intent.getDoubleExtra(EXTRA_DURATION, 0));
-        currentTimeSec = Math.max(0, intent.getDoubleExtra(EXTRA_CURRENT_TIME, 0));
-        MediaPlaybackPlugin.setPlaybackActive(currentIsPlaying);
+        if (nextTitle != null && !nextTitle.trim().isEmpty()) currentTitle = nextTitle.trim();
+        if (nextArtist != null && !nextArtist.trim().isEmpty()) currentArtist = nextArtist.trim();
+        if (nextAlbum != null && !nextAlbum.trim().isEmpty()) currentAlbum = nextAlbum.trim();
 
-        if (currentIsPlaying) {
-            acquireWakeLockIfNeeded();
-        } else {
-            releaseWakeLock();
-        }
+        boolean nextIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true);
+        double incomingDuration = Math.max(0.0, intent.getDoubleExtra(EXTRA_DURATION, 0.0));
+        double incomingTime = Math.max(0.0, intent.getDoubleExtra(EXTRA_CURRENT_TIME, 0.0));
 
-        String safeNextCover = nextCover != null ? nextCover : "";
+        String safeNextCover = nextCover != null ? nextCover.trim() : "";
         if (!safeNextCover.equals(currentCoverUrl)) {
             currentCoverUrl = safeNextCover;
             cachedCoverBitmap = null;
@@ -334,8 +505,444 @@ public class MediaPlaybackForegroundService extends Service {
             }
         }
 
-        updateMediaSessionAndNotification();
+        String safeNextAudio = nextAudioUrl != null ? nextAudioUrl.trim() : "";
+        if (nextUseNativeAudio && !safeNextAudio.isEmpty()) {
+            useNativeAudio = true;
+            if (incomingDuration > 0 && currentDurationSec <= 0) {
+                currentDurationSec = incomingDuration;
+            }
+            boolean audioChanged = !safeNextAudio.equals(currentAudioUrl) || forceReloadAudio || (mediaPlayer == null && !mediaPreparing);
+            if (audioChanged) {
+                currentAudioUrl = safeNextAudio;
+                currentTimeSec = incomingTime;
+                currentDurationSec = incomingDuration;
+                currentIsPlaying = nextIsPlaying;
+                currentIsBuffering = nextIsPlaying;
+                MediaPlaybackPlugin.setPlaybackActive(currentIsPlaying);
+                if (currentIsPlaying) {
+                    acquireLocksIfNeeded();
+                } else {
+                    releaseLocks();
+                }
+                updateMediaSessionAndNotification(startedAsFg);
+                prepareNativeMediaPlayer(safeNextAudio, incomingTime, nextIsPlaying);
+            } else {
+                if (nextIsPlaying && !currentIsPlaying) {
+                    resumeNativeAudio(false);
+                } else if (!nextIsPlaying && currentIsPlaying) {
+                    pauseNativeAudio(false);
+                } else {
+                    updateMediaSessionAndNotification(startedAsFg);
+                }
+            }
+            return START_STICKY;
+        }
+
+        // Metadata-only / web-embed mode: release native MediaPlayer so it never overlaps iframe audio
+        if (useNativeAudio || mediaPlayer != null) {
+            releaseNativeMediaPlayer();
+            useNativeAudio = false;
+            currentAudioUrl = "";
+        }
+
+        currentIsPlaying = nextIsPlaying;
+        currentIsBuffering = false;
+        currentDurationSec = incomingDuration;
+        currentTimeSec = incomingTime;
+        MediaPlaybackPlugin.setPlaybackActive(currentIsPlaying);
+
+        if (currentIsPlaying) {
+            acquireLocksIfNeeded();
+        } else {
+            releaseLocks();
+        }
+
+        updateMediaSessionAndNotification(startedAsFg);
         return START_STICKY;
+    }
+
+    private String normalizeExternalUrl(String rawUrl) {
+        if (rawUrl == null) return "";
+        String trimmed = rawUrl.trim();
+        if (trimmed.startsWith("//")) {
+            return "https:" + trimmed;
+        }
+        return trimmed;
+    }
+
+    private Map<String, String> buildCdnHeaders(String urlStr) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("User-Agent", DEFAULT_BROWSER_UA);
+        String lower = urlStr.toLowerCase(Locale.ROOT);
+        if (lower.contains("hdslb.com") || lower.contains("bilibili.com") || lower.contains("bilivideo.")) {
+            headers.put("Referer", "https://www.bilibili.com/");
+        } else if (lower.contains("126.net") || lower.contains("music.163.com")) {
+            headers.put("Referer", "https://music.163.com/");
+        } else if (lower.contains("qq.com") || lower.contains("gtimg.cn")) {
+            headers.put("Referer", "https://y.qq.com/");
+        } else if (lower.contains("ytimg.com") || lower.contains("youtube.com")) {
+            headers.put("Referer", "https://www.youtube.com/");
+        }
+        return headers;
+    }
+
+    private void prepareNativeMediaPlayer(final String rawUrl, double initialSeekSec, final boolean autoStart) {
+        releaseNativeMediaPlayer();
+        final String targetUrl = normalizeExternalUrl(rawUrl);
+        if (targetUrl.isEmpty()) {
+            return;
+        }
+
+        mediaPreparing = true;
+        mediaPrepared = false;
+        pendingSeekMs = initialSeekSec > 0 ? (int) Math.round(initialSeekSec * 1000.0) : -1;
+
+        try {
+            final MediaPlayer mp = new MediaPlayer();
+            mediaPlayer = mp;
+            mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+            mp.setAudioAttributes(
+                new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            );
+
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override
+                public void onPrepared(MediaPlayer player) {
+                    if (mediaPlayer != player) return;
+                    mediaPreparing = false;
+                    mediaPrepared = true;
+                    currentIsBuffering = false;
+
+                    int durMs = player.getDuration();
+                    if (durMs > 0) {
+                        currentDurationSec = durMs / 1000.0;
+                    }
+                    if (pendingSeekMs > 0) {
+                        try {
+                            player.seekTo(pendingSeekMs);
+                            currentTimeSec = pendingSeekMs / 1000.0;
+                        } catch (IllegalStateException ignored) {
+                            // ignore
+                        }
+                        pendingSeekMs = -1;
+                    }
+
+                    if (autoStart || currentIsPlaying) {
+                        requestAudioFocusForNativePlayer();
+                        try {
+                            player.start();
+                            currentIsPlaying = true;
+                            MediaPlaybackPlugin.setPlaybackActive(true);
+                            acquireLocksIfNeeded();
+                            startProgressTicker();
+                        } catch (IllegalStateException err) {
+                            currentIsPlaying = false;
+                            MediaPlaybackPlugin.setPlaybackActive(false);
+                        }
+                    } else {
+                        currentIsPlaying = false;
+                        MediaPlaybackPlugin.setPlaybackActive(false);
+                        releaseLocks();
+                    }
+
+                    updateMediaSessionAndNotification(false);
+                    MediaPlaybackPlugin.emitPlaybackState(
+                        currentIsPlaying,
+                        false,
+                        currentTimeSec,
+                        currentDurationSec,
+                        currentAudioUrl,
+                        null
+                    );
+                }
+            });
+
+            mp.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+                @Override
+                public boolean onInfo(MediaPlayer player, int what, int extra) {
+                    if (mediaPlayer != player) return false;
+                    if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                        currentIsBuffering = true;
+                        updateMediaSessionAndNotification(false);
+                        MediaPlaybackPlugin.emitPlaybackState(
+                            currentIsPlaying,
+                            true,
+                            currentTimeSec,
+                            currentDurationSec,
+                            currentAudioUrl,
+                            null
+                        );
+                    } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                        currentIsBuffering = false;
+                        updateMediaSessionAndNotification(false);
+                        MediaPlaybackPlugin.emitPlaybackState(
+                            currentIsPlaying,
+                            false,
+                            currentTimeSec,
+                            currentDurationSec,
+                            currentAudioUrl,
+                            null
+                        );
+                    }
+                    return false;
+                }
+            });
+
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer player) {
+                    if (mediaPlayer != player) return;
+                    stopProgressTicker();
+                    currentIsPlaying = false;
+                    currentIsBuffering = false;
+                    pausedByTransientFocusLoss = false;
+                    if (currentDurationSec > 0) {
+                        currentTimeSec = currentDurationSec;
+                    }
+                    MediaPlaybackPlugin.setPlaybackActive(false);
+                    releaseLocks();
+                    updateMediaSessionAndNotification(false);
+                    MediaPlaybackPlugin.emitPlaybackState(
+                        false,
+                        false,
+                        currentTimeSec,
+                        currentDurationSec,
+                        currentAudioUrl,
+                        null
+                    );
+                    MediaPlaybackPlugin.emitMediaAction("ended", null);
+                }
+            });
+
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer player, int what, int extra) {
+                    if (mediaPlayer != player) return true;
+                    String failedUrl = currentAudioUrl;
+                    releaseNativeMediaPlayer();
+                    useNativeAudio = false;
+                    currentAudioUrl = "";
+                    currentIsPlaying = false;
+                    currentIsBuffering = false;
+                    MediaPlaybackPlugin.setPlaybackActive(false);
+                    releaseLocks();
+                    MediaPlaybackPlugin.emitPlaybackState(
+                        false,
+                        false,
+                        currentTimeSec,
+                        currentDurationSec,
+                        failedUrl,
+                        "native_media_error:" + what + ":" + extra
+                    );
+                    return true;
+                }
+            });
+
+            mp.setDataSource(getApplicationContext(), Uri.parse(targetUrl), buildCdnHeaders(targetUrl));
+            mp.prepareAsync();
+            MediaPlaybackPlugin.emitPlaybackState(
+                currentIsPlaying,
+                true,
+                currentTimeSec,
+                currentDurationSec,
+                currentAudioUrl,
+                null
+            );
+        } catch (Exception err) {
+            String failedUrl = currentAudioUrl;
+            releaseNativeMediaPlayer();
+            useNativeAudio = false;
+            currentAudioUrl = "";
+            currentIsPlaying = false;
+            currentIsBuffering = false;
+            MediaPlaybackPlugin.setPlaybackActive(false);
+            releaseLocks();
+            MediaPlaybackPlugin.emitPlaybackState(
+                false,
+                false,
+                currentTimeSec,
+                currentDurationSec,
+                failedUrl,
+                "native_prepare_failed:" + err.getMessage()
+            );
+        }
+    }
+
+    private void resumeNativeAudio(boolean emitActionToJs) {
+        if (!useNativeAudio) return;
+        if (mediaPlayer == null && !currentAudioUrl.isEmpty() && !mediaPreparing) {
+            currentIsPlaying = true;
+            currentIsBuffering = true;
+            MediaPlaybackPlugin.setPlaybackActive(true);
+            acquireLocksIfNeeded();
+            updateMediaSessionAndNotification(false);
+            prepareNativeMediaPlayer(currentAudioUrl, currentTimeSec, true);
+            if (emitActionToJs) {
+                MediaPlaybackPlugin.emitMediaAction("play", null);
+            }
+            return;
+        }
+        if (mediaPlayer != null && mediaPrepared) {
+            requestAudioFocusForNativePlayer();
+            try {
+                if (!mediaPlayer.isPlaying()) {
+                    mediaPlayer.start();
+                }
+                currentIsPlaying = true;
+                currentIsBuffering = false;
+                pausedByTransientFocusLoss = false;
+                MediaPlaybackPlugin.setPlaybackActive(true);
+                acquireLocksIfNeeded();
+                startProgressTicker();
+            } catch (IllegalStateException ignored) {
+                currentIsPlaying = false;
+            }
+        } else {
+            currentIsPlaying = true;
+            MediaPlaybackPlugin.setPlaybackActive(true);
+        }
+        updateMediaSessionAndNotification(false);
+        MediaPlaybackPlugin.emitPlaybackState(
+            currentIsPlaying,
+            currentIsBuffering,
+            currentTimeSec,
+            currentDurationSec,
+            currentAudioUrl,
+            null
+        );
+        if (emitActionToJs) {
+            MediaPlaybackPlugin.emitMediaAction("play", null);
+        }
+    }
+
+    private void pauseNativeAudio(boolean emitActionToJs) {
+        stopProgressTicker();
+        if (mediaPlayer != null && mediaPrepared) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.pause();
+                }
+                currentTimeSec = Math.max(0.0, mediaPlayer.getCurrentPosition() / 1000.0);
+            } catch (IllegalStateException ignored) {
+                // ignore
+            }
+        }
+        currentIsPlaying = false;
+        currentIsBuffering = false;
+        MediaPlaybackPlugin.setPlaybackActive(false);
+        releaseLocks();
+        updateMediaSessionAndNotification(false);
+        MediaPlaybackPlugin.emitPlaybackState(
+            false,
+            false,
+            currentTimeSec,
+            currentDurationSec,
+            currentAudioUrl,
+            null
+        );
+        if (emitActionToJs) {
+            MediaPlaybackPlugin.emitMediaAction("pause", null);
+        }
+    }
+
+    private void seekToPosition(double sec, boolean emitActionToJs) {
+        double clamped = Math.max(0.0, currentDurationSec > 0 ? Math.min(sec, currentDurationSec) : sec);
+        currentTimeSec = clamped;
+        int targetMs = (int) Math.round(clamped * 1000.0);
+        if (useNativeAudio && mediaPlayer != null) {
+            if (mediaPrepared) {
+                try {
+                    mediaPlayer.seekTo(targetMs);
+                } catch (IllegalStateException ignored) {
+                    // ignore
+                }
+            } else {
+                pendingSeekMs = targetMs;
+            }
+        }
+        updateMediaSessionAndNotification(false);
+        if (emitActionToJs) {
+            MediaPlaybackPlugin.emitMediaAction("seekto", clamped);
+        }
+    }
+
+    private void startProgressTicker() {
+        mainHandler.removeCallbacks(progressTicker);
+        mainHandler.postDelayed(progressTicker, 500L);
+    }
+
+    private void stopProgressTicker() {
+        mainHandler.removeCallbacks(progressTicker);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestAudioFocusForNativePlayer() {
+        if (audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest == null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build();
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                    .build();
+            }
+            audioManager.requestAudioFocus(audioFocusRequest);
+        } else {
+            audioManager.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            );
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonAudioFocus() {
+        if (audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            }
+        } else {
+            audioManager.abandonAudioFocus(audioFocusListener);
+        }
+    }
+
+    private void releaseNativeMediaPlayer() {
+        stopProgressTicker();
+        abandonAudioFocus();
+        mediaPreparing = false;
+        mediaPrepared = false;
+        pendingSeekMs = -1;
+        pausedByTransientFocusLoss = false;
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.stop();
+                }
+            } catch (IllegalStateException ignored) {
+                // ignore
+            }
+            try {
+                mediaPlayer.reset();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            try {
+                mediaPlayer.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            mediaPlayer = null;
+        }
     }
 
     private Bitmap getFallbackCoverBitmap() {
@@ -354,8 +961,8 @@ public class MediaPlaybackForegroundService extends Service {
                     }
                 }
                 if (drawable != null) {
-                    int w = Math.max(128, Math.min(256, drawable.getIntrinsicWidth() > 0 ? drawable.getIntrinsicWidth() : 192));
-                    int h = Math.max(128, Math.min(256, drawable.getIntrinsicHeight() > 0 ? drawable.getIntrinsicHeight() : 192));
+                    int w = Math.max(192, Math.min(256, drawable.getIntrinsicWidth() > 0 ? drawable.getIntrinsicWidth() : 192));
+                    int h = Math.max(192, Math.min(256, drawable.getIntrinsicHeight() > 0 ? drawable.getIntrinsicHeight() : 192));
                     Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                     Canvas canvas = new Canvas(bmp);
                     drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
@@ -370,51 +977,111 @@ public class MediaPlaybackForegroundService extends Service {
         return null;
     }
 
-    private void fetchCoverBitmapAsync(final String urlStr) {
-        if (urlStr == null || urlStr.trim().isEmpty()) return;
+    private Bitmap decodeStreamScaled(InputStream is) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
+        if (raw == null) return null;
+        int maxDim = 384;
+        int w = raw.getWidth();
+        int h = raw.getHeight();
+        if (w <= maxDim && h <= maxDim) {
+            return raw;
+        }
+        float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
+        Bitmap scaled = Bitmap.createScaledBitmap(
+            raw,
+            Math.max(1, Math.round(w * ratio)),
+            Math.max(1, Math.round(h * ratio)),
+            true
+        );
+        if (scaled != raw) {
+            raw.recycle();
+        }
+        return scaled;
+    }
+
+    private Bitmap downloadCoverFromUrl(String candidateUrl) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(candidateUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setInstanceFollowRedirects(true);
+            for (Map.Entry<String, String> entry : buildCdnHeaders(candidateUrl).entrySet()) {
+                conn.setRequestProperty(entry.getKey(), entry.getValue());
+            }
+            conn.connect();
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                try (InputStream is = conn.getInputStream()) {
+                    return decodeStreamScaled(is);
+                }
+            }
+        } catch (Exception ignored) {
+            // try fallback protocol if available
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    private void fetchCoverBitmapAsync(final String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+        final String trimmed = rawUrl.trim();
         artworkExecutor.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL(urlStr);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(3000);
-                conn.setReadTimeout(3000);
-                conn.setInstanceFollowRedirects(true);
-                conn.connect();
-                if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                    try (InputStream is = conn.getInputStream()) {
-                        BitmapFactory.Options opts = new BitmapFactory.Options();
-                        opts.inPreferredConfig = Bitmap.Config.RGB_565;
-                        Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
+            Bitmap resolved = null;
+            if (trimmed.startsWith("data:image/")) {
+                try {
+                    int commaIdx = trimmed.indexOf(',');
+                    if (commaIdx > 0) {
+                        byte[] decoded = Base64.decode(trimmed.substring(commaIdx + 1), Base64.DEFAULT);
+                        Bitmap raw = BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
                         if (raw != null) {
-                            int maxDim = 256;
+                            int maxDim = 384;
                             int w = raw.getWidth();
                             int h = raw.getHeight();
-                            Bitmap scaled = raw;
                             if (w > maxDim || h > maxDim) {
                                 float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
-                                scaled = Bitmap.createScaledBitmap(raw, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
-                                if (scaled != raw) raw.recycle();
+                                resolved = Bitmap.createScaledBitmap(
+                                    raw,
+                                    Math.max(1, Math.round(w * ratio)),
+                                    Math.max(1, Math.round(h * ratio)),
+                                    true
+                                );
+                                if (resolved != raw) raw.recycle();
+                            } else {
+                                resolved = raw;
                             }
-                            final Bitmap finalBmp = scaled;
-                            mainHandler.post(() -> {
-                                if (urlStr.equals(currentCoverUrl)) {
-                                    cachedCoverBitmap = finalBmp;
-                                    updateMediaSessionAndNotification();
-                                }
-                            });
                         }
                     }
+                } catch (Exception ignored) {
+                    // ignore malformed base64 artwork
                 }
-            } catch (Exception ignored) {
-                // ignore artwork fetch error
-            } finally {
-                if (conn != null) conn.disconnect();
+            } else {
+                String normalized = normalizeExternalUrl(trimmed);
+                if (normalized.startsWith("http://")) {
+                    resolved = downloadCoverFromUrl("https://" + normalized.substring(7));
+                }
+                if (resolved == null && (normalized.startsWith("https://") || normalized.startsWith("http://"))) {
+                    resolved = downloadCoverFromUrl(normalized);
+                }
+            }
+
+            if (resolved != null) {
+                final Bitmap finalBmp = resolved;
+                mainHandler.post(() -> {
+                    if (trimmed.equals(currentCoverUrl)) {
+                        cachedCoverBitmap = finalBmp;
+                        updateMediaSessionAndNotification(false);
+                    }
+                });
             }
         });
     }
 
-    private void updateMediaSessionAndNotification() {
+    private void updateMediaSessionAndNotification(boolean startedAsFg) {
         if (mediaSession == null) return;
 
         Bitmap activeArt = (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled())
@@ -423,11 +1090,18 @@ public class MediaPlaybackForegroundService extends Service {
 
         MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, currentTitle)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, currentArtist)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationSec > 0 ? Math.round(currentDurationSec * 1000.0) : -1L);
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, currentAlbum);
+        if (currentDurationSec > 0) {
+            metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, Math.round(currentDurationSec * 1000.0));
+        }
         if (activeArt != null && !activeArt.isRecycled()) {
             metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, activeArt);
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, activeArt);
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, activeArt);
         }
         mediaSession.setMetadata(metaBuilder.build());
 
@@ -437,17 +1111,24 @@ public class MediaPlaybackForegroundService extends Service {
             | PlaybackState.ACTION_STOP
             | PlaybackState.ACTION_SEEK_TO
             | PlaybackState.ACTION_SKIP_TO_NEXT
-            | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+            | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            | PlaybackState.ACTION_REWIND
+            | PlaybackState.ACTION_FAST_FORWARD;
 
+        float speed = currentIsPlaying ? (currentIsBuffering ? 0.0f : 1.0f) : 0.0f;
         PlaybackState state = new PlaybackState.Builder()
             .setActions(actions)
             .setState(
                 currentIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                Math.round(currentTimeSec * 1000.0),
-                currentIsPlaying ? 1.0f : 0.0f
+                Math.max(0L, Math.round(currentTimeSec * 1000.0)),
+                speed,
+                SystemClock.elapsedRealtime()
             )
             .build();
         mediaSession.setPlaybackState(state);
+        if (!mediaSession.isActive()) {
+            mediaSession.setActive(true);
+        }
 
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -515,6 +1196,8 @@ public class MediaPlaybackForegroundService extends Service {
             .setDeleteIntent(stopPi)
             .setOngoing(currentIsPlaying)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(prevAction)
             .addAction(playPauseAction)
@@ -535,13 +1218,25 @@ public class MediaPlaybackForegroundService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
+            isForegroundActive = true;
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_DETACH);
-            } else {
-                @SuppressWarnings("deprecation")
-                boolean removeNotification = false;
-                stopForeground(removeNotification);
+            if (startedAsFg && !isForegroundActive) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
+                isForegroundActive = true;
+            }
+            if (isForegroundActive) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_DETACH);
+                } else {
+                    @SuppressWarnings("deprecation")
+                    boolean removeNotification = false;
+                    stopForeground(removeNotification);
+                }
+                isForegroundActive = false;
             }
             if (notificationManager != null) {
                 notificationManager.notify(NOTIFICATION_ID, notification);
@@ -564,7 +1259,8 @@ public class MediaPlaybackForegroundService extends Service {
         }
     }
 
-    private void acquireWakeLockIfNeeded() {
+    @SuppressWarnings("deprecation")
+    private void acquireLocksIfNeeded() {
         if (wakeLock == null) {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
@@ -575,12 +1271,37 @@ public class MediaPlaybackForegroundService extends Service {
         if (wakeLock != null && !wakeLock.isHeld()) {
             wakeLock.acquire(4 * 60 * 60 * 1000L);
         }
+
+        if (wifiLock == null) {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "OmniGe::MediaPlaybackWifiLock");
+                wifiLock.setReferenceCounted(false);
+            }
+        }
+        if (wifiLock != null && !wifiLock.isHeld()) {
+            try {
+                wifiLock.acquire();
+            } catch (RuntimeException ignored) {
+                // ignore restricted wifi lock
+            }
+        }
     }
 
-    private void releaseWakeLock() {
+    private void releaseLocks() {
         if (wakeLock != null && wakeLock.isHeld()) {
             try {
                 wakeLock.release();
+            } catch (RuntimeException ignored) {
+                // ignore already released
+            }
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            try {
+                wifiLock.release();
             } catch (RuntimeException ignored) {
                 // ignore already released
             }
@@ -589,7 +1310,14 @@ public class MediaPlaybackForegroundService extends Service {
 
     private void stopSelfCleanly() {
         currentIsPlaying = false;
-        releaseWakeLock();
+        currentIsBuffering = false;
+        useNativeAudio = false;
+        currentAudioUrl = "";
+        releaseNativeMediaPlayer();
+        releaseLocks();
+        if (mediaSession != null) {
+            mediaSession.setActive(false);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } else {
@@ -597,6 +1325,7 @@ public class MediaPlaybackForegroundService extends Service {
             boolean ignored = true;
             stopForeground(ignored);
         }
+        isForegroundActive = false;
         if (notificationManager != null) {
             notificationManager.cancel(NOTIFICATION_ID);
         }
@@ -613,11 +1342,23 @@ public class MediaPlaybackForegroundService extends Service {
     @Override
     public void onDestroy() {
         MediaPlaybackPlugin.setPlaybackActive(false);
-        releaseWakeLock();
+        releaseNativeMediaPlayer();
+        releaseLocks();
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
             mediaSession = null;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            @SuppressWarnings("deprecation")
+            boolean ignored = true;
+            stopForeground(ignored);
+        }
+        isForegroundActive = false;
+        if (notificationManager != null) {
+            notificationManager.cancel(NOTIFICATION_ID);
         }
         artworkExecutor.shutdownNow();
         super.onDestroy();
@@ -634,6 +1375,8 @@ public class MediaPlaybackForegroundService extends Service {
 
 import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -646,6 +1389,7 @@ import java.lang.ref.WeakReference;
 public class MediaPlaybackPlugin extends Plugin {
     private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean playbackActive = false;
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static boolean isPlaybackActive() {
         return playbackActive;
@@ -655,15 +1399,43 @@ public class MediaPlaybackPlugin extends Plugin {
         playbackActive = active;
     }
 
-    public static void emitMediaAction(String action, Double seekTime) {
-        MediaPlaybackPlugin plugin = activeInstance.get();
-        if (plugin == null) return;
-        JSObject payload = new JSObject();
-        payload.put("action", action);
-        if (seekTime != null) {
-            payload.put("seekTime", seekTime);
-        }
-        plugin.notifyListeners("mediaAction", payload);
+    public static void emitMediaAction(final String action, final Double seekTime) {
+        mainHandler.post(() -> {
+            MediaPlaybackPlugin plugin = activeInstance.get();
+            if (plugin == null) return;
+            JSObject payload = new JSObject();
+            payload.put("action", action);
+            if (seekTime != null) {
+                payload.put("seekTime", seekTime);
+            }
+            plugin.notifyListeners("mediaAction", payload);
+        });
+    }
+
+    public static void emitPlaybackState(
+        final boolean isPlaying,
+        final boolean isBuffering,
+        final double currentTime,
+        final double duration,
+        final String audioUrl,
+        final String error
+    ) {
+        mainHandler.post(() -> {
+            MediaPlaybackPlugin plugin = activeInstance.get();
+            if (plugin == null) return;
+            JSObject payload = new JSObject();
+            payload.put("isPlaying", isPlaying);
+            payload.put("isBuffering", isBuffering);
+            payload.put("currentTime", currentTime);
+            payload.put("duration", duration);
+            if (audioUrl != null && !audioUrl.isEmpty()) {
+                payload.put("audioUrl", audioUrl);
+            }
+            if (error != null && !error.isEmpty()) {
+                payload.put("error", error);
+            }
+            plugin.notifyListeners("playbackState", payload);
+        });
     }
 
     @Override
@@ -677,6 +1449,28 @@ public class MediaPlaybackPlugin extends Plugin {
         playbackActive = false;
         activeInstance = new WeakReference<>(null);
         super.handleOnDestroy();
+    }
+
+    private void dispatchServiceIntent(Context ctx, Intent intent, boolean startAsForeground) {
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, startAsForeground);
+        try {
+            if (startAsForeground) {
+                ContextCompat.startForegroundService(ctx, intent);
+            } else {
+                ctx.startService(intent);
+            }
+        } catch (RuntimeException err) {
+            try {
+                if (startAsForeground) {
+                    ctx.startService(intent);
+                } else {
+                    intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, true);
+                    ContextCompat.startForegroundService(ctx, intent);
+                }
+            } catch (RuntimeException ignored) {
+                // ignore background start restriction fallback
+            }
+        }
     }
 
     @PluginMethod
@@ -693,6 +1487,9 @@ public class MediaPlaybackPlugin extends Plugin {
         boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", true));
         double duration = call.getDouble("duration", 0.0);
         double currentTime = call.getDouble("currentTime", 0.0);
+        String audioUrl = call.getString("audioUrl", "");
+        boolean useNativeAudio = Boolean.TRUE.equals(call.getBoolean("useNativeAudio", false));
+        boolean forceReloadAudio = Boolean.TRUE.equals(call.getBoolean("forceReloadAudio", false));
 
         playbackActive = isPlaying;
 
@@ -705,16 +1502,45 @@ public class MediaPlaybackPlugin extends Plugin {
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_IS_PLAYING, isPlaying);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_DURATION, duration);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_CURRENT_TIME, currentTime);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_USE_NATIVE_AUDIO, useNativeAudio);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_FORCE_RELOAD, forceReloadAudio);
 
-        try {
-            ContextCompat.startForegroundService(ctx, intent);
-        } catch (RuntimeException err) {
-            try {
-                ctx.startService(intent);
-            } catch (RuntimeException ignored) {
-                // ignore background start restriction fallback
-            }
+        dispatchServiceIntent(ctx, intent, isPlaying);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setPlaying(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
         }
+        boolean nextPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", true));
+        playbackActive = nextPlaying;
+        Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
+        intent.setAction(
+            nextPlaying
+                ? MediaPlaybackForegroundService.ACTION_PLAY
+                : MediaPlaybackForegroundService.ACTION_PAUSE
+        );
+        dispatchServiceIntent(ctx, intent, nextPlaying);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void seekTo(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        double seconds = call.getDouble("seconds", 0.0);
+        Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
+        intent.setAction(MediaPlaybackForegroundService.ACTION_SEEK);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_SEEK_SECONDS, Math.max(0.0, seconds));
+        dispatchServiceIntent(ctx, intent, false);
         call.resolve();
     }
 
@@ -724,9 +1550,15 @@ public class MediaPlaybackPlugin extends Plugin {
         Context ctx = getContext();
         if (ctx != null) {
             try {
-                ctx.stopService(new Intent(ctx, MediaPlaybackForegroundService.class));
-            } catch (RuntimeException ignored) {
-                // ignore stop errors
+                Intent stopIntent = new Intent(ctx, MediaPlaybackForegroundService.class);
+                stopIntent.setAction(MediaPlaybackForegroundService.ACTION_STOP);
+                ctx.startService(stopIntent);
+            } catch (RuntimeException err) {
+                try {
+                    ctx.stopService(new Intent(ctx, MediaPlaybackForegroundService.class));
+                } catch (RuntimeException ignored) {
+                    // ignore stop errors
+                }
             }
         }
         call.resolve();
@@ -745,19 +1577,34 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackPlugin.java'), mediaPluginJava, 'utf-8');
   console.log('✅ [configure-android] Generated MediaPlaybackForegroundService.java & MediaPlaybackPlugin.java');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V2')) {
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V3')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
+import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V2
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V3
+    private void keepWebViewAliveIfPlaying() {
+        if (!MediaPlaybackPlugin.isPlaybackActive() || this.bridge == null) return;
+        final WebView webView = this.bridge.getWebView();
+        if (webView == null) return;
+        webView.onResume();
+        webView.resumeTimers();
+        webView.post(() -> {
+            if (MediaPlaybackPlugin.isPlaybackActive()) {
+                webView.onResume();
+                webView.resumeTimers();
+            }
+        });
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaPlaybackPlugin.class);
@@ -799,24 +1646,18 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        if (MediaPlaybackPlugin.isPlaybackActive() && this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().onResume();
-            this.bridge.getWebView().resumeTimers();
-        }
+        keepWebViewAliveIfPlaying();
     }
 
     @Override
     public void onStop() {
         super.onStop();
-        if (MediaPlaybackPlugin.isPlaybackActive() && this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().onResume();
-            this.bridge.getWebView().resumeTimers();
-        }
+        keepWebViewAliveIfPlaying();
     }
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java with MediaPlaybackPlugin + background audio keepalive');
+    console.log('✅ [configure-android] Patched MainActivity.java (V3) with MediaPlaybackPlugin + background audio keepalive');
   }
 }
 
