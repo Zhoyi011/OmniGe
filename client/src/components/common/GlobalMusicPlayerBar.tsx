@@ -19,10 +19,20 @@ import {
   GripVertical,
   SkipBack,
   SkipForward,
+  PictureInPicture2,
+  Maximize2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
+import {
+  PIP_PREVIEW_DIMENSIONS,
+  getPipTierLabel,
+  isTinyViewportForNativePip,
+  resolveEffectivePipTier,
+  type PipPreviewSizePreset,
+} from '../../utils/pipHelpers';
 
 const EDGE_MARGIN_PX = 12;
 const DRAG_THRESHOLD_PX = 10;
@@ -149,6 +159,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
   });
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [pipPreviewPreset, setPipPreviewPreset] = useState<PipPreviewSizePreset>('standard');
+  const [isPipVideoOpen, setIsPipVideoOpen] = useState(false);
 
   const suppressClickUntilRef = useRef<number>(0);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -163,16 +175,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     isLyricsOpen,
     isVideoOpen,
     isMinimized,
+    isPipMode,
+    isNativePip,
+    pipTierPreference,
     lyricsState,
     activeLyricIndex,
     canReturnToOrigin,
-    backgroundNotice,
     playbackError,
     embedConfig,
     iframeReloadNonce,
     canPlayNext,
     canPlayPrevious,
-    dismissBackgroundNotice,
     clearPlaybackError,
     iframeRef,
     playNext,
@@ -184,6 +197,9 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     toggleLyricsOpen,
     toggleVideoOpen,
     setMinimized,
+    cyclePipTierPreference,
+    enterPipMode,
+    exitPipMode,
     findAndSaveLyricsWithAi,
     returnToOrigin,
     notifyIframeLoaded,
@@ -259,7 +275,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
 
   // Auto-scroll active lyric line smoothly into center when drawer is open
   useEffect(() => {
-    if (!isLyricsOpen || isMinimized || lyricsState.status !== 'synced' || activeLyricIndex < 0) return;
+    if (!isLyricsOpen || isMinimized || isPipMode || lyricsState.status !== 'synced' || activeLyricIndex < 0) return;
     const container = lyricsViewportRef.current;
     if (!container) return;
     const activeEl = container.querySelector<HTMLElement>(
@@ -268,7 +284,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     if (activeEl) {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [activeLyricIndex, isLyricsOpen, isMinimized, lyricsState.status]);
+  }, [activeLyricIndex, isLyricsOpen, isMinimized, isPipMode, lyricsState.status]);
 
   const activeIframeSrc = useMemo(() => {
     if (!embedConfig || embedConfig.kind !== 'iframe') return '';
@@ -565,11 +581,56 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     }
   }, []);
 
+  const isOsPipViewport = isTinyViewportForNativePip(viewport.width, viewport.height);
+  const isPipSurfaceActive = Boolean(isPipMode || (isNativePip && isOsPipViewport) || isOsPipViewport);
+  const isFullBleedPip = Boolean(isPipSurfaceActive && (isNativePip || isOsPipViewport));
+
+  const pipWindowSize = useMemo(() => {
+    if (isFullBleedPip) {
+      return { width: viewport.width, height: viewport.height };
+    }
+    const presetDim = PIP_PREVIEW_DIMENSIONS[pipPreviewPreset];
+    return {
+      width: Math.min(presetDim.width, Math.max(180, viewport.width - 24)),
+      height: Math.min(presetDim.height, Math.max(108, viewport.height - 84)),
+    };
+  }, [isFullBleedPip, pipPreviewPreset, viewport.height, viewport.width]);
+
+  const effectivePipTier = useMemo(
+    () =>
+      resolveEffectivePipTier({
+        preference: pipTierPreference,
+        width: pipWindowSize.width,
+        height: pipWindowSize.height,
+      }),
+    [pipTierPreference, pipWindowSize.height, pipWindowSize.width]
+  );
+
+  const isPipVideoVisible =
+    isPipSurfaceActive &&
+    effectivePipTier === 'full' &&
+    isPipVideoOpen &&
+    Boolean(embedConfig?.canExpandVideo);
+
+  const showIframeExpanded = isPipSurfaceActive ? isPipVideoVisible : isVideoVisible;
+
+  const activeLyricText = useMemo(() => {
+    if (lyricsState.status === 'synced' && activeLyricIndex >= 0) {
+      return lyricsState.lines[activeLyricIndex]?.text || '♪';
+    }
+    return '';
+  }, [activeLyricIndex, lyricsState.lines, lyricsState.status]);
+
   if (!currentTrack) return null;
 
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const shouldHideForKeyboard =
-    isKeyboardOpen && !isMinimized && !isLyricsOpen && !isVideoOpen && !playbackError;
+    !isPipSurfaceActive &&
+    isKeyboardOpen &&
+    !isMinimized &&
+    !isLyricsOpen &&
+    !isVideoOpen &&
+    !playbackError;
 
   const drawerPositionClass =
     drawerLayout.placement === 'top'
@@ -581,7 +642,18 @@ export const GlobalMusicPlayerBar: React.FC = () => {
   }`;
 
   return (
-    <div data-unified-ui="true" className="pointer-events-none fixed inset-0 z-40">
+    <div
+      data-unified-ui="true"
+      data-pip-active={isPipSurfaceActive ? 'true' : 'false'}
+      data-pip-tier={isPipSurfaceActive ? effectivePipTier : undefined}
+      className={
+        isFullBleedPip
+          ? 'fixed inset-0 z-[11000] bg-slate-950 text-white overflow-hidden select-none'
+          : isPipSurfaceActive
+          ? 'pointer-events-none fixed inset-0 z-[11000] flex flex-col items-end justify-end p-4 sm:p-6'
+          : 'pointer-events-none fixed inset-0 z-[80]'
+      }
+    >
       {/* Hidden safe-area probe for iOS/Android notch & home indicator measurements */}
       <div
         ref={insetProbeRef}
@@ -595,42 +667,103 @@ export const GlobalMusicPlayerBar: React.FC = () => {
         }}
       />
 
-      {/* Draggable & Viewport-Clamped Floating Dock */}
+      {/* Desktop/Web PiP Preview Controls (hidden inside native OS PiP viewport) */}
+      {isPipSurfaceActive && !isFullBleedPip && (
+        <div
+          data-no-drag="true"
+          className="pointer-events-auto mb-2 flex flex-wrap items-center justify-end gap-1.5 rounded-xl bg-slate-900/95 border border-slate-700/80 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xl"
+        >
+          <span className="text-slate-400 font-medium mr-0.5">画中画预览:</span>
+          {(['tiny', 'standard', 'wide'] as PipPreviewSizePreset[]).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => setPipPreviewPreset(preset)}
+              className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
+                pipPreviewPreset === preset
+                  ? 'bg-sky-500 text-white font-semibold'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {PIP_PREVIEW_DIMENSIONS[preset].label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={cyclePipTierPreference}
+            className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-300 font-medium inline-flex items-center gap-1 transition cursor-pointer"
+            title="切换画中画信息层级"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>{getPipTierLabel(pipTierPreference)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={exitPipMode}
+            className="px-2 py-0.5 rounded-md bg-slate-700 hover:bg-slate-600 text-white font-medium inline-flex items-center gap-1 transition cursor-pointer"
+          >
+            <Maximize2 className="w-3 h-3" />
+            <span>退出</span>
+          </button>
+        </div>
+      )}
+
+      {/* Draggable & Viewport-Clamped Floating Dock / PiP Surface */}
       <div
         ref={dockRef}
-        onPointerDown={handleDockPointerDown}
-        onClickCapture={handleDockClickCapture}
-        style={{
-          width: isMinimized ? 'auto' : `${expandedBarWidth}px`,
-          transform: `translate3d(${resolvedPos.x}px, ${drawerLayout.y}px, 0)`,
-          transformOrigin,
-          touchAction: 'none',
-        }}
-        className={`pointer-events-auto fixed left-0 top-0 select-none ${
-          isDragging
-            ? 'transition-none cursor-grabbing'
-            : 'transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
-        } ${shouldHideForKeyboard ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+        onPointerDown={isPipSurfaceActive ? undefined : handleDockPointerDown}
+        onClickCapture={isPipSurfaceActive ? undefined : handleDockClickCapture}
+        style={
+          isFullBleedPip
+            ? { width: '100%', height: '100%' }
+            : isPipSurfaceActive
+            ? { width: `${pipWindowSize.width}px`, height: `${pipWindowSize.height}px` }
+            : {
+                width: isMinimized ? 'auto' : `${expandedBarWidth}px`,
+                transform: `translate3d(${resolvedPos.x}px, ${drawerLayout.y}px, 0)`,
+                transformOrigin,
+                touchAction: 'none',
+              }
+        }
+        className={
+          isFullBleedPip
+            ? 'pointer-events-auto w-full h-full select-none'
+            : isPipSurfaceActive
+            ? 'pointer-events-auto select-none transition-[width,height] duration-200'
+            : `pointer-events-auto fixed left-0 top-0 select-none ${
+                isDragging
+                  ? 'transition-none cursor-grabbing'
+                  : 'transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
+              } ${shouldHideForKeyboard ? 'opacity-0 pointer-events-none' : 'opacity-100'}`
+        }
       >
-        {/* Single Persistent Drawer + Media Shell (stays mounted without w-0/aria-hidden/-z-10 occlusion so Android WebView/YouTube autoplay isn't throttled) */}
+        {/* Single Persistent Shell (keeps <iframe key={embedConfig.key}> mounted across normal drawer and all PiP tiers) */}
         <div
           data-no-drag="true"
           style={
-            isDrawerVisible
+            isPipSurfaceActive
+              ? { width: '100%', height: '100%' }
+              : isDrawerVisible
               ? { maxHeight: `${drawerLayout.maxHeight}px`, touchAction: 'pan-y' }
               : undefined
           }
           className={
-            isDrawerVisible
+            isPipSurfaceActive
+              ? `w-full h-full flex flex-col overflow-hidden bg-slate-950 text-white ${
+                  isFullBleedPip
+                    ? ''
+                    : 'rounded-2xl border border-slate-700/80 shadow-2xl shadow-black/50'
+                }`
+              : isDrawerVisible
               ? `${drawerPositionClass} rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xl overflow-hidden flex flex-col`
               : 'pointer-events-none absolute left-0 top-0 overflow-visible'
           }
         >
-          {/* Drawer Header */}
+          {/* Normal Drawer Header */}
           <div
-            aria-hidden={!isDrawerVisible}
+            aria-hidden={isPipSurfaceActive || !isDrawerVisible}
             className={
-              isDrawerVisible
+              !isPipSurfaceActive && isDrawerVisible
                 ? 'px-4 py-2.5 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0'
                 : 'hidden'
             }
@@ -675,6 +808,15 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               )}
               <button
                 type="button"
+                onClick={() => void enterPipMode()}
+                className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                title="进入画中画模式"
+                aria-label="进入画中画"
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => openLink(currentTrack.videoUrl)}
                 className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                 title="在原平台打开"
@@ -696,12 +838,68 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             </div>
           </div>
 
-          {/* Persistent IFrame Viewport: keeps non-occluded 260x148 dimensions inside viewport so browser/YouTube autoplay isn't blocked */}
+          {/* PiP Top Header (Full tier only) */}
+          {isPipSurfaceActive && effectivePipTier === 'full' && (
+            <div className="px-2.5 pt-2 pb-1 flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <div className="w-7 h-7 rounded-lg overflow-hidden bg-slate-800 shrink-0">
+                  {currentTrack.coverUrl ? (
+                    <img
+                      src={currentTrack.coverUrl}
+                      alt={currentTrack.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-sky-500/20 text-sky-400">
+                      <Disc3 className="w-4 h-4" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold text-white truncate">
+                    {lyricsState.normalizedTitle || currentTrack.title}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {lyricsState.normalizedArtist || currentTrack.artist}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {embedConfig?.canExpandVideo && (
+                  <button
+                    type="button"
+                    onClick={() => setIsPipVideoOpen((v) => !v)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition cursor-pointer ${
+                      isPipVideoOpen
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                    }`}
+                    title={isPipVideoOpen ? '切回歌词' : '显示视频画面'}
+                  >
+                    {isPipVideoOpen ? '歌词' : '视频'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={cyclePipTierPreference}
+                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-sky-300 font-medium cursor-pointer transition"
+                  title="切换画中画信息层级"
+                >
+                  {getPipTierLabel(pipTierPreference)}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Persistent IFrame Viewport: keeps non-occluded dimensions across normal drawer and PiP transitions */}
           {embedConfig?.kind === 'iframe' && (
             <div
               className={
-                isVideoVisible
-                  ? 'w-full aspect-video max-h-[180px] shrink-0 bg-black border-b border-slate-200/70 dark:border-slate-800 overflow-hidden flex items-center justify-center'
+                showIframeExpanded
+                  ? isPipSurfaceActive
+                    ? 'w-full flex-1 min-h-0 bg-black overflow-hidden flex items-center justify-center'
+                    : 'w-full aspect-video max-h-[180px] shrink-0 bg-black border-b border-slate-200/70 dark:border-slate-800 overflow-hidden flex items-center justify-center'
                   : `absolute ${
                       resolvedPos.y < viewport.height / 2 ? 'top-0' : 'bottom-0'
                     } ${
@@ -709,7 +907,15 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                     } w-[260px] h-[148px] opacity-[0.02] pointer-events-none z-0 overflow-hidden`
               }
             >
-              <div className={isVideoVisible ? 'w-full h-full max-h-[180px]' : 'w-[260px] h-[148px]'}>
+              <div
+                className={
+                  showIframeExpanded
+                    ? isPipSurfaceActive
+                      ? 'w-full h-full'
+                      : 'w-full h-full max-h-[180px]'
+                    : 'w-[260px] h-[148px]'
+                }
+              >
                 <iframe
                   ref={iframeRef}
                   key={embedConfig.key}
@@ -721,17 +927,16 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   }}
                   onError={() => reportPlaybackError('嵌入式播放器加载失败，请点击「在原平台打开」')}
                   className="w-full h-full border-0"
-                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen; web-share"
+                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
                   referrerPolicy="strict-origin-when-cross-origin"
-                  allowFullScreen
                   title={currentTrack.title}
                 />
               </div>
             </div>
           )}
 
-          {/* Playback Error / Actionable Recovery Notice */}
-          {isDrawerVisible && playbackError && (
+          {/* Playback Error / Actionable Recovery Notice (Normal Drawer) */}
+          {!isPipSurfaceActive && isDrawerVisible && playbackError && (
             <div className="mx-4 mt-2.5 px-3 py-2 rounded-xl bg-rose-50/95 dark:bg-rose-950/45 border border-rose-200/80 dark:border-rose-800/70 text-rose-700 dark:text-rose-200 text-[11px] leading-snug flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-start gap-1.5 min-w-0">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-500" />
@@ -757,30 +962,12 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             </div>
           )}
 
-          {/* Gentle Background Playback Compatibility Notice for Restricted Embedded Streams */}
-          {isDrawerVisible && backgroundNotice && (
-            <div className="mx-4 mt-2.5 px-3 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] leading-snug flex items-start justify-between gap-2 shrink-0">
-              <div className="flex items-start gap-1.5 min-w-0">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
-                <span>{backgroundNotice}</span>
-              </div>
-              <button
-                type="button"
-                onClick={dismissBackgroundNotice}
-                className="shrink-0 text-amber-600/80 hover:text-amber-800 dark:text-amber-300 dark:hover:text-white p-0.5 cursor-pointer"
-                aria-label="关闭后台播放提示"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-
-          {/* Lyrics Body (scrolls within remaining viewport height) */}
+          {/* Lyrics Body (Normal Drawer) */}
           <div
             ref={lyricsViewportRef}
             style={{ touchAction: 'pan-y' }}
             className={
-              isDrawerVisible
+              !isPipSurfaceActive && isDrawerVisible
                 ? 'flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-1.5 overscroll-contain'
                 : 'hidden'
             }
@@ -845,10 +1032,10 @@ export const GlobalMusicPlayerBar: React.FC = () => {
             )}
           </div>
 
-          {/* Scrubber Footer */}
+          {/* Scrubber Footer (Normal Drawer) */}
           <div
             className={
-              isDrawerVisible
+              !isPipSurfaceActive && isDrawerVisible
                 ? 'px-4 py-2 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 space-y-1 shrink-0'
                 : 'hidden'
             }
@@ -885,10 +1072,212 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               <span>{duration > 0 ? formatClock(duration) : '--:--'}</span>
             </div>
           </div>
+
+          {/* Adaptive Picture-in-Picture Body & Controls (minimal / compact / full) */}
+          {isPipSurfaceActive && effectivePipTier === 'minimal' && (
+            <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between bg-slate-950/95">
+              <div className="h-0.5 w-full bg-white/10 shrink-0">
+                <div
+                  className="h-full bg-sky-400 transition-[width] duration-200"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <div className="flex-1 min-h-0 px-2.5 py-2 flex items-center gap-2">
+                <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-800 shrink-0 ring-1 ring-white/15">
+                  {currentTrack.coverUrl ? (
+                    <img
+                      src={currentTrack.coverUrl}
+                      alt={currentTrack.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-sky-500/20 text-sky-400">
+                      <Disc3 className="w-5 h-5" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white truncate">
+                    {lyricsState.normalizedTitle || currentTrack.title}
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                    {lyricsState.normalizedArtist || currentTrack.artist}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={togglePlayPause}
+                  className="w-9 h-9 rounded-full bg-sky-500 hover:bg-sky-400 text-white shadow flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
+                  title={isPlaying ? '暂停' : '播放'}
+                  aria-label={isPlaying ? '暂停' : '播放'}
+                >
+                  {isBuffering && isPlaying ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : isPlaying ? (
+                    <Pause className="w-4 h-4" />
+                  ) : (
+                    <Play className="w-4 h-4 ml-0.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isPipSurfaceActive && effectivePipTier === 'compact' && (
+            <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between bg-slate-950/95">
+              <div className="h-1 w-full bg-white/10 shrink-0">
+                <div
+                  className="h-full bg-gradient-to-r from-sky-400 to-cyan-400 transition-[width] duration-200"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <div className="px-3 pt-2 flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-800 shrink-0 ring-1 ring-white/15">
+                  {currentTrack.coverUrl ? (
+                    <img
+                      src={currentTrack.coverUrl}
+                      alt={currentTrack.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-sky-500/20 text-sky-400">
+                      <Disc3 className="w-5 h-5" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white truncate">
+                    {lyricsState.normalizedTitle || currentTrack.title}
+                  </div>
+                  <div className="text-[11px] text-sky-300/90 truncate mt-0.5">
+                    {activeLyricText || lyricsState.normalizedArtist || currentTrack.artist}
+                  </div>
+                </div>
+              </div>
+              <div className="px-3 pb-2 flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                  {formatClock(currentTime)}
+                  {duration > 0 ? ` / ${formatClock(duration)}` : ''}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={playPrevious}
+                    disabled={!canPlayPrevious}
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer transition"
+                    aria-label="上一首"
+                  >
+                    <SkipBack className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    className="w-8 h-8 rounded-full bg-sky-500 hover:bg-sky-400 text-white flex items-center justify-center cursor-pointer transition active:scale-95"
+                    aria-label={isPlaying ? '暂停' : '播放'}
+                  >
+                    {isBuffering && isPlaying ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isPlaying ? (
+                      <Pause className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={playNext}
+                    disabled={!canPlayNext}
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer transition"
+                    aria-label="下一首"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {isPipSurfaceActive && effectivePipTier === 'full' && (
+            <div
+              className={`relative z-10 flex flex-col justify-between bg-slate-950/95 ${
+                isPipVideoVisible ? 'shrink-0' : 'flex-1 min-h-0'
+              }`}
+            >
+              {!isPipVideoVisible && (
+                <div className="px-3 py-1.5 flex-1 min-h-0 flex items-center justify-center text-center">
+                  <p className="text-xs font-medium text-sky-300 line-clamp-2 leading-snug">
+                    {activeLyricText ||
+                      (playbackError
+                        ? playbackError
+                        : isPlaying
+                        ? '正在后台画中画播放'
+                        : '已暂停 · 点击播放继续')}
+                  </p>
+                </div>
+              )}
+              <div className="px-3 pb-2 pt-1 space-y-1.5 border-t border-white/10 bg-slate-900/75">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                    {formatClock(currentTime)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration > 0 ? duration : 100}
+                    step={0.5}
+                    value={duration > 0 ? Math.min(currentTime, duration) : 0}
+                    disabled={duration <= 0}
+                    onChange={(e) => seekTo(parseFloat(e.target.value))}
+                    aria-label="画中画播放进度"
+                    className="flex-1 h-1 accent-sky-400 cursor-pointer"
+                  />
+                  <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                    {duration > 0 ? formatClock(duration) : '--:--'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={playPrevious}
+                    disabled={!canPlayPrevious}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-200 hover:bg-white/10 disabled:opacity-35 cursor-pointer transition"
+                    aria-label="上一首"
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    className="w-9 h-9 rounded-full bg-sky-500 hover:bg-sky-400 text-white shadow flex items-center justify-center cursor-pointer transition active:scale-95"
+                    aria-label={isPlaying ? '暂停' : '播放'}
+                  >
+                    {isBuffering && isPlaying ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : isPlaying ? (
+                      <Pause className="w-4 h-4" />
+                    ) : (
+                      <Play className="w-4 h-4 ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={playNext}
+                    disabled={!canPlayNext}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-200 hover:bg-white/10 disabled:opacity-35 cursor-pointer transition"
+                    aria-label="下一首"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Minimized Disc Floating Capsule vs Floating Mini-Player Bar */}
-        {isMinimized ? (
+        {/* Minimized Disc Floating Capsule vs Floating Mini-Player Bar (hidden during PiP mode) */}
+        {!isPipSurfaceActive && (isMinimized ? (
           <div
             style={{ touchAction: 'none' }}
             className={`min-h-[48px] pl-2 pr-1.5 py-1.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/80 shadow-xl flex items-center gap-1.5 transition-transform ${
@@ -1088,6 +1477,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 <button
                   type="button"
                   data-no-drag="true"
+                  onClick={() => void enterPipMode()}
+                  className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                  title="画中画模式"
+                  aria-label="画中画模式"
+                >
+                  <PictureInPicture2 className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  data-no-drag="true"
                   onClick={() => setMinimized(true)}
                   className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                   title="最小化悬浮条"
@@ -1109,7 +1509,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               </div>
             </div>
           </div>
-        )}
+        ))}
       </div>
     </div>
   );

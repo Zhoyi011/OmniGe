@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import {
   buildNativeMediaSyncSignature,
   clampMediaPositionState,
-  getBackgroundRestrictionNotice,
-  isReliableBackgroundPlatform,
   normalizeNativeArtworkUrl,
   resolveEffectiveNativePlayingState,
   sanitizeNativeMediaPayload,
@@ -12,20 +10,6 @@ import {
   shouldAcceptNativePlaybackState,
   shouldUseBrowserMediaSession,
 } from './nativeMediaService.ts';
-
-test('isReliableBackgroundPlatform distinguishes direct audio from embedded web players', () => {
-  assert.equal(isReliableBackgroundPlatform('audio'), true);
-  assert.equal(isReliableBackgroundPlatform('youtube'), false);
-  assert.equal(isReliableBackgroundPlatform('bilibili'), false);
-  assert.equal(isReliableBackgroundPlatform('netease'), false);
-  assert.equal(isReliableBackgroundPlatform('spotify'), false);
-});
-
-test('getBackgroundRestrictionNotice returns warning only for restricted embed sources', () => {
-  assert.equal(getBackgroundRestrictionNotice('audio'), null);
-  const ytNotice = getBackgroundRestrictionNotice('youtube');
-  assert.ok(ytNotice && ytNotice.includes('YouTube'));
-});
 
 test('clampMediaPositionState guards MediaSession setPositionState inputs', () => {
   assert.equal(clampMediaPositionState(10, 0), null);
@@ -78,14 +62,12 @@ test('sanitizeNativeMediaPayload populates safe defaults and sessionId for Andro
     duration: 215,
     currentTime: 12,
     audioUrl: '//cdn.example.com/song.mp3',
-    audioHeaders: { Referer: ' https://www.bilibili.com/ ', Empty: '   ' },
     useNativeAudio: true,
     forceReloadAudio: true,
     sessionId: 7.9,
   });
   assert.equal(withNativeAudio.coverUrl, 'https://cdn.example.com/art.png');
   assert.equal(withNativeAudio.audioUrl, 'https://cdn.example.com/song.mp3');
-  assert.deepEqual(withNativeAudio.audioHeaders, { Referer: 'https://www.bilibili.com/' });
   assert.equal(withNativeAudio.useNativeAudio, true);
   assert.equal(withNativeAudio.forceReloadAudio, true);
   assert.equal(withNativeAudio.sessionId, 7);

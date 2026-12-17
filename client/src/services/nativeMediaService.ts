@@ -3,7 +3,6 @@
 
 import { isCapacitorNative } from '../lib/supabase';
 import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
-import type { MusicPlatform } from './musicApi';
 
 export type NativeMediaActionType =
   | 'play'
@@ -41,7 +40,6 @@ export interface NativeMediaPlaybackPayload {
   duration: number;
   currentTime: number;
   audioUrl?: string;
-  audioHeaders?: Record<string, string>;
   useNativeAudio?: boolean;
   forceReloadAudio?: boolean;
   sessionId?: number;
@@ -52,11 +50,16 @@ export interface NativeMediaSyncResult {
   serviceRunning?: boolean;
 }
 
+export interface NativePipModeEvent {
+  inPictureInPicture: boolean;
+}
+
 interface MediaPlaybackPluginBridge {
   startOrUpdate: (payload: NativeMediaPlaybackPayload) => Promise<NativeMediaSyncResult | void>;
   updatePosition?: (payload: { currentTime: number; duration?: number; sessionId?: number }) => Promise<void>;
   setPlaying?: (payload: { isPlaying: boolean }) => Promise<void>;
   seekTo?: (payload: { seconds: number }) => Promise<void>;
+  enterPictureInPicture?: () => Promise<{ supported?: boolean; entered?: boolean } | void>;
   stop: () => Promise<void>;
   addListener: ((
     eventName: 'mediaAction',
@@ -65,6 +68,10 @@ interface MediaPlaybackPluginBridge {
     ((
       eventName: 'playbackState',
       cb: (event: NativePlaybackStateEvent) => void
+    ) => Promise<{ remove: () => Promise<void> }>) &
+    ((
+      eventName: 'pipModeChanged',
+      cb: (event: NativePipModeEvent) => void
     ) => Promise<{ remove: () => Promise<void> }>);
 }
 
@@ -73,32 +80,6 @@ interface CapacitorAppPluginBridge {
     eventName: 'appStateChange',
     cb: (state: { isActive: boolean }) => void
   ) => Promise<{ remove: () => Promise<void> }>;
-}
-
-const PLATFORM_LABELS: Record<string, string> = {
-  youtube: 'YouTube',
-  bilibili: 'Bilibili',
-  spotify: 'Spotify',
-  soundcloud: 'SoundCloud',
-  netease: '网易云音乐',
-  qqmusic: 'QQ音乐',
-  audio: '直链音频',
-  external: '外部网页链接',
-};
-
-/**
- * 判断音源平台是否支持无干扰持续后台播放：
- * - `audio`（直链音频）由原生 MediaPlayer / <audio> 解码，配合前台服务可在后台与锁屏持续播放
- * - 第三方嵌入式网页播放器（YouTube / Bilibili / 网易云 / Spotify iframe）可能受原站 Page Visibility 策略限制在锁屏时被源站暂停
- */
-export function isReliableBackgroundPlatform(platform: MusicPlatform): boolean {
-  return platform === 'audio';
-}
-
-export function getBackgroundRestrictionNotice(platform: MusicPlatform): string | null {
-  if (isReliableBackgroundPlatform(platform)) return null;
-  const label = PLATFORM_LABELS[platform] || '外部网页';
-  return `当前为 ${label} 网页嵌套音源：系统控制中心将保留曲目卡片，但锁屏/后台后可能受原站页面策略限制自动暂停；切回前台可继续或改用直链音频实现原生锁屏连播。`;
 }
 
 export function normalizeNativeArtworkUrl(rawUrl?: string): string {
@@ -161,7 +142,6 @@ export function sanitizeNativeMediaPayload(
 
   if (
     payload.audioUrl !== undefined ||
-    payload.audioHeaders !== undefined ||
     payload.useNativeAudio !== undefined ||
     payload.forceReloadAudio !== undefined
   ) {
@@ -169,19 +149,6 @@ export function sanitizeNativeMediaPayload(
     base.audioUrl = cleanAudioUrl.startsWith('//') ? `https:${cleanAudioUrl}` : cleanAudioUrl;
     base.useNativeAudio = Boolean(payload.useNativeAudio && base.audioUrl);
     base.forceReloadAudio = Boolean(payload.forceReloadAudio);
-    if (payload.audioHeaders && typeof payload.audioHeaders === 'object') {
-      const cleanHeaders: Record<string, string> = {};
-      for (const [k, v] of Object.entries(payload.audioHeaders)) {
-        const key = String(k || '').trim();
-        const val = typeof v === 'string' ? v.trim() : '';
-        if (key && val) {
-          cleanHeaders[key] = val;
-        }
-      }
-      if (Object.keys(cleanHeaders).length > 0) {
-        base.audioHeaders = cleanHeaders;
-      }
-    }
   }
 
   return base;
@@ -198,7 +165,6 @@ export function buildNativeMediaSyncSignature(payload: NativeMediaPlaybackPayloa
     s.isPlaying ? 1 : 0,
     s.useNativeAudio ? 1 : 0,
     s.audioUrl ?? '',
-    s.audioHeaders ?? null,
     s.duration > 0 ? Math.round(s.duration) : 0,
   ]);
 }
@@ -528,6 +494,58 @@ class NativeMediaService {
         }
       } catch {
         // ignore
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (removeHandle) {
+        void removeHandle().catch(() => {});
+      }
+    };
+  }
+
+  async enterPictureInPicture(): Promise<{ supported: boolean; entered: boolean }> {
+    if (!isCapacitorNative()) {
+      return { supported: false, entered: false };
+    }
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin || typeof plugin.enterPictureInPicture !== 'function') {
+        return { supported: false, entered: false };
+      }
+      const res = await plugin.enterPictureInPicture();
+      return {
+        supported: Boolean(res && typeof res === 'object' ? res.supported : true),
+        entered: Boolean(res && typeof res === 'object' ? res.entered : false),
+      };
+    } catch {
+      return { supported: false, entered: false };
+    }
+  }
+
+  subscribePipModeChange(handler: (inPictureInPicture: boolean) => void): () => void {
+    if (!isCapacitorNative()) return () => {};
+    let disposed = false;
+    let removeHandle: (() => Promise<void>) | undefined;
+
+    void this.resolveMediaPlugin().then(async (plugin) => {
+      if (!plugin || disposed) return;
+      try {
+        const handle = await Promise.resolve(
+          plugin.addListener('pipModeChanged', (event) => {
+            if (!disposed && event && typeof event.inPictureInPicture === 'boolean') {
+              handler(event.inPictureInPicture);
+            }
+          })
+        );
+        if (disposed) {
+          void handle.remove().catch(() => {});
+        } else {
+          removeHandle = () => handle.remove();
+        }
+      } catch {
+        // ignore listener failure
       }
     });
 

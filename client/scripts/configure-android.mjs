@@ -124,6 +124,68 @@ if (fs.existsSync(manifestPath)) {
     }
   }
 
+  // Ensure MainActivity supports Picture-in-Picture and comprehensive configChanges so entering/exiting PiP never destroys WebView/playback
+  const activityRegex = /<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>/;
+  const activityMatch = manifest.match(activityRegex);
+  if (activityMatch) {
+    let activityTag = activityMatch[0];
+    const originalActivityTag = activityTag;
+
+    if (!/android:supportsPictureInPicture\s*=/.test(activityTag)) {
+      activityTag = activityTag.replace(/>$/, '\n            android:supportsPictureInPicture="true">');
+    } else {
+      activityTag = activityTag.replace(
+        /android:supportsPictureInPicture="[^"]*"/,
+        'android:supportsPictureInPicture="true"'
+      );
+    }
+
+    if (!/android:resizeableActivity\s*=/.test(activityTag)) {
+      activityTag = activityTag.replace(/>$/, '\n            android:resizeableActivity="true">');
+    } else {
+      activityTag = activityTag.replace(
+        /android:resizeableActivity="[^"]*"/,
+        'android:resizeableActivity="true"'
+      );
+    }
+
+    const requiredConfigFlags = [
+      'orientation',
+      'keyboardHidden',
+      'keyboard',
+      'screenSize',
+      'smallestScreenSize',
+      'screenLayout',
+      'uiMode',
+      'locale',
+      'navigation',
+      'density',
+    ];
+    const configAttrMatch = activityTag.match(/android:configChanges="([^"]*)"/);
+    if (configAttrMatch) {
+      const existingFlags = configAttrMatch[1]
+        .split('|')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mergedFlags = Array.from(new Set([...existingFlags, ...requiredConfigFlags]));
+      activityTag = activityTag.replace(
+        /android:configChanges="[^"]*"/,
+        `android:configChanges="${mergedFlags.join('|')}"`
+      );
+    } else {
+      activityTag = activityTag.replace(
+        />$/,
+        `\n            android:configChanges="${requiredConfigFlags.join('|')}">`
+      );
+    }
+
+    if (activityTag !== originalActivityTag) {
+      manifest = manifest.replace(originalActivityTag, activityTag);
+      manifestChanged = true;
+      console.log('✅ [configure-android] Enabled Picture-in-Picture & PiP-safe configChanges on MainActivity in AndroidManifest.xml');
+    }
+  }
+
   if (manifestChanged) {
     fs.writeFileSync(manifestPath, manifest, 'utf-8');
   }
@@ -189,12 +251,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import org.json.JSONObject;
 
 public class MediaPlaybackForegroundService extends Service {
     private static final String TAG = "OmniGeMedia";
@@ -221,7 +281,6 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String EXTRA_DURATION = "duration";
     public static final String EXTRA_CURRENT_TIME = "currentTime";
     public static final String EXTRA_AUDIO_URL = "audioUrl";
-    public static final String EXTRA_AUDIO_HEADERS = "audioHeaders";
     public static final String EXTRA_USE_NATIVE_AUDIO = "useNativeAudio";
     public static final String EXTRA_FORCE_RELOAD = "forceReloadAudio";
     public static final String EXTRA_SEEK_SECONDS = "seekSeconds";
@@ -257,7 +316,6 @@ public class MediaPlaybackForegroundService extends Service {
     private String currentAlbum = "万物阁";
     private String currentCoverUrl = "";
     private String currentAudioUrl = "";
-    private String currentAudioHeadersJson = "";
     private boolean useNativeAudio = false;
     private boolean mediaPrepared = false;
     private boolean mediaPreparing = false;
@@ -586,8 +644,6 @@ public class MediaPlaybackForegroundService extends Service {
         String nextAlbum = intent.getStringExtra(EXTRA_ALBUM);
         String nextCover = intent.getStringExtra(EXTRA_COVER_URL);
         String nextAudioUrl = intent.getStringExtra(EXTRA_AUDIO_URL);
-        String nextAudioHeaders = intent.getStringExtra(EXTRA_AUDIO_HEADERS);
-        String safeNextAudioHeaders = nextAudioHeaders != null ? nextAudioHeaders.trim() : "";
         boolean nextUseNativeAudio = intent.getBooleanExtra(EXTRA_USE_NATIVE_AUDIO, false);
         boolean forceReloadAudio = intent.getBooleanExtra(EXTRA_FORCE_RELOAD, false);
 
@@ -626,12 +682,10 @@ public class MediaPlaybackForegroundService extends Service {
             }
             boolean audioChanged =
                 !safeNextAudio.equals(currentAudioUrl) ||
-                !safeNextAudioHeaders.equals(currentAudioHeadersJson) ||
                 forceReloadAudio ||
                 (mediaPlayer == null && !mediaPreparing);
             if (audioChanged) {
                 currentAudioUrl = safeNextAudio;
-                currentAudioHeadersJson = safeNextAudioHeaders;
                 currentTimeSec = incomingTime;
                 currentDurationSec = incomingDuration;
                 currentIsPlaying = nextIsPlaying;
@@ -663,7 +717,6 @@ public class MediaPlaybackForegroundService extends Service {
             releaseNativeMediaPlayer();
             useNativeAudio = false;
             currentAudioUrl = "";
-            currentAudioHeadersJson = "";
         }
 
         currentIsPlaying = nextIsPlaying;
@@ -697,7 +750,7 @@ public class MediaPlaybackForegroundService extends Service {
         return trimmed;
     }
 
-    private Map<String, String> buildCdnHeaders(String urlStr, String customHeadersJson) {
+    private Map<String, String> buildCdnHeaders(String urlStr) {
         Map<String, String> headers = new HashMap<>();
         headers.put("User-Agent", DEFAULT_BROWSER_UA);
         String lower = urlStr != null ? urlStr.toLowerCase(Locale.ROOT) : "";
@@ -709,21 +762,6 @@ public class MediaPlaybackForegroundService extends Service {
             headers.put("Referer", "https://y.qq.com/");
         } else if (lower.contains("ytimg.com") || lower.contains("youtube.com")) {
             headers.put("Referer", "https://www.youtube.com/");
-        }
-        if (customHeadersJson != null && !customHeadersJson.trim().isEmpty()) {
-            try {
-                JSONObject json = new JSONObject(customHeadersJson);
-                Iterator<String> keys = json.keys();
-                while (keys.hasNext()) {
-                    String key = keys.next();
-                    String val = json.optString(key, "").trim();
-                    if (key != null && !key.trim().isEmpty() && !val.isEmpty()) {
-                        headers.put(key.trim(), val);
-                    }
-                }
-            } catch (Exception ignored) {
-                // ignore malformed custom header json
-            }
         }
         return headers;
     }
@@ -892,7 +930,7 @@ public class MediaPlaybackForegroundService extends Service {
             });
 
             Log.i(TAG, "prepareNativeMediaPlayer: setDataSource url=" + targetUrl);
-            mp.setDataSource(getApplicationContext(), Uri.parse(targetUrl), buildCdnHeaders(targetUrl, currentAudioHeadersJson));
+            mp.setDataSource(getApplicationContext(), Uri.parse(targetUrl), buildCdnHeaders(targetUrl));
             mp.prepareAsync();
             MediaPlaybackPlugin.emitPlaybackState(
                 currentIsPlaying,
@@ -1169,7 +1207,7 @@ public class MediaPlaybackForegroundService extends Service {
             conn.setConnectTimeout(4500);
             conn.setReadTimeout(4500);
             conn.setInstanceFollowRedirects(true);
-            for (Map.Entry<String, String> entry : buildCdnHeaders(candidateUrl, null).entrySet()) {
+            for (Map.Entry<String, String> entry : buildCdnHeaders(candidateUrl).entrySet()) {
                 conn.setRequestProperty(entry.getKey(), entry.getValue());
             }
             conn.connect();
@@ -1643,6 +1681,7 @@ public class MediaPlaybackForegroundService extends Service {
 
   const mediaPluginJava = `${packageDecl}
 
+import android.app.Activity;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
@@ -1675,6 +1714,28 @@ public class MediaPlaybackPlugin extends Plugin {
     public static void setPlaybackActive(boolean active) {
         playbackActive = active;
         syncWebViewRendererPolicy(active);
+        syncActivityPipParams();
+    }
+
+    private static void syncActivityPipParams() {
+        mainHandler.post(() -> {
+            MediaPlaybackPlugin plugin = activeInstance.get();
+            if (plugin == null) return;
+            Activity act = plugin.getActivity();
+            if (act instanceof MainActivity) {
+                ((MainActivity) act).refreshPictureInPictureParams();
+            }
+        });
+    }
+
+    public static void emitPipModeChanged(final boolean inPictureInPicture) {
+        mainHandler.post(() -> {
+            MediaPlaybackPlugin plugin = activeInstance.get();
+            if (plugin == null) return;
+            JSObject payload = new JSObject();
+            payload.put("inPictureInPicture", inPictureInPicture);
+            plugin.notifyListeners("pipModeChanged", payload);
+        });
     }
 
     private static void syncWebViewRendererPolicy(final boolean active) {
@@ -1818,8 +1879,6 @@ public class MediaPlaybackPlugin extends Plugin {
         double duration = safeDouble(call, "duration", 0.0);
         double currentTime = safeDouble(call, "currentTime", 0.0);
         String audioUrl = call.getString("audioUrl", "");
-        JSObject audioHeadersObj = call.getObject("audioHeaders");
-        String audioHeadersJson = audioHeadersObj != null ? audioHeadersObj.toString() : "";
         boolean useNativeAudio = Boolean.TRUE.equals(call.getBoolean("useNativeAudio", false));
         boolean forceReloadAudio = Boolean.TRUE.equals(call.getBoolean("forceReloadAudio", false));
         long incomingSessionSeq = Math.round(safeDouble(call, "sessionId", 0.0));
@@ -1850,7 +1909,6 @@ public class MediaPlaybackPlugin extends Plugin {
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_DURATION, duration);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_CURRENT_TIME, currentTime);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl);
-        intent.putExtra(MediaPlaybackForegroundService.EXTRA_AUDIO_HEADERS, audioHeadersJson);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_USE_NATIVE_AUDIO, useNativeAudio);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_FORCE_RELOAD, forceReloadAudio);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_SESSION_SEQ, activeSessionSeq);
@@ -1945,12 +2003,48 @@ public class MediaPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void enterPictureInPicture(PluginCall call) {
+        Activity act = getActivity();
+        if (!(act instanceof MainActivity)) {
+            JSObject ret = new JSObject();
+            ret.put("supported", false);
+            ret.put("entered", false);
+            call.resolve(ret);
+            return;
+        }
+        MainActivity mainAct = (MainActivity) act;
+        boolean supported = mainAct.isPipSupported();
+        if (!supported) {
+            JSObject ret = new JSObject();
+            ret.put("supported", false);
+            ret.put("entered", false);
+            call.resolve(ret);
+            return;
+        }
+        mainAct.runOnUiThread(() -> {
+            boolean entered = mainAct.enterOmniGePictureInPicture(true);
+            JSObject ret = new JSObject();
+            ret.put("supported", true);
+            ret.put("entered", entered);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
+        Activity act = getActivity();
+        boolean pipSupported = act instanceof MainActivity && ((MainActivity) act).isPipSupported();
+        boolean inPip =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            act != null &&
+            act.isInPictureInPictureMode();
         JSObject ret = new JSObject();
         ret.put("active", playbackActive);
         ret.put("serviceRunning", MediaPlaybackForegroundService.isServiceRunning());
         ret.put("foregroundActive", MediaPlaybackForegroundService.isForegroundActiveState());
         ret.put("notificationsEnabled", areAppNotificationsEnabled(getContext()));
+        ret.put("pipSupported", pipSupported);
+        ret.put("inPictureInPicture", inPip);
         call.resolve(ret);
     }
 }
@@ -1977,24 +2071,132 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(drawableDir, 'ic_omnige_media.xml'), mediaSmallIconXml, 'utf-8');
   console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml for MediaStyle notification');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V6')) {
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V7_PIP')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.Rational;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V6
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V7_PIP
     private static final String TAG = "OmniGeMedia";
+
+    public boolean isPipSupported() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private PendingIntent createPipServiceAction(String action, int requestCode) {
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        Intent intent = new Intent(this, MediaPlaybackForegroundService.class);
+        intent.setAction(action);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(this, requestCode, intent, piFlags);
+        }
+        return PendingIntent.getService(this, requestCode, intent, piFlags);
+    }
+
+    private PictureInPictureParams buildPictureInPictureParams(boolean playing) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return null;
+        }
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+            .setAspectRatio(new Rational(16, 9));
+
+        ArrayList<RemoteAction> actions = new ArrayList<>();
+        actions.add(new RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+            "上一首",
+            "上一首",
+            createPipServiceAction(MediaPlaybackForegroundService.ACTION_PREV, 101)
+        ));
+        actions.add(new RemoteAction(
+            Icon.createWithResource(
+                this,
+                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
+            ),
+            playing ? "暂停" : "播放",
+            playing ? "暂停" : "播放",
+            createPipServiceAction(MediaPlaybackForegroundService.ACTION_TOGGLE_PLAY_PAUSE, 102)
+        ));
+        actions.add(new RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_media_next),
+            "下一首",
+            "下一首",
+            createPipServiceAction(MediaPlaybackForegroundService.ACTION_NEXT, 103)
+        ));
+        builder.setActions(actions);
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                Method setAutoEnter = builder.getClass().getMethod("setAutoEnterEnabled", boolean.class);
+                setAutoEnter.invoke(builder, playing);
+            } catch (Exception ignored) {
+                // ignore on unsupported SDKs
+            }
+            try {
+                Method setSeamless = builder.getClass().getMethod("setSeamlessResizeEnabled", boolean.class);
+                setSeamless.invoke(builder, true);
+            } catch (Exception ignored) {
+                // ignore on unsupported SDKs
+            }
+        }
+
+        return builder.build();
+    }
+
+    public void refreshPictureInPictureParams() {
+        if (!isPipSupported() || isFinishing() || isDestroyed()) return;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                PictureInPictureParams params = buildPictureInPictureParams(MediaPlaybackPlugin.isPlaybackActive());
+                if (params != null) {
+                    setPictureInPictureParams(params);
+                }
+            } catch (Exception err) {
+                Log.w(TAG, "refreshPictureInPictureParams skipped: " + err.getMessage());
+            }
+        });
+    }
+
+    public boolean enterOmniGePictureInPicture(boolean force) {
+        if (!isPipSupported() || isFinishing() || isDestroyed()) return false;
+        if (!force && !MediaPlaybackPlugin.isPlaybackActive()) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
+            return true;
+        }
+        try {
+            PictureInPictureParams params = buildPictureInPictureParams(MediaPlaybackPlugin.isPlaybackActive());
+            if (params == null) return false;
+            return enterPictureInPictureMode(params);
+        } catch (Exception err) {
+            Log.w(TAG, "enterOmniGePictureInPicture failed: " + err.getMessage());
+            return false;
+        }
+    }
 
     private void keepWebViewAliveIfPlaying(final String phase) {
         boolean active = MediaPlaybackPlugin.isPlaybackActive();
@@ -2020,7 +2222,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MediaPlaybackPlugin.class);
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin registered");
+        refreshPictureInPictureParams();
+        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin & V7 PiP initialized");
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
@@ -2056,6 +2259,24 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (MediaPlaybackPlugin.isPlaybackActive() && isPipSupported()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPictureInPictureMode()) {
+                enterOmniGePictureInPicture(false);
+            }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        Log.i(TAG, "MainActivity.onPictureInPictureModeChanged: inPip=" + isInPictureInPictureMode);
+        MediaPlaybackPlugin.emitPipModeChanged(isInPictureInPictureMode);
+        keepWebViewAliveIfPlaying("onPictureInPictureModeChanged(" + isInPictureInPictureMode + ")");
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
@@ -2077,7 +2298,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V6) with MediaPlaybackPlugin + STREAM_MUSIC + window-focus keepalive');
+    console.log('✅ [configure-android] Patched MainActivity.java (V7_PIP) with PiP lifecycle + RemoteActions + MediaPlaybackPlugin');
   }
 }
 

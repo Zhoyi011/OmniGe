@@ -35,9 +35,6 @@ export interface MusicItem {
   normalizedTitle?: string;
   normalizedArtist?: string;
   cleanTitle?: string;
-  audioUrl?: string;
-  mimeType?: string;
-  audioHeaders?: Record<string, string>;
   hasSavedLyrics?: boolean;
   lyricsStorageOrigin?: 'indexeddb' | 'cloud';
 }
