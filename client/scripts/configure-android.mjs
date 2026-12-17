@@ -700,7 +700,7 @@ public class MediaPlaybackForegroundService extends Service {
     private Map<String, String> buildCdnHeaders(String urlStr, String customHeadersJson) {
         Map<String, String> headers = new HashMap<>();
         headers.put("User-Agent", DEFAULT_BROWSER_UA);
-        String lower = urlStr.toLowerCase(Locale.ROOT);
+        String lower = urlStr != null ? urlStr.toLowerCase(Locale.ROOT) : "";
         if (lower.contains("hdslb.com") || lower.contains("bilibili.com") || lower.contains("bilivideo.")) {
             headers.put("Referer", "https://www.bilibili.com/");
         } else if (lower.contains("126.net") || lower.contains("music.163.com")) {
@@ -710,7 +710,7 @@ public class MediaPlaybackForegroundService extends Service {
         } else if (lower.contains("ytimg.com") || lower.contains("youtube.com")) {
             headers.put("Referer", "https://www.youtube.com/");
         }
-        if (customHeadersJson != null && !customHeadersJson.isEmpty()) {
+        if (customHeadersJson != null && !customHeadersJson.trim().isEmpty()) {
             try {
                 JSONObject json = new JSONObject(customHeadersJson);
                 Iterator<String> keys = json.keys();
@@ -1169,7 +1169,7 @@ public class MediaPlaybackForegroundService extends Service {
             conn.setConnectTimeout(4500);
             conn.setReadTimeout(4500);
             conn.setInstanceFollowRedirects(true);
-            for (Map.Entry<String, String> entry : buildCdnHeaders(candidateUrl).entrySet()) {
+            for (Map.Entry<String, String> entry : buildCdnHeaders(candidateUrl, null).entrySet()) {
                 conn.setRequestProperty(entry.getKey(), entry.getValue());
             }
             conn.connect();
