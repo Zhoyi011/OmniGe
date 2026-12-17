@@ -1,9 +1,10 @@
 // client/src/services/Notification.ts
-// 跨端系统通知服务：Capacitor 原生本地通知（零字面量导入，防 Rollup 报错）+ Web/PWA Service Worker + 浏览器 Notification 降级
+// 跨端系统通知服务：Capacitor 原生本地通知（零字面量导入，防 Rollup 报错）+ MediaPlayback 原生兜底 + Web/PWA Service Worker + 浏览器 Notification 降级
 
 import { isCapacitorNative } from '../lib/supabase';
-import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
+import { getCapacitorGlobal, resolveCapacitorPlugin } from '../utils/capacitorBridge';
 import {
+  buildDirectMessageNotificationPayload,
   buildRoomNotificationPayload,
   computeSafeNotificationId,
   mapCapacitorPermissionDisplay,
@@ -56,6 +57,8 @@ interface LocalNotificationScheduleItem {
   title: string;
   body: string;
   channelId?: string;
+  smallIcon?: string;
+  iconColor?: string;
   group?: string;
   autoCancel?: boolean;
   extra?: Record<string, unknown>;
@@ -89,8 +92,28 @@ interface LocalNotificationsBridge {
   ) => Promise<{ remove: () => Promise<void> }>;
 }
 
+interface NativeChatNotificationFallbackBridge {
+  ensureChatNotificationChannel?: () => Promise<{ channelId?: string }>;
+  getNotificationStatus?: () => Promise<{ display?: string; notificationsEnabled?: boolean }>;
+  requestChatNotificationPermission?: () => Promise<{ display?: string; notificationsEnabled?: boolean }>;
+  showChatNotification?: (options: {
+    id: number;
+    title: string;
+    body: string;
+    group?: string;
+    url?: string;
+    openMailbox?: boolean;
+  }) => Promise<{ shown?: boolean; reason?: string }>;
+  consumePendingNotificationTap?: () => Promise<{ url?: string; openMailbox?: boolean }>;
+  addListener?: (
+    eventName: 'chatNotificationTapped',
+    listener: (event: { url?: string; openMailbox?: boolean }) => void
+  ) => Promise<{ remove: () => Promise<void> }>;
+}
+
 const PERMISSION_EVENT = 'omnige:notification-permission-changed';
 const CHAT_CHANNEL_ID = 'omnige_chat_channel';
+const FOREGROUND_PROMPT_FLAG_KEY = 'omnige_notif_perm_prompted_v1';
 
 class NotificationService {
   private originalTitle: string;
@@ -100,9 +123,13 @@ class NotificationService {
   private swListenerBound = false;
   private nativePermState: 'granted' | 'denied' | 'default' = 'default';
   private nativeListenerInitialized = false;
+  private nativeInitPromise: Promise<void> | null = null;
   private nativeChannelReady = false;
   private cachedNativePlugin: LocalNotificationsBridge | null = null;
+  private cachedFallbackPlugin: NativeChatNotificationFallbackBridge | null = null;
+  private fallbackListenerBound = false;
   private pendingNavigation: NotificationNavigationTarget | null = null;
+  private foregroundPromptPromise: Promise<boolean> | null = null;
   private config: NotificationConfig = {
     soundEnabled: true,
     desktopEnabled: true,
@@ -179,23 +206,65 @@ class NotificationService {
     return null;
   }
 
-  private async ensureNativeChannel(plugin: LocalNotificationsBridge): Promise<void> {
-    if (this.nativeChannelReady || typeof plugin.createChannel !== 'function') return;
-    this.nativeChannelReady = true;
-    try {
-      // 省略 sound 字段以使用 Android 系统默认高优先级通知铃声（传入不存在的 raw 文件名会导致静音）
-      await plugin.createChannel({
-        id: CHAT_CHANNEL_ID,
-        name: '万物阁聊天通知',
-        description: '群聊与私聊消息高优先级横幅与提示音通知',
-        importance: 5,
-        visibility: 1,
-        vibration: true,
-        lights: true,
-      });
-    } catch {
-      this.nativeChannelReady = false;
+  private resolveFallbackNotificationPlugin(): NativeChatNotificationFallbackBridge | null {
+    if (!isCapacitorNative() || typeof window === 'undefined') return null;
+    if (this.cachedFallbackPlugin) return this.cachedFallbackPlugin;
+
+    const cap = getCapacitorGlobal();
+    if (cap?.Plugins?.MediaPlayback) {
+      const injected = cap.Plugins.MediaPlayback as NativeChatNotificationFallbackBridge;
+      this.cachedFallbackPlugin = injected;
+      return injected;
     }
+
+    if (typeof cap?.registerPlugin === 'function') {
+      try {
+        const registered = cap.registerPlugin<NativeChatNotificationFallbackBridge>('MediaPlayback');
+        if (registered) {
+          this.cachedFallbackPlugin = registered;
+          return registered;
+        }
+      } catch {
+        // ignore missing native plugin
+      }
+    }
+
+    return null;
+  }
+
+  private async ensureNativeChannel(plugin?: LocalNotificationsBridge | null): Promise<void> {
+    if (this.nativeChannelReady) return;
+    let created = false;
+
+    if (plugin && typeof plugin.createChannel === 'function') {
+      try {
+        // 省略 sound 字段以使用 Android 系统默认高优先级通知铃声（传入不存在的 raw 文件名会导致静音）
+        await plugin.createChannel({
+          id: CHAT_CHANNEL_ID,
+          name: '万物阁聊天通知',
+          description: '群聊与私聊消息高优先级横幅与提示音通知',
+          importance: 5,
+          visibility: 1,
+          vibration: true,
+          lights: true,
+        });
+        created = true;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const fallback = this.resolveFallbackNotificationPlugin();
+    if (fallback?.ensureChatNotificationChannel) {
+      try {
+        await fallback.ensureChatNotificationChannel();
+        created = true;
+      } catch {
+        // ignore native channel fallback error
+      }
+    }
+
+    this.nativeChannelReady = created;
   }
 
   private handleNotificationAction(url?: string, openMailbox?: boolean) {
@@ -225,32 +294,82 @@ class NotificationService {
     if (typeof window === 'undefined') return;
 
     if (isCapacitorNative()) {
-      if (!this.nativeListenerInitialized) {
-        this.nativeListenerInitialized = true;
-        void this.resolveNativePlugin().then((plugin) => {
-          if (!plugin) return;
+      if (this.nativeListenerInitialized || this.nativeInitPromise) {
+        return;
+      }
+      this.nativeInitPromise = (async () => {
+        try {
+          const [plugin, fallback] = await Promise.all([
+            this.resolveNativePlugin(),
+            Promise.resolve(this.resolveFallbackNotificationPlugin()),
+          ]);
 
-          void this.ensureNativeChannel(plugin);
+          if (!plugin && !fallback) {
+            return;
+          }
 
-          void plugin
-            .checkPermissions()
-            .then((res) => {
+          await this.ensureNativeChannel(plugin);
+
+          if (plugin && typeof plugin.checkPermissions === 'function') {
+            try {
+              const res = await plugin.checkPermissions();
               this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
               this.emitPermissionChanged();
-            })
-            .catch(() => {});
+            } catch {
+              // fallback permission probe below
+            }
+          } else if (fallback?.getNotificationStatus) {
+            try {
+              const res = await fallback.getNotificationStatus();
+              this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
+              this.emitPermissionChanged();
+            } catch {
+              // ignore status probe error
+            }
+          }
 
-          if (typeof plugin.addListener === 'function') {
-            void plugin
-              .addListener('localNotificationActionPerformed', (event) => {
+          if (plugin && typeof plugin.addListener === 'function') {
+            try {
+              await plugin.addListener('localNotificationActionPerformed', (event) => {
                 const payload = event.notification?.extra ?? event.notification?.data;
                 const target = parseNotificationNavigation(payload, '/chat');
                 this.handleNotificationAction(target.url, target.openMailbox);
-              })
-              .catch(() => {});
+              });
+            } catch {
+              // ignore listener registration failure
+            }
           }
-        });
-      }
+
+          if (fallback && !this.fallbackListenerBound) {
+            this.fallbackListenerBound = true;
+            if (typeof fallback.addListener === 'function') {
+              try {
+                await fallback.addListener('chatNotificationTapped', (event) => {
+                  const target = parseNotificationNavigation(event, '/chat');
+                  this.handleNotificationAction(target.url, target.openMailbox);
+                });
+              } catch {
+                // ignore fallback listener registration failure
+              }
+            }
+            if (typeof fallback.consumePendingNotificationTap === 'function') {
+              try {
+                const pendingTap = await fallback.consumePendingNotificationTap();
+                if (pendingTap?.url) {
+                  const target = parseNotificationNavigation(pendingTap, '/chat');
+                  this.handleNotificationAction(target.url, target.openMailbox);
+                }
+              } catch {
+                // ignore cold-start tap read failure
+              }
+            }
+          }
+
+          this.nativeListenerInitialized = true;
+        } finally {
+          this.nativeInitPromise = null;
+        }
+      })();
       return;
     }
 
@@ -339,10 +458,19 @@ class NotificationService {
     if (isCapacitorNative()) {
       try {
         const plugin = await this.resolveNativePlugin();
-        if (!plugin) return this.nativePermState;
-        const res = await plugin.checkPermissions();
-        this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
-        this.emitPermissionChanged();
+        if (plugin && typeof plugin.checkPermissions === 'function') {
+          const res = await plugin.checkPermissions();
+          this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
+          this.emitPermissionChanged();
+          return this.nativePermState;
+        }
+        const fallback = this.resolveFallbackNotificationPlugin();
+        if (fallback?.getNotificationStatus) {
+          const res = await fallback.getNotificationStatus();
+          this.nativePermState = mapCapacitorPermissionDisplay(res?.display);
+          this.emitPermissionChanged();
+          return this.nativePermState;
+        }
         return this.nativePermState;
       } catch {
         return this.nativePermState;
@@ -351,14 +479,43 @@ class NotificationService {
     return this.getPermissionStatus();
   }
 
+  /**
+   * 在 Android 原生客户端首次登录后处于前台时，主动触发一次系统通知权限申请（避免后台收消息时弹窗被 Android 13+ 拦截）。
+   */
+  async ensureForegroundPermissionPrompt(): Promise<boolean> {
+    if (!isCapacitorNative() || typeof window === 'undefined') return false;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return false;
+    if (this.foregroundPromptPromise) return this.foregroundPromptPromise;
+
+    this.foregroundPromptPromise = (async () => {
+      try {
+        this.initNotification();
+        const status = await this.checkPermissionAsync();
+        if (status === 'granted') return true;
+        if (status === 'denied') return false;
+
+        try {
+          if (localStorage.getItem(FOREGROUND_PROMPT_FLAG_KEY) === '1') {
+            return false;
+          }
+          localStorage.setItem(FOREGROUND_PROMPT_FLAG_KEY, '1');
+        } catch {
+          // ignore storage access failure
+        }
+
+        return await this.requestPermission();
+      } finally {
+        this.foregroundPromptPromise = null;
+      }
+    })();
+
+    return this.foregroundPromptPromise;
+  }
+
   async showSystemNotification(
     title = '万物阁新消息',
     options?: SystemNotificationExtraOptions
   ): Promise<boolean> {
-    if (!options?.silentAlert) {
-      if (this.config.soundEnabled) this.playBeep();
-      if (this.config.vibrationEnabled) this.vibrate([120, 40, 120]);
-    }
     if (!this.config.desktopEnabled || !this.isSystemNotificationSupported()) return false;
 
     const target = parseNotificationNavigation(
@@ -367,55 +524,89 @@ class NotificationService {
     );
 
     if (isCapacitorNative()) {
-      try {
-        const plugin = await this.resolveNativePlugin();
-        if (!plugin) return false;
+      const extraData: Record<string, unknown> = {
+        url: target.url,
+        openMailbox: target.openMailbox,
+      };
+      if (options?.data && typeof options.data === 'object') {
+        const dataRec = options.data as Record<string, unknown>;
+        if (typeof dataRec.roomId === 'string') extraData.roomId = dataRec.roomId;
+        if (typeof dataRec.messageId === 'string') extraData.messageId = dataRec.messageId;
+      }
 
-        await this.ensureNativeChannel(plugin);
+      const notifId = computeSafeNotificationId(
+        options?.tag ? `${options.tag}-${Date.now()}` : `${title}-${Date.now()}`
+      );
 
-        const perm = await plugin.checkPermissions();
-        const current = mapCapacitorPermissionDisplay(perm?.display);
-        if (current !== 'granted') {
-          const req = await plugin.requestPermissions();
-          this.nativePermState = mapCapacitorPermissionDisplay(req?.display);
-          this.emitPermissionChanged();
-          if (this.nativePermState !== 'granted') return false;
-        } else {
-          this.nativePermState = 'granted';
-          this.emitPermissionChanged();
+      const plugin = await this.resolveNativePlugin();
+      const fallback = this.resolveFallbackNotificationPlugin();
+
+      await this.ensureNativeChannel(plugin);
+
+      let current: 'granted' | 'denied' | 'default' = this.nativePermState;
+      if (plugin && typeof plugin.checkPermissions === 'function') {
+        try {
+          const perm = await plugin.checkPermissions();
+          current = mapCapacitorPermissionDisplay(perm?.display);
+        } catch {
+          // fallback status probe below
         }
-
-        const extraData: Record<string, unknown> = {
-          url: target.url,
-          openMailbox: target.openMailbox,
-        };
-        if (options?.data && typeof options.data === 'object') {
-          const dataRec = options.data as Record<string, unknown>;
-          if (typeof dataRec.roomId === 'string') extraData.roomId = dataRec.roomId;
-          if (typeof dataRec.messageId === 'string') extraData.messageId = dataRec.messageId;
+      } else if (fallback?.getNotificationStatus) {
+        try {
+          const perm = await fallback.getNotificationStatus();
+          current = mapCapacitorPermissionDisplay(perm?.display);
+        } catch {
+          // ignore
         }
+      }
 
-        const notifId = computeSafeNotificationId(
-          options?.tag ? `${options.tag}-${Date.now()}` : `${title}-${Date.now()}`
-        );
-
-        await plugin.schedule({
-          notifications: [
-            {
-              id: notifId,
-              title,
-              body: options?.body || '',
-              channelId: CHAT_CHANNEL_ID,
-              group: options?.group || options?.tag,
-              autoCancel: true,
-              extra: extraData,
-            },
-          ],
-        });
-        return true;
-      } catch {
+      this.nativePermState = current;
+      this.emitPermissionChanged();
+      if (current !== 'granted') {
+        // 绝不在后台静默回退为 Oscillator 蜂鸣声，也不在后台弹窗申请权限
         return false;
       }
+
+      if (plugin && typeof plugin.schedule === 'function') {
+        try {
+          await plugin.schedule({
+            notifications: [
+              {
+                id: notifId,
+                title,
+                body: options?.body || '',
+                channelId: CHAT_CHANNEL_ID,
+                smallIcon: 'ic_stat_omnige',
+                iconColor: '#0EA5E9',
+                group: options?.group || options?.tag,
+                autoCancel: true,
+                extra: extraData,
+              },
+            ],
+          });
+          return true;
+        } catch {
+          // 继续尝试 MediaPlaybackPlugin 原生 NotificationManagerCompat 兜底发送
+        }
+      }
+
+      if (fallback?.showChatNotification) {
+        try {
+          const res = await fallback.showChatNotification({
+            id: notifId,
+            title,
+            body: options?.body || '',
+            group: options?.group || options?.tag,
+            url: target.url,
+            openMailbox: target.openMailbox,
+          });
+          return Boolean(res?.shown);
+        } catch {
+          return false;
+        }
+      }
+
+      return false;
     }
 
     if (this.getPermissionStatus() !== 'granted') return false;
@@ -437,6 +628,13 @@ class NotificationService {
       },
     };
 
+    const triggerWebAlertFeedback = () => {
+      if (!options?.silentAlert) {
+        if (this.config.soundEnabled) this.playBeep();
+        if (this.config.vibrationEnabled) this.vibrate([120, 40, 120]);
+      }
+    };
+
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       try {
         let registration = await navigator.serviceWorker.getRegistration();
@@ -448,6 +646,7 @@ class NotificationService {
         }
         if (registration && typeof registration.showNotification === 'function') {
           await registration.showNotification(title, mergedOptions);
+          triggerWebAlertFeedback();
           return true;
         }
       } catch {
@@ -465,6 +664,7 @@ class NotificationService {
         if (this.config.autoCloseDelay > 0) {
           setTimeout(() => notification.close(), this.config.autoCloseDelay);
         }
+        triggerWebAlertFeedback();
         return true;
       } catch {
         // ignore restricted WebView environments
@@ -492,6 +692,27 @@ class NotificationService {
       silentAlert: false,
       data: {
         roomId: params.roomId,
+        messageId: params.messageId,
+      },
+    });
+  }
+
+  async notifyDirectMessage(params: {
+    senderPersonaId: string;
+    senderName: string;
+    content: string;
+    avatar?: string;
+    messageId?: string;
+  }) {
+    const payload = buildDirectMessageNotificationPayload(params);
+    await this.showSystemNotification(payload.title, {
+      body: payload.body,
+      icon: payload.icon,
+      tag: payload.tag,
+      group: payload.group,
+      url: payload.url,
+      silentAlert: false,
+      data: {
         messageId: params.messageId,
       },
     });
@@ -601,12 +822,21 @@ class NotificationService {
     if (isCapacitorNative()) {
       try {
         const plugin = await this.resolveNativePlugin();
-        if (!plugin) return false;
         await this.ensureNativeChannel(plugin);
-        const req = await plugin.requestPermissions();
-        this.nativePermState = mapCapacitorPermissionDisplay(req?.display);
-        this.emitPermissionChanged();
-        return this.nativePermState === 'granted';
+        if (plugin && typeof plugin.requestPermissions === 'function') {
+          const req = await plugin.requestPermissions();
+          this.nativePermState = mapCapacitorPermissionDisplay(req?.display);
+          this.emitPermissionChanged();
+          return this.nativePermState === 'granted';
+        }
+        const fallback = this.resolveFallbackNotificationPlugin();
+        if (fallback?.requestChatNotificationPermission) {
+          const req = await fallback.requestChatNotificationPermission();
+          this.nativePermState = mapCapacitorPermissionDisplay(req?.display);
+          this.emitPermissionChanged();
+          return this.nativePermState === 'granted';
+        }
+        return false;
       } catch {
         return false;
       }

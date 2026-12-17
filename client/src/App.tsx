@@ -180,6 +180,11 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
+    if (!isAppReadyForAFK) return;
+    void notificationService.ensureForegroundPermissionPrompt();
+  }, [isAppReadyForAFK]);
+
+  useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (params.get('mailbox') === '1') {
       params.delete('mailbox');

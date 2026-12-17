@@ -1,9 +1,16 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { roomApi, uploadApi } from '../../services/api';
-import { Camera, Loader2, X } from 'lucide-react';
+import { useAppData } from '../../contexts/AppDataContext';
+import { Camera, Crown, Loader2, Sparkles, UserPlus, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useCropDraft } from '../../contexts/CropDraftContext';
+import {
+  filterEligibleRoomOwnerPersonas,
+  pickDefaultRoomOwnerPersonaId,
+} from '../../utils/personaIdentityHelpers';
+import { RoleIdentityBadges } from '../common/RoleBadge';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 
 interface Props {
   onClose?: () => void;
@@ -18,11 +25,13 @@ export interface CreateRoomDraft {
   name: string;
   description: string;
   avatar: string;
+  ownerPersonaId?: string;
 }
 
 const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { personas, currentPersona, refreshRooms } = useAppData();
   const {
     saveDraft,
     getDraft,
@@ -32,17 +41,44 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
     clearCropResult,
   } = useCropDraft();
 
+  const eligibleOwnerPersonas = useMemo(
+    () => filterEligibleRoomOwnerPersonas(personas),
+    [personas]
+  );
+
   const initialDraft = getDraft<CreateRoomDraft>(CREATE_ROOM_DRAFT_KEY);
+  const defaultOwnerPersonaId = useMemo(
+    () =>
+      pickDefaultRoomOwnerPersonaId(
+        eligibleOwnerPersonas,
+        initialDraft?.ownerPersonaId || currentPersona?._id
+      ),
+    [eligibleOwnerPersonas, initialDraft?.ownerPersonaId, currentPersona?._id]
+  );
+
   const [formData, setFormData] = useState({
     name: initialDraft?.name || '',
     description: initialDraft?.description || '',
     avatar: initialDraft?.avatar || '',
   });
+  const [selectedOwnerPersonaId, setSelectedOwnerPersonaId] = useState<string>(
+    initialDraft?.ownerPersonaId || ''
+  );
+  const ownerPersonaId = useMemo(() => {
+    if (
+      selectedOwnerPersonaId &&
+      eligibleOwnerPersonas.some((p) => p._id === selectedOwnerPersonaId)
+    ) {
+      return selectedOwnerPersonaId;
+    }
+    return defaultOwnerPersonaId;
+  }, [selectedOwnerPersonaId, eligibleOwnerPersonas, defaultOwnerPersonaId]);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef(formData);
+  const ownerPersonaIdRef = useRef(ownerPersonaId);
   const isMountedRef = useRef(true);
   const processedJobIdRef = useRef<string | null>(null);
 
@@ -55,13 +91,15 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
 
   useEffect(() => {
     formRef.current = formData;
+    ownerPersonaIdRef.current = ownerPersonaId;
     saveDraft<CreateRoomDraft>(CREATE_ROOM_DRAFT_KEY, {
       isOpen: true,
       name: formData.name,
       description: formData.description,
       avatar: formData.avatar,
+      ownerPersonaId,
     });
-  }, [formData, saveDraft]);
+  }, [formData, ownerPersonaId, saveDraft]);
 
   // StrictMode-safe: peek cropped avatar result, upload once per jobId, persist draft & state, then clear result
   useEffect(() => {
@@ -88,6 +126,7 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
           name: nextForm.name,
           description: nextForm.description,
           avatar,
+          ownerPersonaId: ownerPersonaIdRef.current,
         });
         if (isMountedRef.current) {
           setFormData(nextForm);
@@ -156,6 +195,7 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
         name: formData.name,
         description: formData.description,
         avatar: formData.avatar,
+        ownerPersonaId,
       });
       startCropJob({
         scope: CREATE_ROOM_CROP_SCOPE,
@@ -173,6 +213,15 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!ownerPersonaId || !eligibleOwnerPersonas.some((p) => p._id === ownerPersonaId)) {
+      const msg =
+        eligibleOwnerPersonas.length === 0
+          ? '暂无可用的已审核扮演角色，请先创建或等待角色审核通过'
+          : '请选择一个角色作为群主';
+      toast.error(msg);
+      setError(msg);
+      return;
+    }
     if (!formData.avatar) {
       toast.error('请上传群头像');
       setError('创建群组前必须上传并裁剪群头像');
@@ -187,7 +236,10 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
     setError('');
 
     try {
-      await roomApi.createRoom(formData.name.trim(), formData.description.trim(), formData.avatar);
+      await roomApi.createRoom(formData.name.trim(), formData.description.trim(), formData.avatar, {
+        ownerPersonaId,
+      });
+      await refreshRooms().catch(() => {});
       clearDraft(CREATE_ROOM_DRAFT_KEY);
       toast.success('聊天室创建成功');
       if (onSuccess) onSuccess();
@@ -198,6 +250,9 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
       setLoading(false);
     }
   };
+
+  const selectedOwnerPersona =
+    eligibleOwnerPersonas.find((p) => p._id === ownerPersonaId) || null;
 
   return (
     <div
@@ -231,6 +286,98 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
                 {error}
               </div>
             )}
+
+            {/* 选择群主角色 */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Crown className="w-4 h-4 text-amber-500" />
+                  <span>
+                    选择群主角色 <span className="text-rose-500">*</span>
+                  </span>
+                </label>
+                {selectedOwnerPersona && (
+                  <span className="text-xs text-sky-600 dark:text-sky-400 font-medium truncate max-w-[160px]">
+                    将以「{selectedOwnerPersona.displayName || selectedOwnerPersona.name}」出任群主
+                  </span>
+                )}
+              </div>
+
+              {eligibleOwnerPersonas.length === 0 ? (
+                <div className="p-4 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                  <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                    群主身份必须使用你名下<strong>已通过审核的非 AI 角色</strong>，不可直接使用账号名创建群聊。
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClose();
+                        navigate('/persona/create');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold transition flex items-center gap-1"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>去创建角色</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClose();
+                        navigate('/persona');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-amber-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-amber-50 dark:hover:bg-slate-700 transition flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-sky-500" />
+                      <span>查看角色列表</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
+                  {eligibleOwnerPersonas.map((p) => {
+                    const isSelected = ownerPersonaId === p._id;
+                    const pName = p.displayName || p.name;
+                    return (
+                      <button
+                        key={p._id}
+                        type="button"
+                        onClick={() => setSelectedOwnerPersonaId(p._id)}
+                        className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition ${
+                          isSelected
+                            ? 'border-sky-500 bg-sky-50/90 dark:bg-sky-950/40 ring-1 ring-sky-400/50'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 hover:border-sky-300 dark:hover:border-slate-600'
+                        }`}
+                      >
+                        <img
+                          src={p.avatar || DEFAULT_AVATAR_URL}
+                          alt={pName}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {pName}
+                          </p>
+                          <div className="mt-0.5">
+                            <RoleIdentityBadges
+                              category={p.category}
+                              roleMode={p.roleMode}
+                              aiOrigin={p.aiOrigin}
+                              instanceNumber={p.instanceNumber}
+                              sameNameNumber={p.sameNameNumber}
+                            />
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="text-[11px] text-slate-400 mt-1.5">
+                对外群列表与群资料将仅展示所选群主角色名与头像，不会暴露账号显示名。
+              </p>
+            </div>
 
             {/* 头像上传区 */}
             <div className="flex flex-col items-center">
@@ -335,7 +482,13 @@ const CreateRoom: React.FC<Props> = ({ onClose, onSuccess }) => {
             </button>
             <button
               type="submit"
-              disabled={loading || uploading || !formData.avatar}
+              disabled={
+                loading ||
+                uploading ||
+                !formData.avatar ||
+                !ownerPersonaId ||
+                eligibleOwnerPersonas.length === 0
+              }
               className="flex-1 min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-500 text-white px-4 py-2.5 rounded-xl font-medium hover:brightness-105 transition disabled:opacity-50 shadow-md flex items-center justify-center gap-2"
             >
               {loading ? '创建中...' : uploading ? '头像上传中...' : '创建房间'}

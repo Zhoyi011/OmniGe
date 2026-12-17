@@ -133,7 +133,7 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
                 {userInfo.avatar ? (
                   <img
                     src={userInfo.avatar}
-                    alt={userInfo.username || 'Avatar'}
+                    alt="Avatar"
                     referrerPolicy="no-referrer"
                     className="w-4 h-4 rounded-full object-cover border border-white/50 shrink-0"
                   />

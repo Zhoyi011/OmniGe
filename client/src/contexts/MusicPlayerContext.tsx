@@ -53,8 +53,10 @@ import {
 } from '../utils/musicPlayerHelpers';
 import {
   cyclePipTierPreference as rotatePipTierPreference,
+  isWebPipDebugEnabled,
   loadPipTierPreference,
   persistPipTierPreference,
+  resolvePipCapability,
   type PipTierPreference,
 } from '../utils/pipHelpers';
 import { openLink } from '../utils/openLink';
@@ -97,6 +99,9 @@ interface MusicPlayerContextValue {
   isLyricsOpen: boolean;
   isVideoOpen: boolean;
   isMinimized: boolean;
+  pipSupported: boolean;
+  canUseWebPipPreview: boolean;
+  webPipPreviewActive: boolean;
   isPipMode: boolean;
   isNativePip: boolean;
   pipTierPreference: PipTierPreference;
@@ -225,6 +230,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
   const [isVideoOpen, setIsVideoOpen] = useState(false);
   const [isMinimized, setMinimized] = useState(false);
+  const [nativePipSupported, setNativePipSupported] = useState(false);
   const [nativePipActive, setNativePipActive] = useState(false);
   const [webPipPreviewActive, setWebPipPreviewActive] = useState(false);
   const [pipTierPreference, setPipTierPreferenceState] = useState<PipTierPreference>(() =>
@@ -1206,19 +1212,64 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   }, []);
 
+  const isNativePlatform = isCapacitorNative();
+  const webPipDebugEnabled = useMemo(
+    () =>
+      isWebPipDebugEnabled(
+        location.search,
+        import.meta.env.VITE_ENABLE_WEB_PIP_PREVIEW as string | boolean | undefined
+      ),
+    [location.search]
+  );
+
+  const { pipSupported, canUseNativePip, canUseWebPipPreview } = useMemo(
+    () =>
+      resolvePipCapability({
+        isNativePlatform,
+        nativePluginSupported: nativePipSupported,
+        webDebugEnabled: webPipDebugEnabled,
+      }),
+    [isNativePlatform, nativePipSupported, webPipDebugEnabled]
+  );
+
+  useEffect(() => {
+    if (!isNativePlatform) {
+      return;
+    }
+    let cancelled = false;
+    void nativeMediaService
+      .getPipCapability()
+      .then(({ pipSupported: supported, inPictureInPicture }) => {
+        if (cancelled) return;
+        setNativePipSupported(supported);
+        if (inPictureInPicture) {
+          setNativePipActive(true);
+          setMinimized(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNativePlatform]);
+
+  const effectiveWebPipPreviewActive = canUseWebPipPreview && webPipPreviewActive;
+
   const enterPipMode = useCallback(async () => {
     if (!currentTrackRef.current) return;
     if (isCapacitorNative()) {
+      if (!canUseNativePip) return;
       const res = await nativeMediaService.enterPictureInPicture();
+      setNativePipSupported(res.supported);
       if (res.entered) {
         setNativePipActive(true);
         setMinimized(false);
-        return;
       }
+      return;
     }
+    if (!canUseWebPipPreview) return;
     setWebPipPreviewActive(true);
     setMinimized(false);
-  }, []);
+  }, [canUseNativePip, canUseWebPipPreview]);
 
   const exitPipMode = useCallback(() => {
     setWebPipPreviewActive(false);
@@ -1227,7 +1278,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, []);
 
-  const isPipMode = nativePipActive || webPipPreviewActive;
+  const isPipMode = nativePipActive || (canUseWebPipPreview && webPipPreviewActive);
   const isNativePip = nativePipActive;
 
   useEffect(() => {
@@ -1250,6 +1301,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleCustomPip = (event: Event) => {
+      if (!canUseWebPipPreview) return;
       const detail = (event as CustomEvent<{ active?: boolean }>).detail;
       if (typeof detail?.active === 'boolean') {
         setWebPipPreviewActive(detail.active);
@@ -1262,7 +1314,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
     window.addEventListener('omnige:pip-mode', handleCustomPip);
     return () => window.removeEventListener('omnige:pip-mode', handleCustomPip);
-  }, []);
+  }, [canUseWebPipPreview]);
 
   const enqueueTracks = useCallback((tracks: GlobalMusicTrack[]) => {
     if (!Array.isArray(tracks) || tracks.length === 0) return;
@@ -1910,6 +1962,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       isLyricsOpen,
       isVideoOpen,
       isMinimized,
+      pipSupported,
+      canUseWebPipPreview,
+      webPipPreviewActive: effectiveWebPipPreviewActive,
       isPipMode,
       isNativePip,
       pipTierPreference,
@@ -1956,6 +2011,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       canPlayNext,
       canPlayPrevious,
       canReturnToOrigin,
+      canUseWebPipPreview,
       clearPlaybackError,
       currentQueueIndex,
       currentTime,
@@ -1979,6 +2035,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       lyricsState,
       notifyIframeLoaded,
       origin,
+      pipSupported,
       pipTierPreference,
       playNext,
       playPrevious,
@@ -1994,6 +2051,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       stopAndClose,
       togglePlayPause,
       trackQueue,
+      effectiveWebPipPreviewActive,
     ]
   );
 

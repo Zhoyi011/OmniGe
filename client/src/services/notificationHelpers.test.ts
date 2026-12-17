@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDirectMessageNotificationPayload,
   buildRoomNotificationPayload,
   computeSafeNotificationId,
+  extractSenderIdentifiers,
+  isPageVisiblyBackground,
+  isSelfAuthoredMessage,
   mapCapacitorPermissionDisplay,
   parseNotificationNavigation,
   sanitizeNotificationPath,
+  shouldTriggerIncomingMessageAlert,
 } from './notificationHelpers.ts';
 
 test('mapCapacitorPermissionDisplay normalizes Capacitor permission strings', () => {
@@ -16,7 +21,162 @@ test('mapCapacitorPermissionDisplay normalizes Capacitor permission strings', ()
   assert.equal(mapCapacitorPermissionDisplay(undefined), 'default');
 });
 
-test('buildRoomNotificationPayload formats group title and sender: content body', () => {
+test('extractSenderIdentifiers handles nested, snake_case, and DM sender fields', () => {
+  assert.deepEqual(
+    extractSenderIdentifiers({
+      _id: 'm-1',
+      user_id: 'u-1',
+      persona_id: 'p-1',
+    }),
+    {
+      msgId: 'm-1',
+      senderUserId: 'u-1',
+      senderPersonaId: 'p-1',
+      isAiReply: false,
+    }
+  );
+
+  assert.deepEqual(
+    extractSenderIdentifiers({
+      id: 'dm-1',
+      senderUserId: 'u-2',
+      senderPersonaId: 'p-2',
+      metadata: { isAiReply: true },
+    }),
+    {
+      msgId: 'dm-1',
+      senderUserId: 'u-2',
+      senderPersonaId: 'p-2',
+      isAiReply: true,
+    }
+  );
+});
+
+test('isSelfAuthoredMessage prevents self-sent false positives across self-mode, switched personas, and realtime races', () => {
+  // 本人说模式：personaId 为空但 userId 匹配当前账号
+  assert.equal(
+    isSelfAuthoredMessage({
+      rawMsg: { _id: 'm1', userId: { _id: 'user-a' }, personaId: { _id: '' } },
+      currentUserId: 'user-a',
+      activePersonaId: 'persona-1',
+      myPersonaIds: ['persona-1', 'persona-2'],
+    }),
+    true
+  );
+
+  // 群内临时切换了名下另一张角色皮（与全局 currentPersona 不同）
+  assert.equal(
+    isSelfAuthoredMessage({
+      rawMsg: { _id: 'm2', user_id: '', persona_id: 'persona-2' },
+      currentUserId: 'user-a',
+      activePersonaId: 'persona-1',
+      myPersonaIds: ['persona-1', 'persona-2'],
+    }),
+    true
+  );
+
+  // 实时消息抢在身份完整水合前到达，但本地已登记 selfSentMessageIds
+  assert.equal(
+    isSelfAuthoredMessage({
+      rawMsg: { _id: 'm3' },
+      currentUserId: null,
+      activePersonaId: null,
+      selfSentMessageIds: new Set(['m3']),
+    }),
+    true
+  );
+
+  // 他人真实发来的新消息：不应判为 self
+  assert.equal(
+    isSelfAuthoredMessage({
+      rawMsg: { _id: 'm4', userId: { _id: 'user-b' }, personaId: { _id: 'persona-99' } },
+      currentUserId: 'user-a',
+      activePersonaId: 'persona-1',
+      myPersonaIds: ['persona-1', 'persona-2'],
+    }),
+    false
+  );
+
+  // 其他房间/他人在后台触发的 AI 回复不因 user_id 字段被误判为人类自发（除非来自本端刚刚触发的 fromSelfEvent）
+  assert.equal(
+    isSelfAuthoredMessage({
+      rawMsg: { _id: 'm5', user_id: 'user-a', metadata: { isAiReply: true } },
+      currentUserId: 'user-a',
+      fromSelfEvent: false,
+    }),
+    false
+  );
+  assert.equal(
+    isSelfAuthoredMessage({
+      rawMsg: { _id: 'm5', user_id: 'user-a', metadata: { isAiReply: true } },
+      currentUserId: 'user-a',
+      fromSelfEvent: true,
+    }),
+    true
+  );
+});
+
+test('isPageVisiblyBackground ignores input blur / focus loss when document is still visible', () => {
+  assert.equal(isPageVisiblyBackground({ hidden: false, visibilityState: 'visible' }), false);
+  assert.equal(isPageVisiblyBackground({ hidden: true, visibilityState: 'hidden' }), true);
+  assert.equal(isPageVisiblyBackground({ hidden: false, visibilityState: 'hidden' }), true);
+  assert.equal(isPageVisiblyBackground(undefined), false);
+});
+
+test('shouldTriggerIncomingMessageAlert only fires for unseen non-self messages when backgrounded or in another chat', () => {
+  // 自己发的消息：无论前后台都绝不响
+  assert.equal(
+    shouldTriggerIncomingMessageAlert({
+      isNewMessageId: true,
+      isSelf: true,
+      isViewingConversation: false,
+      isPageBackground: true,
+    }),
+    false
+  );
+  // 正在当前会话且前台可见：不弹通知/不响
+  assert.equal(
+    shouldTriggerIncomingMessageAlert({
+      isNewMessageId: true,
+      isSelf: false,
+      isViewingConversation: true,
+      isPageBackground: false,
+    }),
+    false
+  );
+  // 后台收到他人消息：触发
+  assert.equal(
+    shouldTriggerIncomingMessageAlert({
+      isNewMessageId: true,
+      isSelf: false,
+      isViewingConversation: true,
+      isPageBackground: true,
+    }),
+    true
+  );
+  // 在别的房间时收到他人新消息：触发
+  assert.equal(
+    shouldTriggerIncomingMessageAlert({
+      isNewMessageId: true,
+      isSelf: false,
+      isViewingConversation: false,
+      isPageBackground: false,
+    }),
+    true
+  );
+  // 重复消息 ID：不触发
+  assert.equal(
+    shouldTriggerIncomingMessageAlert({
+      isNewMessageId: false,
+      isSelf: false,
+      isViewingConversation: false,
+      isPageBackground: true,
+    }),
+    false
+  );
+});
+
+test('buildRoomNotificationPayload & buildDirectMessageNotificationPayload format payloads safely', () => {
   const payload = buildRoomNotificationPayload({
     roomId: 'room-101',
     roomName: '我們的休息室',
@@ -33,6 +193,18 @@ test('buildRoomNotificationPayload formats group title and sender: content body'
   const fallback = buildRoomNotificationPayload({ roomId: 'r2' });
   assert.equal(fallback.title, '万物阁群聊');
   assert.equal(fallback.body, '旅人: 发来了一条新消息');
+
+  const dmPayload = buildDirectMessageNotificationPayload({
+    senderPersonaId: 'p-88',
+    senderName: '钟离',
+    content: '今晚喝茶吗',
+    messageId: 'dm-1',
+  });
+  assert.equal(dmPayload.title, '钟离（私聊）');
+  assert.equal(dmPayload.body, '今晚喝茶吗');
+  assert.equal(dmPayload.url, '/private-chat/p-88');
+  assert.equal(dmPayload.group, 'dm-p-88');
+  assert.ok(dmPayload.id >= 1 && dmPayload.id <= 0x7fffffff);
 });
 
 test('computeSafeNotificationId always yields positive 31-bit Android notification IDs', () => {

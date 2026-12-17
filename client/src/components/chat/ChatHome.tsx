@@ -16,6 +16,7 @@ import ChatInput from './ChatInput';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
+import { isSelfAuthoredMessage } from '../../services/notificationHelpers';
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
@@ -1166,6 +1167,7 @@ const ChatHome = () => {
     pendingRooms,
     unreadTotal,
     friends,
+    personas: myAccountPersonas,
     userInfo,
     refreshRooms,
     isInitialized,
@@ -1185,6 +1187,8 @@ const ChatHome = () => {
   const currentRoomIdRef = useRef<string | null>(null);
   const selectedRoomRef = useRef<Room | null>(null);
   const selectedPersonaRef = useRef<Persona | null>(null);
+  const currentUserIdRef = useRef<string | null>(userInfo?._id ? String(userInfo._id) : null);
+  const myPersonaIdsRef = useRef<Set<string>>(new Set());
   const [authChecked, setAuthChecked] = useState(Boolean(userInfo));
   const [user, setUser] = useState<any>(() =>
     userInfo ? { ...userInfo, uid: userInfo._id } : null
@@ -1222,6 +1226,19 @@ const ChatHome = () => {
       socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
     }
   }, [selectedPersona]);
+
+  useEffect(() => {
+    currentUserIdRef.current = user?.uid || user?._id || userInfo?._id || null;
+  }, [user?.uid, user?._id, userInfo?._id]);
+
+  useEffect(() => {
+    const ids = new Set<string>();
+    for (const p of myAccountPersonas || []) {
+      if (p?._id) ids.add(String(p._id));
+    }
+    if (selectedPersona?._id) ids.add(String(selectedPersona._id));
+    myPersonaIdsRef.current = ids;
+  }, [myAccountPersonas, selectedPersona?._id]);
   const [speakerMode, setSpeakerMode] = useState<'character' | 'self'>(() => {
     try {
       return localStorage.getItem('omnige_speaker_mode') === 'self' ? 'self' : 'character';
@@ -1914,8 +1931,6 @@ const ChatHome = () => {
       personaName:
         selectedPersona?.displayName ||
         selectedPersona?.name ||
-        user.displayName ||
-        user.username ||
         '旅人',
       personaAvatar: selectedPersona?.avatar,
     });
@@ -1955,8 +1970,6 @@ const ChatHome = () => {
     selectedRoom?.name,
     user?.uid,
     user?._id,
-    user?.displayName,
-    user?.username,
     selectedPersona?._id,
     selectedPersona?.displayName,
     selectedPersona?.name,
@@ -2351,9 +2364,9 @@ const ChatHome = () => {
 
         if (mentionedAis.length > 0) {
           const callerDisplayName =
-            effectiveMode === 'self'
-              ? user?.displayName || user?.username || selectedPersona?.displayName || selectedPersona?.name || '旅人'
-              : selectedPersona?.displayName || selectedPersona?.name || user?.displayName || '旅人';
+            selectedPersona?.displayName ||
+            selectedPersona?.name ||
+            (effectiveMode === 'self' ? '匿名旅人' : '旅人');
 
           const runMentionAi = async (member: RoomAiMember) => {
             setAiThinkingNames((prev) => Array.from(new Set([...prev, member.aiPersona.name])));
@@ -3160,7 +3173,12 @@ const ChatHome = () => {
         });
       }
 
-      const isSelf = activePersona && message.personaId?._id === activePersona._id;
+      const isSelf = isSelfAuthoredMessage({
+        rawMsg: message,
+        currentUserId: currentUserIdRef.current || user?.uid || user?._id || null,
+        activePersonaId: activePersona?._id || null,
+        myPersonaIds: myPersonaIdsRef.current,
+      });
       if (!isSelf && !message.isEmoji && !isGiftMessage(message.content) && !isRedPacketMessage(message.content)) {
         const frameName = getFrameNameFromUrl(message.personaId?.avatarFrame || message.personaId?.equipped?.avatarFrame);
         toast.custom(
@@ -3627,7 +3645,17 @@ const ChatHome = () => {
                       <p className="text-xs text-gray-400 mt-0.5">暂无消息</p>
                     )}
                     
-                    <p className="text-[10px] text-gray-400 mt-0.5">群主: {room.creatorName || '星海群主'}</p>
+                    <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-400">
+                      {room.creatorAvatar && (
+                        <img
+                          src={room.creatorAvatar}
+                          alt={room.creatorName || '群主'}
+                          referrerPolicy="no-referrer"
+                          className="w-3.5 h-3.5 rounded-full object-cover shrink-0 border border-gray-200 dark:border-gray-700"
+                        />
+                      )}
+                      <span className="truncate">群主: {room.creatorName || '星海群主'}</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -4418,8 +4446,6 @@ const ChatHome = () => {
           selfName={
             selectedPersona?.displayName ||
             selectedPersona?.name ||
-            user.displayName ||
-            user.username ||
             '旅人'
           }
           oldestLoadedIso={oldestMessageDate}

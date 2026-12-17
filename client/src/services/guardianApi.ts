@@ -47,13 +47,43 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
   const { data, error } = await supabase
     .from('gift_records')
     .select(
-      'sender_user_id, diamond_value, created_at, sender:profiles!gift_records_sender_user_id_fkey(id, username, display_name, avatar_url, equipped_items)'
+      'sender_user_id, diamond_value, created_at, sender:profiles!gift_records_sender_user_id_fkey(id, active_persona_id)'
     )
     .eq('target_persona_id', personaId)
     .order('created_at', { ascending: false })
     .limit(100);
 
   if (error) throw error;
+
+  const senderUserIds = Array.from(
+    new Set(
+      (data || [])
+        .map((r: any) => String(r.sender_user_id || ''))
+        .filter(Boolean)
+    )
+  );
+
+  const personaById = new Map<string, any>();
+  const firstPersonaByUser = new Map<string, any>();
+  if (senderUserIds.length > 0) {
+    const { data: senderPersonas } = await supabase
+      .from('personas')
+      .select('id, user_id, name, display_name, avatar_url, equipped, status')
+      .in('user_id', senderUserIds)
+      .eq('status', 'approved')
+      .order('created_at', { ascending: true });
+
+    for (const p of senderPersonas || []) {
+      const pid = String(p.id);
+      const uid = String(p.user_id);
+      personaById.set(pid, p);
+      if (!firstPersonaByUser.has(uid) || p.category !== 'ai') {
+        if (!firstPersonaByUser.has(uid)) {
+          firstPersonaByUser.set(uid, p);
+        }
+      }
+    }
+  }
 
   const grouped = new Map<
     string,
@@ -72,7 +102,14 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
 
   for (const row of data || []) {
     const sender = (row as any).sender;
-    const key = String(row.sender_user_id);
+    const senderUid = String(row.sender_user_id || '');
+    const activePid = sender?.active_persona_id ? String(sender.active_persona_id) : '';
+    const senderPersona =
+      (activePid ? personaById.get(activePid) : null) ||
+      firstPersonaByUser.get(senderUid) ||
+      null;
+
+    const key = senderPersona ? String(senderPersona.id) : `anon-${senderUid}`;
     const val = Number(row.diamond_value ?? 0);
     totalGuardValue += val;
 
@@ -83,9 +120,9 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
     } else {
       grouped.set(key, {
         personaId: key,
-        name: String(sender?.display_name || sender?.username || '神秘守护者'),
-        avatar: sender?.avatar_url || DEFAULT_AVATAR_URL,
-        avatarFrame: sender?.equipped_items?.avatarFrame,
+        name: String(senderPersona?.display_name || senderPersona?.name || '神秘守护者'),
+        avatar: senderPersona?.avatar_url || DEFAULT_AVATAR_URL,
+        avatarFrame: senderPersona?.equipped?.avatarFrame,
         totalAmount: val,
         giftCount: 1,
         lastGiftAt: String(row.created_at),

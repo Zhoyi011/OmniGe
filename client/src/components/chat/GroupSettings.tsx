@@ -135,7 +135,11 @@ const GroupSettings = () => {
     const loadRoom = async () => {
       setLoading(true);
       try {
-        const { data, error } = await supabase.from('rooms').select('*').eq('id', roomId).maybeSingle();
+        const { data, error } = await supabase
+          .from('rooms')
+          .select('*, room_members(id, user_id, role, status, persona_id, personas:persona_id(id, name, display_name, avatar_url))')
+          .eq('id', roomId)
+          .maybeSingle();
         if (error) throw error;
         if (!active) return;
         if (data) {
@@ -362,14 +366,17 @@ const GroupSettings = () => {
     }
   };
 
-  const handleSetAdmin = async (personaId: string, name: string, makeAdmin: boolean) => {
+  const handleSetAdmin = async (member: any, name: string, makeAdmin: boolean) => {
     if (!roomId) return;
+    if (makeAdmin && member.personaId?.category === 'ai') {
+      toast.error('AI 角色仅可作为普通成员，不能设为群管理员');
+      return;
+    }
     try {
       const { error } = await supabase
         .from('room_members')
         .update({ role: makeAdmin ? 'admin' : 'member' })
-        .eq('room_id', roomId)
-        .eq('persona_id', personaId);
+        .eq('id', member._id);
       if (error) throw error;
       toast.success(makeAdmin ? `已将 ${name} 设为管理员` : `已取消 ${name} 的管理员权限`);
       refresh();
@@ -378,14 +385,13 @@ const GroupSettings = () => {
     }
   };
 
-  const handleKickMember = async (personaId: string, name: string) => {
+  const handleKickMember = async (memberId: string, name: string) => {
     if (!roomId) return;
     try {
       const { error } = await supabase
         .from('room_members')
         .delete()
-        .eq('room_id', roomId)
-        .eq('persona_id', personaId);
+        .eq('id', memberId);
       if (error) throw error;
       toast.success(`已将 ${name} 移出群聊`);
       refresh();
@@ -723,14 +729,14 @@ const GroupSettings = () => {
                       </div>
                       {isOwner && member.role !== 'owner' && !isSelf && (
                         <div className="flex gap-2">
-                          <button onClick={() => handleSetAdmin(member.personaId!._id, displayName, member.role !== 'admin')} className="text-xs text-blue-500 hover:text-blue-600">
+                          <button onClick={() => handleSetAdmin(member, displayName, member.role !== 'admin')} className="text-xs text-blue-500 hover:text-blue-600">
                             {member.role === 'admin' ? '取消管理' : '设为管理'}
                           </button>
-                          <button onClick={() => handleKickMember(member.personaId!._id, displayName)} className="text-xs text-red-500 hover:text-red-600">踢出</button>
+                          <button onClick={() => handleKickMember(member._id, displayName)} className="text-xs text-red-500 hover:text-red-600">踢出</button>
                         </div>
                       )}
                       {isAdmin && !isOwner && member.role !== 'owner' && member.role !== 'admin' && !isSelf && (
-                        <button onClick={() => handleKickMember(member.personaId!._id, displayName)} className="text-xs text-red-500 hover:text-red-600">踢出</button>
+                        <button onClick={() => handleKickMember(member._id, displayName)} className="text-xs text-red-500 hover:text-red-600">踢出</button>
                       )}
                     </div>
                   );

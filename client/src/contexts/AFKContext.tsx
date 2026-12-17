@@ -1,6 +1,7 @@
 // client/src/contexts/AFKContext.tsx
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { isTinyViewportForNativePip } from '../utils/pipHelpers';
+import { isCapacitorNative } from '../lib/supabase';
+import { shouldSuppressPrivacyLockForPip } from '../utils/pipHelpers';
 
 // 配置
 export const AFK_CONFIG = {
@@ -108,7 +109,13 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
   const [afkPassword, setAfkPassword] = useState(initialConfig.password);
   const [afkPasswordEnabled, setAfkPasswordEnabled] = useState(initialConfig.passwordEnabled);
   const [pipSuppressed, setPipSuppressedState] = useState<boolean>(() =>
-    typeof window !== 'undefined' && isTinyViewportForNativePip(window.innerWidth, window.innerHeight)
+    typeof window !== 'undefined' &&
+    shouldSuppressPrivacyLockForPip({
+      isPipMode: false,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      isNativePlatform: isCapacitorNative(),
+    })
   );
   
   // 🆕 iOS 播放按钮状态
@@ -147,7 +154,12 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
     if (
       typeof window !== 'undefined' &&
-      isTinyViewportForNativePip(window.innerWidth, window.innerHeight)
+      shouldSuppressPrivacyLockForPip({
+        isPipMode: false,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        isNativePlatform: isCapacitorNative(),
+      })
     ) {
       return;
     }
@@ -176,7 +188,12 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
     if (
       typeof window !== 'undefined' &&
-      isTinyViewportForNativePip(window.innerWidth, window.innerHeight)
+      shouldSuppressPrivacyLockForPip({
+        isPipMode: false,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        isNativePlatform: isCapacitorNative(),
+      })
     ) {
       return;
     }
@@ -287,8 +304,14 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     let playerPipActive = false;
 
     const syncSuppressed = () => {
-      const tinyViewport = isTinyViewportForNativePip(window.innerWidth, window.innerHeight);
-      setPipSuppressed(playerPipActive || tinyViewport);
+      setPipSuppressed(
+        shouldSuppressPrivacyLockForPip({
+          isPipMode: playerPipActive,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          isNativePlatform: isCapacitorNative(),
+        })
+      );
     };
 
     const handlePlayerPipChange = (e: Event) => {

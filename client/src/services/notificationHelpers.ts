@@ -1,11 +1,19 @@
 // client/src/services/notificationHelpers.ts
-// 纯函数通知格式、权限映射与点击跳转解析工具（可独立进行 Node 单元测试）
+// 纯函数通知格式、自发消息过滤、权限映射与点击跳转解析工具（可独立进行 Node 单元测试）
 
 export type NormalizedNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
 export interface RoomNotificationInput {
   roomId: string;
   roomName?: string;
+  senderName?: string;
+  content?: string;
+  avatar?: string;
+  messageId?: string;
+}
+
+export interface DirectMessageNotificationInput {
+  senderPersonaId: string;
   senderName?: string;
   content?: string;
   avatar?: string;
@@ -27,6 +35,29 @@ export interface NotificationNavigationTarget {
   openMailbox: boolean;
 }
 
+export interface ExtractedSenderIdentifiers {
+  msgId: string;
+  senderUserId: string;
+  senderPersonaId: string;
+  isAiReply: boolean;
+}
+
+export interface SelfAuthoredCheckInput {
+  rawMsg: Record<string, unknown> | null | undefined;
+  fromSelfEvent?: boolean;
+  currentUserId?: string | null;
+  activePersonaId?: string | null;
+  myPersonaIds?: Iterable<string> | null;
+  selfSentMessageIds?: ReadonlySet<string> | null;
+}
+
+export interface IncomingAlertDecisionInput {
+  isNewMessageId: boolean;
+  isSelf: boolean;
+  isViewingConversation: boolean;
+  isPageBackground: boolean;
+}
+
 export function mapCapacitorPermissionDisplay(display?: string): 'granted' | 'denied' | 'default' {
   if (display === 'granted') return 'granted';
   if (display === 'denied') return 'denied';
@@ -46,6 +77,122 @@ export function computeSafeNotificationId(seed?: string): number {
   return positive > 0 ? positive : 1;
 }
 
+export function extractSenderIdentifiers(
+  rawMsg: Record<string, unknown> | null | undefined
+): ExtractedSenderIdentifiers {
+  if (!rawMsg || typeof rawMsg !== 'object') {
+    return {
+      msgId: '',
+      senderUserId: '',
+      senderPersonaId: '',
+      isAiReply: false,
+    };
+  }
+
+  const msgId = String(rawMsg._id || rawMsg.id || '').trim();
+  const userObj =
+    rawMsg.userId && typeof rawMsg.userId === 'object'
+      ? (rawMsg.userId as Record<string, unknown>)
+      : null;
+  const senderUserId = String(
+    userObj?._id ||
+      userObj?.id ||
+      (typeof rawMsg.userId === 'string' ? rawMsg.userId : '') ||
+      rawMsg.user_id ||
+      rawMsg.senderUserId ||
+      rawMsg.sender_user_id ||
+      ''
+  ).trim();
+
+  const personaObj =
+    rawMsg.personaId && typeof rawMsg.personaId === 'object'
+      ? (rawMsg.personaId as Record<string, unknown>)
+      : null;
+  const senderPersonaObj =
+    rawMsg.sender_persona && typeof rawMsg.sender_persona === 'object'
+      ? (rawMsg.sender_persona as Record<string, unknown>)
+      : null;
+  const senderPersonaId = String(
+    personaObj?._id ||
+      personaObj?.id ||
+      senderPersonaObj?._id ||
+      senderPersonaObj?.id ||
+      (typeof rawMsg.personaId === 'string' ? rawMsg.personaId : '') ||
+      rawMsg.persona_id ||
+      rawMsg.senderPersonaId ||
+      rawMsg.sender_persona_id ||
+      ''
+  ).trim();
+
+  const metadata =
+    rawMsg.metadata && typeof rawMsg.metadata === 'object'
+      ? (rawMsg.metadata as Record<string, unknown>)
+      : {};
+  const isAiReply = Boolean(
+    metadata.isAiReply ||
+      rawMsg.aiPersonaId ||
+      rawMsg.ai_persona_id ||
+      personaObj?.isAi ||
+      personaObj?.category === 'ai'
+  );
+
+  return {
+    msgId,
+    senderUserId,
+    senderPersonaId,
+    isAiReply,
+  };
+}
+
+export function isSelfAuthoredMessage(input: SelfAuthoredCheckInput): boolean {
+  if (input.fromSelfEvent) return true;
+  const { msgId, senderUserId, senderPersonaId, isAiReply } = extractSenderIdentifiers(input.rawMsg);
+  if (msgId && input.selfSentMessageIds?.has(msgId)) {
+    return true;
+  }
+
+  // AI 回复消息行在数据库中通常携带触发者的 user_id，不应仅因 user_id 匹配就把别人/后台的 AI 回复误判为“本人发言”
+  if (isAiReply) {
+    return false;
+  }
+
+  const currentUid = input.currentUserId ? String(input.currentUserId).trim() : '';
+  if (currentUid && senderUserId && senderUserId === currentUid) {
+    return true;
+  }
+
+  const activePid = input.activePersonaId ? String(input.activePersonaId).trim() : '';
+  if (activePid && senderPersonaId && senderPersonaId === activePid) {
+    return true;
+  }
+
+  if (senderPersonaId && input.myPersonaIds) {
+    for (const ownPid of input.myPersonaIds) {
+      if (String(ownPid).trim() === senderPersonaId) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 仅依据可见性判断应用是否处于后台：
+ * 绝不使用 `!document.hasFocus()`，防止 Android WebView 收起键盘、弹出 Toast 或点击输入框外区域时失焦误触发提示音。
+ */
+export function isPageVisiblyBackground(
+  doc?: { hidden?: boolean; visibilityState?: string } | null
+): boolean {
+  if (!doc) return false;
+  return Boolean(doc.hidden || (doc.visibilityState !== undefined && doc.visibilityState !== 'visible'));
+}
+
+export function shouldTriggerIncomingMessageAlert(input: IncomingAlertDecisionInput): boolean {
+  if (!input.isNewMessageId || input.isSelf) return false;
+  return input.isPageBackground || !input.isViewingConversation;
+}
+
 export function buildRoomNotificationPayload(params: RoomNotificationInput): RoomNotificationPayload {
   const cleanRoomId = String(params.roomId || '').trim();
   const title = (params.roomName || '').trim() || '万物阁群聊';
@@ -59,6 +206,27 @@ export function buildRoomNotificationPayload(params: RoomNotificationInput): Roo
   return {
     title,
     body,
+    url,
+    tag,
+    group: tag,
+    icon: (params.avatar || '').trim() || '/pwa-192x192.png',
+    id: computeSafeNotificationId(idSeed),
+  };
+}
+
+export function buildDirectMessageNotificationPayload(
+  params: DirectMessageNotificationInput
+): RoomNotificationPayload {
+  const cleanSenderPid = String(params.senderPersonaId || '').trim();
+  const sender = (params.senderName || '').trim() || '好友';
+  const content = (params.content || '').trim() || '发来了一条私聊消息';
+  const url = cleanSenderPid ? `/private-chat/${cleanSenderPid}` : '/chat';
+  const tag = cleanSenderPid ? `dm-${cleanSenderPid}` : 'dm-chat';
+  const idSeed = params.messageId ? `dm-${params.messageId}` : `${tag}-${Date.now()}-${Math.random()}`;
+
+  return {
+    title: `${sender}（私聊）`,
+    body: content,
     url,
     tag,
     group: tag,

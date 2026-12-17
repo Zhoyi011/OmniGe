@@ -2,6 +2,10 @@
 // 将 Supabase PostgreSQL 数据行映射为前端既有业务模型（零 Mock 依赖）
 
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../constants/assets';
+import {
+  resolveForegroundPostAuthor,
+  resolveRoomOwnerPersonaInfo,
+} from '../utils/personaIdentityHelpers';
 import type { Message, Persona, Post, Room, VoiceRoom, Feedback } from './api';
 
 export function mapDbPersona(row: Record<string, any>): Persona {
@@ -97,22 +101,7 @@ export function mapDbPersona(row: Record<string, any>): Persona {
 export function mapDbRoom(row: Record<string, any>): Room {
   const members = Array.isArray(row.room_members) ? row.room_members : [];
   const activeMembers = members.filter((m: any) => !m.status || m.status === 'active');
-  const creatorObj =
-    row.creator && typeof row.creator === 'object'
-      ? row.creator
-      : row.profiles && typeof row.profiles === 'object'
-      ? row.profiles
-      : null;
-  const ownerMember = members.find((m: any) => m.role === 'owner');
-  const resolvedCreatorName =
-    creatorObj?.display_name ||
-    creatorObj?.username ||
-    ownerMember?.profiles?.display_name ||
-    ownerMember?.profiles?.username ||
-    ownerMember?.personas?.display_name ||
-    ownerMember?.personas?.name ||
-    row.creator_name ||
-    undefined;
+  const ownerInfo = resolveRoomOwnerPersonaInfo(row);
 
   return {
     _id: String(row.id),
@@ -122,7 +111,9 @@ export function mapDbRoom(row: Record<string, any>): Room {
     announcement: String(row.announcement || ''),
     createdBy: row.creator_user_id ? String(row.creator_user_id) : undefined,
     creatorUserId: row.creator_user_id ? String(row.creator_user_id) : undefined,
-    creatorName: resolvedCreatorName ? String(resolvedCreatorName) : undefined,
+    creatorPersonaId: ownerInfo.creatorPersonaId,
+    creatorName: ownerInfo.creatorName,
+    creatorAvatar: ownerInfo.creatorAvatar,
     createdAt: String(row.created_at || new Date().toISOString()),
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     isPublic: row.is_public !== false,
@@ -297,19 +288,23 @@ export function mapDbPrivateMessage(row: Record<string, any>): Message & {
 }
 
 export function mapDbPost(row: Record<string, any>, currentUserId?: string): Post {
-  const profile = row.profiles && typeof row.profiles === 'object' ? row.profiles : null;
   const persona = row.personas && typeof row.personas === 'object' ? row.personas : null;
+  const equipped =
+    persona?.equipped && typeof persona.equipped === 'object'
+      ? (persona.equipped as Record<string, any>)
+      : {};
   const likesArr = Array.isArray(row.post_likes) ? row.post_likes : [];
   const likedUserIds = likesArr.map((l: any) => String(l.user_id));
+  const author = resolveForegroundPostAuthor(row);
 
   return {
     _id: String(row.id),
     content: String(row.content || ''),
     images: Array.isArray(row.images) ? row.images : [],
     userId: {
-      _id: String(row.user_id || profile?.id || ''),
-      username: String(profile?.display_name || profile?.username || '旅人'),
-      avatar: profile?.avatar_url || DEFAULT_AVATAR_URL,
+      _id: String(row.user_id || ''),
+      username: author.name,
+      avatar: author.avatar || DEFAULT_AVATAR_URL,
     },
     personaId: persona
       ? {
@@ -317,6 +312,8 @@ export function mapDbPost(row: Record<string, any>, currentUserId?: string): Pos
           name: String(persona.name || '旅人'),
           displayName: String(persona.display_name || persona.name || '旅人'),
           avatar: persona.avatar_url || DEFAULT_AVATAR_URL,
+          avatarFrame: equipped.avatarFrame || undefined,
+          equipped: { avatarFrame: equipped.avatarFrame || undefined },
         }
       : row.persona_id
       ? {

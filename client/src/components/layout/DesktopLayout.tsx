@@ -605,7 +605,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
               {!collapsed && (
                 <div className="flex-1 text-left min-w-0">
                   <p className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-                    {userData?.displayName || userData?.username || t('common.userFallback')}
+                    {t('nav.settingsTitle')}
                   </p>
                 </div>
               )}

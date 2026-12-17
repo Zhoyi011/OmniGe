@@ -7,7 +7,7 @@ import {
   Compass,
   Drama,
   ExternalLink,
-  Mail,
+  Lock,
   MessageSquare,
   PenTool,
   RefreshCw,
@@ -235,26 +235,20 @@ const MobileHome: React.FC = () => {
             <div className="flex items-center gap-4 relative">
               <div className="shrink-0">
                 <AvatarFrame
-                  avatarUrl={userInfo?.avatar || DEFAULT_AVATAR_URL}
-                  frameName={getFrameNameFromUrl(userAvatarFrame)}
+                  avatarUrl={currentPersona?.avatar || DEFAULT_AVATAR_URL}
+                  frameName={getFrameNameFromUrl(
+                    currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame || userAvatarFrame
+                  )}
                   size="lg"
                 />
               </div>
               <div className="min-w-0 flex-1">
-                <h2
-                  className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate"
-                  title={userInfo?.displayName || userInfo?.username}
-                >
-                  {userInfo?.displayName || userInfo?.username || t('common.userFallback')}
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                  {currentPersona?.displayName || currentPersona?.name || t('home.hostLabel')}
                 </h2>
-                {userInfo?.username && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
-                    @{userInfo.username}
-                  </p>
-                )}
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-1.5 flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                  <span className="font-mono truncate">{userInfo?.email || t('settings.unbound')}</span>
+                  <Lock className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span className="truncate">账号名与邮箱已隐私保护（设置页可见）</span>
                 </p>
               </div>
             </div>

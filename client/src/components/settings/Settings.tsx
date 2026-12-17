@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { PlayCircle, ChevronDown, ExternalLink, AlertCircle, Camera, Loader2 } from 'lucide-react';
 import { authApi, type User, type UserSettings } from '../../services/api';
 import { userApi } from '../../services/userApi';
+import { notificationService } from '../../services/Notification';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import toast from 'react-hot-toast';
@@ -468,6 +469,10 @@ const Settings: React.FC = () => {
         notifications: settings.notifications,
         soundEnabled: settings.soundEnabled,
         defaultTranslate: settings.defaultTranslate
+      });
+      notificationService.saveConfig({
+        desktopEnabled: settings.notifications,
+        soundEnabled: settings.soundEnabled,
       });
       toast.success('设置已保存');
     } catch (error) {

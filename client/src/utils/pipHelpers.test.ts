@@ -5,8 +5,11 @@ import {
   cyclePipTierPreference,
   getPipTierLabel,
   isTinyViewportForNativePip,
+  isWebPipDebugEnabled,
   resolveEffectivePipTier,
+  resolvePipCapability,
   resolvePipMinimalLyricLine,
+  resolvePipSurfaceState,
   shouldSuppressPrivacyLockForPip,
 } from './pipHelpers';
 
@@ -67,17 +70,41 @@ test('getPipTierLabel and viewport classification return expected values', () =>
   assert.equal(PIP_PREVIEW_DIMENSIONS.standard.width < PIP_PREVIEW_DIMENSIONS.wide.width, true);
 });
 
-test('shouldSuppressPrivacyLockForPip suppresses privacy lock during PiP mode or tiny OS PiP viewport', () => {
+test('shouldSuppressPrivacyLockForPip suppresses privacy lock during PiP mode or tiny native OS PiP viewport only', () => {
   assert.equal(
-    shouldSuppressPrivacyLockForPip({ isPipMode: true, viewportWidth: 1440, viewportHeight: 900 }),
+    shouldSuppressPrivacyLockForPip({
+      isPipMode: true,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+      isNativePlatform: false,
+    }),
     true
   );
   assert.equal(
-    shouldSuppressPrivacyLockForPip({ isPipMode: false, viewportWidth: 280, viewportHeight: 158 }),
+    shouldSuppressPrivacyLockForPip({
+      isPipMode: false,
+      viewportWidth: 280,
+      viewportHeight: 158,
+      isNativePlatform: true,
+    }),
     true
   );
   assert.equal(
-    shouldSuppressPrivacyLockForPip({ isPipMode: false, viewportWidth: 390, viewportHeight: 844 }),
+    shouldSuppressPrivacyLockForPip({
+      isPipMode: false,
+      viewportWidth: 280,
+      viewportHeight: 158,
+      isNativePlatform: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSuppressPrivacyLockForPip({
+      isPipMode: false,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      isNativePlatform: true,
+    }),
     false
   );
 });
@@ -94,4 +121,117 @@ test('resolvePipMinimalLyricLine extracts non-empty synced lyric line and hides 
   assert.equal(resolvePipMinimalLyricLine({ status: 'synced', lines, activeIndex: -1 }), '');
   assert.equal(resolvePipMinimalLyricLine({ status: 'static', lines, activeIndex: 1 }), '');
   assert.equal(resolvePipMinimalLyricLine({ status: 'empty', lines: [], activeIndex: 0 }), '');
+});
+
+test('isWebPipDebugEnabled stays off by default and enables only with explicit flag', () => {
+  assert.equal(isWebPipDebugEnabled('', undefined), false);
+  assert.equal(isWebPipDebugEnabled('?room=123&tab=chat', 'false'), false);
+  assert.equal(isWebPipDebugEnabled('?debugPip=0', undefined), false);
+  assert.equal(isWebPipDebugEnabled('?debugPip=1', undefined), true);
+  assert.equal(isWebPipDebugEnabled('?foo=bar&debugPip=true', undefined), true);
+  assert.equal(isWebPipDebugEnabled('', 'true'), true);
+  assert.equal(isWebPipDebugEnabled('', true), true);
+});
+
+test('resolvePipCapability gates PiP strictly to supported native Capacitor or explicit Web debug opt-in', () => {
+  assert.deepEqual(
+    resolvePipCapability({
+      isNativePlatform: false,
+      nativePluginSupported: false,
+      webDebugEnabled: false,
+    }),
+    { pipSupported: false, canUseNativePip: false, canUseWebPipPreview: false }
+  );
+
+  // Even if something claimed plugin support on non-native web, stay disabled unless debug opt-in
+  assert.deepEqual(
+    resolvePipCapability({
+      isNativePlatform: false,
+      nativePluginSupported: true,
+      webDebugEnabled: false,
+    }),
+    { pipSupported: false, canUseNativePip: false, canUseWebPipPreview: false }
+  );
+
+  // Android Capacitor with supported PiP
+  assert.deepEqual(
+    resolvePipCapability({
+      isNativePlatform: true,
+      nativePluginSupported: true,
+      webDebugEnabled: true,
+    }),
+    { pipSupported: true, canUseNativePip: true, canUseWebPipPreview: false }
+  );
+
+  // Android Capacitor where native device/OS reports pipSupported = false
+  assert.deepEqual(
+    resolvePipCapability({
+      isNativePlatform: true,
+      nativePluginSupported: false,
+      webDebugEnabled: true,
+    }),
+    { pipSupported: false, canUseNativePip: false, canUseWebPipPreview: false }
+  );
+
+  // Explicit Web debug opt-in
+  assert.deepEqual(
+    resolvePipCapability({
+      isNativePlatform: false,
+      nativePluginSupported: false,
+      webDebugEnabled: true,
+    }),
+    { pipSupported: true, canUseNativePip: false, canUseWebPipPreview: true }
+  );
+});
+
+test('resolvePipSurfaceState prevents PiP surface or preview toolbar on normal Web/PWA even at tiny viewports', () => {
+  assert.deepEqual(
+    resolvePipSurfaceState({
+      isNativePlatform: false,
+      isNativePip: false,
+      webPipPreviewActive: true,
+      canUseWebPipPreview: false,
+      viewportWidth: 280,
+      viewportHeight: 158,
+    }),
+    { isOsPipViewport: false, isPipSurfaceActive: false, isFullBleedPip: false }
+  );
+
+  // Android native OS PiP via pipModeChanged or tiny PiP window always uses full-bleed PiP without Web preview bar
+  assert.deepEqual(
+    resolvePipSurfaceState({
+      isNativePlatform: true,
+      isNativePip: true,
+      webPipPreviewActive: true,
+      canUseWebPipPreview: false,
+      viewportWidth: 280,
+      viewportHeight: 158,
+    }),
+    { isOsPipViewport: true, isPipSurfaceActive: true, isFullBleedPip: true }
+  );
+
+  assert.deepEqual(
+    resolvePipSurfaceState({
+      isNativePlatform: true,
+      isNativePip: false,
+      webPipPreviewActive: false,
+      canUseWebPipPreview: false,
+      viewportWidth: 280,
+      viewportHeight: 158,
+    }),
+    { isOsPipViewport: true, isPipSurfaceActive: true, isFullBleedPip: true }
+  );
+
+  // Explicit Web debug preview renders non-full-bleed preview surface on Web
+  assert.deepEqual(
+    resolvePipSurfaceState({
+      isNativePlatform: false,
+      isNativePip: false,
+      webPipPreviewActive: true,
+      canUseWebPipPreview: true,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    }),
+    { isOsPipViewport: false, isPipSurfaceActive: true, isFullBleedPip: false }
+  );
 });

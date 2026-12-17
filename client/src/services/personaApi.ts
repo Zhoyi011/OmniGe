@@ -117,7 +117,8 @@ export interface AiPersonaReviewResult {
   suggestedComment: string;
 }
 
-const PERSONA_SELECT =
+const PERSONA_SELECT = '*';
+const ADMIN_PERSONA_SELECT =
   '*, profiles!personas_user_id_fkey(id, username, display_name, avatar_url)';
 
 async function getCurrentUserId(): Promise<string> {
@@ -487,7 +488,7 @@ export const personaApi = {
   getPending: async (_signal?: AbortSignal): Promise<Persona[]> => {
     const { data, error } = await supabase
       .from('personas')
-      .select(PERSONA_SELECT)
+      .select(ADMIN_PERSONA_SELECT)
       .eq('status', 'pending')
       .order('created_at', { ascending: false });
 
@@ -511,7 +512,7 @@ export const personaApi = {
       .from('personas')
       .update(fullPayload)
       .eq('id', id)
-      .select(PERSONA_SELECT)
+      .select(ADMIN_PERSONA_SELECT)
       .single();
 
     if (error) {
@@ -520,7 +521,7 @@ export const personaApi = {
         .from('personas')
         .update({ status })
         .eq('id', id)
-        .select(PERSONA_SELECT)
+        .select(ADMIN_PERSONA_SELECT)
         .single();
       if (fallback.error) throw fallback.error;
       updatedData = fallback.data as Record<string, any>;
@@ -666,7 +667,7 @@ export const personaApi = {
     const { data, count, error } = await supabase
       .from('posts')
       .select(
-        '*, profiles!posts_user_id_fkey(id, username, display_name, avatar_url), personas(id, name, display_name, avatar_url), post_likes(user_id)',
+        '*, personas(id, name, display_name, avatar_url, equipped), post_likes(user_id)',
         { count: 'exact' }
       )
       .eq('persona_id', personaId)

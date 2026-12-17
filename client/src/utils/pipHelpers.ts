@@ -77,12 +77,85 @@ export function isTinyViewportForNativePip(width: number, height: number): boole
   return Number.isFinite(width) && Number.isFinite(height) && width <= 480 && height <= 340;
 }
 
+export function isWebPipDebugEnabled(
+  search?: string,
+  envFlag?: string | boolean
+): boolean {
+  if (envFlag === true || envFlag === 'true' || envFlag === '1') {
+    return true;
+  }
+  if (!search || typeof search !== 'string') {
+    return false;
+  }
+  try {
+    const query = search.startsWith('?') ? search.slice(1) : search;
+    const params = new URLSearchParams(query);
+    const value = (params.get('debugPip') || '').trim().toLowerCase();
+    return value === '1' || value === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export interface PipCapabilityState {
+  pipSupported: boolean;
+  canUseNativePip: boolean;
+  canUseWebPipPreview: boolean;
+}
+
+export function resolvePipCapability(params: {
+  isNativePlatform: boolean;
+  nativePluginSupported: boolean;
+  webDebugEnabled?: boolean;
+}): PipCapabilityState {
+  const canUseNativePip = Boolean(params.isNativePlatform && params.nativePluginSupported);
+  const canUseWebPipPreview = Boolean(!params.isNativePlatform && params.webDebugEnabled);
+  return {
+    pipSupported: canUseNativePip || canUseWebPipPreview,
+    canUseNativePip,
+    canUseWebPipPreview,
+  };
+}
+
+export function resolvePipSurfaceState(params: {
+  isNativePlatform: boolean;
+  isNativePip: boolean;
+  webPipPreviewActive: boolean;
+  canUseWebPipPreview: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+}): {
+  isOsPipViewport: boolean;
+  isPipSurfaceActive: boolean;
+  isFullBleedPip: boolean;
+} {
+  const isOsPipViewport =
+    Boolean(params.isNativePlatform) &&
+    isTinyViewportForNativePip(params.viewportWidth, params.viewportHeight);
+  const allowNativeSurface = Boolean(
+    params.isNativePlatform && (params.isNativePip || isOsPipViewport)
+  );
+  const allowWebPreview = Boolean(
+    !params.isNativePlatform && params.canUseWebPipPreview && params.webPipPreviewActive
+  );
+  return {
+    isOsPipViewport,
+    isPipSurfaceActive: allowNativeSurface || allowWebPreview,
+    isFullBleedPip: allowNativeSurface,
+  };
+}
+
 export function shouldSuppressPrivacyLockForPip(params: {
   isPipMode: boolean;
   viewportWidth: number;
   viewportHeight: number;
+  isNativePlatform?: boolean;
 }): boolean {
-  return Boolean(params.isPipMode || isTinyViewportForNativePip(params.viewportWidth, params.viewportHeight));
+  return Boolean(
+    params.isPipMode ||
+      (params.isNativePlatform &&
+        isTinyViewportForNativePip(params.viewportWidth, params.viewportHeight))
+  );
 }
 
 export function resolvePipMinimalLyricLine(params: {

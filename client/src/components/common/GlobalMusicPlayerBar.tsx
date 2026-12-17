@@ -23,15 +23,16 @@ import {
   Maximize2,
   SlidersHorizontal,
 } from 'lucide-react';
+import { isCapacitorNative } from '../../lib/supabase';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
 import {
   PIP_PREVIEW_DIMENSIONS,
   getPipTierLabel,
-  isTinyViewportForNativePip,
   resolveEffectivePipTier,
   resolvePipMinimalLyricLine,
+  resolvePipSurfaceState,
   type PipPreviewSizePreset,
 } from '../../utils/pipHelpers';
 
@@ -176,6 +177,9 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     isLyricsOpen,
     isVideoOpen,
     isMinimized,
+    pipSupported,
+    canUseWebPipPreview,
+    webPipPreviewActive,
     isPipMode,
     isNativePip,
     pipTierPreference,
@@ -582,9 +586,14 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     }
   }, []);
 
-  const isOsPipViewport = isTinyViewportForNativePip(viewport.width, viewport.height);
-  const isPipSurfaceActive = Boolean(isPipMode || (isNativePip && isOsPipViewport) || isOsPipViewport);
-  const isFullBleedPip = Boolean(isPipSurfaceActive && (isNativePip || isOsPipViewport));
+  const { isPipSurfaceActive, isFullBleedPip } = resolvePipSurfaceState({
+    isNativePlatform: isCapacitorNative(),
+    isNativePip,
+    webPipPreviewActive,
+    canUseWebPipPreview,
+    viewportWidth: viewport.width,
+    viewportHeight: viewport.height,
+  });
 
   const pipWindowSize = useMemo(() => {
     if (isFullBleedPip) {
@@ -678,8 +687,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
         }}
       />
 
-      {/* Desktop/Web PiP Preview Controls (hidden inside native OS PiP viewport) */}
-      {isPipSurfaceActive && !isFullBleedPip && (
+      {/* Explicit Developer Debug Web PiP Preview Controls (never shown on Android native or normal Web/PWA) */}
+      {isPipSurfaceActive && !isFullBleedPip && canUseWebPipPreview && (
         <div
           data-no-drag="true"
           className="pointer-events-auto mb-2 flex flex-wrap items-center justify-end gap-1.5 rounded-xl bg-slate-900/75 border border-white/15 px-2.5 py-1.5 text-[11px] text-slate-100 shadow-lg shadow-slate-950/25 backdrop-blur-xl backdrop-saturate-150"
@@ -831,15 +840,17 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   <span>{isVideoOpen ? '收起视频' : '画面'}</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => void enterPipMode()}
-                className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                title="进入画中画模式"
-                aria-label="进入画中画"
-              >
-                <PictureInPicture2 className="w-3.5 h-3.5" />
-              </button>
+              {pipSupported && (
+                <button
+                  type="button"
+                  onClick={() => void enterPipMode()}
+                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                  title="进入画中画模式"
+                  aria-label="进入画中画"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => openLink(currentTrack.videoUrl)}
@@ -1536,16 +1547,18 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  data-no-drag="true"
-                  onClick={() => void enterPipMode()}
-                  className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                  title="画中画模式"
-                  aria-label="画中画模式"
-                >
-                  <PictureInPicture2 className="w-4 h-4" />
-                </button>
+                {pipSupported && (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    onClick={() => void enterPipMode()}
+                    className="min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                    title="画中画模式"
+                    aria-label="画中画模式"
+                  >
+                    <PictureInPicture2 className="w-4 h-4" />
+                  </button>
+                )}
 
                 <button
                   type="button"

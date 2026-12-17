@@ -284,14 +284,14 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
           >
             <div className="flex items-start gap-3">
               <AvatarFrame
-                avatarUrl={post.userId?.avatar || (post as any).personaId?.avatar || DEFAULT_AVATAR_URL}
+                avatarUrl={(post as any).personaId?.avatar || DEFAULT_AVATAR_URL}
                 frameName={getFrameNameFromUrl((post as any).personaId?.avatarFrame || (post as any).personaId?.equipped?.avatarFrame || (post as any).equippedAvatarFrame)}
                 size="sm"
               />
               <div className="flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-gray-800 dark:text-gray-200">
-                    {post.userId?.username || '用户'}
+                    {(post as any).personaId?.displayName || (post as any).personaId?.name || '旅人'}
                   </span>
                   <span className="text-xs text-gray-400 dark:text-gray-500">
                     {formatTimeAgo(post.createdAt)}

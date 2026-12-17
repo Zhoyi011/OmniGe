@@ -54,12 +54,22 @@ export interface NativePipModeEvent {
   inPictureInPicture: boolean;
 }
 
+export interface NativeMediaStatusResult {
+  active?: boolean;
+  serviceRunning?: boolean;
+  foregroundActive?: boolean;
+  notificationsEnabled?: boolean;
+  pipSupported?: boolean;
+  inPictureInPicture?: boolean;
+}
+
 interface MediaPlaybackPluginBridge {
   startOrUpdate: (payload: NativeMediaPlaybackPayload) => Promise<NativeMediaSyncResult | void>;
   updatePosition?: (payload: { currentTime: number; duration?: number; sessionId?: number }) => Promise<void>;
   setPlaying?: (payload: { isPlaying: boolean }) => Promise<void>;
   seekTo?: (payload: { seconds: number }) => Promise<void>;
   enterPictureInPicture?: () => Promise<{ supported?: boolean; entered?: boolean } | void>;
+  getStatus?: () => Promise<NativeMediaStatusResult | void>;
   stop: () => Promise<void>;
   addListener: ((
     eventName: 'mediaAction',
@@ -272,6 +282,11 @@ export function resolveEffectiveNativePlayingState(params: {
 class NativeMediaService {
   private cachedMediaPlugin: MediaPlaybackPluginBridge | null = null;
   private cachedAppPlugin: CapacitorAppPluginBridge | null = null;
+  private cachedPipSupported: boolean = false;
+
+  get pipSupported(): boolean {
+    return isCapacitorNative() && this.cachedPipSupported;
+  }
 
   private async resolveMediaPlugin(): Promise<MediaPlaybackPluginBridge | null> {
     if (!isCapacitorNative() || typeof window === 'undefined') return null;
@@ -505,18 +520,54 @@ class NativeMediaService {
     };
   }
 
+  async getPipCapability(): Promise<{ pipSupported: boolean; inPictureInPicture: boolean }> {
+    if (!isCapacitorNative()) {
+      this.cachedPipSupported = false;
+      return { pipSupported: false, inPictureInPicture: false };
+    }
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin) {
+        this.cachedPipSupported = false;
+        return { pipSupported: false, inPictureInPicture: false };
+      }
+      if (typeof plugin.getStatus === 'function') {
+        const status = await plugin.getStatus();
+        const supported = Boolean(status && typeof status === 'object' && status.pipSupported);
+        const inPip = Boolean(status && typeof status === 'object' && status.inPictureInPicture);
+        this.cachedPipSupported = supported;
+        return { pipSupported: supported, inPictureInPicture: inPip };
+      }
+      const fallbackSupported = typeof plugin.enterPictureInPicture === 'function';
+      this.cachedPipSupported = fallbackSupported;
+      return { pipSupported: fallbackSupported, inPictureInPicture: false };
+    } catch {
+      this.cachedPipSupported = false;
+      return { pipSupported: false, inPictureInPicture: false };
+    }
+  }
+
+  async checkPipSupport(): Promise<boolean> {
+    const res = await this.getPipCapability();
+    return res.pipSupported;
+  }
+
   async enterPictureInPicture(): Promise<{ supported: boolean; entered: boolean }> {
     if (!isCapacitorNative()) {
+      this.cachedPipSupported = false;
       return { supported: false, entered: false };
     }
     try {
       const plugin = await this.resolveMediaPlugin();
       if (!plugin || typeof plugin.enterPictureInPicture !== 'function') {
+        this.cachedPipSupported = false;
         return { supported: false, entered: false };
       }
       const res = await plugin.enterPictureInPicture();
+      const supported = Boolean(res && typeof res === 'object' ? res.supported : true);
+      this.cachedPipSupported = supported;
       return {
-        supported: Boolean(res && typeof res === 'object' ? res.supported : true),
+        supported,
         entered: Boolean(res && typeof res === 'object' ? res.entered : false),
       };
     } catch {

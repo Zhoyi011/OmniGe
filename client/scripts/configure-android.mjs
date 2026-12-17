@@ -124,6 +124,19 @@ if (fs.existsSync(manifestPath)) {
     }
   }
 
+  if (!manifest.includes('com.capacitorjs.localnotifications.default_icon')) {
+    const notifIconMeta = `
+        <!-- OMNIGE_NOTIFICATION_DEFAULT_ICON -->
+        <meta-data
+            android:name="com.capacitorjs.localnotifications.default_icon"
+            android:resource="@drawable/ic_stat_omnige" />`;
+    if (manifest.includes('</application>')) {
+      manifest = manifest.replace(/(<\/application>)/, `${notifIconMeta}\n    $1`);
+      manifestChanged = true;
+      console.log('✅ [configure-android] Added LocalNotifications default_icon meta-data to AndroidManifest.xml');
+    }
+  }
+
   // Ensure MainActivity supports Picture-in-Picture and comprehensive configChanges so entering/exiting PiP never destroys WebView/playback
   const activityRegex = /<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>/;
   const activityMatch = manifest.match(activityRegex);
@@ -1681,15 +1694,26 @@ public class MediaPlaybackForegroundService extends Service {
 
   const mediaPluginJava = `${packageDecl}
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.media.AudioAttributes;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.webkit.WebView;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
@@ -1702,9 +1726,16 @@ import java.lang.ref.WeakReference;
 @CapacitorPlugin(name = "MediaPlayback")
 public class MediaPlaybackPlugin extends Plugin {
     private static final String TAG = "OmniGeMedia";
+    public static final String CHAT_CHANNEL_ID = "omnige_chat_channel";
+    public static final String EXTRA_NOTIF_URL = "omnigeNotifUrl";
+    public static final String EXTRA_NOTIF_OPEN_MAILBOX = "omnigeNotifOpenMailbox";
+    public static final int REQ_POST_NOTIFICATIONS = 9033;
     private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean playbackActive = false;
     private static volatile long activeSessionSeq = 0L;
+    private static volatile PluginCall pendingNotificationPermissionCall = null;
+    private static volatile String pendingNotificationTapUrl = null;
+    private static volatile boolean pendingNotificationTapMailbox = false;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static boolean isPlaybackActive() {
@@ -1826,10 +1857,90 @@ public class MediaPlaybackPlugin extends Plugin {
         return nm == null || nm.areNotificationsEnabled();
     }
 
+    public static void ensureChatNotificationChannel(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel existing = nm.getNotificationChannel(CHAT_CHANNEL_ID);
+        if (existing != null) return;
+        NotificationChannel channel = new NotificationChannel(
+            CHAT_CHANNEL_ID,
+            "万物阁聊天通知",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        channel.setDescription("群聊与私聊消息高优先级横幅与提示音通知");
+        channel.enableVibration(true);
+        channel.enableLights(true);
+        channel.setLightColor(Color.parseColor("#0EA5E9"));
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        AudioAttributes attrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+        channel.setSound(Settings.System.DEFAULT_NOTIFICATION_URI, attrs);
+        nm.createNotificationChannel(channel);
+        Log.i(TAG, "Created native notification channel: " + CHAT_CHANNEL_ID);
+    }
+
+    private static String resolveNotificationPermissionDisplay(Context ctx) {
+        if (ctx == null) return "default";
+        boolean appEnabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean granted =
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                return "prompt";
+            }
+            return appEnabled ? "granted" : "denied";
+        }
+        return appEnabled ? "granted" : "denied";
+    }
+
+    public static void handleNotificationPermissionResult(int requestCode, int[] grantResults) {
+        if (requestCode != REQ_POST_NOTIFICATIONS) return;
+        PluginCall call = pendingNotificationPermissionCall;
+        pendingNotificationPermissionCall = null;
+        if (call == null) return;
+        MediaPlaybackPlugin plugin = activeInstance.get();
+        Context ctx = plugin != null ? plugin.getContext() : null;
+        boolean granted =
+            grantResults != null &&
+            grantResults.length > 0 &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        JSObject ret = new JSObject();
+        ret.put("display", granted ? "granted" : "denied");
+        ret.put("notificationsEnabled", granted && (ctx == null || NotificationManagerCompat.from(ctx).areNotificationsEnabled()));
+        call.resolve(ret);
+    }
+
+    public static void captureNotificationIntent(Intent intent) {
+        if (intent == null) return;
+        String url = intent.getStringExtra(EXTRA_NOTIF_URL);
+        if (url == null || url.trim().isEmpty()) return;
+        boolean openMailbox = intent.getBooleanExtra(EXTRA_NOTIF_OPEN_MAILBOX, false);
+        intent.removeExtra(EXTRA_NOTIF_URL);
+        intent.removeExtra(EXTRA_NOTIF_OPEN_MAILBOX);
+
+        MediaPlaybackPlugin plugin = activeInstance.get();
+        if (plugin != null) {
+            mainHandler.post(() -> {
+                JSObject payload = new JSObject();
+                payload.put("url", url);
+                payload.put("openMailbox", openMailbox);
+                plugin.notifyListeners("chatNotificationTapped", payload, true);
+            });
+        } else {
+            pendingNotificationTapUrl = url;
+            pendingNotificationTapMailbox = openMailbox;
+        }
+    }
+
     @Override
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+        ensureChatNotificationChannel(getContext());
         Log.i(TAG, "MediaPlaybackPlugin loaded");
     }
 
@@ -2031,6 +2142,140 @@ public class MediaPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void ensureChatNotificationChannel(PluginCall call) {
+        ensureChatNotificationChannel(getContext());
+        JSObject ret = new JSObject();
+        ret.put("channelId", CHAT_CHANNEL_ID);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getNotificationStatus(PluginCall call) {
+        Context ctx = getContext();
+        String display = resolveNotificationPermissionDisplay(ctx);
+        JSObject ret = new JSObject();
+        ret.put("display", display);
+        ret.put("notificationsEnabled", areAppNotificationsEnabled(ctx));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestChatNotificationPermission(PluginCall call) {
+        Context ctx = getContext();
+        Activity act = getActivity();
+        ensureChatNotificationChannel(ctx);
+        if (Build.VERSION.SDK_INT < 33 || ctx == null || act == null) {
+            JSObject ret = new JSObject();
+            ret.put("display", resolveNotificationPermissionDisplay(ctx));
+            ret.put("notificationsEnabled", areAppNotificationsEnabled(ctx));
+            call.resolve(ret);
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("display", areAppNotificationsEnabled(ctx) ? "granted" : "denied");
+            ret.put("notificationsEnabled", areAppNotificationsEnabled(ctx));
+            call.resolve(ret);
+            return;
+        }
+        pendingNotificationPermissionCall = call;
+        mainHandler.post(() -> {
+            try {
+                ActivityCompat.requestPermissions(
+                    act,
+                    new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                    REQ_POST_NOTIFICATIONS
+                );
+            } catch (RuntimeException err) {
+                pendingNotificationPermissionCall = null;
+                call.reject("Failed to request POST_NOTIFICATIONS: " + err.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void showChatNotification(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(new JSObject().put("shown", false));
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            call.resolve(new JSObject().put("shown", false).put("reason", "permission_denied"));
+            return;
+        }
+        if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+            call.resolve(new JSObject().put("shown", false).put("reason", "notifications_disabled"));
+            return;
+        }
+
+        ensureChatNotificationChannel(ctx);
+        int notifId = call.getInt("id", (int) (System.currentTimeMillis() & 0x7fffffff));
+        if (notifId <= 0) notifId = 1;
+        String title = call.getString("title", "万物阁新消息");
+        String body = call.getString("body", "");
+        String group = call.getString("group", "");
+        String url = call.getString("url", "/chat");
+        boolean openMailbox = Boolean.TRUE.equals(call.getBoolean("openMailbox", false));
+
+        int iconResId = ctx.getResources().getIdentifier("ic_stat_omnige", "drawable", ctx.getPackageName());
+        if (iconResId == 0) {
+            iconResId = android.R.drawable.ic_dialog_info;
+        }
+
+        Intent launchIntent = new Intent(ctx, MainActivity.class);
+        launchIntent.setAction(Intent.ACTION_MAIN);
+        launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launchIntent.putExtra(EXTRA_NOTIF_URL, url);
+        launchIntent.putExtra(EXTRA_NOTIF_OPEN_MAILBOX, openMailbox);
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, launchIntent, piFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHAT_CHANNEL_ID)
+            .setSmallIcon(iconResId)
+            .setColor(Color.parseColor("#0EA5E9"))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent);
+
+        if (group != null && !group.trim().isEmpty()) {
+            builder.setGroup(group);
+        }
+
+        try {
+            NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
+            call.resolve(new JSObject().put("shown", true).put("id", notifId));
+        } catch (SecurityException secErr) {
+            call.resolve(new JSObject().put("shown", false).put("reason", secErr.getMessage()));
+        }
+    }
+
+    @PluginMethod
+    public void consumePendingNotificationTap(PluginCall call) {
+        JSObject ret = new JSObject();
+        if (pendingNotificationTapUrl != null && !pendingNotificationTapUrl.trim().isEmpty()) {
+            ret.put("url", pendingNotificationTapUrl);
+            ret.put("openMailbox", pendingNotificationTapMailbox);
+            pendingNotificationTapUrl = null;
+            pendingNotificationTapMailbox = false;
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         Activity act = getActivity();
         boolean pipSupported = act instanceof MainActivity && ((MainActivity) act).isPipSupported();
@@ -2054,7 +2299,7 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackPlugin.java'), mediaPluginJava, 'utf-8');
   console.log('✅ [configure-android] Generated MediaPlaybackForegroundService.java & MediaPlaybackPlugin.java');
 
-  // Ensure crisp monochrome notification icon drawable exists for MediaStyle smallIcon
+  // Ensure crisp monochrome notification icon drawables exist for MediaStyle and chat LocalNotifications
   const drawableDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'drawable');
   fs.mkdirSync(drawableDir, { recursive: true });
   const mediaSmallIconXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -2069,9 +2314,22 @@ public class MediaPlaybackPlugin extends Plugin {
 </vector>
 `;
   fs.writeFileSync(path.join(drawableDir, 'ic_omnige_media.xml'), mediaSmallIconXml, 'utf-8');
-  console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml for MediaStyle notification');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V8_PIP')) {
+  const chatSmallIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20,2H4C2.9,2 2,2.9 2,4v18l4,-4h14c1.1,0 2,-0.9 2,-2V4C22,2.9 21.1,2 20,2zM13,11.5L12,14l-1,-2.5L8.5,10.5L11,9.5L12,7l1,2.5l2.5,1L13,11.5z" />
+</vector>
+`;
+  fs.writeFileSync(path.join(drawableDir, 'ic_stat_omnige.xml'), chatSmallIconXml, 'utf-8');
+  console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml & drawable/ic_stat_omnige.xml');
+
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V9_NOTIFY')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
@@ -2099,7 +2357,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V8_PIP
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V9_NOTIFY
     private static final String TAG = "OmniGeMedia";
     private static final String ACTION_PIP_PREV = "com.omnige.app.pip.ACTION_PREV";
     private static final String ACTION_PIP_TOGGLE = "com.omnige.app.pip.ACTION_TOGGLE";
@@ -2260,9 +2518,12 @@ public class MainActivity extends BridgeActivity {
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode();
         boolean shouldKeepAlive = active || inPip || forceInPip;
         Log.i(TAG, "MainActivity." + phase + ": playbackActive=" + active + " inPip=" + inPip);
-        if (!shouldKeepAlive || this.bridge == null) return;
+        if (this.bridge == null) return;
         final WebView webView = this.bridge.getWebView();
         if (webView == null) return;
+        // 即使未播放音乐，也避免 onPause/onStop 立即冻结 WebView 定时器，确保后台阶段实时消息仍可触发系统原生通知
+        webView.resumeTimers();
+        if (!shouldKeepAlive) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         }
@@ -2281,10 +2542,12 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaPlaybackPlugin.class);
         super.onCreate(savedInstanceState);
+        MediaPlaybackPlugin.ensureChatNotificationChannel(this);
+        MediaPlaybackPlugin.captureNotificationIntent(getIntent());
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         registerPipControlReceiver();
         refreshPictureInPictureParams();
-        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin & V8 PiP initialized");
+        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin, V9 Notify Channel & PiP initialized");
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
@@ -2317,6 +2580,19 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+    }
+
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        MediaPlaybackPlugin.captureNotificationIntent(intent);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        MediaPlaybackPlugin.handleNotificationPermissionResult(requestCode, grantResults);
     }
 
     @Override
@@ -2373,7 +2649,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V8_PIP) with BroadcastReceiver RemoteActions + PiP WebView keep-alive + MediaPlaybackPlugin');
+    console.log('✅ [configure-android] Patched MainActivity.java (V9_NOTIFY) with BroadcastReceiver RemoteActions + Notification Channel/Permission + WebView keep-alive + MediaPlaybackPlugin');
   }
 }
 
@@ -2533,12 +2809,17 @@ if (!googleWebClientId) {
     console.log('✅ [configure-android] Created values/strings.xml with server_client_id');
   }
 
-  // Sync effective GoogleAuth options into android/app/src/main/assets/capacitor.config.json
+  // Sync effective GoogleAuth & LocalNotifications options into android/app/src/main/assets/capacitor.config.json
   const syncedCapConfigPath = path.join(androidDir, 'app', 'src', 'main', 'assets', 'capacitor.config.json');
   if (fs.existsSync(syncedCapConfigPath)) {
     try {
       const capConfig = JSON.parse(fs.readFileSync(syncedCapConfigPath, 'utf-8'));
       capConfig.plugins = capConfig.plugins || {};
+      capConfig.plugins.LocalNotifications = {
+        ...(capConfig.plugins.LocalNotifications || {}),
+        smallIcon: 'ic_stat_omnige',
+        iconColor: '#0EA5E9',
+      };
       capConfig.plugins.GoogleAuth = {
         ...(capConfig.plugins.GoogleAuth || {}),
         scopes: ['profile', 'email'],
@@ -2547,7 +2828,7 @@ if (!googleWebClientId) {
         forceCodeForRefreshToken: false,
       };
       fs.writeFileSync(syncedCapConfigPath, `${JSON.stringify(capConfig, null, 2)}\n`, 'utf-8');
-      console.log('✅ [configure-android] Synced GoogleAuth Web Client ID into assets/capacitor.config.json');
+      console.log('✅ [configure-android] Synced LocalNotifications & GoogleAuth into assets/capacitor.config.json');
     } catch (err) {
       console.warn('⚠️ [configure-android] Failed to update assets/capacitor.config.json:', err);
     }

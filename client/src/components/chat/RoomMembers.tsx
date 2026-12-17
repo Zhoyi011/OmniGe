@@ -166,7 +166,7 @@ const RoomMembers = () => {
     const release = p2pHistorySync.joinRoom(roomId, roomName, {
       userId: userInfo._id,
       personaId: currentPersona?._id,
-      personaName: currentPersona?.displayName || currentPersona?.name || userInfo.displayName || userInfo.username || '旅人',
+      personaName: currentPersona?.displayName || currentPersona?.name || '旅人',
       personaAvatar: currentPersona?.avatar,
     });
     const syncPeers = () => setP2pPeers(p2pHistorySync.getPeers(roomId));
@@ -176,9 +176,13 @@ const RoomMembers = () => {
       unsub();
       release();
     };
-  }, [roomId, roomName, userInfo?._id, userInfo?.displayName, userInfo?.username, currentPersona?._id, currentPersona?.displayName, currentPersona?.name, currentPersona?.avatar]);
+  }, [roomId, roomName, userInfo?._id, currentPersona?._id, currentPersona?.displayName, currentPersona?.name, currentPersona?.avatar]);
 
   const handleSetAdmin = async (member: Member, makeAdmin: boolean) => {
+    if (makeAdmin && member.personaId?.category === 'ai') {
+      toast.error('AI 角色仅可作为普通成员，不能设为管理员');
+      return;
+    }
     try {
       const nextRole = makeAdmin ? 'admin' : 'member';
       const { error } = await supabase
@@ -209,6 +213,10 @@ const RoomMembers = () => {
   };
 
   const handleTransferOwner = async (targetMember: Member) => {
+    if (targetMember.personaId?.category === 'ai') {
+      toast.error('不可将群主转让给 AI 角色');
+      return;
+    }
     try {
       const currentOwner = members.find((m) => m.role === 'owner');
       await supabase.from('room_members').update({ role: 'owner' }).eq('id', targetMember._id);
@@ -216,7 +224,29 @@ const RoomMembers = () => {
         await supabase.from('room_members').update({ role: 'member' }).eq('id', currentOwner._id);
       }
       if (roomId) {
-        await supabase.from('rooms').update({ creator_user_id: targetMember.userId }).eq('id', roomId);
+        const { data: roomRow } = await supabase
+          .from('rooms')
+          .select('settings')
+          .eq('id', roomId)
+          .maybeSingle();
+        const prevSettings =
+          roomRow?.settings && typeof roomRow.settings === 'object'
+            ? (roomRow.settings as Record<string, any>)
+            : {};
+        const nextPersonaName =
+          targetMember.personaId?.displayName || targetMember.personaId?.name || '星海群主';
+        await supabase
+          .from('rooms')
+          .update({
+            creator_user_id: targetMember.userId,
+            settings: {
+              ...prevSettings,
+              creatorPersonaId: targetMember.personaId?._id || null,
+              creatorPersonaName: nextPersonaName,
+              creatorPersonaAvatar: targetMember.personaId?.avatar || '',
+            },
+          })
+          .eq('id', roomId);
       }
       await loadMembers();
       toast.success('群主已转让');
@@ -613,8 +643,6 @@ const RoomMembers = () => {
           selfName={
             currentPersona?.displayName ||
             currentPersona?.name ||
-            userInfo.displayName ||
-            userInfo.username ||
             '旅人'
           }
         />

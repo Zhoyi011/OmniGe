@@ -18,6 +18,7 @@ import { invokeAiProxy, ByokRequiredError } from '../../utils/aiProxyClient';
 import { type AIPersona } from '../../types/ai';
 import { resolvePersonaAvatar } from '../../constants/assets';
 import { formatDmRoomId } from '../../utils/chatHelpers';
+import { resolveSelfSpeakerHintName } from '../../utils/personaIdentityHelpers';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import LinkPreviewContainer from './LinkPreviewContainer';
@@ -901,11 +902,9 @@ const PrivateChat: React.FC<Props> = ({
       setIsSending(true);
       try {
         const callerName =
-          userInfo?.displayName ||
-          userInfo?.username ||
           currentPersona?.displayName ||
           currentPersona?.name ||
-          '旅人';
+          (modeForTurn === 'self' ? '匿名旅人' : '旅人');
         const systemPrompt = buildPrivateAiSystemPrompt(
           aiPersona,
           callerName,
@@ -972,7 +971,7 @@ const PrivateChat: React.FC<Props> = ({
         setIsSending(false);
       }
     },
-    [aiPersona, currentPersona, openQuickByok, userId, userInfo?.displayName, userInfo?.username]
+    [aiPersona, currentPersona, openQuickByok, userId]
   );
 
   useEffect(() => {
@@ -1958,7 +1957,7 @@ const PrivateChat: React.FC<Props> = ({
           </div>
           <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate min-w-0">
             {speakMode === 'self'
-              ? t('chat.speakAsSelfStatus', { name: userInfo?.displayName || userInfo?.username || t('common.userFallback') })
+              ? t('chat.speakAsSelfStatus', { name: resolveSelfSpeakerHintName(currentPersona) })
               : t('chat.speakAsPersonaStatus', { name: currentPersona?.displayName || currentPersona?.name || t('nav.persona') })}
           </span>
         </div>

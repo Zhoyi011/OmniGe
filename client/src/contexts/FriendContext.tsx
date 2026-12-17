@@ -18,6 +18,11 @@ import {
 } from '../services/friendApi';
 import { useAppData } from './AppDataContext';
 import { socketService } from '../services/socket';
+import { notificationService } from '../services/Notification';
+import {
+  isPageVisiblyBackground,
+  shouldTriggerIncomingMessageAlert,
+} from '../services/notificationHelpers';
 import toast from 'react-hot-toast';
 
 export const getCompositeKey = (
@@ -115,9 +120,14 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [personas, currentPersona]);
 
   const myPersonaIdsRef = useRef<Set<string>>(new Set());
+  const currentUserIdRef = useRef<string | null>(null);
+  const seenDmMsgIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     myPersonaIdsRef.current = myPersonaIdSet;
   }, [myPersonaIdSet]);
+  useEffect(() => {
+    currentUserIdRef.current = userInfo?._id ? String(userInfo._id) : null;
+  }, [userInfo?._id]);
 
   const fetchOutgoingRequests = useCallback(async () => {
     if (!userInfo?._id) {
@@ -204,20 +214,34 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
 
     const handleDmInbox = (msg: any) => {
-      const senderPid = String(msg?.senderPersonaId || msg?.personaId?._id || '');
+      const senderPid = String(msg?.senderPersonaId || msg?.personaId?._id || '').trim();
+      const senderUid = String(msg?.senderUserId || msg?.userId?._id || '').trim();
       if (!senderPid) return;
       if (myPersonaIdsRef.current.has(senderPid)) return;
+      if (currentUserIdRef.current && senderUid && senderUid === currentUserIdRef.current) return;
+
+      const msgId = String(msg?._id || msg?.id || '').trim();
+      const isNewDmId = !msgId || !seenDmMsgIdsRef.current.has(msgId);
+      if (msgId && isNewDmId) {
+        seenDmMsgIdsRef.current.add(msgId);
+        if (seenDmMsgIdsRef.current.size > 300) {
+          const oldest = seenDmMsgIdsRef.current.values().next().value;
+          if (oldest) seenDmMsgIdsRef.current.delete(oldest);
+        }
+      }
+
+      const previewContent = msg.isRecalled
+        ? '消息已撤回'
+        : msg.isAudio
+        ? '[语音消息]'
+        : msg.isEmoji
+        ? '[表情]'
+        : String(msg.content || '');
 
       setLastDmByPersona((prev) => ({
         ...prev,
         [senderPid]: {
-          content: msg.isRecalled
-            ? '消息已撤回'
-            : msg.isAudio
-            ? '[语音消息]'
-            : msg.isEmoji
-            ? '[表情]'
-            : String(msg.content || ''),
+          content: previewContent,
           createdAt: String(msg.createdAt || new Date().toISOString()),
           isAction: Boolean(msg.isAction),
           isRecalled: Boolean(msg.isRecalled),
@@ -227,6 +251,37 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         },
       }));
       void refreshDmSummaries();
+
+      const currentPath =
+        typeof window !== 'undefined'
+          ? window.location.hash?.startsWith('#/')
+            ? window.location.hash.slice(1).split('?')[0]
+            : window.location.pathname
+          : '';
+      const isViewingThisDm = currentPath === `/private-chat/${senderPid}`;
+      const isPageBackground = isPageVisiblyBackground(
+        typeof document !== 'undefined' ? document : null
+      );
+
+      if (
+        shouldTriggerIncomingMessageAlert({
+          isNewMessageId: isNewDmId,
+          isSelf: false,
+          isViewingConversation: isViewingThisDm,
+          isPageBackground,
+        })
+      ) {
+        const senderName = String(
+          msg.personaId?.displayName || msg.personaId?.name || '好友'
+        );
+        void notificationService.notifyDirectMessage({
+          senderPersonaId: senderPid,
+          senderName,
+          content: previewContent,
+          avatar: msg.personaId?.avatar || undefined,
+          messageId: msgId || undefined,
+        });
+      }
     };
 
     socketService.onFriendRequestReceived(handleIncomingRequest);

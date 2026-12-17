@@ -251,7 +251,9 @@ export interface Room {
   announcement?: string;
   createdBy?: string;
   creatorUserId?: string;
+  creatorPersonaId?: string;
   creatorName?: string;
+  creatorAvatar?: string;
   createdAt: string;
   updatedAt?: string;
   isPublic?: boolean;
@@ -611,7 +613,7 @@ export const postApi = {
     let query = supabase
       .from('posts')
       .select(
-        '*, profiles:user_id(id, username, display_name, avatar_url), personas:persona_id(id, name, display_name, avatar_url), post_likes(user_id)',
+        '*, personas:persona_id(id, name, display_name, avatar_url, equipped), post_likes(user_id)',
         { count: 'exact' }
       )
       .eq('is_deleted', false)
@@ -658,7 +660,7 @@ export const roomApi = {
     if (activeIds.length > 0) {
       const { data: roomRows, error } = await supabase
         .from('rooms')
-        .select('*, room_members(id, user_id, role, status, last_read_at, personas:persona_id(name, display_name))')
+        .select('*, room_members(id, user_id, role, status, last_read_at, persona_id, personas:persona_id(id, name, display_name, avatar_url))')
         .in('id', activeIds)
         .eq('is_active', true)
         .order('updated_at', { ascending: false });
@@ -668,47 +670,44 @@ export const roomApi = {
 
     const rooms = rawRooms.map((row) => mapDbRoom(row as Record<string, any>));
 
-    // 批量查询群主与房主成员资料，彻底解决“群主: ?”问题
-    const creatorUserIds = Array.from(
+    // 对历史遗留房间（owner member 缺少 persona_id），仅尝试从 settings.creatorPersonaId 补全角色信息，绝不读取账号 profiles 显示名/用户名
+    const missingPersonaIds = Array.from(
       new Set(
-        rawRooms
-          .flatMap((r: any) => {
-            const ownerMember = Array.isArray(r.room_members)
-              ? r.room_members.find((m: any) => m.role === 'owner')
-              : null;
-            return [r.creator_user_id, ownerMember?.user_id];
-          })
-          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        rooms
+          .filter((r) => !r.creatorName && r.creatorPersonaId)
+          .map((r) => r.creatorPersonaId!)
+          .filter(Boolean)
       )
     );
 
-    const profileNameMap = new Map<string, string>();
-    if (creatorUserIds.length > 0) {
-      const { data: creatorProfiles } = await supabase
-        .from('profiles')
-        .select('id, username, display_name')
-        .in('id', creatorUserIds);
+    const personaInfoMap = new Map<string, { name: string; avatar?: string }>();
+    if (missingPersonaIds.length > 0) {
+      const { data: ownerPersonas } = await supabase
+        .from('personas')
+        .select('id, name, display_name, avatar_url')
+        .in('id', missingPersonaIds);
 
-      for (const p of creatorProfiles || []) {
-        const display = String(p.display_name || p.username || '').trim();
+      for (const p of ownerPersonas || []) {
+        const display = String(p.display_name || p.name || '').trim();
         if (display) {
-          profileNameMap.set(String(p.id), display);
+          personaInfoMap.set(String(p.id), {
+            name: display,
+            avatar: p.avatar_url ? String(p.avatar_url) : undefined,
+          });
         }
       }
     }
 
     for (let i = 0; i < rooms.length; i++) {
       const room = rooms[i];
-      const raw = rawRooms[i] as any;
       if (!room.creatorName) {
-        const ownerMember = Array.isArray(raw?.room_members)
-          ? raw.room_members.find((m: any) => m.role === 'owner')
-          : null;
-        const ownerId = raw?.creator_user_id || ownerMember?.user_id;
-        const fromProfile = ownerId ? profileNameMap.get(String(ownerId)) : undefined;
-        const fromPersona =
-          ownerMember?.personas?.display_name || ownerMember?.personas?.name || undefined;
-        room.creatorName = fromProfile || fromPersona || '星海群主';
+        const fromPersonaMap = room.creatorPersonaId
+          ? personaInfoMap.get(room.creatorPersonaId)
+          : undefined;
+        room.creatorName = fromPersonaMap?.name || '星海群主';
+        if (!room.creatorAvatar && fromPersonaMap?.avatar) {
+          room.creatorAvatar = fromPersonaMap.avatar;
+        }
       }
     }
 
@@ -780,11 +779,45 @@ export const roomApi = {
     name: string,
     description?: string,
     avatar?: string,
-    options?: { isPublic?: boolean; requireApproval?: boolean }
+    options?: { isPublic?: boolean; requireApproval?: boolean; ownerPersonaId?: string }
   ) => {
     const user = await requireAuthUser();
     const inviteCode = `RM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
+    // 必须绑定一个已通过审核的非 AI 角色作为群主（严禁将账号显示名或 AI 角色写入群主身份）
+    let ownerPersona: Persona | null = null;
+    const requestedOwnerPersonaId = options?.ownerPersonaId?.trim();
+    if (requestedOwnerPersonaId) {
+      const candidate = await personaApi.getPersonaDetail(requestedOwnerPersonaId).catch(() => null);
+      if (
+        candidate &&
+        candidate.userId === user.id &&
+        candidate.status === 'approved' &&
+        candidate.category !== 'ai'
+      ) {
+        ownerPersona = candidate;
+      } else {
+        throw new Error('所选群主角色无效（需为本人名下已通过审核的非 AI 角色）');
+      }
+    } else {
+      const [{ activePersona }, myPersonas] = await Promise.all([
+        roomApi.getActivePersona().catch(() => ({ activePersona: null })),
+        personaApi.getMyPersonas().catch(() => [] as Persona[]),
+      ]);
+      const activeP = activePersona?.personaId;
+      if (activeP && activeP.status === 'approved' && activeP.category !== 'ai') {
+        ownerPersona = activeP;
+      } else {
+        ownerPersona =
+          myPersonas.find((p) => p.status === 'approved' && p.category !== 'ai') || null;
+      }
+    }
+
+    if (!ownerPersona) {
+      throw new Error('请先创建并审核通过至少一个扮演角色后再创建聊天室');
+    }
+
+    const ownerPersonaDisplayName = ownerPersona.displayName || ownerPersona.name;
     const cleanName = name.trim();
     const { data: roomRow, error } = await supabase
       .from('rooms')
@@ -798,23 +831,21 @@ export const roomApi = {
         require_approval: options?.requireApproval ?? false,
         is_active: true,
         invite_code: inviteCode,
+        settings: {
+          creatorPersonaId: ownerPersona._id,
+          creatorPersonaName: ownerPersonaDisplayName,
+          creatorPersonaAvatar: ownerPersona.avatar || '',
+        },
       })
       .select('*')
       .single();
 
     if (error) throw error;
 
-    // 房主自动加入成员表（严禁将 AI 角色写入群主/管理员位置）
-    const [{ activePersona }, { data: creatorProfile }] = await Promise.all([
-      roomApi.getActivePersona().catch(() => ({ activePersona: null })),
-      supabase.from('profiles').select('username, display_name').eq('id', user.id).maybeSingle(),
-    ]);
-    const activeP = activePersona?.personaId;
-    const safeOwnerPersonaId = activeP?.category === 'ai' ? null : (activeP?._id || null);
     const { error: ownerJoinErr } = await supabase.from('room_members').insert({
       room_id: roomRow.id,
       user_id: user.id,
-      persona_id: safeOwnerPersonaId,
+      persona_id: ownerPersona._id,
       role: 'owner',
       status: 'active',
     });
@@ -822,13 +853,9 @@ export const roomApi = {
 
     const mapped = mapDbRoom(roomRow as Record<string, any>);
     mapped.memberCount = 1;
-    mapped.creatorName =
-      creatorProfile?.display_name ||
-      creatorProfile?.username ||
-      activeP?.displayName ||
-      activeP?.name ||
-      user.email?.split('@')[0] ||
-      '群主';
+    mapped.creatorPersonaId = ownerPersona._id;
+    mapped.creatorName = ownerPersonaDisplayName;
+    mapped.creatorAvatar = ownerPersona.avatar;
     return {
       message: '聊天室创建成功',
       room: mapped,
@@ -1169,7 +1196,7 @@ export const roomApi = {
     const { data, error } = await supabase
       .from('room_members')
       .select(
-        'id, role, joined_at, personas:persona_id(*, profiles:user_id(id, username, display_name))'
+        'id, role, joined_at, personas:persona_id(*)'
       )
       .eq('room_id', roomId)
       .eq('user_id', user.id)
@@ -1205,7 +1232,7 @@ export const roomApi = {
     if (activeId) {
       const { data: pRow } = await supabase
         .from('personas')
-        .select('*, profiles:user_id(id, username, display_name)')
+        .select('*')
         .eq('id', activeId)
         .eq('user_id', user.id)
         .maybeSingle();
@@ -1222,7 +1249,7 @@ export const roomApi = {
 
     const { data: firstPersona } = await supabase
       .from('personas')
-      .select('*, profiles:user_id(id, username, display_name)')
+      .select('*')
       .eq('user_id', user.id)
       .order('created_at', { ascending: true })
       .limit(1)

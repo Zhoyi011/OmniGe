@@ -13,6 +13,10 @@
     "allowMixedContent": false
   },
   "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_omnige",
+      "iconColor": "#0EA5E9"
+    },
     "GoogleAuth": {
       "scopes": [
         "profile",

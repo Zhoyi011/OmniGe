@@ -63,7 +63,11 @@ const GroupDetail = () => {
     try {
       const [{ data: roomRow }, { count: memberPending }, { count: aiPending }, activeAis, pendingAis] =
         await Promise.all([
-          supabase.from('rooms').select('*').eq('id', roomId).maybeSingle(),
+          supabase
+            .from('rooms')
+            .select('*, room_members(id, user_id, role, status, persona_id, personas:persona_id(id, name, display_name, avatar_url))')
+            .eq('id', roomId)
+            .maybeSingle(),
           supabase
             .from('room_members')
             .select('id', { count: 'exact', head: true })
@@ -101,8 +105,6 @@ const GroupDetail = () => {
       personaName:
         currentPersona?.displayName ||
         currentPersona?.name ||
-        userInfo.displayName ||
-        userInfo.username ||
         '旅人',
       personaAvatar: currentPersona?.avatar,
     });
@@ -117,8 +119,6 @@ const GroupDetail = () => {
     roomId,
     room?.name,
     userInfo?._id,
-    userInfo?.displayName,
-    userInfo?.username,
     currentPersona?._id,
     currentPersona?.displayName,
     currentPersona?.name,
@@ -770,8 +770,6 @@ const GroupDetail = () => {
           selfName={
             currentPersona?.displayName ||
             currentPersona?.name ||
-            userInfo.displayName ||
-            userInfo.username ||
             '旅人'
           }
         />

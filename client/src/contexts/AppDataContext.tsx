@@ -24,6 +24,11 @@ import { friendApi } from '../services/friendApi';
 import { statsApi } from '../services/statsApi';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
+import {
+  isPageVisiblyBackground,
+  isSelfAuthoredMessage,
+  shouldTriggerIncomingMessageAlert,
+} from '../services/notificationHelpers';
 
 export type { Room, Persona, User, Message };
 
@@ -204,18 +209,29 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   );
   const lastSessionKeyRef = React.useRef<string>('');
   const seenRoomMsgIdsRef = React.useRef<Set<string>>(new Set());
+  const selfSentMsgIdsRef = React.useRef<Set<string>>(new Set());
   const seenNotifIdsRef = React.useRef<Set<string>>(new Set());
   const currentUserIdRef = React.useRef<string | null>(null);
   const currentPersonaIdRef = React.useRef<string | null>(null);
+  const myPersonaIdsRef = React.useRef<Set<string>>(new Set());
   const roomsRef = React.useRef<Room[]>([]);
 
   useEffect(() => {
-    currentUserIdRef.current = authSession?.user?.id || null;
-  }, [authSession?.user?.id]);
+    currentUserIdRef.current = authSession?.user?.id || userInfo?._id || null;
+  }, [authSession?.user?.id, userInfo?._id]);
 
   useEffect(() => {
     currentPersonaIdRef.current = currentPersona?._id || null;
   }, [currentPersona?._id]);
+
+  useEffect(() => {
+    const nextIds = new Set<string>();
+    for (const p of personas) {
+      if (p?._id) nextIds.add(String(p._id));
+    }
+    if (currentPersona?._id) nextIds.add(String(currentPersona._id));
+    myPersonaIdsRef.current = nextIds;
+  }, [personas, currentPersona]);
 
   useEffect(() => {
     roomsRef.current = rooms;
@@ -226,6 +242,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (!isSupabaseConfigured) return;
       const uid = uidOverride || authSession?.user?.id;
       if (!uid) {
+        myPersonaIdsRef.current = new Set();
+        currentPersonaIdRef.current = null;
         setPersonas([]);
         setCurrentPersona(null);
         setActivePersonaId(null);
@@ -234,13 +252,18 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
       const { data } = await supabase
         .from('personas')
-        .select('*, profiles!personas_user_id_fkey(id, username, display_name, avatar_url)')
+        .select('*')
         .eq('user_id', uid)
         .order('created_at', { ascending: false });
 
       const rawRows = (data || []) as Record<string, any>[];
       socketService.cachePersonaSummaries(rawRows);
       const mapped = rawRows.map((r) => mapDbPersona(r));
+      const nextIdSet = new Set<string>();
+      for (const p of mapped) {
+        if (p?._id) nextIdSet.add(String(p._id));
+      }
+      myPersonaIdsRef.current = nextIdSet;
       setPersonas(mapped);
 
       let storedId: string | null = null;
@@ -253,6 +276,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       const preferredId = activeIdOverride || storedId;
       const nextCurrent =
         mapped.find((p) => p._id === preferredId) || mapped[0] || null;
+      currentPersonaIdRef.current = nextCurrent?._id || null;
       setCurrentPersona(nextCurrent);
       setActivePersonaId(nextCurrent?._id || null);
     },
@@ -308,7 +332,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
       const { data: roomRows } = await supabase
         .from('rooms')
-        .select('*, profiles:creator_user_id(id, username, display_name)')
+        .select('*, room_members(id, user_id, role, status, persona_id, personas:persona_id(id, name, display_name, avatar_url))')
         .in('id', allRoomIds)
         .eq('is_active', true)
         .order('updated_at', { ascending: false });
@@ -471,8 +495,12 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         ? `${session.user.id}:${session.access_token}`
         : 'signed-out';
       lastSessionKeyRef.current = nextKey;
+      currentUserIdRef.current = session?.user?.id || null;
       setAuthSession(session);
       if (!session?.user) {
+        myPersonaIdsRef.current = new Set();
+        currentPersonaIdRef.current = null;
+        selfSentMsgIdsRef.current.clear();
         setUserInfo(null);
         setPersonas([]);
         setCurrentPersona(null);
@@ -680,12 +708,22 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
       }
 
-      const senderUid = String(rawMsg.userId?._id || rawMsg.user_id || '');
-      const senderPid = String(rawMsg.personaId?._id || rawMsg.persona_id || '');
-      const isSelf =
-        fromSelfEvent ||
-        (Boolean(currentUserIdRef.current) && senderUid === currentUserIdRef.current) ||
-        (Boolean(currentPersonaIdRef.current) && senderPid === currentPersonaIdRef.current);
+      if (fromSelfEvent && msgId) {
+        selfSentMsgIdsRef.current.add(msgId);
+        if (selfSentMsgIdsRef.current.size > 200) {
+          const oldestSelf = selfSentMsgIdsRef.current.values().next().value;
+          if (oldestSelf) selfSentMsgIdsRef.current.delete(oldestSelf);
+        }
+      }
+
+      const isSelf = isSelfAuthoredMessage({
+        rawMsg,
+        fromSelfEvent,
+        currentUserId: currentUserIdRef.current,
+        activePersonaId: currentPersonaIdRef.current,
+        myPersonaIds: myPersonaIdsRef.current,
+        selfSentMessageIds: selfSentMsgIdsRef.current,
+      });
 
       const senderName = String(
         rawMsg.personaId?.displayName ||
@@ -711,9 +749,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             : window.location.pathname
           : '';
       const isViewingThisRoom = currentPath === `/chat/${msgRoomId}`;
-      const isPageBackground =
-        typeof document !== 'undefined' &&
-        (document.hidden || document.visibilityState !== 'visible' || !document.hasFocus());
+      const isPageBackground = isPageVisiblyBackground(
+        typeof document !== 'undefined' ? document : null
+      );
 
       const rawRoomName =
         typeof rawMsg.roomId === 'object' && rawMsg.roomId && typeof rawMsg.roomId.name === 'string'
@@ -751,7 +789,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return [nextRoom, ...rest];
       });
 
-      if (isNewMessageId && !isSelf && (isPageBackground || !isViewingThisRoom)) {
+      if (
+        shouldTriggerIncomingMessageAlert({
+          isNewMessageId,
+          isSelf,
+          isViewingConversation: isViewingThisRoom,
+          isPageBackground,
+        })
+      ) {
         void notificationService.notifyRoomMessage({
           roomId: msgRoomId,
           roomName: matchedRoomName,
