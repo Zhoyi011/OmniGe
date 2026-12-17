@@ -78,12 +78,14 @@ test('sanitizeNativeMediaPayload populates safe defaults and sessionId for Andro
     duration: 215,
     currentTime: 12,
     audioUrl: '//cdn.example.com/song.mp3',
+    audioHeaders: { Referer: ' https://www.bilibili.com/ ', Empty: '   ' },
     useNativeAudio: true,
     forceReloadAudio: true,
     sessionId: 7.9,
   });
   assert.equal(withNativeAudio.coverUrl, 'https://cdn.example.com/art.png');
   assert.equal(withNativeAudio.audioUrl, 'https://cdn.example.com/song.mp3');
+  assert.deepEqual(withNativeAudio.audioHeaders, { Referer: 'https://www.bilibili.com/' });
   assert.equal(withNativeAudio.useNativeAudio, true);
   assert.equal(withNativeAudio.forceReloadAudio, true);
   assert.equal(withNativeAudio.sessionId, 7);

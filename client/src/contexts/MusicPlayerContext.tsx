@@ -25,8 +25,16 @@ import { ByokRequiredError } from '../utils/aiProxyClient';
 import { useByokPrompt } from './ByokPromptContext';
 import toast from 'react-hot-toast';
 import type { PlaybackOrigin } from './ChatOriginContext';
-import { isCapacitorNative } from '../lib/supabase';
+import { isCapacitorNative, supabase } from '../lib/supabase';
 import { notificationService } from '../services/Notification';
+import {
+  getConfiguredAudioResolverEndpoints,
+  invalidateResolvedAudioStream,
+  resolvePlayableAudioStream,
+  sanitizeAudioHeaders,
+  sanitizeHttpsAudioUrl,
+  shouldUseMediaProxyAudioResolver,
+} from '../services/audioStreamResolver';
 import {
   buildNativeMediaSyncSignature,
   clampMediaPositionState,
@@ -64,6 +72,16 @@ export interface GlobalMusicTrack {
   videoUrl: string;
   platform: MusicPlatform;
   duration?: string;
+  durationSeconds?: number;
+  audioUrl?: string;
+  mimeType?: string;
+  audioHeaders?: Record<string, string>;
+}
+
+interface ResolvedNativeAudioOverride {
+  trackKey: string;
+  audioUrl: string;
+  headers?: Record<string, string>;
   durationSeconds?: number;
 }
 
@@ -222,6 +240,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [trackQueue, setTrackQueue] = useState<GlobalMusicTrack[]>([]);
   const [currentQueueIndex, setCurrentQueueIndex] = useState<number>(-1);
   const [lyricsState, setLyricsState] = useState<GlobalLyricsState>(INITIAL_LYRICS_STATE);
+  const [resolvedNativeAudio, setResolvedNativeAudio] =
+    useState<ResolvedNativeAudioOverride | null>(null);
+  const [isResolvingNativeStream, setIsResolvingNativeStream] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -248,6 +269,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const trackQueueRef = useRef<GlobalMusicTrack[]>([]);
   const currentQueueIndexRef = useRef<number>(-1);
   const isUsingNativeAudioRef = useRef<boolean>(false);
+  const isResolvingNativeStreamRef = useRef<boolean>(false);
   const explicitPauseRequestedRef = useRef<boolean>(false);
   const wasNativeSessionPlayingRef = useRef<boolean>(false);
   const nativeAudioDisabledForKeyRef = useRef<Set<string>>(new Set());
@@ -314,10 +336,27 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const windowOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const embedConfig = useMemo(
-    () => resolveTrackEmbedConfig(currentTrack, windowOrigin),
-    [currentTrack, windowOrigin]
-  );
+  const embedConfig = useMemo(() => {
+    if (!currentTrack) return null;
+    if (isResolvingNativeStream) {
+      return null;
+    }
+    if (
+      resolvedNativeAudio &&
+      currentTrackKey &&
+      resolvedNativeAudio.trackKey === currentTrackKey
+    ) {
+      return resolveTrackEmbedConfig(
+        {
+          id: currentTrack.id,
+          platform: 'audio',
+          videoUrl: resolvedNativeAudio.audioUrl,
+        },
+        windowOrigin
+      );
+    }
+    return resolveTrackEmbedConfig(currentTrack, windowOrigin);
+  }, [currentTrack, currentTrackKey, isResolvingNativeStream, resolvedNativeAudio, windowOrigin]);
   const embedConfigRef = useRef<ResolvedEmbedConfig | null>(embedConfig);
   useEffect(() => {
     embedConfigRef.current = embedConfig;
@@ -996,8 +1035,37 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setPlaybackPlaying = useCallback(
     (nextPlaying: boolean) => {
       const track = currentTrackRef.current;
+      if (!track) return;
       const cfg = embedConfigRef.current;
-      if (!track || !cfg) return;
+      if (!cfg) {
+        if (isResolvingNativeStreamRef.current) {
+          playRequestSeqRef.current += 1;
+          isResolvingNativeStreamRef.current = false;
+          setIsResolvingNativeStream(false);
+          if (!nextPlaying) {
+            explicitPauseRequestedRef.current = true;
+            setIsPlaying(false);
+            setIsBuffering(false);
+            return;
+          }
+          const fallbackCfg = resolveTrackEmbedConfig(
+            track,
+            typeof window !== 'undefined' ? window.location.origin : ''
+          );
+          if (!fallbackCfg) return;
+          explicitPauseRequestedRef.current = false;
+          setIsPlaying(true);
+          if (fallbackCfg.kind === 'iframe') {
+            const seq = playRequestSeqRef.current;
+            setIsBuffering(true);
+            setBackgroundNotice(
+              isCapacitorNative() ? getBackgroundRestrictionNotice(track.platform) : null
+            );
+            scheduleIframeGuards(seq, track.platform);
+          }
+        }
+        return;
+      }
 
       if (cfg.kind === 'external') {
         explicitPauseRequestedRef.current = true;
@@ -1098,8 +1166,14 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const togglePlayPause = useCallback(() => {
     const track = currentTrackRef.current;
+    if (!track) return;
     const cfg = embedConfigRef.current;
-    if (!track || !cfg) return;
+    if (!cfg) {
+      if (isResolvingNativeStreamRef.current) {
+        setPlaybackPlaying(!isPlayingRef.current);
+      }
+      return;
+    }
 
     const intent = resolveToggleIntent({
       embedKind: cfg.kind,
@@ -1149,6 +1223,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     nativeSessionSeqRef.current += 1;
     lastPlayStartedAtRef.current = 0;
     clearEmbedTimers();
+    isResolvingNativeStreamRef.current = false;
+    setIsResolvingNativeStream(false);
+    setResolvedNativeAudio(null);
     isUsingNativeAudioRef.current = false;
     explicitPauseRequestedRef.current = true;
     wasNativeSessionPlayingRef.current = false;
@@ -1345,6 +1422,11 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
     wasNativeSessionPlayingRef.current = effectiveNativePlaying;
 
+    const activeHeaders =
+      resolvedNativeAudio && resolvedNativeAudio.trackKey === currentTrackKey
+        ? resolvedNativeAudio.headers
+        : sanitizeAudioHeaders(currentTrack.audioHeaders);
+
     // 暂停态也保留锁屏通知卡片（更新为 isPlaying: false），仅在停止/关闭或外链时彻底移除
     syncNativePlaybackDeduped({
       title: lyricsState.normalizedTitle || currentTrack.title,
@@ -1355,12 +1437,14 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       duration,
       currentTime: currentTimeRef.current,
       audioUrl: isUsingNativeAudioRef.current ? embedConfig?.src || '' : '',
+      audioHeaders: isUsingNativeAudioRef.current ? activeHeaders : undefined,
       useNativeAudio: isUsingNativeAudioRef.current,
       forceReloadAudio: false,
       sessionId: nativeSessionSeqRef.current,
     });
   }, [
     currentTrack,
+    currentTrackKey,
     duration,
     embedConfig?.kind,
     embedConfig?.src,
@@ -1368,6 +1452,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     isPlaying,
     lyricsState.normalizedArtist,
     lyricsState.normalizedTitle,
+    resolvedNativeAudio,
     syncNativePlaybackDeduped,
   ]);
 
@@ -1467,12 +1552,53 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       if (state.error) {
-        // 若个别直链因权限/特殊编码无法由原生 MediaPlayer 解析，自动降级到 WebView <audio> 继续播放
+        // 原生纯音频流播放失败（如 403/链接过期/编解码不支持）：
+        // 若歌曲原本来自网页嵌页平台（YouTube/Bilibili/网易云等），立即失效缓存并无缝回退到原平台 iframe；
+        // 若歌曲本身即直链 audio（无 iframe 可回退），则降级到 WebView <audio> 继续播放。
         const key = activeTrackKeyRef.current || buildTrackKey(track);
+        invalidateResolvedAudioStream(track);
         nativeAudioDisabledForKeyRef.current.add(key);
         isUsingNativeAudioRef.current = false;
         lastNativeSyncedSigRef.current = '';
+        setResolvedNativeAudio((prev) => (prev?.trackKey === key ? null : prev));
+
+        const originalEmbed = resolveTrackEmbedConfig(
+          track,
+          typeof window !== 'undefined' ? window.location.origin : ''
+        );
         const seq = ++playRequestSeqRef.current;
+
+        if (originalEmbed && originalEmbed.kind === 'iframe') {
+          resetAudioElement();
+          hasConfirmedRemotePlayRef.current = false;
+          setHasConfirmedRemotePlay(false);
+          setPlaybackError(null);
+          setIsPlaying(true);
+          setIsBuffering(true);
+          setBackgroundNotice(
+            isCapacitorNative() ? getBackgroundRestrictionNotice(track.platform) : null
+          );
+          scheduleIframeGuards(seq, track.platform);
+          const nextSessionId = ++nativeSessionSeqRef.current;
+          syncNativePlaybackDeduped(
+            {
+              title: lyricsStateRef.current.normalizedTitle || track.title,
+              artist: lyricsStateRef.current.normalizedArtist || track.artist,
+              album: track.channelName || '万物阁音乐',
+              coverUrl: track.coverUrl,
+              isPlaying: true,
+              duration: durationRef.current,
+              currentTime: currentTimeRef.current,
+              audioUrl: '',
+              useNativeAudio: false,
+              forceReloadAudio: false,
+              sessionId: nextSessionId,
+            },
+            true
+          );
+          return;
+        }
+
         startDirectAudioPlayback(cfg.src, seq, false);
         return;
       }
@@ -1498,7 +1624,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         void nativeMediaService.stopForegroundPlayback();
       }
     };
-  }, [startDirectAudioPlayback]);
+  }, [resetAudioElement, scheduleIframeGuards, startDirectAudioPlayback, syncNativePlaybackDeduped]);
 
   // 4. Capacitor App 生命周期与可见性保活：原生直链由 MediaPlaybackForegroundService 持续解码；外部嵌套流给出提示并尝试保持 WebView 活跃
   useEffect(() => {
@@ -1522,6 +1648,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             duration: durationRef.current,
             currentTime: currentTimeRef.current,
             audioUrl: isUsingNativeAudioRef.current ? embedConfigRef.current?.src || '' : '',
+            audioHeaders: isUsingNativeAudioRef.current
+              ? sanitizeAudioHeaders(track.audioHeaders)
+              : undefined,
             useNativeAudio: isUsingNativeAudioRef.current,
             forceReloadAudio: false,
             sessionId: nativeSessionSeqRef.current,
@@ -1532,7 +1661,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           if (audioRef.current && audioRef.current.paused) {
             void audioRef.current.play().catch(() => {});
           }
-        } else if (track.platform !== 'audio') {
+        } else if (track.platform !== 'audio' && !isUsingNativeAudioRef.current) {
           const restrictionNotice = getBackgroundRestrictionNotice(track.platform);
           if (restrictionNotice) {
             setBackgroundNotice(restrictionNotice);
@@ -1639,6 +1768,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       explicitPauseRequestedRef.current = false;
       wasNativeSessionPlayingRef.current = false;
       clearEmbedTimers();
+      isResolvingNativeStreamRef.current = false;
+      setIsResolvingNativeStream(false);
+      setResolvedNativeAudio(null);
       activeTrackKeyRef.current = nextKey;
       lastRemoteTickAtRef.current = 0;
       hasConfirmedRemotePlayRef.current = false;
@@ -1667,11 +1799,17 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setMinimized(false);
       setPlaybackError(null);
       setIframeReloadNonce(0);
-      setBackgroundNotice(isCapacitorNative() ? getBackgroundRestrictionNotice(track.platform) : null);
 
-      if (nextEmbed.kind === 'external') {
+      const explicitHttpsAudio = sanitizeHttpsAudioUrl(track.audioUrl);
+      const nativeDirectAudioUrl =
+        explicitHttpsAudio || (nextEmbed.kind === 'audio' ? sanitizeHttpsAudioUrl(nextEmbed.src) : null);
+      const nativeAllowed =
+        isCapacitorNative() && !nativeAudioDisabledForKeyRef.current.has(nextKey);
+
+      if (nextEmbed.kind === 'external' && !explicitHttpsAudio) {
         isUsingNativeAudioRef.current = false;
         explicitPauseRequestedRef.current = true;
+        setBackgroundNotice(isCapacitorNative() ? getBackgroundRestrictionNotice(track.platform) : null);
         resetAudioElement();
         setIsPlaying(false);
         setIsBuffering(false);
@@ -1679,11 +1817,20 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const msg = '该平台链接暂不支持站内直接播放，请点击「在原平台打开」';
         setPlaybackError(msg);
         toast(msg, { icon: '🔗' });
-      } else if (nextEmbed.kind === 'audio') {
-        const useNative =
-          isCapacitorNative() && !nativeAudioDisabledForKeyRef.current.has(nextKey);
-        isUsingNativeAudioRef.current = useNative;
-        if (useNative) {
+      } else if (nextEmbed.kind === 'audio' || (nativeAllowed && nativeDirectAudioUrl)) {
+        const targetAudioSrc = nativeDirectAudioUrl || nextEmbed.src;
+        const headers = sanitizeAudioHeaders(track.audioHeaders);
+        if (nextEmbed.kind !== 'audio' && targetAudioSrc) {
+          setResolvedNativeAudio({
+            trackKey: nextKey,
+            audioUrl: targetAudioSrc,
+            headers,
+            durationSeconds: initialDuration > 0 ? initialDuration : undefined,
+          });
+        }
+        isUsingNativeAudioRef.current = nativeAllowed;
+        setBackgroundNotice(null);
+        if (nativeAllowed) {
           resetAudioElement();
           setIsPlaying(true);
           setIsBuffering(true);
@@ -1696,7 +1843,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
               isPlaying: true,
               duration: initialDuration,
               currentTime: 0,
-              audioUrl: nextEmbed.src,
+              audioUrl: targetAudioSrc,
+              audioHeaders: headers,
               useNativeAudio: true,
               forceReloadAudio: true,
               sessionId: nativeSessionId,
@@ -1707,10 +1855,87 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           // 同步在用户点击手势调用栈内更新音源并调用 audio.play()，彻底消除异步挂载延迟与 autoplay 拦截
           setIsPlaying(true);
           setIsBuffering(true);
-          startDirectAudioPlayback(nextEmbed.src, seq, true);
+          startDirectAudioPlayback(targetAudioSrc, seq, true);
         }
+      } else if (
+        nativeAllowed &&
+        nextEmbed.kind === 'iframe' &&
+        (getConfiguredAudioResolverEndpoints().length > 0 || shouldUseMediaProxyAudioResolver())
+      ) {
+        // Capacitor 原生端且配置了纯音频流解析服务：先尝试获取同一首歌的 HTTPS 纯音频流交给原生 MediaPlayer，超时/失败无缝回退 iframe
+        isUsingNativeAudioRef.current = false;
+        isResolvingNativeStreamRef.current = true;
+        setIsResolvingNativeStream(true);
+        setBackgroundNotice(null);
+        resetAudioElement();
+        setIsPlaying(true);
+        setIsBuffering(true);
+
+        void resolvePlayableAudioStream(track, {
+          isNative: true,
+          mediaProxyInvoke: async (body) => {
+            const { data, error } = await supabase.functions.invoke('media-proxy', { body });
+            if (error) throw error;
+            return data;
+          },
+        }).then((resolved) => {
+          if (playRequestSeqRef.current !== seq || activeTrackKeyRef.current !== nextKey) {
+            return;
+          }
+          isResolvingNativeStreamRef.current = false;
+          setIsResolvingNativeStream(false);
+
+          if (resolved.mode === 'native_audio') {
+            const effectiveDur =
+              initialDuration > 0
+                ? initialDuration
+                : resolved.durationSeconds && resolved.durationSeconds > 0
+                ? resolved.durationSeconds
+                : 0;
+            if (effectiveDur > 0 && initialDuration <= 0) {
+              setDuration(effectiveDur);
+            }
+            isUsingNativeAudioRef.current = true;
+            setResolvedNativeAudio({
+              trackKey: nextKey,
+              audioUrl: resolved.audioUrl,
+              headers: resolved.headers,
+              durationSeconds: effectiveDur > 0 ? effectiveDur : undefined,
+            });
+            setBackgroundNotice(null);
+            setPlaybackError(null);
+            setIsPlaying(true);
+            setIsBuffering(true);
+            syncNativePlaybackDeduped(
+              {
+                title: track.title,
+                artist: track.artist,
+                album: track.channelName || '万物阁音乐',
+                coverUrl: track.coverUrl,
+                isPlaying: true,
+                duration: effectiveDur,
+                currentTime: 0,
+                audioUrl: resolved.audioUrl,
+                audioHeaders: resolved.headers,
+                useNativeAudio: true,
+                forceReloadAudio: true,
+                sessionId: nativeSessionId,
+              },
+              true
+            );
+            return;
+          }
+
+          isUsingNativeAudioRef.current = false;
+          setResolvedNativeAudio(null);
+          setBackgroundNotice(getBackgroundRestrictionNotice(track.platform));
+          setIsPlaying(true);
+          setIsBuffering(true);
+          scheduleIframeGuards(seq, track.platform);
+        });
       } else {
         isUsingNativeAudioRef.current = false;
+        setBackgroundNotice(isCapacitorNative() ? getBackgroundRestrictionNotice(track.platform) : null);
         resetAudioElement();
         setIsPlaying(true);
         setIsBuffering(true);

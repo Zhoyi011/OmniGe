@@ -41,6 +41,7 @@ export interface NativeMediaPlaybackPayload {
   duration: number;
   currentTime: number;
   audioUrl?: string;
+  audioHeaders?: Record<string, string>;
   useNativeAudio?: boolean;
   forceReloadAudio?: boolean;
   sessionId?: number;
@@ -160,6 +161,7 @@ export function sanitizeNativeMediaPayload(
 
   if (
     payload.audioUrl !== undefined ||
+    payload.audioHeaders !== undefined ||
     payload.useNativeAudio !== undefined ||
     payload.forceReloadAudio !== undefined
   ) {
@@ -167,6 +169,19 @@ export function sanitizeNativeMediaPayload(
     base.audioUrl = cleanAudioUrl.startsWith('//') ? `https:${cleanAudioUrl}` : cleanAudioUrl;
     base.useNativeAudio = Boolean(payload.useNativeAudio && base.audioUrl);
     base.forceReloadAudio = Boolean(payload.forceReloadAudio);
+    if (payload.audioHeaders && typeof payload.audioHeaders === 'object') {
+      const cleanHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(payload.audioHeaders)) {
+        const key = String(k || '').trim();
+        const val = typeof v === 'string' ? v.trim() : '';
+        if (key && val) {
+          cleanHeaders[key] = val;
+        }
+      }
+      if (Object.keys(cleanHeaders).length > 0) {
+        base.audioHeaders = cleanHeaders;
+      }
+    }
   }
 
   return base;
@@ -183,6 +198,7 @@ export function buildNativeMediaSyncSignature(payload: NativeMediaPlaybackPayloa
     s.isPlaying ? 1 : 0,
     s.useNativeAudio ? 1 : 0,
     s.audioUrl ?? '',
+    s.audioHeaders ?? null,
     s.duration > 0 ? Math.round(s.duration) : 0,
   ]);
 }

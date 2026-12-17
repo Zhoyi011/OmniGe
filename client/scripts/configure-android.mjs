@@ -189,10 +189,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONObject;
 
 public class MediaPlaybackForegroundService extends Service {
     private static final String TAG = "OmniGeMedia";
@@ -219,6 +221,7 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String EXTRA_DURATION = "duration";
     public static final String EXTRA_CURRENT_TIME = "currentTime";
     public static final String EXTRA_AUDIO_URL = "audioUrl";
+    public static final String EXTRA_AUDIO_HEADERS = "audioHeaders";
     public static final String EXTRA_USE_NATIVE_AUDIO = "useNativeAudio";
     public static final String EXTRA_FORCE_RELOAD = "forceReloadAudio";
     public static final String EXTRA_SEEK_SECONDS = "seekSeconds";
@@ -254,6 +257,7 @@ public class MediaPlaybackForegroundService extends Service {
     private String currentAlbum = "万物阁";
     private String currentCoverUrl = "";
     private String currentAudioUrl = "";
+    private String currentAudioHeadersJson = "";
     private boolean useNativeAudio = false;
     private boolean mediaPrepared = false;
     private boolean mediaPreparing = false;
@@ -582,6 +586,8 @@ public class MediaPlaybackForegroundService extends Service {
         String nextAlbum = intent.getStringExtra(EXTRA_ALBUM);
         String nextCover = intent.getStringExtra(EXTRA_COVER_URL);
         String nextAudioUrl = intent.getStringExtra(EXTRA_AUDIO_URL);
+        String nextAudioHeaders = intent.getStringExtra(EXTRA_AUDIO_HEADERS);
+        String safeNextAudioHeaders = nextAudioHeaders != null ? nextAudioHeaders.trim() : "";
         boolean nextUseNativeAudio = intent.getBooleanExtra(EXTRA_USE_NATIVE_AUDIO, false);
         boolean forceReloadAudio = intent.getBooleanExtra(EXTRA_FORCE_RELOAD, false);
 
@@ -618,9 +624,14 @@ public class MediaPlaybackForegroundService extends Service {
             if (incomingDuration > 0 && currentDurationSec <= 0) {
                 currentDurationSec = incomingDuration;
             }
-            boolean audioChanged = !safeNextAudio.equals(currentAudioUrl) || forceReloadAudio || (mediaPlayer == null && !mediaPreparing);
+            boolean audioChanged =
+                !safeNextAudio.equals(currentAudioUrl) ||
+                !safeNextAudioHeaders.equals(currentAudioHeadersJson) ||
+                forceReloadAudio ||
+                (mediaPlayer == null && !mediaPreparing);
             if (audioChanged) {
                 currentAudioUrl = safeNextAudio;
+                currentAudioHeadersJson = safeNextAudioHeaders;
                 currentTimeSec = incomingTime;
                 currentDurationSec = incomingDuration;
                 currentIsPlaying = nextIsPlaying;
@@ -652,6 +663,7 @@ public class MediaPlaybackForegroundService extends Service {
             releaseNativeMediaPlayer();
             useNativeAudio = false;
             currentAudioUrl = "";
+            currentAudioHeadersJson = "";
         }
 
         currentIsPlaying = nextIsPlaying;
@@ -685,7 +697,7 @@ public class MediaPlaybackForegroundService extends Service {
         return trimmed;
     }
 
-    private Map<String, String> buildCdnHeaders(String urlStr) {
+    private Map<String, String> buildCdnHeaders(String urlStr, String customHeadersJson) {
         Map<String, String> headers = new HashMap<>();
         headers.put("User-Agent", DEFAULT_BROWSER_UA);
         String lower = urlStr.toLowerCase(Locale.ROOT);
@@ -697,6 +709,21 @@ public class MediaPlaybackForegroundService extends Service {
             headers.put("Referer", "https://y.qq.com/");
         } else if (lower.contains("ytimg.com") || lower.contains("youtube.com")) {
             headers.put("Referer", "https://www.youtube.com/");
+        }
+        if (customHeadersJson != null && !customHeadersJson.isEmpty()) {
+            try {
+                JSONObject json = new JSONObject(customHeadersJson);
+                Iterator<String> keys = json.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    String val = json.optString(key, "").trim();
+                    if (key != null && !key.trim().isEmpty() && !val.isEmpty()) {
+                        headers.put(key.trim(), val);
+                    }
+                }
+            } catch (Exception ignored) {
+                // ignore malformed custom header json
+            }
         }
         return headers;
     }
@@ -865,7 +892,7 @@ public class MediaPlaybackForegroundService extends Service {
             });
 
             Log.i(TAG, "prepareNativeMediaPlayer: setDataSource url=" + targetUrl);
-            mp.setDataSource(getApplicationContext(), Uri.parse(targetUrl), buildCdnHeaders(targetUrl));
+            mp.setDataSource(getApplicationContext(), Uri.parse(targetUrl), buildCdnHeaders(targetUrl, currentAudioHeadersJson));
             mp.prepareAsync();
             MediaPlaybackPlugin.emitPlaybackState(
                 currentIsPlaying,
@@ -1791,6 +1818,8 @@ public class MediaPlaybackPlugin extends Plugin {
         double duration = safeDouble(call, "duration", 0.0);
         double currentTime = safeDouble(call, "currentTime", 0.0);
         String audioUrl = call.getString("audioUrl", "");
+        JSObject audioHeadersObj = call.getObject("audioHeaders");
+        String audioHeadersJson = audioHeadersObj != null ? audioHeadersObj.toString() : "";
         boolean useNativeAudio = Boolean.TRUE.equals(call.getBoolean("useNativeAudio", false));
         boolean forceReloadAudio = Boolean.TRUE.equals(call.getBoolean("forceReloadAudio", false));
         long incomingSessionSeq = Math.round(safeDouble(call, "sessionId", 0.0));
@@ -1821,6 +1850,7 @@ public class MediaPlaybackPlugin extends Plugin {
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_DURATION, duration);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_CURRENT_TIME, currentTime);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_AUDIO_HEADERS, audioHeadersJson);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_USE_NATIVE_AUDIO, useNativeAudio);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_FORCE_RELOAD, forceReloadAudio);
         intent.putExtra(MediaPlaybackForegroundService.EXTRA_SESSION_SEQ, activeSessionSeq);

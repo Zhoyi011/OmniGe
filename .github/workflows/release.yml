@@ -182,6 +182,8 @@ jobs:
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
+          VITE_AUDIO_RESOLVER_ENDPOINT: ${{ secrets.VITE_AUDIO_RESOLVER_ENDPOINT }}
+          VITE_AUDIO_RESOLVER_TIMEOUT_MS: ${{ secrets.VITE_AUDIO_RESOLVER_TIMEOUT_MS }}
         run: npm run build
 
       - name: Prepare Capacitor Android project
