@@ -196,7 +196,7 @@ import java.util.concurrent.Executors;
 
 public class MediaPlaybackForegroundService extends Service {
     private static final String TAG = "OmniGeMedia";
-    public static final String CHANNEL_ID = "omnige_media_playback_v2";
+    public static final String CHANNEL_ID = "omnige_media_playback_v3";
     public static final int NOTIFICATION_ID = 7021;
 
     public static final String ACTION_UPDATE = "com.omnige.app.action.MEDIA_UPDATE";
@@ -604,7 +604,7 @@ public class MediaPlaybackForegroundService extends Service {
 
         boolean metadataOrStateChanged =
             !notificationPosted ||
-            startedAsFg != isForegroundActive ||
+            (startedAsFg && !isForegroundActive) ||
             !currentTitle.equals(prevTitle) ||
             !currentArtist.equals(prevArtist) ||
             !currentAlbum.equals(prevAlbum) ||
@@ -1215,15 +1215,18 @@ public class MediaPlaybackForegroundService extends Service {
     }
 
     private long getMediaSessionActions() {
-        return PlaybackState.ACTION_PLAY
+        long actions = PlaybackState.ACTION_PLAY
             | PlaybackState.ACTION_PAUSE
             | PlaybackState.ACTION_PLAY_PAUSE
             | PlaybackState.ACTION_STOP
-            | PlaybackState.ACTION_SEEK_TO
             | PlaybackState.ACTION_SKIP_TO_NEXT
             | PlaybackState.ACTION_SKIP_TO_PREVIOUS
             | PlaybackState.ACTION_REWIND
             | PlaybackState.ACTION_FAST_FORWARD;
+        if (currentDurationSec > 0.0) {
+            actions |= PlaybackState.ACTION_SEEK_TO;
+        }
+        return actions;
     }
 
     private PlaybackState buildPlaybackState() {
@@ -1338,10 +1341,13 @@ public class MediaPlaybackForegroundService extends Service {
 
         Intent stopIntent = new Intent(this, MediaPlaybackForegroundService.class);
         stopIntent.setAction(ACTION_STOP);
+        stopIntent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true);
         if (currentSessionSeq > 0L) {
             stopIntent.putExtra(EXTRA_SESSION_SEQ, currentSessionSeq);
         }
-        PendingIntent stopPi = PendingIntent.getService(this, 2, stopIntent, piFlags);
+        PendingIntent stopPi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? PendingIntent.getForegroundService(this, 2, stopIntent, piFlags)
+            : PendingIntent.getService(this, 2, stopIntent, piFlags);
 
         Intent dismissIntent = new Intent(this, MediaPlaybackForegroundService.class);
         dismissIntent.setAction(ACTION_DISMISS);
@@ -1350,6 +1356,10 @@ public class MediaPlaybackForegroundService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
 
         int customSmallIcon = getResources().getIdentifier("ic_omnige_media", "drawable", getPackageName());
         int smallIcon = customSmallIcon != 0
@@ -1409,6 +1419,15 @@ public class MediaPlaybackForegroundService extends Service {
             notificationManager == null ||
             notificationManager.areNotificationsEnabled();
 
+        int activeAudioPlayers = -1;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioManager != null) {
+            try {
+                activeAudioPlayers = audioManager.getActivePlaybackConfigurations().size();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+
         Log.i(
             TAG,
             "updateMediaSessionAndNotification: title=" + currentTitle
@@ -1416,7 +1435,9 @@ public class MediaPlaybackForegroundService extends Service {
                 + " useNativeAudio=" + useNativeAudio
                 + " pbState=" + state.getState()
                 + " speed=" + state.getPlaybackSpeed()
+                + " durationSec=" + currentDurationSec
                 + " sessionActive=" + mediaSession.isActive()
+                + " activeAudioPlayers=" + activeAudioPlayers
                 + " notifsEnabled=" + notifsEnabled
         );
 
@@ -1462,7 +1483,7 @@ public class MediaPlaybackForegroundService extends Service {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "万物阁音乐后台播放",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("保持音乐在后台或锁屏状态下持续播放，并在控制中心显示媒体卡片");
             channel.setShowBadge(false);
@@ -1926,7 +1947,7 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(drawableDir, 'ic_omnige_media.xml'), mediaSmallIconXml, 'utf-8');
   console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml for MediaStyle notification');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V5')) {
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V6')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
@@ -1942,7 +1963,7 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V5
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V6
     private static final String TAG = "OmniGeMedia";
 
     private void keepWebViewAliveIfPlaying(final String phase) {
@@ -2005,6 +2026,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) {
+            keepWebViewAliveIfPlaying("onWindowFocusChanged(false)");
+        }
+    }
+
+    @Override
     public void onPause() {
         super.onPause();
         keepWebViewAliveIfPlaying("onPause");
@@ -2018,7 +2047,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V5) with MediaPlaybackPlugin + STREAM_MUSIC + renderer priority keepalive');
+    console.log('✅ [configure-android] Patched MainActivity.java (V6) with MediaPlaybackPlugin + STREAM_MUSIC + window-focus keepalive');
   }
 }
 

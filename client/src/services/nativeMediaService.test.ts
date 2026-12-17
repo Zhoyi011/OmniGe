@@ -6,9 +6,11 @@ import {
   getBackgroundRestrictionNotice,
   isReliableBackgroundPlatform,
   normalizeNativeArtworkUrl,
+  resolveEffectiveNativePlayingState,
   sanitizeNativeMediaPayload,
   shouldAcceptNativeMediaAction,
   shouldAcceptNativePlaybackState,
+  shouldUseBrowserMediaSession,
 } from './nativeMediaService.ts';
 
 test('isReliableBackgroundPlatform distinguishes direct audio from embedded web players', () => {
@@ -221,5 +223,75 @@ test('buildNativeMediaSyncSignature ignores currentTime-only ticks and detects t
   assert.equal(sig1, sig2);
   assert.notEqual(sig1, sigPaused);
 });
+
+test('shouldUseBrowserMediaSession delegates native sessions solely to OmniGeMediaSession', () => {
+  assert.equal(shouldUseBrowserMediaSession({ isNative: true, hasActiveTrack: true }), false);
+  assert.equal(shouldUseBrowserMediaSession({ isNative: true, hasActiveTrack: false }), false);
+  assert.equal(shouldUseBrowserMediaSession({ isNative: false, hasActiveTrack: true }), true);
+  assert.equal(shouldUseBrowserMediaSession({ isNative: false, hasActiveTrack: false }), false);
+});
+
+test('resolveEffectiveNativePlayingState shields embed playback from transient pause flips', () => {
+  // Keeps playing state while buffering an active embed
+  assert.equal(
+    resolveEffectiveNativePlayingState({
+      isPlaying: false,
+      isBuffering: true,
+      isEmbed: true,
+      explicitUserPause: false,
+      nowMs: 20_000,
+      lastBackgroundTransitionAtMs: 0,
+      lastPlayStartedAtMs: 5_000,
+      wasPreviouslyPlaying: true,
+    }),
+    true
+  );
+
+  // Shields transient pause during Control Center pull-down / window focus change
+  assert.equal(
+    resolveEffectiveNativePlayingState({
+      isPlaying: false,
+      isBuffering: false,
+      isEmbed: true,
+      explicitUserPause: false,
+      nowMs: 11_500,
+      lastBackgroundTransitionAtMs: 10_000,
+      lastPlayStartedAtMs: 2_000,
+      wasPreviouslyPlaying: true,
+    }),
+    true
+  );
+
+  // Respects explicit user pause immediately even during transition
+  assert.equal(
+    resolveEffectiveNativePlayingState({
+      isPlaying: false,
+      isBuffering: true,
+      isEmbed: true,
+      explicitUserPause: true,
+      nowMs: 11_500,
+      lastBackgroundTransitionAtMs: 10_000,
+      lastPlayStartedAtMs: 2_000,
+      wasPreviouslyPlaying: true,
+    }),
+    false
+  );
+
+  // Allows genuine pause once transition window has elapsed and player is not buffering
+  assert.equal(
+    resolveEffectiveNativePlayingState({
+      isPlaying: false,
+      isBuffering: false,
+      isEmbed: true,
+      explicitUserPause: false,
+      nowMs: 20_000,
+      lastBackgroundTransitionAtMs: 10_000,
+      lastPlayStartedAtMs: 2_000,
+      wasPreviouslyPlaying: true,
+    }),
+    false
+  );
+});
+
 
 

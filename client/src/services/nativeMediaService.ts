@@ -242,6 +242,51 @@ export function shouldAcceptNativePlaybackState(params: {
   return true;
 }
 
+/**
+ * 在 Capacitor 原生端（Android/iOS），无论当前是否为纯音频直链，均由原生前台服务
+ * （OmniGeMediaSession）统一接管系统媒体会话，避免 WebView 主页面的 navigator.mediaSession
+ * 与原生会话在同一包名下竞争，导致 Android 14 控制中心右上角卡片显示“未在播放”。
+ */
+export function shouldUseBrowserMediaSession(params: {
+  isNative: boolean;
+  hasActiveTrack: boolean;
+}): boolean {
+  return params.hasActiveTrack && !params.isNative;
+}
+
+/**
+ * 防止非直链网页嵌页（YouTube/Bilibili 等）在缓冲、刚起播或下拉控制中心窗口失焦瞬间
+ * 把已激活的原生 MediaSession 误写为 STATE_PAUSED，仅在明确暂停或真实停止后才切暂停态。
+ */
+export function resolveEffectiveNativePlayingState(params: {
+  isPlaying: boolean;
+  isBuffering: boolean;
+  isEmbed: boolean;
+  explicitUserPause: boolean;
+  nowMs: number;
+  lastBackgroundTransitionAtMs: number;
+  lastPlayStartedAtMs: number;
+  wasPreviouslyPlaying: boolean;
+}): boolean {
+  if (params.isPlaying) return true;
+  if (params.explicitUserPause) return false;
+  if (!params.isEmbed || !params.wasPreviouslyPlaying) return false;
+  if (params.isBuffering) return true;
+  if (
+    params.lastBackgroundTransitionAtMs > 0 &&
+    params.nowMs - params.lastBackgroundTransitionAtMs < 2500
+  ) {
+    return true;
+  }
+  if (
+    params.lastPlayStartedAtMs > 0 &&
+    params.nowMs - params.lastPlayStartedAtMs < 2500
+  ) {
+    return true;
+  }
+  return false;
+}
+
 class NativeMediaService {
   private cachedMediaPlugin: MediaPlaybackPluginBridge | null = null;
   private cachedAppPlugin: CapacitorAppPluginBridge | null = null;

@@ -32,8 +32,10 @@ import {
   clampMediaPositionState,
   getBackgroundRestrictionNotice,
   nativeMediaService,
+  resolveEffectiveNativePlayingState,
   shouldAcceptNativeMediaAction,
   shouldAcceptNativePlaybackState,
+  shouldUseBrowserMediaSession,
   type NativeMediaPlaybackPayload,
 } from '../services/nativeMediaService';
 import {
@@ -246,7 +248,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const trackQueueRef = useRef<GlobalMusicTrack[]>([]);
   const currentQueueIndexRef = useRef<number>(-1);
   const isUsingNativeAudioRef = useRef<boolean>(false);
-  const [isUsingNativeAudioState, setIsUsingNativeAudioState] = useState<boolean>(false);
+  const explicitPauseRequestedRef = useRef<boolean>(false);
+  const wasNativeSessionPlayingRef = useRef<boolean>(false);
   const nativeAudioDisabledForKeyRef = useRef<Set<string>>(new Set());
   const lastBackgroundTransitionAtRef = useRef<number>(0);
   const nativeSessionSeqRef = useRef<number>(0);
@@ -710,6 +713,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             return;
           }
 
+          explicitPauseRequestedRef.current = true;
           setIsPlaying(false);
           setIsBuffering(false);
           setIsLyricsOpen(true);
@@ -909,9 +913,19 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
               postYouTubeCommand('playVideo');
             }
           }
-          if (stateVal === 1 && youtubePlayConfirmTimerRef.current) {
-            clearTimeout(youtubePlayConfirmTimerRef.current);
-            youtubePlayConfirmTimerRef.current = null;
+          if (stateVal === 1) {
+            explicitPauseRequestedRef.current = false;
+            if (youtubePlayConfirmTimerRef.current) {
+              clearTimeout(youtubePlayConfirmTimerRef.current);
+              youtubePlayConfirmTimerRef.current = null;
+            }
+          } else if (stateVal === 0) {
+            explicitPauseRequestedRef.current = true;
+          } else if (
+            stateVal === 2 &&
+            (!isCapacitorNative() || Date.now() - lastBackgroundTransitionAtRef.current >= 2500)
+          ) {
+            explicitPauseRequestedRef.current = true;
           }
           reportTimeAndDuration(
             timeVal,
@@ -929,6 +943,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           }
           if (state === 1) {
             ytFatalErrorRef.current = false;
+            explicitPauseRequestedRef.current = false;
             if (youtubePlayConfirmTimerRef.current) {
               clearTimeout(youtubePlayConfirmTimerRef.current);
               youtubePlayConfirmTimerRef.current = null;
@@ -940,6 +955,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             setIsBuffering(false);
             setPlaybackError(null);
           } else if (state === 2 || state === 0) {
+            if (
+              state === 0 ||
+              !isCapacitorNative() ||
+              Date.now() - lastBackgroundTransitionAtRef.current >= 2500
+            ) {
+              explicitPauseRequestedRef.current = true;
+            }
             setIsPlaying(false);
             setIsBuffering(false);
             if (state === 0) {
@@ -978,11 +1000,14 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (!track || !cfg) return;
 
       if (cfg.kind === 'external') {
+        explicitPauseRequestedRef.current = true;
         setIsPlaying(false);
         setIsBuffering(false);
         openLink(track.videoUrl);
         return;
       }
+
+      explicitPauseRequestedRef.current = !nextPlaying;
 
       if (cfg.kind === 'audio') {
         if (isUsingNativeAudioRef.current) {
@@ -1125,7 +1150,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     lastPlayStartedAtRef.current = 0;
     clearEmbedTimers();
     isUsingNativeAudioRef.current = false;
-    setIsUsingNativeAudioState(false);
+    explicitPauseRequestedRef.current = true;
+    wasNativeSessionPlayingRef.current = false;
     lastNativeSyncedSigRef.current = '';
     resetAudioElement();
     if (activeNativeSessionStartedRef.current) {
@@ -1176,13 +1202,18 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
 
 
-  // 1. 同步浏览器 / WebView MediaSession：原生直链模式下清空 WebView 会话以防冲突；网页嵌页模式同步元数据使系统 MediaSession 与控制中心一致
+  // 1. 同步浏览器 / WebView MediaSession：
+  // 在 Capacitor Android 原生端统一由 MediaPlaybackForegroundService(OmniGeMediaSession) 独占系统媒体会话，
+  // 防止 WebView 主页面写入 navigator.mediaSession 与原生会话在同一包名下竞争导致 Android 14 控制中心显示“未在播放”。
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
     }
-    const nativeEngineOwnsSession = isCapacitorNative() && isUsingNativeAudioState;
-    if (!currentTrack || nativeEngineOwnsSession) {
+    const useBrowserSession = shouldUseBrowserMediaSession({
+      isNative: isCapacitorNative(),
+      hasActiveTrack: Boolean(currentTrack),
+    });
+    if (!currentTrack || !useBrowserSession) {
       try {
         navigator.mediaSession.metadata = null;
         navigator.mediaSession.playbackState = 'none';
@@ -1252,7 +1283,6 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, [
     currentTrack,
     isPlaying,
-    isUsingNativeAudioState,
     lyricsState.normalizedArtist,
     lyricsState.normalizedTitle,
   ]);
@@ -1261,7 +1291,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     if (!currentTrack || !isPlaying || embedConfig?.kind === 'external') return;
     const now = Date.now();
-    if (!(isCapacitorNative() && isUsingNativeAudioState) && now - lastPositionSyncAtRef.current >= 950) {
+    if (!isCapacitorNative() && now - lastPositionSyncAtRef.current >= 950) {
       lastPositionSyncAtRef.current = now;
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         const posState = clampMediaPositionState(currentTime, duration);
@@ -1288,12 +1318,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         sessionId: nativeSessionSeqRef.current,
       });
     }
-  }, [currentTrack, currentTime, duration, embedConfig?.kind, isPlaying, isUsingNativeAudioState]);
+  }, [currentTrack, currentTime, duration, embedConfig?.kind, isPlaying]);
 
   // 3. Capacitor Android 前台保活服务 (mediaPlayback) 元数据/状态同步 + 锁屏/通知栏双向控制与进度回传
   useEffect(() => {
     if (!isCapacitorNative()) return;
     if (!currentTrack || embedConfig?.kind === 'external') {
+      wasNativeSessionPlayingRef.current = false;
       lastNativeSyncedSigRef.current = '';
       if (activeNativeSessionStartedRef.current) {
         activeNativeSessionStartedRef.current = false;
@@ -1302,13 +1333,25 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return;
     }
 
+    const effectiveNativePlaying = resolveEffectiveNativePlayingState({
+      isPlaying,
+      isBuffering,
+      isEmbed: embedConfig?.kind === 'iframe',
+      explicitUserPause: explicitPauseRequestedRef.current,
+      nowMs: Date.now(),
+      lastBackgroundTransitionAtMs: lastBackgroundTransitionAtRef.current,
+      lastPlayStartedAtMs: lastPlayStartedAtRef.current,
+      wasPreviouslyPlaying: wasNativeSessionPlayingRef.current,
+    });
+    wasNativeSessionPlayingRef.current = effectiveNativePlaying;
+
     // 暂停态也保留锁屏通知卡片（更新为 isPlaying: false），仅在停止/关闭或外链时彻底移除
     syncNativePlaybackDeduped({
       title: lyricsState.normalizedTitle || currentTrack.title,
       artist: lyricsState.normalizedArtist || currentTrack.artist,
       album: currentTrack.channelName || '万物阁音乐',
       coverUrl: currentTrack.coverUrl,
-      isPlaying,
+      isPlaying: effectiveNativePlaying,
       duration,
       currentTime: currentTimeRef.current,
       audioUrl: isUsingNativeAudioRef.current ? embedConfig?.src || '' : '',
@@ -1321,6 +1364,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     duration,
     embedConfig?.kind,
     embedConfig?.src,
+    isBuffering,
     isPlaying,
     lyricsState.normalizedArtist,
     lyricsState.normalizedTitle,
@@ -1427,7 +1471,6 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const key = activeTrackKeyRef.current || buildTrackKey(track);
         nativeAudioDisabledForKeyRef.current.add(key);
         isUsingNativeAudioRef.current = false;
-        setIsUsingNativeAudioState(false);
         lastNativeSyncedSigRef.current = '';
         const seq = ++playRequestSeqRef.current;
         startDirectAudioPlayback(cfg.src, seq, false);
@@ -1593,6 +1636,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const seq = ++playRequestSeqRef.current;
       const nativeSessionId = ++nativeSessionSeqRef.current;
       lastPlayStartedAtRef.current = Date.now();
+      explicitPauseRequestedRef.current = false;
+      wasNativeSessionPlayingRef.current = false;
       clearEmbedTimers();
       activeTrackKeyRef.current = nextKey;
       lastRemoteTickAtRef.current = 0;
@@ -1626,7 +1671,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       if (nextEmbed.kind === 'external') {
         isUsingNativeAudioRef.current = false;
-        setIsUsingNativeAudioState(false);
+        explicitPauseRequestedRef.current = true;
         resetAudioElement();
         setIsPlaying(false);
         setIsBuffering(false);
@@ -1638,7 +1683,6 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const useNative =
           isCapacitorNative() && !nativeAudioDisabledForKeyRef.current.has(nextKey);
         isUsingNativeAudioRef.current = useNative;
-        setIsUsingNativeAudioState(useNative);
         if (useNative) {
           resetAudioElement();
           setIsPlaying(true);
@@ -1667,7 +1711,6 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       } else {
         isUsingNativeAudioRef.current = false;
-        setIsUsingNativeAudioState(false);
         resetAudioElement();
         setIsPlaying(true);
         setIsBuffering(true);
