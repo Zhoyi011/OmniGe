@@ -15,7 +15,7 @@ import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider, useAppData } from './contexts/AppDataContext';
 import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
-import { MusicPlayerProvider } from './contexts/MusicPlayerContext';
+import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import MailboxModal from './components/common/MailboxModal';
 import { notificationService } from './services/Notification';
@@ -147,12 +147,17 @@ function AppContent() {
   const location = useLocation();
   const navigate = useNavigate();
   const { isInitialized, isAuthenticated } = useAppData();
-  const { setAFKEligible } = useAFK();
+  const { isPipMode } = useMusicPlayer();
+  const { setAFKEligible, setPipSuppressed } = useAFK();
   const isAppReadyForAFK = Boolean(isInitialized && isAuthenticated);
 
   useEffect(() => {
     setAFKEligible(isAppReadyForAFK);
   }, [isAppReadyForAFK, setAFKEligible]);
+
+  useEffect(() => {
+    setPipSuppressed(isPipMode);
+  }, [isPipMode, setPipSuppressed]);
 
   const [theme] = React.useState(() => {
     const saved = localStorage.getItem('theme');
@@ -274,7 +279,7 @@ function AppContent() {
   }, [navigate]);
 
   return (
-    <AFKScreen enabled={isAppReadyForAFK}>
+    <AFKScreen enabled={isAppReadyForAFK && !isPipMode}>
       <NavigationTracker />
       <PWAStatusPrompt />
       <GlobalMusicPlayerBar />

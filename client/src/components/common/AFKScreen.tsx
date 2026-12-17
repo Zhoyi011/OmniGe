@@ -100,7 +100,17 @@ const iosPlayButtonVariants: Variants = {
 };
 
 export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }) => {
-  const { isAFK, isReady, afkEligible, afkDuration, unlockAFK, afkPasswordEnabled, showIOSPlayButton, requestIOSPlayback } = useAFK();
+  const {
+    isAFK,
+    isReady,
+    afkEligible,
+    pipSuppressed,
+    afkDuration,
+    unlockAFK,
+    afkPasswordEnabled,
+    showIOSPlayButton,
+    requestIOSPlayback,
+  } = useAFK();
   const { isMobile, isTablet } = useResponsive();
   const [password, setPassword] = useState('');
   const [error, setError] = useState(false);
@@ -119,7 +129,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
   
   const wallpapers = (isMobile && !isTablet) ? MOBILE_WALLPAPERS : DESKTOP_WALLPAPERS;
   const totalCount = wallpapers.length;
-  const shouldRenderAFK = Boolean(enabled && isReady && afkEligible && isAFK && totalCount > 0);
+  const shouldRenderAFK = Boolean(enabled && isReady && afkEligible && !pipSuppressed && isAFK && totalCount > 0);
   
   const [currentIndex, setCurrentIndex] = useState(0);
   const [nextIndex, setNextIndex] = useState(1);
@@ -620,7 +630,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       {children}
       
       <DraggableAFKStatus 
-        enabled={enabled && isReady && afkEligible}
+        enabled={enabled && isReady && afkEligible && !pipSuppressed}
         size="md"
         onPauseToggle={handlePauseToggle}
         onRepeatToggle={handleRepeatToggle}

@@ -1231,6 +1231,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const isNativePip = nativePipActive;
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('omnige:pip-active-change', { detail: { active: isPipMode } })
+    );
+  }, [isPipMode]);
+
+  useEffect(() => {
     if (!isCapacitorNative()) return;
     return nativeMediaService.subscribePipModeChange((inPip) => {
       setNativePipActive(inPip);

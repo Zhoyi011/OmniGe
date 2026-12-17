@@ -2071,14 +2071,17 @@ public class MediaPlaybackPlugin extends Plugin {
   fs.writeFileSync(path.join(drawableDir, 'ic_omnige_media.xml'), mediaSmallIconXml, 'utf-8');
   console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml for MediaStyle notification');
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V7_PIP')) {
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V8_PIP')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
 import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.drawable.Icon;
@@ -2096,26 +2099,80 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V7_PIP
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V8_PIP
     private static final String TAG = "OmniGeMedia";
+    private static final String ACTION_PIP_PREV = "com.omnige.app.pip.ACTION_PREV";
+    private static final String ACTION_PIP_TOGGLE = "com.omnige.app.pip.ACTION_TOGGLE";
+    private static final String ACTION_PIP_NEXT = "com.omnige.app.pip.ACTION_NEXT";
+
+    private BroadcastReceiver pipControlReceiver;
+    private boolean pipReceiverRegistered = false;
 
     public boolean isPipSupported() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
-    private PendingIntent createPipServiceAction(String action, int requestCode) {
+    private PendingIntent createPipBroadcastAction(String action, int requestCode) {
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
-        Intent intent = new Intent(this, MediaPlaybackForegroundService.class);
-        intent.setAction(action);
-        intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            return PendingIntent.getForegroundService(this, requestCode, intent, piFlags);
+        Intent intent = new Intent(action);
+        intent.setPackage(getPackageName());
+        return PendingIntent.getBroadcast(this, requestCode, intent, piFlags);
+    }
+
+    private void dispatchServiceSyncAction(String serviceAction) {
+        if (!MediaPlaybackForegroundService.isServiceRunning()) {
+            return;
         }
-        return PendingIntent.getService(this, requestCode, intent, piFlags);
+        try {
+            Intent intent = new Intent(this, MediaPlaybackForegroundService.class);
+            intent.setAction(serviceAction);
+            intent.putExtra(MediaPlaybackForegroundService.EXTRA_STARTED_AS_FOREGROUND, false);
+            startService(intent);
+        } catch (RuntimeException err) {
+            Log.w(TAG, "dispatchServiceSyncAction skipped: " + err.getMessage());
+        }
+    }
+
+    private void registerPipControlReceiver() {
+        if (pipReceiverRegistered) return;
+        pipControlReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                String action = intent.getAction();
+                if (action == null) return;
+                Log.i(TAG, "MainActivity.pipControlReceiver: action=" + action);
+
+                keepWebViewAlive("pipRemoteAction:" + action, true);
+                long seq = MediaPlaybackPlugin.getActiveSessionSeq();
+
+                if (ACTION_PIP_PREV.equals(action)) {
+                    MediaPlaybackPlugin.emitMediaAction("previoustrack", null, seq);
+                } else if (ACTION_PIP_NEXT.equals(action)) {
+                    MediaPlaybackPlugin.emitMediaAction("nexttrack", null, seq);
+                } else if (ACTION_PIP_TOGGLE.equals(action)) {
+                    boolean nextPlaying = !MediaPlaybackPlugin.isPlaybackActive();
+                    MediaPlaybackPlugin.setPlaybackActive(nextPlaying);
+                    dispatchServiceSyncAction(
+                        nextPlaying
+                            ? MediaPlaybackForegroundService.ACTION_PLAY
+                            : MediaPlaybackForegroundService.ACTION_PAUSE
+                    );
+                    MediaPlaybackPlugin.emitMediaAction(nextPlaying ? "play" : "pause", null, seq);
+                }
+            }
+        };
+
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ACTION_PIP_PREV);
+        filter.addAction(ACTION_PIP_TOGGLE);
+        filter.addAction(ACTION_PIP_NEXT);
+        ContextCompat.registerReceiver(this, pipControlReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        pipReceiverRegistered = true;
     }
 
     private PictureInPictureParams buildPictureInPictureParams(boolean playing) {
@@ -2130,7 +2187,7 @@ public class MainActivity extends BridgeActivity {
             Icon.createWithResource(this, android.R.drawable.ic_media_previous),
             "上一首",
             "上一首",
-            createPipServiceAction(MediaPlaybackForegroundService.ACTION_PREV, 101)
+            createPipBroadcastAction(ACTION_PIP_PREV, 201)
         ));
         actions.add(new RemoteAction(
             Icon.createWithResource(
@@ -2139,13 +2196,13 @@ public class MainActivity extends BridgeActivity {
             ),
             playing ? "暂停" : "播放",
             playing ? "暂停" : "播放",
-            createPipServiceAction(MediaPlaybackForegroundService.ACTION_TOGGLE_PLAY_PAUSE, 102)
+            createPipBroadcastAction(ACTION_PIP_TOGGLE, 202)
         ));
         actions.add(new RemoteAction(
             Icon.createWithResource(this, android.R.drawable.ic_media_next),
             "下一首",
             "下一首",
-            createPipServiceAction(MediaPlaybackForegroundService.ACTION_NEXT, 103)
+            createPipBroadcastAction(ACTION_PIP_NEXT, 203)
         ));
         builder.setActions(actions);
 
@@ -2198,10 +2255,12 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void keepWebViewAliveIfPlaying(final String phase) {
+    private void keepWebViewAlive(final String phase, final boolean forceInPip) {
         boolean active = MediaPlaybackPlugin.isPlaybackActive();
-        Log.i(TAG, "MainActivity." + phase + ": playbackActive=" + active);
-        if (!active || this.bridge == null) return;
+        boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode();
+        boolean shouldKeepAlive = active || inPip || forceInPip;
+        Log.i(TAG, "MainActivity." + phase + ": playbackActive=" + active + " inPip=" + inPip);
+        if (!shouldKeepAlive || this.bridge == null) return;
         final WebView webView = this.bridge.getWebView();
         if (webView == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2210,7 +2269,8 @@ public class MainActivity extends BridgeActivity {
         webView.onResume();
         webView.resumeTimers();
         webView.postDelayed(() -> {
-            if (MediaPlaybackPlugin.isPlaybackActive()) {
+            boolean stillInPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode();
+            if (MediaPlaybackPlugin.isPlaybackActive() || stillInPip) {
                 webView.onResume();
                 webView.resumeTimers();
             }
@@ -2222,8 +2282,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MediaPlaybackPlugin.class);
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        registerPipControlReceiver();
         refreshPictureInPictureParams();
-        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin & V7 PiP initialized");
+        Log.i(TAG, "MainActivity.onCreate: MediaPlaybackPlugin & V8 PiP initialized");
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
@@ -2259,6 +2320,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onDestroy() {
+        if (pipReceiverRegistered && pipControlReceiver != null) {
+            try {
+                unregisterReceiver(pipControlReceiver);
+            } catch (IllegalArgumentException ignored) {
+                // ignore already unregistered receiver
+            }
+            pipReceiverRegistered = false;
+        }
+        super.onDestroy();
+    }
+
+    @Override
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (MediaPlaybackPlugin.isPlaybackActive() && isPipSupported()) {
@@ -2273,32 +2347,33 @@ public class MainActivity extends BridgeActivity {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         Log.i(TAG, "MainActivity.onPictureInPictureModeChanged: inPip=" + isInPictureInPictureMode);
         MediaPlaybackPlugin.emitPipModeChanged(isInPictureInPictureMode);
-        keepWebViewAliveIfPlaying("onPictureInPictureModeChanged(" + isInPictureInPictureMode + ")");
+        refreshPictureInPictureParams();
+        keepWebViewAlive("onPictureInPictureModeChanged(" + isInPictureInPictureMode + ")", isInPictureInPictureMode);
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
-            keepWebViewAliveIfPlaying("onWindowFocusChanged(false)");
+            keepWebViewAlive("onWindowFocusChanged(false)", false);
         }
     }
 
     @Override
     public void onPause() {
         super.onPause();
-        keepWebViewAliveIfPlaying("onPause");
+        keepWebViewAlive("onPause", false);
     }
 
     @Override
     public void onStop() {
         super.onStop();
-        keepWebViewAliveIfPlaying("onStop");
+        keepWebViewAlive("onStop", false);
     }
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V7_PIP) with PiP lifecycle + RemoteActions + MediaPlaybackPlugin');
+    console.log('✅ [configure-android] Patched MainActivity.java (V8_PIP) with BroadcastReceiver RemoteActions + PiP WebView keep-alive + MediaPlaybackPlugin');
   }
 }
 

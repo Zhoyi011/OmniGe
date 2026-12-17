@@ -1,5 +1,6 @@
 // client/src/contexts/AFKContext.tsx
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import { isTinyViewportForNativePip } from '../utils/pipHelpers';
 
 // 配置
 export const AFK_CONFIG = {
@@ -30,6 +31,8 @@ interface AFKContextType {
   setAFKPasswordEnabled: (enabled: boolean) => void;
   unlockAFK: (password: string) => boolean;
   enterAFKManually: () => void;
+  pipSuppressed: boolean;
+  setPipSuppressed: (suppressed: boolean) => void;
   // 🆕 iOS 播放相关
   requestIOSPlayback: () => void;
   showIOSPlayButton: boolean;
@@ -104,6 +107,9 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
   const [customTimeout, setCustomTimeout] = useState(initialConfig.timeoutMs);
   const [afkPassword, setAfkPassword] = useState(initialConfig.password);
   const [afkPasswordEnabled, setAfkPasswordEnabled] = useState(initialConfig.passwordEnabled);
+  const [pipSuppressed, setPipSuppressedState] = useState<boolean>(() =>
+    typeof window !== 'undefined' && isTinyViewportForNativePip(window.innerWidth, window.innerHeight)
+  );
   
   // 🆕 iOS 播放按钮状态
   const [showIOSPlayButton, setShowIOSPlayButton] = useState(false);
@@ -112,6 +118,7 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
   const isAFKRef = useRef(isAFK);
   const isReadyRef = useRef(isReady);
   const afkEligibleRef = useRef(afkEligible);
+  const pipSuppressedRef = useRef(pipSuppressed);
   const timerRef = useRef<Timer | null>(null);
   const afkStartTimeRef = useRef<number | null>(null);
   const resetTimerRef = useRef<() => void>(() => {});
@@ -129,9 +136,19 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     afkEligibleRef.current = afkEligible;
   }, [afkEligible]);
 
+  useEffect(() => {
+    pipSuppressedRef.current = pipSuppressed;
+  }, [pipSuppressed]);
+
   // 进入 AFK 的函数
   const enterAFK = useCallback(() => {
-    if (!isReadyRef.current || !afkEligibleRef.current) {
+    if (!isReadyRef.current || !afkEligibleRef.current || pipSuppressedRef.current) {
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      isTinyViewportForNativePip(window.innerWidth, window.innerHeight)
+    ) {
       return;
     }
     // 检查全局禁用标志
@@ -154,7 +171,13 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
 
   // 手动进入 AFK
   const enterAFKManually = useCallback(() => {
-    if (!isReadyRef.current || !afkEligibleRef.current) {
+    if (!isReadyRef.current || !afkEligibleRef.current || pipSuppressedRef.current) {
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      isTinyViewportForNativePip(window.innerWidth, window.innerHeight)
+    ) {
       return;
     }
     // 检查全局禁用标志
@@ -215,8 +238,14 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
       timerRef.current = null;
     }
 
-    // 未就绪、未登录/不允许、正在 AFK 或全局禁用时，不启动自动锁定计时器
-    if (!isReadyRef.current || !afkEligibleRef.current || isAFKRef.current || globalAFKDisabled) {
+    // 未就绪、未登录/不允许、正在 AFK、处于 PiP 模式或全局禁用时，不启动自动锁定计时器
+    if (
+      !isReadyRef.current ||
+      !afkEligibleRef.current ||
+      isAFKRef.current ||
+      pipSuppressedRef.current ||
+      globalAFKDisabled
+    ) {
       return;
     }
 
@@ -232,6 +261,49 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
   useEffect(() => {
     resetTimerRef.current = resetTimer;
   }, [resetTimer]);
+
+  const setPipSuppressed = useCallback((suppressed: boolean) => {
+    pipSuppressedRef.current = suppressed;
+    setPipSuppressedState(suppressed);
+    if (suppressed) {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (isAFKRef.current) {
+        isAFKRef.current = false;
+        setIsAFK(false);
+        afkStartTimeRef.current = null;
+        setAfkDuration(0);
+        setShowIOSPlayButton(false);
+      }
+    } else {
+      resetTimerRef.current();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let playerPipActive = false;
+
+    const syncSuppressed = () => {
+      const tinyViewport = isTinyViewportForNativePip(window.innerWidth, window.innerHeight);
+      setPipSuppressed(playerPipActive || tinyViewport);
+    };
+
+    const handlePlayerPipChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ active?: boolean }>).detail;
+      playerPipActive = Boolean(detail?.active);
+      syncSuppressed();
+    };
+
+    window.addEventListener('omnige:pip-active-change', handlePlayerPipChange);
+    window.addEventListener('resize', syncSuppressed);
+    return () => {
+      window.removeEventListener('omnige:pip-active-change', handlePlayerPipChange);
+      window.removeEventListener('resize', syncSuppressed);
+    };
+  }, [setPipSuppressed]);
 
   const setAFKEligible = useCallback((eligible: boolean) => {
     setAfkEligibleState(eligible);
@@ -249,15 +321,15 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
   }, []);
 
-  // 就绪或超时配置变更时重新装载空闲计时器
+  // 就绪、PiP 状态或超时配置变更时重新装载空闲计时器
   useEffect(() => {
-    if (isReady && afkEligible && !isAFK) {
+    if (isReady && afkEligible && !isAFK && !pipSuppressed) {
       resetTimer();
-    } else if ((!isReady || !afkEligible) && timerRef.current) {
+    } else if ((!isReady || !afkEligible || pipSuppressed) && timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  }, [isReady, afkEligible, isAFK, customTimeout, resetTimer]);
+  }, [isReady, afkEligible, isAFK, pipSuppressed, customTimeout, resetTimer]);
 
   // 监听用户活动及页面可见性恢复（通过 resetTimerRef 始终调用最新逻辑）
   useEffect(() => {
@@ -372,6 +444,8 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
       setAFKPasswordEnabled: setAFKPasswordEnabledHandler,
       unlockAFK,
       enterAFKManually,
+      pipSuppressed,
+      setPipSuppressed,
       // 🆕 iOS 播放相关
       requestIOSPlayback,
       showIOSPlayButton,

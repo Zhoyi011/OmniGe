@@ -77,6 +77,29 @@ export function isTinyViewportForNativePip(width: number, height: number): boole
   return Number.isFinite(width) && Number.isFinite(height) && width <= 480 && height <= 340;
 }
 
+export function shouldSuppressPrivacyLockForPip(params: {
+  isPipMode: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+}): boolean {
+  return Boolean(params.isPipMode || isTinyViewportForNativePip(params.viewportWidth, params.viewportHeight));
+}
+
+export function resolvePipMinimalLyricLine(params: {
+  status: string;
+  lines: ReadonlyArray<{ text?: string | null }>;
+  activeIndex: number;
+}): string {
+  if (params.status !== 'synced') return '';
+  if (!Number.isInteger(params.activeIndex) || params.activeIndex < 0 || params.activeIndex >= params.lines.length) {
+    return '';
+  }
+  const text = params.lines[params.activeIndex]?.text;
+  if (typeof text !== 'string') return '';
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  return trimmed;
+}
+
 export function loadPipTierPreference(): PipTierPreference {
   if (typeof window === 'undefined') return 'auto';
   try {
