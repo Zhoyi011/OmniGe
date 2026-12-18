@@ -16,7 +16,11 @@ const NotificationSettings: React.FC = () => {
         if (status) setPermissionStatus(status);
       });
     };
+    const syncConfig = () => {
+      setConfig(notificationService.getConfig());
+    };
     syncNativePerm();
+    syncConfig();
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         syncNativePerm();
@@ -24,6 +28,7 @@ const NotificationSettings: React.FC = () => {
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', syncNativePerm);
+    window.addEventListener('omnige:notification-config-changed', syncConfig);
     const unsub = notificationService.subscribePermissionChange((nextStatus) => {
       setPermissionStatus(nextStatus);
     });
@@ -31,6 +36,7 @@ const NotificationSettings: React.FC = () => {
       unsub();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', syncNativePerm);
+      window.removeEventListener('omnige:notification-config-changed', syncConfig);
     };
   }, []);
 
@@ -44,6 +50,10 @@ const NotificationSettings: React.FC = () => {
   const testNotification = async () => {
     notificationService.testSound();
     notificationService.testVibration();
+    if (!config.desktopEnabled) {
+      toast('已测试声音/振动；如需弹出系统横幅请先开启上方「系统原生通知」开关', { icon: '🔔' });
+      return;
+    }
     if (permissionStatus !== 'granted') {
       const granted = await notificationService.requestPermission();
       setPermissionStatus(notificationService.getPermissionStatus());
@@ -60,7 +70,7 @@ const NotificationSettings: React.FC = () => {
     if (shown) {
       toast.success('系统通知已发送，请查看桌面或手机通知栏');
     } else {
-      toast.success('测试完成，请检查声音和振动');
+      toast.error('系统通知未能弹出，请检查系统应用通知权限与勿扰设置');
     }
   };
 

@@ -20,7 +20,9 @@ import { useAppData } from './AppDataContext';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
 import {
+  extractNormalizedAppPath,
   isPageVisiblyBackground,
+  isViewingDirectConversation,
   shouldTriggerIncomingMessageAlert,
 } from '../services/notificationHelpers';
 import toast from 'react-hot-toast';
@@ -252,13 +254,9 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }));
       void refreshDmSummaries();
 
-      const currentPath =
-        typeof window !== 'undefined'
-          ? window.location.hash?.startsWith('#/')
-            ? window.location.hash.slice(1).split('?')[0]
-            : window.location.pathname
-          : '';
-      const isViewingThisDm = currentPath === `/private-chat/${senderPid}`;
+      const loc = typeof window !== 'undefined' ? window.location : null;
+      const currentPath = extractNormalizedAppPath(loc);
+      const isViewingThisDm = isViewingDirectConversation(loc, senderPid);
       const isPageBackground = isPageVisiblyBackground(
         typeof document !== 'undefined' ? document : null
       );
@@ -274,13 +272,31 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         const senderName = String(
           msg.personaId?.displayName || msg.personaId?.name || '好友'
         );
-        void notificationService.notifyDirectMessage({
-          senderPersonaId: senderPid,
-          senderName,
-          content: previewContent,
-          avatar: msg.personaId?.avatar || undefined,
-          messageId: msgId || undefined,
+        console.info('[OmniGe/Notify] 私聊新消息触发通知:', {
+          senderPid,
+          msgId,
+          currentPath,
+          isViewingThisDm,
+          isPageBackground,
         });
+        void notificationService
+          .notifyDirectMessage({
+            senderPersonaId: senderPid,
+            senderName,
+            content: previewContent,
+            avatar: msg.personaId?.avatar || undefined,
+            messageId: msgId || undefined,
+          })
+          .then((shown) => {
+            if (!shown) {
+              console.warn('[OmniGe/Notify] notifyDirectMessage 未能展示原生/系统通知:', {
+                senderPid,
+                msgId,
+                desktopEnabled: notificationService.getConfig().desktopEnabled,
+                permission: notificationService.getPermissionStatus(),
+              });
+            }
+          });
       }
     };
 

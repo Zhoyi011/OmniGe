@@ -247,8 +247,18 @@ const Settings: React.FC = () => {
   useEffect(() => {
     isMountedRef.current = true;
     loadUserData();
+    const syncNotificationConfig = () => {
+      const cfg = notificationService.getConfig();
+      setSettings((prev) => ({
+        ...prev,
+        notifications: cfg.desktopEnabled,
+        soundEnabled: cfg.soundEnabled,
+      }));
+    };
+    window.addEventListener('omnige:notification-config-changed', syncNotificationConfig);
     return () => {
       isMountedRef.current = false;
+      window.removeEventListener('omnige:notification-config-changed', syncNotificationConfig);
     };
   }, []);
 
@@ -1001,7 +1011,14 @@ const Settings: React.FC = () => {
                   {/* 消息通知 */}
                   <div className="flex justify-between items-center">
                     <span className="text-gray-700 dark:text-gray-300">🔔 {t('settings.notifications')}</span>
-                    <button onClick={() => setSettings({ ...settings, notifications: !settings.notifications })} className={`w-12 h-6 rounded-full transition-all duration-200 ${settings.notifications ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
+                    <button
+                      onClick={() => {
+                        const next = !settings.notifications;
+                        setSettings({ ...settings, notifications: next });
+                        notificationService.saveConfig({ desktopEnabled: next });
+                      }}
+                      className={`w-12 h-6 rounded-full transition-all duration-200 ${settings.notifications ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+                    >
                       <div className={`w-5 h-5 rounded-full bg-white shadow-md transition-all duration-200 ${settings.notifications ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
                   </div>
@@ -1009,7 +1026,14 @@ const Settings: React.FC = () => {
                   {/* 音效 */}
                   <div className="flex justify-between items-center">
                     <span className="text-gray-700 dark:text-gray-300">🎵 {t('settings.sound')}</span>
-                    <button onClick={() => setSettings({ ...settings, soundEnabled: !settings.soundEnabled })} className={`w-12 h-6 rounded-full transition-all duration-200 ${settings.soundEnabled ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
+                    <button
+                      onClick={() => {
+                        const next = !settings.soundEnabled;
+                        setSettings({ ...settings, soundEnabled: next });
+                        notificationService.saveConfig({ soundEnabled: next });
+                      }}
+                      className={`w-12 h-6 rounded-full transition-all duration-200 ${settings.soundEnabled ? 'bg-gradient-to-r from-blue-500 to-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+                    >
                       <div className={`w-5 h-5 rounded-full bg-white shadow-md transition-all duration-200 ${settings.soundEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
                   </div>

@@ -3,6 +3,14 @@
 
 export type NormalizedNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
+export const CHAT_CHANNEL_ID = 'omnige_chat_channel_v2';
+export const ANDROID_IMPORTANCE_HIGH = 4; // NotificationManager.IMPORTANCE_HIGH (Android 8+)
+
+export interface RouteLocationLike {
+  pathname?: string;
+  hash?: string;
+}
+
 export interface RoomNotificationInput {
   roomId: string;
   roomName?: string;
@@ -56,6 +64,37 @@ export interface IncomingAlertDecisionInput {
   isSelf: boolean;
   isViewingConversation: boolean;
   isPageBackground: boolean;
+}
+
+export function extractNormalizedAppPath(loc?: RouteLocationLike | null): string {
+  if (!loc) return '';
+  const rawHash = typeof loc.hash === 'string' ? loc.hash : '';
+  const rawPath = rawHash.startsWith('#/')
+    ? rawHash.slice(1).split('?')[0]
+    : typeof loc.pathname === 'string'
+    ? loc.pathname.split('?')[0]
+    : '';
+  if (!rawPath) return '';
+  const trimmed = rawPath.replace(/\/+$/, '');
+  return trimmed || '/';
+}
+
+export function isViewingRoomConversation(
+  loc: RouteLocationLike | null | undefined,
+  roomId: string
+): boolean {
+  const cleanRoomId = String(roomId || '').trim();
+  if (!cleanRoomId) return false;
+  return extractNormalizedAppPath(loc) === `/chat/${cleanRoomId}`;
+}
+
+export function isViewingDirectConversation(
+  loc: RouteLocationLike | null | undefined,
+  peerPersonaId: string
+): boolean {
+  const cleanPeerId = String(peerPersonaId || '').trim();
+  if (!cleanPeerId) return false;
+  return extractNormalizedAppPath(loc) === `/private-chat/${cleanPeerId}`;
 }
 
 export function mapCapacitorPermissionDisplay(display?: string): 'granted' | 'denied' | 'default' {

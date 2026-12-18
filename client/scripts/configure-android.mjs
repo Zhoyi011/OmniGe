@@ -1726,7 +1726,7 @@ import java.lang.ref.WeakReference;
 @CapacitorPlugin(name = "MediaPlayback")
 public class MediaPlaybackPlugin extends Plugin {
     private static final String TAG = "OmniGeMedia";
-    public static final String CHAT_CHANNEL_ID = "omnige_chat_channel";
+    public static final String CHAT_CHANNEL_ID = "omnige_chat_channel_v2";
     public static final String EXTRA_NOTIF_URL = "omnigeNotifUrl";
     public static final String EXTRA_NOTIF_OPEN_MAILBOX = "omnigeNotifOpenMailbox";
     public static final int REQ_POST_NOTIFICATIONS = 9033;
@@ -1862,7 +1862,12 @@ public class MediaPlaybackPlugin extends Plugin {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         NotificationChannel existing = nm.getNotificationChannel(CHAT_CHANNEL_ID);
-        if (existing != null) return;
+        if (existing != null) {
+            if (existing.getImportance() < NotificationManager.IMPORTANCE_HIGH) {
+                Log.w(TAG, "Existing channel " + CHAT_CHANNEL_ID + " has lower importance=" + existing.getImportance());
+            }
+            return;
+        }
         NotificationChannel channel = new NotificationChannel(
             CHAT_CHANNEL_ID,
             "万物阁聊天通知",
@@ -1879,7 +1884,7 @@ public class MediaPlaybackPlugin extends Plugin {
             .build();
         channel.setSound(Settings.System.DEFAULT_NOTIFICATION_URI, attrs);
         nm.createNotificationChannel(channel);
-        Log.i(TAG, "Created native notification channel: " + CHAT_CHANNEL_ID);
+        Log.i(TAG, "Created native notification channel: " + CHAT_CHANNEL_ID + " importance=" + NotificationManager.IMPORTANCE_HIGH);
     }
 
     private static String resolveNotificationPermissionDisplay(Context ctx) {
@@ -2198,16 +2203,18 @@ public class MediaPlaybackPlugin extends Plugin {
     public void showChatNotification(PluginCall call) {
         Context ctx = getContext();
         if (ctx == null) {
-            call.resolve(new JSObject().put("shown", false));
+            call.resolve(new JSObject().put("shown", false).put("reason", "no_context"));
             return;
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "showChatNotification blocked: POST_NOTIFICATIONS not granted");
             call.resolve(new JSObject().put("shown", false).put("reason", "permission_denied"));
             return;
         }
         if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+            Log.w(TAG, "showChatNotification blocked: system notifications disabled");
             call.resolve(new JSObject().put("shown", false).put("reason", "notifications_disabled"));
             return;
         }
@@ -2217,7 +2224,6 @@ public class MediaPlaybackPlugin extends Plugin {
         if (notifId <= 0) notifId = 1;
         String title = call.getString("title", "万物阁新消息");
         String body = call.getString("body", "");
-        String group = call.getString("group", "");
         String url = call.getString("url", "/chat");
         boolean openMailbox = Boolean.TRUE.equals(call.getBoolean("openMailbox", false));
 
@@ -2239,6 +2245,8 @@ public class MediaPlaybackPlugin extends Plugin {
         }
         PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, launchIntent, piFlags);
 
+        // 不绑定未闭合的 setGroup，并设置 PRIORITY_HIGH + DEFAULT_ALL + CATEGORY_MESSAGE，
+        // 确保应用位于前台其他页面或后台时每次新消息都能稳定弹出横幅提醒
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHAT_CHANNEL_ID)
             .setSmallIcon(iconResId)
             .setColor(Color.parseColor("#0EA5E9"))
@@ -2247,18 +2255,18 @@ public class MediaPlaybackPlugin extends Plugin {
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent);
 
-        if (group != null && !group.trim().isEmpty()) {
-            builder.setGroup(group);
-        }
-
         try {
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
+            Log.i(TAG, "showChatNotification posted id=" + notifId + " channel=" + CHAT_CHANNEL_ID + " url=" + url);
             call.resolve(new JSObject().put("shown", true).put("id", notifId));
         } catch (SecurityException secErr) {
+            Log.e(TAG, "showChatNotification SecurityException: " + secErr.getMessage());
             call.resolve(new JSObject().put("shown", false).put("reason", secErr.getMessage()));
         }
     }

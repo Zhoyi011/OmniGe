@@ -25,8 +25,10 @@ import { statsApi } from '../services/statsApi';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
 import {
+  extractNormalizedAppPath,
   isPageVisiblyBackground,
   isSelfAuthoredMessage,
+  isViewingRoomConversation,
   shouldTriggerIncomingMessageAlert,
 } from '../services/notificationHelpers';
 
@@ -557,6 +559,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         const mappedUser = mapSupabaseUserToAppUser(session.user, profileRow);
         setUserInfo(mappedUser);
+        notificationService.syncDefaultsFromProfile({
+          desktopEnabled: mappedUser.notifications,
+          soundEnabled: mappedUser.soundEnabled,
+        });
         socketService.connect(session.access_token, session.user.id);
 
         await Promise.all([
@@ -742,13 +748,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
       const createdAt = String(rawMsg.createdAt || new Date().toISOString());
 
-      const currentPath =
-        typeof window !== 'undefined'
-          ? window.location.hash?.startsWith('#/')
-            ? window.location.hash.slice(1).split('?')[0]
-            : window.location.pathname
-          : '';
-      const isViewingThisRoom = currentPath === `/chat/${msgRoomId}`;
+      const loc = typeof window !== 'undefined' ? window.location : null;
+      const currentPath = extractNormalizedAppPath(loc);
+      const isViewingThisRoom = isViewingRoomConversation(loc, msgRoomId);
       const isPageBackground = isPageVisiblyBackground(
         typeof document !== 'undefined' ? document : null
       );
@@ -797,14 +799,32 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
           isPageBackground,
         })
       ) {
-        void notificationService.notifyRoomMessage({
-          roomId: msgRoomId,
-          roomName: matchedRoomName,
-          senderName,
-          content: previewText,
-          avatar: rawMsg.personaId?.avatar || undefined,
-          messageId: msgId,
+        console.info('[OmniGe/Notify] 群聊新消息触发通知:', {
+          msgRoomId,
+          msgId,
+          currentPath,
+          isViewingThisRoom,
+          isPageBackground,
         });
+        void notificationService
+          .notifyRoomMessage({
+            roomId: msgRoomId,
+            roomName: matchedRoomName,
+            senderName,
+            content: previewText,
+            avatar: rawMsg.personaId?.avatar || undefined,
+            messageId: msgId,
+          })
+          .then((shown) => {
+            if (!shown) {
+              console.warn('[OmniGe/Notify] notifyRoomMessage 未能展示原生/系统通知:', {
+                msgRoomId,
+                msgId,
+                desktopEnabled: notificationService.getConfig().desktopEnabled,
+                permission: notificationService.getPermissionStatus(),
+              });
+            }
+          });
         if (typeof document !== 'undefined' && document.hidden) {
           notificationService.startTitleFlashing(`💬 ${senderName}`, 1);
         }

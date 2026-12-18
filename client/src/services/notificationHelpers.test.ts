@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ANDROID_IMPORTANCE_HIGH,
+  CHAT_CHANNEL_ID,
   buildDirectMessageNotificationPayload,
   buildRoomNotificationPayload,
   computeSafeNotificationId,
+  extractNormalizedAppPath,
   extractSenderIdentifiers,
   isPageVisiblyBackground,
   isSelfAuthoredMessage,
+  isViewingDirectConversation,
+  isViewingRoomConversation,
   mapCapacitorPermissionDisplay,
   parseNotificationNavigation,
   sanitizeNotificationPath,
@@ -228,4 +233,30 @@ test('parseNotificationNavigation extracts safe internal route and mailbox flag'
     { url: '/chat', openMailbox: false }
   );
   assert.equal(sanitizeNotificationPath('//evil.com'), '/chat');
+});
+
+test('Android notification channel uses v2 ID and valid IMPORTANCE_HIGH (4)', () => {
+  assert.equal(CHAT_CHANNEL_ID, 'omnige_chat_channel_v2');
+  assert.equal(ANDROID_IMPORTANCE_HIGH, 4);
+});
+
+test('extractNormalizedAppPath & conversation matchers allow foreground alerts on other pages', () => {
+  // 账号 B 停留在首页、动态、设置或大厅列表，收到群聊 A 或私聊消息时必须判为未在当前会话
+  for (const loc of [
+    { pathname: '/home' },
+    { pathname: '/feed' },
+    { pathname: '/settings/' },
+    { pathname: '/chat/' },
+    { pathname: '/chat/room-other' },
+    { hash: '#/settings?tab=preferences' },
+  ]) {
+    assert.equal(isViewingRoomConversation(loc, 'room-target'), false);
+    assert.equal(isViewingDirectConversation(loc, 'persona-A'), false);
+  }
+
+  // 停留在当前房间或私聊页（含末尾斜杠或 Hash 路由）时识别为正在查看
+  assert.equal(isViewingRoomConversation({ pathname: '/chat/room-target/' }, 'room-target'), true);
+  assert.equal(isViewingRoomConversation({ hash: '#/chat/room-target?from=notif' }, 'room-target'), true);
+  assert.equal(isViewingDirectConversation({ pathname: '/private-chat/persona-A' }, 'persona-A'), true);
+  assert.equal(extractNormalizedAppPath({ pathname: '/' }), '/');
 });
