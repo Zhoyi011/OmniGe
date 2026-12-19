@@ -6,6 +6,7 @@ import { sendGift } from '../../services/giftApi';
 import { friendApi, type Friend } from '../../services/friendApi';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
+import { resolvePersonaNumber } from '../../utils/personaNumber';
 
 interface GiftModalProps {
   isOpen: boolean;
@@ -197,8 +198,8 @@ export const GiftModal: React.FC<GiftModalProps> = ({
                         <div className="font-medium text-gray-800 dark:text-white">
                           {persona.displayName || persona.name}
                         </div>
-                        {persona.sameNameNumber && (
-                          <div className="text-xs text-gray-400">#{persona.sameNameNumber}</div>
+                        {resolvePersonaNumber(persona) && (
+                          <div className="text-xs text-gray-400">#{resolvePersonaNumber(persona)}</div>
                         )}
                       </div>
                       {isSelected && (

@@ -7,6 +7,8 @@ import UserPersonaSettings from './UserPersonaSettings';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
 import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
+import SafeImage from '../common/SafeImage';
+import { parseStructuredImageFromMessage } from '../../utils/aiVisionContext';
 import {
   RotateCw,
   Play,
@@ -32,11 +34,17 @@ const AIChatMessageItem: React.FC<{
   currentAI: { name?: string; avatar?: string } | null;
 }> = React.memo(({ msg, myPersona, currentAI }) => {
   const isOwn = msg.role === 'user';
+  const parsedImage = React.useMemo(
+    () => parseStructuredImageFromMessage({ content: msg.content }),
+    [msg.content]
+  );
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({
       content: msg.content || '',
+      disabled: parsedImage.isImage,
       isOwn,
     });
+  const isRichCard = Boolean(translation.musicData || parsedImage.isImage);
 
   return (
     <motion.div
@@ -54,6 +62,7 @@ const AIChatMessageItem: React.FC<{
             <img
               src={myPersona.avatar}
               alt={myPersona.name}
+              referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-full object-cover shrink-0 shadow"
             />
           ) : (
@@ -65,6 +74,7 @@ const AIChatMessageItem: React.FC<{
           <img
             src={currentAI.avatar}
             alt={currentAI.name}
+            referrerPolicy="no-referrer"
             className="w-8 h-8 rounded-full object-cover shrink-0 shadow"
           />
         ) : (
@@ -80,19 +90,39 @@ const AIChatMessageItem: React.FC<{
           }`}
         >
           <div
-            className={`min-w-0 max-w-full px-3.5 sm:px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
-              isOwn
-                ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white rounded-tr-none shadow-md'
-                : 'bg-white dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm border border-slate-200/70 dark:border-slate-700/80'
-            }`}
+            className={
+              isRichCard
+                ? 'min-w-0 max-w-full'
+                : `min-w-0 max-w-full px-3.5 sm:px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
+                    isOwn
+                      ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white rounded-tr-none shadow-md'
+                      : 'bg-white dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm border border-slate-200/70 dark:border-slate-700/80'
+                  }`
+            }
           >
-            <TranslatableMessage
-              content={msg.content}
-              isOwn={isOwn}
-              controller={translation}
-              className="break-words whitespace-pre-wrap max-w-full"
-            />
-            <div className={`text-[10px] mt-1.5 ${isOwn ? 'text-sky-100' : 'text-slate-400'}`}>
+            {parsedImage.isImage ? (
+              <div className="w-[210px] sm:w-[260px]">
+                <SafeImage
+                  src={parsedImage.url}
+                  alt="聊天图片"
+                  status={parsedImage.status}
+                  reason={parsedImage.reason}
+                  aspectClassName="aspect-[4/3]"
+                />
+              </div>
+            ) : (
+              <TranslatableMessage
+                content={msg.content}
+                isOwn={isOwn}
+                controller={translation}
+                className="break-words whitespace-pre-wrap max-w-full"
+              />
+            )}
+            <div
+              className={`text-[10px] mt-1.5 ${
+                isRichCard ? 'text-slate-400 px-1' : isOwn ? 'text-sky-100' : 'text-slate-400'
+              }`}
+            >
               {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </div>
           </div>

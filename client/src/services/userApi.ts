@@ -2,7 +2,7 @@
 // Supabase 用户资料、偏好设置、余额同步与 BYOK Gemini API Key 管理
 
 import type { User, UserSettings } from './api';
-import { isSupabaseConfigured, mapSupabaseUserToAppUser, supabase } from '../lib/supabase';
+import { getFastAuthUser, isSupabaseConfigured, mapSupabaseUserToAppUser, supabase } from '../lib/supabase';
 import { maskSecretKey } from '../utils/chatHelpers';
 
 export interface UpdateProfilePayload {
@@ -101,11 +101,8 @@ async function requireAuthUser() {
   if (!isSupabaseConfigured) {
     throw new Error('Supabase 未配置');
   }
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-  if (error || !user) {
+  const user = await getFastAuthUser();
+  if (!user) {
     throw new Error('登录状态已过期，请重新登录');
   }
   return user;

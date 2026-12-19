@@ -216,6 +216,43 @@ export function isSelfAuthoredMessage(input: SelfAuthoredCheckInput): boolean {
   return false;
 }
 
+export interface GroupChatSelfCheckInput {
+  rawMsg: Record<string, unknown> | null | undefined;
+  currentUserId?: string | null;
+  selectedPersonaId?: string | null;
+  myPersonaIds?: Iterable<string> | null;
+}
+
+/**
+ * 群聊/私聊气泡归属判定（“本账号名下所有角色与本人发言均靠右”，严格排除 AI 代演回复）。
+ */
+export function isGroupChatMessageSelf(input: GroupChatSelfCheckInput): boolean {
+  const { senderUserId, senderPersonaId, isAiReply } = extractSenderIdentifiers(input.rawMsg);
+  if (isAiReply) {
+    return false;
+  }
+
+  const selectedPid = input.selectedPersonaId ? String(input.selectedPersonaId).trim() : '';
+  if (selectedPid && senderPersonaId && senderPersonaId === selectedPid) {
+    return true;
+  }
+
+  if (senderPersonaId && input.myPersonaIds) {
+    for (const ownPid of input.myPersonaIds) {
+      if (String(ownPid).trim() === senderPersonaId) {
+        return true;
+      }
+    }
+  }
+
+  const currentUid = input.currentUserId ? String(input.currentUserId).trim() : '';
+  if (currentUid && senderUserId && senderUserId === currentUid) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * 仅依据可见性判断应用是否处于后台：
  * 绝不使用 `!document.hasFocus()`，防止 Android WebView 收起键盘、弹出 Toast 或点击输入框外区域时失焦误触发提示音。

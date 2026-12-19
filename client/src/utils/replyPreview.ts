@@ -18,6 +18,9 @@ export interface ParsedReplyPreview {
 
 export interface ReplyPreviewInput {
   content?: string | null;
+  type?: string | null;
+  moderationStatus?: string | null;
+  metadata?: Record<string, unknown> | null;
   isRecalled?: boolean;
   isDeleted?: boolean;
   isAudio?: boolean;
@@ -50,6 +53,28 @@ export function parseReplyPreview(input?: ReplyPreviewInput | null): ParsedReply
       badge: '表情',
       text: '[动画表情]',
       thumbUrl,
+    };
+  }
+
+  const metaImageUrl =
+    input.metadata && typeof input.metadata.imageUrl === 'string'
+      ? input.metadata.imageUrl.trim()
+      : '';
+  if (input.type === 'image' || metaImageUrl) {
+    const modStatus = String(
+      input.moderationStatus || input.metadata?.moderationStatus || 'safe'
+    ).toLowerCase();
+    const safeThumb = modStatus === 'safe' && /^https:\/\//i.test(metaImageUrl) ? metaImageUrl : '';
+    return {
+      kind: 'text',
+      badge: '图片',
+      text:
+        modStatus === 'blocked'
+          ? '[图片已移除]'
+          : modStatus === 'pending'
+          ? '[图片检测中]'
+          : '[图片]',
+      thumbUrl: safeThumb || undefined,
     };
   }
 
@@ -120,6 +145,29 @@ export function parseReplyPreview(input?: ReplyPreviewInput | null): ParsedReply
             badge: '红包卡片',
             title: rpMsg,
             text: rpMsg,
+          };
+        }
+
+        if (type === 'image') {
+          const modStatus = String(parsed.moderationStatus || parsed.status || 'safe').toLowerCase();
+          const candidateThumb =
+            typeof parsed.imageUrl === 'string'
+              ? parsed.imageUrl.trim()
+              : typeof parsed.url === 'string'
+              ? parsed.url.trim()
+              : '';
+          const safeThumb =
+            modStatus === 'safe' && /^https:\/\//i.test(candidateThumb) ? candidateThumb : '';
+          return {
+            kind: 'text',
+            badge: '图片',
+            text:
+              modStatus === 'blocked'
+                ? '[图片已移除]'
+                : modStatus === 'pending'
+                ? '[图片检测中]'
+                : '[图片]',
+            thumbUrl: safeThumb || undefined,
           };
         }
 

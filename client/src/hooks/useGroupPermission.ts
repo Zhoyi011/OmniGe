@@ -1,7 +1,7 @@
 // client/src/hooks/useGroupPermission.ts
 import { useState, useEffect, useCallback } from 'react';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
 import { useAppData } from '../contexts/AppDataContext';
 
 export interface GroupMember {
@@ -53,9 +53,7 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
 
     setIsLoading(true);
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await getFastAuthUser();
       const activePid = currentPersona?._id || null;
       setCurrentPersonaId(activePid);
 

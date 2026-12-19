@@ -7,6 +7,12 @@ import {
   resolveRoomOwnerPersonaInfo,
 } from '../utils/personaIdentityHelpers';
 import type { Message, Persona, Post, Room, VoiceRoom, Feedback } from './api';
+import { normalizeBannedWords } from '../utils/bannedWordFilter';
+import { resolvePersonaNumber } from '../utils/personaNumber';
+import {
+  normalizeModeratedImages,
+  type MediaModerationStatus,
+} from './moderationService';
 
 export function mapDbPersona(row: Record<string, any>): Persona {
   const owner = row.profiles && typeof row.profiles === 'object' ? row.profiles : null;
@@ -125,6 +131,7 @@ export function mapDbRoom(row: Record<string, any>): Room {
     pinnedMessages: Array.isArray(row.pinned_messages) ? row.pinned_messages : [],
     headerBg: row.header_bg ? String(row.header_bg) : undefined,
     accentColor: row.accent_color ? String(row.accent_color) : undefined,
+    bannedWords: normalizeBannedWords(row.banned_words),
   };
 }
 
@@ -168,6 +175,8 @@ export function mapDbMessage(row: Record<string, any>): Message {
     content: String(row.content || ''),
     isAction: Boolean(row.is_action),
     isPat: Boolean(row.is_pat),
+    patData: row.pat_data && typeof row.pat_data === 'object' ? (row.pat_data as Record<string, any>) : null,
+    mentions: Array.isArray(row.mentions) ? row.mentions : [],
     isAudio: Boolean(row.is_audio),
     audioUrl: row.audio_url || undefined,
     audioDuration: row.audio_duration != null ? Number(row.audio_duration) : undefined,
@@ -198,10 +207,13 @@ export function mapDbMessage(row: Record<string, any>): Message {
             avatarUrl: metadata.aiPersonaAvatar ? String(metadata.aiPersonaAvatar) : null,
           }),
           category: 'ai',
+          roleMode: rawRoleMode === 'oc' ? 'oc' : 'normal',
+          aiOrigin: pAiOrigin,
+          instanceNumber: pInstanceNum ?? null,
+          sameNameNumber: pInstanceNum,
           isAi: true,
-          sameNameNumber: undefined,
-          avatarFrame: null,
-          equipped: { avatarFrame: null },
+          avatarFrame: resolvedFrame,
+          equipped: { avatarFrame: resolvedFrame },
           level: 1,
           title: 'AI 共演',
         }
@@ -243,12 +255,29 @@ export function mapDbMessage(row: Record<string, any>): Message {
     },
     isRecalled: Boolean(row.is_recalled),
     isDeleted: Boolean(row.is_deleted || row.is_deleted_by_sender || row.is_deleted_by_receiver),
+    type: row.type ? String(row.type) : undefined,
+    moderationStatus: (row.moderation_status === 'pending' ||
+    row.moderation_status === 'warning' ||
+    row.moderation_status === 'blocked' ||
+    row.moderation_status === 'safe'
+      ? row.moderation_status
+      : 'safe') as MediaModerationStatus,
+    mediaPublicIds: Array.isArray(row.media_public_ids)
+      ? row.media_public_ids.map((id: unknown) => String(id))
+      : [],
+    moderationMeta:
+      row.moderation_meta && typeof row.moderation_meta === 'object'
+        ? (row.moderation_meta as Record<string, unknown>)
+        : {},
     replyTo: replyRow
       ? {
           _id: String(replyRow.id),
           content: String(replyRow.content || ''),
           isRecalled: Boolean(replyRow.is_recalled),
           isDeleted: Boolean(replyRow.is_deleted),
+          userId: replyRow.user_id ? String(replyRow.user_id) : undefined,
+          personaId: replyRow.persona_id ? String(replyRow.persona_id) : undefined,
+          aiPersonaId: replyRow.ai_persona_id ? String(replyRow.ai_persona_id) : null,
         }
       : null,
     metadata,
@@ -297,24 +326,67 @@ export function mapDbPost(row: Record<string, any>, currentUserId?: string): Pos
   const likedUserIds = likesArr.map((l: any) => String(l.user_id));
   const author = resolveForegroundPostAuthor(row);
 
+  const modStatus: MediaModerationStatus =
+    row.moderation_status === 'pending' ||
+    row.moderation_status === 'warning' ||
+    row.moderation_status === 'blocked' ||
+    row.moderation_status === 'safe'
+      ? row.moderation_status
+      : 'safe';
+  const imageItems = normalizeModeratedImages(
+    Array.isArray(row.images) ? row.images : [],
+    row.image_items,
+    modStatus
+  );
+
   return {
     _id: String(row.id),
     content: String(row.content || ''),
     images: Array.isArray(row.images) ? row.images : [],
+    imageItems,
+    moderationStatus: modStatus,
+    moderationMeta:
+      row.moderation_meta && typeof row.moderation_meta === 'object'
+        ? (row.moderation_meta as Record<string, unknown>)
+        : {},
     userId: {
       _id: String(row.user_id || ''),
       username: author.name,
       avatar: author.avatar || DEFAULT_AVATAR_URL,
     },
     personaId: persona
-      ? {
-          _id: String(persona.id),
-          name: String(persona.name || '旅人'),
-          displayName: String(persona.display_name || persona.name || '旅人'),
-          avatar: persona.avatar_url || DEFAULT_AVATAR_URL,
-          avatarFrame: equipped.avatarFrame || undefined,
-          equipped: { avatarFrame: equipped.avatarFrame || undefined },
-        }
+      ? (() => {
+          const pCategory: 'public' | 'original' | 'ai' =
+            persona.category === 'ai' || persona.category === 'original' || persona.category === 'public'
+              ? persona.category
+              : persona.role_mode === 'oc'
+              ? 'original'
+              : 'public';
+          const pRoleMode: 'normal' | 'oc' = persona.role_mode === 'oc' ? 'oc' : 'normal';
+          const pAiOrigin: 'public' | 'original' | null =
+            pCategory === 'ai' ? (persona.ai_origin === 'public' ? 'public' : 'original') : null;
+          const resolvedNum = resolvePersonaNumber({
+            category: pCategory,
+            roleMode: pRoleMode,
+            aiOrigin: pAiOrigin,
+            isAi: pCategory === 'ai',
+            instanceNumber: persona.instance_number,
+            sameNameNumber: persona.same_name_number,
+          });
+          return {
+            _id: String(persona.id),
+            name: String(persona.name || '旅人'),
+            displayName: String(persona.display_name || persona.name || '旅人'),
+            avatar: persona.avatar_url || DEFAULT_AVATAR_URL,
+            avatarFrame: equipped.avatarFrame || undefined,
+            equipped: { avatarFrame: equipped.avatarFrame || undefined },
+            category: pCategory,
+            roleMode: pRoleMode,
+            aiOrigin: pAiOrigin,
+            instanceNumber: resolvedNum,
+            sameNameNumber: resolvedNum,
+          };
+        })()
       : row.persona_id
       ? {
           _id: String(row.persona_id),

@@ -8,6 +8,7 @@ import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
 import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
+import BannedWordsPanel from './BannedWordsPanel';
 
 interface Member {
   _id: string;
@@ -36,7 +37,7 @@ const RoomSettings = () => {
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const [showTitleModal, setShowTitleModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
-  const [activeTab, setActiveTab] = useState<'basic' | 'members' | 'pending'>('basic');
+  const [activeTab, setActiveTab] = useState<'basic' | 'members' | 'pending' | 'moderation'>('basic');
   const [pendingCount, setPendingCount] = useState(0);
 
   const [formData, setFormData] = useState({
@@ -45,6 +46,7 @@ const RoomSettings = () => {
     announcement: '',
     isPublic: true,
     requireApproval: true,
+    bannedWords: [] as string[],
   });
 
   const loadRoomData = useCallback(async () => {
@@ -77,6 +79,7 @@ const RoomSettings = () => {
           announcement: mapped.announcement || '',
           isPublic: mapped.isPublic !== false,
           requireApproval: mapped.requireApproval !== false,
+          bannedWords: Array.isArray(mapped.bannedWords) ? mapped.bannedWords : [],
         });
       }
 
@@ -256,6 +259,19 @@ const RoomSettings = () => {
               )}
             </button>
           )}
+          {(isOwner || isAdmin) && (
+            <button
+              onClick={() => setActiveTab('moderation')}
+              className={`py-3 text-sm font-medium transition relative whitespace-nowrap ${
+                activeTab === 'moderation' ? 'text-emerald-600' : 'text-gray-500'
+              }`}
+            >
+              敏感词 ({formData.bannedWords.length})
+              {activeTab === 'moderation' && (
+                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-emerald-500 to-teal-600"></div>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -347,6 +363,33 @@ const RoomSettings = () => {
               {saving ? '保存中...' : '保存设置'}
             </button>
           </>
+        )}
+
+        {activeTab === 'moderation' && (
+          <BannedWordsPanel
+            words={formData.bannedWords}
+            canManage={isOwner || isAdmin}
+            saving={saving}
+            onChange={(nextWords) => setFormData((prev) => ({ ...prev, bannedWords: nextWords }))}
+            onSave={async (nextWords) => {
+              if (!roomId) return;
+              setSaving(true);
+              try {
+                const res = await roomApi.updateSettings(roomId, { bannedWords: nextWords });
+                setRoom(res.room);
+                setFormData((prev) => ({
+                  ...prev,
+                  bannedWords: Array.isArray(res.room?.bannedWords) ? res.room.bannedWords : nextWords,
+                }));
+                window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
+                toast.success('敏感词配置已保存');
+              } catch (err: any) {
+                toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
+              } finally {
+                setSaving(false);
+              }
+            }}
+          />
         )}
 
         {activeTab === 'members' && (

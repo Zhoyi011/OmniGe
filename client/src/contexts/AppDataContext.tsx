@@ -13,6 +13,11 @@ import React, {
 import type { Session } from '@supabase/supabase-js';
 import { formatRoomLastMessagePreview, type Room, type Persona, type User, type Message } from '../services/api';
 import {
+  formatMessageSenderWithNumber,
+  formatPersonaNameWithNumber,
+  resolvePersonaNumber,
+} from '../utils/personaNumber';
+import {
   isSupabaseConfigured,
   mapSupabaseUserToAppUser,
   onSupabaseAuthStateChange,
@@ -31,6 +36,20 @@ import {
   isViewingRoomConversation,
   shouldTriggerIncomingMessageAlert,
 } from '../services/notificationHelpers';
+import {
+  clearIdentitySnapshot,
+  getEffectiveIdentityFallback,
+  parseStoredSupabaseSession,
+  readCachedRoomsSnapshot,
+  readIdentitySnapshot,
+  updateIdentitySnapshot,
+  writeCachedRoomsSnapshot,
+} from '../services/identitySnapshot';
+import {
+  isMessageMentioningMe,
+  readUnreadMentionsMap,
+  writeUnreadMentionsMap,
+} from '../utils/mentionHelper';
 
 export type { Room, Persona, User, Message };
 
@@ -189,37 +208,147 @@ export const useAppData = (): AppDataContextType => {
   return useContext(AppDataContext) || FALLBACK_APP_DATA;
 };
 
+function createInitialBootstrapState() {
+  if (!isSupabaseConfigured) {
+    return {
+      authSession: null as Session | null,
+      userInfo: null as User | null,
+      personas: [] as Persona[],
+      currentPersona: null as Persona | null,
+      activePersonaId: null as string | null,
+      rooms: [] as Room[],
+      pendingRooms: [] as Room[],
+      isInitialized: true,
+      userId: null as string | null,
+      accessToken: '',
+      myPersonaIds: [] as string[],
+    };
+  }
+
+  const stored = parseStoredSupabaseSession();
+  if (!stored) {
+    return {
+      authSession: null as Session | null,
+      userInfo: null as User | null,
+      personas: [] as Persona[],
+      currentPersona: null as Persona | null,
+      activePersonaId: null as string | null,
+      rooms: [] as Room[],
+      pendingRooms: [] as Room[],
+      isInitialized: false,
+      userId: null as string | null,
+      accessToken: '',
+      myPersonaIds: [] as string[],
+    };
+  }
+
+  const snapshot = readIdentitySnapshot(stored.userId);
+  const roomsSnap = readCachedRoomsSnapshot(stored.userId);
+  const cachedPersonas = snapshot?.personas || [];
+  if (cachedPersonas.length > 0) {
+    socketService.cachePersonaSummaries(cachedPersonas as unknown as Record<string, any>[]);
+  }
+
+  let storedPreferredId: string | null = null;
+  try {
+    storedPreferredId =
+      typeof window !== 'undefined' ? window.localStorage.getItem('lastUsedPersonaId') : null;
+  } catch {
+    storedPreferredId = null;
+  }
+
+  const activeId =
+    snapshot?.activePersonaId ||
+    snapshot?.userInfo?.activePersonaId ||
+    storedPreferredId ||
+    cachedPersonas[0]?._id ||
+    null;
+  const currentP =
+    cachedPersonas.find((p) => p._id === activeId) || cachedPersonas[0] || null;
+
+  const cachedRooms = roomsSnap?.rooms || [];
+  const storedMentions = readUnreadMentionsMap(stored.userId);
+  const hydratedRooms = cachedRooms.map((r) => {
+    const mCount = storedMentions[r._id] || 0;
+    return mCount > 0 || r.hasUnreadMention
+      ? { ...r, unreadMentionCount: Math.max(mCount, r.unreadMentionCount || 0), hasUnreadMention: true }
+      : r;
+  });
+
+  return {
+    authSession: stored.rawSession as unknown as Session,
+    userInfo: snapshot?.userInfo || null,
+    personas: cachedPersonas,
+    currentPersona: currentP,
+    activePersonaId: currentP?._id || activeId,
+    rooms: hydratedRooms,
+    pendingRooms: roomsSnap?.pendingRooms || [],
+    isInitialized: Boolean(snapshot?.userInfo),
+    userId: stored.userId,
+    accessToken: stored.accessToken,
+    myPersonaIds: snapshot?.myPersonaIds || [],
+  };
+}
+
 export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [authSession, setAuthSession] = useState<Session | null>(null);
-  const [userInfo, setUserInfo] = useState<User | null>(null);
+  const [initialBootstrap] = useState(createInitialBootstrapState);
+  const [authSession, setAuthSession] = useState<Session | null>(initialBootstrap.authSession);
+  const [userInfo, setUserInfo] = useState<User | null>(initialBootstrap.userInfo);
   const [userStats, setUserStats] = useState<any>(null);
-  const [personas, setPersonas] = useState<Persona[]>([]);
-  const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
-  const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [pendingRooms, setPendingRooms] = useState<Room[]>([]);
+  const [personas, setPersonas] = useState<Persona[]>(initialBootstrap.personas);
+  const [currentPersona, setCurrentPersona] = useState<Persona | null>(
+    initialBootstrap.currentPersona
+  );
+  const [activePersonaId, setActivePersonaId] = useState<string | null>(
+    initialBootstrap.activePersonaId
+  );
+  const [rooms, setRooms] = useState<Room[]>(initialBootstrap.rooms);
+  const [pendingRooms, setPendingRooms] = useState<Room[]>(initialBootstrap.pendingRooms);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [friends, setFriends] = useState<Friend[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [isInitialized, setIsInitialized] = useState(!isSupabaseConfigured);
+  const [isInitialized, setIsInitialized] = useState(initialBootstrap.isInitialized);
   const [lastUpdated, setLastUpdated] = useState<Date>(() => new Date());
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const lastSessionKeyRef = React.useRef<string>('');
+  const lastSessionKeyRef = React.useRef<string>(
+    initialBootstrap.userId ? `${initialBootstrap.userId}:${initialBootstrap.accessToken}` : ''
+  );
+  const lastSyncedUserIdRef = React.useRef<string>('');
+  const inFlightSyncUidRef = React.useRef<string>('');
+  const userInfoRef = React.useRef<User | null>(initialBootstrap.userInfo);
   const seenRoomMsgIdsRef = React.useRef<Set<string>>(new Set());
   const selfSentMsgIdsRef = React.useRef<Set<string>>(new Set());
   const seenNotifIdsRef = React.useRef<Set<string>>(new Set());
-  const currentUserIdRef = React.useRef<string | null>(null);
-  const currentPersonaIdRef = React.useRef<string | null>(null);
-  const myPersonaIdsRef = React.useRef<Set<string>>(new Set());
-  const roomsRef = React.useRef<Room[]>([]);
+  const currentUserIdRef = React.useRef<string | null>(initialBootstrap.userId);
+  const currentPersonaIdRef = React.useRef<string | null>(
+    initialBootstrap.currentPersona?._id || initialBootstrap.activePersonaId
+  );
+  const myPersonaIdsRef = React.useRef<Set<string>>(new Set(initialBootstrap.myPersonaIds));
+  const myPersonaNamesRef = React.useRef<Set<string>>(new Set());
+  const unreadMentionsMapRef = React.useRef<Record<string, number>>(
+    readUnreadMentionsMap(initialBootstrap.userId)
+  );
+  const roomsRef = React.useRef<Room[]>(initialBootstrap.rooms);
+  const pendingRoomsRef = React.useRef<Room[]>(initialBootstrap.pendingRooms);
+
+  useEffect(() => {
+    userInfoRef.current = userInfo;
+    if (userInfo) {
+      notificationService.syncDefaultsFromProfile({
+        desktopEnabled: userInfo.notifications,
+        soundEnabled: userInfo.soundEnabled,
+      });
+    }
+  }, [userInfo]);
 
   useEffect(() => {
     currentUserIdRef.current = authSession?.user?.id || userInfo?._id || null;
+    unreadMentionsMapRef.current = readUnreadMentionsMap(currentUserIdRef.current);
   }, [authSession?.user?.id, userInfo?._id]);
 
   useEffect(() => {
@@ -228,16 +357,38 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   useEffect(() => {
     const nextIds = new Set<string>();
+    const nextNames = new Set<string>();
+    const addPersonaMentionKeys = (p?: Persona | null) => {
+      if (!p) return;
+      if (p._id) nextIds.add(String(p._id));
+      const num = resolvePersonaNumber(p);
+      if (num) {
+        // 非原创角色带编号：仅匹配带对应编号的 @提及（如 @白昼 #2），避免被 @白昼 #1 误触发
+        nextNames.add(formatPersonaNameWithNumber(p).toLowerCase());
+        if (p.name) {
+          nextNames.add(formatPersonaNameWithNumber({ ...p, displayName: p.name }).toLowerCase());
+        }
+      } else {
+        // 原创角色或无编号角色：匹配裸名
+        if (p.displayName) nextNames.add(String(p.displayName).trim().toLowerCase());
+        if (p.name) nextNames.add(String(p.name).trim().toLowerCase());
+      }
+    };
     for (const p of personas) {
-      if (p?._id) nextIds.add(String(p._id));
+      addPersonaMentionKeys(p);
     }
-    if (currentPersona?._id) nextIds.add(String(currentPersona._id));
+    addPersonaMentionKeys(currentPersona);
     myPersonaIdsRef.current = nextIds;
+    myPersonaNamesRef.current = nextNames;
   }, [personas, currentPersona]);
 
   useEffect(() => {
     roomsRef.current = rooms;
   }, [rooms]);
+
+  useEffect(() => {
+    pendingRoomsRef.current = pendingRooms;
+  }, [pendingRooms]);
 
   const refreshPersonas = useCallback(
     async (uidOverride?: string, activeIdOverride?: string | null) => {
@@ -252,11 +403,18 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return;
       }
 
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('personas')
         .select('*')
         .eq('user_id', uid)
         .order('created_at', { ascending: false });
+
+      if (error || !data) {
+        if (error) {
+          console.warn('[AppDataContext] load personas skipped (keeping cached snapshot):', error.message);
+        }
+        return;
+      }
 
       const rawRows = (data || []) as Record<string, any>[];
       socketService.cachePersonaSummaries(rawRows);
@@ -281,6 +439,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       currentPersonaIdRef.current = nextCurrent?._id || null;
       setCurrentPersona(nextCurrent);
       setActivePersonaId(nextCurrent?._id || null);
+      updateIdentitySnapshot(uid, {
+        personas: mapped,
+        activePersonaId: nextCurrent?._id || null,
+      });
     },
     [authSession?.user?.id]
   );
@@ -332,12 +494,19 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return;
       }
 
-      const { data: roomRows } = await supabase
+      const { data: roomRows, error: roomErr } = await supabase
         .from('rooms')
         .select('*, room_members(id, user_id, role, status, persona_id, personas:persona_id(id, name, display_name, avatar_url))')
         .in('id', allRoomIds)
         .eq('is_active', true)
         .order('updated_at', { ascending: false });
+
+      if (roomErr || !roomRows) {
+        if (roomErr) {
+          console.warn('[AppDataContext] load rooms skipped (keeping cached snapshot):', roomErr.message);
+        }
+        return;
+      }
 
       const joined: Room[] = [];
       const pending: Room[] = [];
@@ -356,14 +525,22 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
 
       if (joined.length > 0) {
+        const mentionIdentity = {
+          currentUserId: uid,
+          activePersonaId: currentPersonaIdRef.current,
+          myPersonaIds: myPersonaIdsRef.current,
+          myPersonaNames: myPersonaNamesRef.current,
+        };
+        const nextMentionsMap: Record<string, number> = {};
+
         await Promise.all(
           joined.map(async (room) => {
             const lastReadAt = lastReadByRoom.get(room._id);
-            const [latestRes, countRes, unreadRes] = await Promise.all([
+            const [latestRes, countRes, unreadRowsRes] = await Promise.all([
               supabase
                 .from('messages')
                 .select(
-                  'id, room_id, content, is_action, is_recalled, is_emoji, is_audio, metadata, created_at, personas:persona_id(id, name, display_name)'
+                  'id, room_id, content, is_action, is_pat, is_recalled, is_emoji, is_audio, ai_persona_id, metadata, created_at, personas:persona_id(id, name, display_name, category, role_mode, ai_origin, instance_number, same_name_number)'
                 )
                 .eq('room_id', room._id)
                 .eq('is_deleted', false)
@@ -378,19 +555,67 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
               lastReadAt
                 ? supabase
                     .from('messages')
-                    .select('id', { count: 'exact', head: true })
+                    .select('id, user_id, persona_id, ai_persona_id, content, mentions, is_pat, pat_data, is_recalled, is_deleted, metadata, reply_to')
                     .eq('room_id', room._id)
                     .eq('is_deleted', false)
+                    .eq('is_recalled', false)
                     .gt('created_at', lastReadAt)
                     .neq('user_id', uid)
-                : Promise.resolve({ count: 0 }),
+                    .order('created_at', { ascending: false })
+                    .limit(60)
+                : Promise.resolve({ data: [] as any[] }),
             ]);
 
             if (typeof countRes.count === 'number') {
               room.messageCount = countRes.count;
             }
-            if (typeof (unreadRes as any)?.count === 'number') {
-              room.unreadCount = (unreadRes as any).count;
+            const unreadRows = Array.isArray((unreadRowsRes as any)?.data)
+              ? ((unreadRowsRes as any).data as Record<string, any>[])
+              : [];
+            if (lastReadAt) {
+              room.unreadCount = unreadRows.length;
+              const unreadReplyIds = Array.from(
+                new Set(unreadRows.map((r) => r.reply_to).filter(Boolean).map(String))
+              );
+              const replyAuthorMap = new Map<string, { user_id?: string; persona_id?: string }>();
+              if (unreadReplyIds.length > 0) {
+                try {
+                  const { data: rRows } = await supabase
+                    .from('messages')
+                    .select('id, user_id, persona_id')
+                    .in('id', unreadReplyIds);
+                  for (const rr of rRows || []) {
+                    replyAuthorMap.set(String(rr.id), {
+                      user_id: rr.user_id ? String(rr.user_id) : undefined,
+                      persona_id: rr.persona_id ? String(rr.persona_id) : undefined,
+                    });
+                  }
+                } catch {
+                  // non-fatal
+                }
+              }
+              let mentionCount = 0;
+              for (const row of unreadRows) {
+                const enrichedRow =
+                  row.reply_to && replyAuthorMap.has(String(row.reply_to))
+                    ? { ...row, reply_message: replyAuthorMap.get(String(row.reply_to)) }
+                    : row;
+                if (isMessageMentioningMe(enrichedRow, mentionIdentity)) {
+                  mentionCount += 1;
+                }
+              }
+              if (mentionCount > 0) {
+                room.unreadMentionCount = mentionCount;
+                room.hasUnreadMention = true;
+                nextMentionsMap[room._id] = mentionCount;
+              } else {
+                room.unreadMentionCount = 0;
+                room.hasUnreadMention = false;
+              }
+            } else if ((unreadMentionsMapRef.current[room._id] || 0) > 0) {
+              room.unreadMentionCount = unreadMentionsMapRef.current[room._id];
+              room.hasUnreadMention = true;
+              nextMentionsMap[room._id] = unreadMentionsMapRef.current[room._id];
             }
 
             const last = latestRes.data as any;
@@ -399,17 +624,26 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
               seenRoomMsgIdsRef.current.add(lastId);
               const meta =
                 last.metadata && typeof last.metadata === 'object' ? last.metadata : {};
+              const lastPersona = last.personas
+                ? {
+                    name: last.personas.name,
+                    displayName: last.personas.display_name,
+                    category: last.personas.category,
+                    roleMode: last.personas.role_mode,
+                    aiOrigin: last.personas.ai_origin,
+                    instanceNumber: last.personas.instance_number,
+                    sameNameNumber: last.personas.same_name_number,
+                  }
+                : null;
               room.lastMessage = {
                 _id: lastId,
                 content: formatRoomLastMessagePreview(last),
-                senderName: String(
-                  last.personas?.display_name ||
-                    last.personas?.name ||
-                    meta.personaDisplayName ||
-                    meta.personaName ||
-                    meta.aiPersonaName ||
-                    '旅人'
-                ),
+                senderName: formatMessageSenderWithNumber({
+                  persona: lastPersona,
+                  metadata: meta,
+                  isAiReply: Boolean(last.ai_persona_id || meta.isAiReply),
+                  fallbackName: '旅人',
+                }),
                 createdAt: String(last.created_at),
                 isAction: Boolean(last.is_action),
                 isRecalled: Boolean(last.is_recalled),
@@ -417,6 +651,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             }
           })
         );
+
+        unreadMentionsMapRef.current = nextMentionsMap;
+        writeUnreadMentionsMap(uid, nextMentionsMap);
 
         joined.sort((a, b) => {
           const ta = new Date(a.lastMessage?.createdAt || a.updatedAt || a.createdAt).getTime();
@@ -427,6 +664,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
       setRooms(joined);
       setPendingRooms(pending);
+      writeCachedRoomsSnapshot(uid, joined, pending);
     },
     [authSession?.user?.id]
   );
@@ -492,7 +730,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   }, [authSession?.user?.id]);
 
   const syncUserFromSession = useCallback(
-    async (session: Session | null) => {
+    async (session: Session | null, options?: { forceFullSync?: boolean }) => {
       const nextKey = session?.user
         ? `${session.user.id}:${session.access_token}`
         : 'signed-out';
@@ -500,9 +738,12 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       currentUserIdRef.current = session?.user?.id || null;
       setAuthSession(session);
       if (!session?.user) {
+        lastSyncedUserIdRef.current = '';
+        userInfoRef.current = null;
         myPersonaIdsRef.current = new Set();
         currentPersonaIdRef.current = null;
         selfSentMsgIdsRef.current.clear();
+        clearIdentitySnapshot();
         setUserInfo(null);
         setPersonas([]);
         setCurrentPersona(null);
@@ -519,18 +760,49 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return;
       }
 
-      setIsLoading(true);
+      const uid = session.user.id;
+      socketService.connect(session.access_token, uid);
+
+      // 同一账号的令牌续期或窗口切回仅做后台静默同步，不重置或阻塞当前界面
+      const isAlreadyCloudSynced =
+        !options?.forceFullSync &&
+        lastSyncedUserIdRef.current === uid &&
+        userInfoRef.current?._id === uid;
+
+      if (isAlreadyCloudSynced) {
+        void Promise.all([
+          refreshPersonas(uid, userInfoRef.current?.activePersonaId || null),
+          refreshRooms(uid),
+        ]).catch(() => {});
+        return;
+      }
+
+      const hasCachedIdentity = Boolean(
+        userInfoRef.current?._id === uid || readIdentitySnapshot(uid)?.userInfo
+      );
+      if (!options?.forceFullSync && inFlightSyncUidRef.current === uid) {
+        return;
+      }
+      inFlightSyncUidRef.current = uid;
+      if (!hasCachedIdentity) {
+        setIsLoading(true);
+      }
+
       try {
         let profileRow: Record<string, unknown> | null = null;
+        let profileFetchFailed = false;
         if (isSupabaseConfigured) {
-          const { data, error } = await supabase
+          const { data, error: profileErr } = await supabase
             .from('profiles')
             .select('*')
-            .eq('id', session.user.id)
+            .eq('id', uid)
             .maybeSingle();
 
           if (data) {
             profileRow = data as Record<string, unknown>;
+          } else if (profileErr) {
+            profileFetchFailed = true;
+            console.warn('[AppDataContext] profile fetch failed (preserving cached userInfo):', profileErr.message);
           } else {
             // 💡 自愈机制：若 Trigger 因并发延迟未创建 profile，前端静默补全插入
             const meta = (session.user.user_metadata || {}) as Record<string, unknown>;
@@ -539,40 +811,54 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
               (typeof meta.full_name === 'string' && meta.full_name) ||
               (session.user.email ? session.user.email.split('@')[0] : 'traveler');
             const newProfile = {
-              id: session.user.id,
+              id: uid,
               email: session.user.email || '',
-              username: rawName + '_' + session.user.id.slice(0, 4),
+              username: rawName + '_' + uid.slice(0, 4),
               display_name: rawName,
               avatar_url: (typeof meta.avatar_url === 'string' && meta.avatar_url) || '',
               my_referral_code: 'OMNIGE-' + Math.random().toString(36).substring(2, 8).toUpperCase(),
             };
-            const { data: inserted } = await supabase
+            const { data: inserted, error: upsertErr } = await supabase
               .from('profiles')
               .upsert(newProfile, { onConflict: 'id' })
               .select('*')
               .maybeSingle();
             if (inserted) {
               profileRow = inserted as Record<string, unknown>;
+            } else if (upsertErr) {
+              profileFetchFailed = true;
             }
           }
         }
 
-        const mappedUser = mapSupabaseUserToAppUser(session.user, profileRow);
+        const cachedSnapshotUser =
+          userInfoRef.current?._id === uid
+            ? userInfoRef.current
+            : readIdentitySnapshot(uid)?.userInfo || null;
+        const mappedUser =
+          profileFetchFailed && cachedSnapshotUser
+            ? cachedSnapshotUser
+            : mapSupabaseUserToAppUser(session.user, profileRow);
+        userInfoRef.current = mappedUser;
         setUserInfo(mappedUser);
+        if (!profileFetchFailed || !cachedSnapshotUser) {
+          updateIdentitySnapshot(uid, { userInfo: mappedUser });
+        }
         notificationService.syncDefaultsFromProfile({
           desktopEnabled: mappedUser.notifications,
           soundEnabled: mappedUser.soundEnabled,
         });
-        socketService.connect(session.access_token, session.user.id);
+        lastSyncedUserIdRef.current = uid;
+        setIsInitialized(true);
 
         await Promise.all([
-          refreshPersonas(session.user.id, mappedUser.activePersonaId || null),
-          refreshRooms(session.user.id),
+          refreshPersonas(uid, mappedUser.activePersonaId || null),
+          refreshRooms(uid),
           statsApi.getMyStats().then(setUserStats).catch(() => setUserStats(null)),
           supabase
             .from('notifications')
             .select('*')
-            .eq('user_id', session.user.id)
+            .eq('user_id', uid)
             .order('created_at', { ascending: false })
             .limit(50)
             .then(({ data }) => {
@@ -589,7 +875,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
           supabase
             .from('transactions')
             .select('*')
-            .eq('user_id', session.user.id)
+            .eq('user_id', uid)
             .order('created_at', { ascending: false })
             .limit(50)
             .then(({ data }) => {
@@ -610,6 +896,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         ]);
         setLastUpdated(new Date());
       } finally {
+        if (inFlightSyncUidRef.current === uid) {
+          inFlightSyncUidRef.current = '';
+        }
         setIsLoading(false);
         setIsInitialized(true);
       }
@@ -620,7 +909,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   const refreshUserInfo = useCallback(async () => {
     if (!isSupabaseConfigured) return;
     const { data } = await supabase.auth.getSession();
-    await syncUserFromSession(data.session);
+    await syncUserFromSession(data.session, { forceFullSync: true });
   }, [syncUserFromSession]);
 
   const refreshAll = useCallback(async () => {
@@ -650,6 +939,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     let mounted = true;
+    if (initialBootstrap.userId && initialBootstrap.accessToken) {
+      socketService.connect(initialBootstrap.accessToken, initialBootstrap.userId);
+    }
     supabase.auth.getSession().then(({ data }) => {
       if (mounted) {
         void syncUserFromSession(data.session);
@@ -722,23 +1014,27 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
       }
 
-      const isSelf = isSelfAuthoredMessage({
-        rawMsg,
-        fromSelfEvent,
+      const fallbackIdentity = getEffectiveIdentityFallback({
         currentUserId: currentUserIdRef.current,
         activePersonaId: currentPersonaIdRef.current,
         myPersonaIds: myPersonaIdsRef.current,
+      });
+
+      const isSelf = isSelfAuthoredMessage({
+        rawMsg,
+        fromSelfEvent,
+        currentUserId: fallbackIdentity.currentUserId,
+        activePersonaId: fallbackIdentity.activePersonaId,
+        myPersonaIds: fallbackIdentity.myPersonaIds,
         selfSentMessageIds: selfSentMsgIdsRef.current,
       });
 
-      const senderName = String(
-        rawMsg.personaId?.displayName ||
-          rawMsg.personaId?.name ||
-          rawMsg.metadata?.personaDisplayName ||
-          rawMsg.metadata?.personaName ||
-          rawMsg.metadata?.aiPersonaName ||
-          '旅人'
-      );
+      const senderName = formatMessageSenderWithNumber({
+        persona: typeof rawMsg.personaId === 'object' && rawMsg.personaId ? rawMsg.personaId : null,
+        metadata: rawMsg.metadata,
+        isAiReply: Boolean(rawMsg.aiPersonaId || rawMsg.ai_persona_id || rawMsg.metadata?.isAiReply),
+        fallbackName: '旅人',
+      });
       const previewText = formatRoomLastMessagePreview({
         content: rawMsg.content,
         isAction: rawMsg.isAction,
@@ -764,19 +1060,40 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       const matchedRoomName =
         rawRoomName || roomsRef.current.find((r) => r._id === msgRoomId)?.name;
 
+      const shouldCountUnread = isNewMessageId && !isSelf && (!isViewingThisRoom || isPageBackground);
+      const isMentioningMe =
+        shouldCountUnread &&
+        isMessageMentioningMe(rawMsg, {
+          currentUserId: fallbackIdentity.currentUserId,
+          activePersonaId: fallbackIdentity.activePersonaId,
+          myPersonaIds: fallbackIdentity.myPersonaIds,
+          myPersonaNames: myPersonaNamesRef.current,
+        });
+
+      if (isMentioningMe) {
+        const nextCount = (unreadMentionsMapRef.current[msgRoomId] || 0) + 1;
+        unreadMentionsMapRef.current = {
+          ...unreadMentionsMapRef.current,
+          [msgRoomId]: nextCount,
+        };
+        writeUnreadMentionsMap(fallbackIdentity.currentUserId, unreadMentionsMapRef.current);
+      }
+
       setRooms((prev) => {
         const idx = prev.findIndex((r) => r._id === msgRoomId);
         if (idx === -1) return prev;
         const target = prev[idx];
+        const nextUnreadMentionCount = isMentioningMe
+          ? (target.unreadMentionCount || 0) + 1
+          : target.unreadMentionCount || 0;
 
         const nextRoom: Room = {
           ...target,
           updatedAt: createdAt,
           messageCount: isNewMessageId ? (target.messageCount || 0) + 1 : target.messageCount || 0,
-          unreadCount:
-            isNewMessageId && !isSelf && (!isViewingThisRoom || isPageBackground)
-              ? (target.unreadCount || 0) + 1
-              : target.unreadCount || 0,
+          unreadCount: shouldCountUnread ? (target.unreadCount || 0) + 1 : target.unreadCount || 0,
+          unreadMentionCount: nextUnreadMentionCount,
+          hasUnreadMention: nextUnreadMentionCount > 0 || Boolean(target.hasUnreadMention && !isViewingThisRoom),
           lastMessage: {
             _id: msgId,
             content: previewText,
@@ -788,7 +1105,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         };
 
         const rest = prev.filter((_, i) => i !== idx);
-        return [nextRoom, ...rest];
+        const updatedList = [nextRoom, ...rest];
+        if (fallbackIdentity.currentUserId) {
+          writeCachedRoomsSnapshot(fallbackIdentity.currentUserId, updatedList, pendingRoomsRef.current);
+        }
+        return updatedList;
       });
 
       if (
@@ -840,9 +1161,23 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const handleRoomMarkedRead = (e: Event) => {
       const targetRoomId = (e as CustomEvent<{ roomId?: string }>).detail?.roomId;
       if (!targetRoomId) return;
-      setRooms((prev) =>
-        prev.map((r) => (r._id === targetRoomId ? { ...r, unreadCount: 0 } : r))
-      );
+      if (unreadMentionsMapRef.current[targetRoomId]) {
+        const nextMap = { ...unreadMentionsMapRef.current };
+        delete nextMap[targetRoomId];
+        unreadMentionsMapRef.current = nextMap;
+        writeUnreadMentionsMap(currentUserIdRef.current, nextMap);
+      }
+      setRooms((prev) => {
+        const updated = prev.map((r) =>
+          r._id === targetRoomId
+            ? { ...r, unreadCount: 0, unreadMentionCount: 0, hasUnreadMention: false }
+            : r
+        );
+        if (currentUserIdRef.current) {
+          writeCachedRoomsSnapshot(currentUserIdRef.current, updated, pendingRoomsRef.current);
+        }
+        return updated;
+      });
     };
 
     const handleRealtimeNotif = (row: any) => {
@@ -895,6 +1230,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const switchPersona = useCallback(
     async (persona: Persona) => {
+      currentPersonaIdRef.current = persona._id;
+      myPersonaIdsRef.current.add(String(persona._id));
       setCurrentPersona(persona);
       setActivePersonaId(persona._id);
       try {
@@ -902,11 +1239,15 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       } catch {
         // ignore
       }
-      if (isSupabaseConfigured && authSession?.user?.id) {
+      const uid = authSession?.user?.id || currentUserIdRef.current;
+      if (uid) {
+        updateIdentitySnapshot(uid, { activePersonaId: persona._id });
+      }
+      if (isSupabaseConfigured && uid) {
         await supabase
           .from('profiles')
           .update({ active_persona_id: persona._id })
-          .eq('id', authSession.user.id);
+          .eq('id', uid);
       }
       window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
       return true;

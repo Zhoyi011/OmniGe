@@ -10,13 +10,15 @@ import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import toast from 'react-hot-toast';
-import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus } from 'lucide-react';
+import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon } from 'lucide-react';
 import EmojiPickerReact from 'emoji-picker-react';
 import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
 import { type RoomAiMember } from '../../services/groupAiService';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/I18nContext';
+import { prependMentionWithoutDuplicate } from '../../utils/mentionHelper';
+import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 
 interface ChatInputProps {
   onSendMessage: (
@@ -28,6 +30,7 @@ interface ChatInputProps {
     speakerMode?: 'character' | 'self'
   ) => void;
   onSendAudio?: (audioBlob: Blob, duration: number) => Promise<void>;
+  onSendImage?: (file: File) => Promise<void>;
   onOpenMusicSearch?: () => void;
   disabled?: boolean;
   placeholder?: string;
@@ -45,15 +48,22 @@ interface ChatInputProps {
   onSpeakerModeChange?: (mode: 'character' | 'self') => void;
   roomAiMembers?: RoomAiMember[];
   aiThinkingNames?: string[];
+  pendingReplyMention?: { token: number; name: string } | null;
 }
 
 interface MentionableMember {
   _id: string;
   displayName: string;
+  insertText?: string;
   avatar?: string;
   title?: string;
   role?: string;
   isAi?: boolean;
+  category?: 'public' | 'original' | 'ai' | string;
+  roleMode?: 'normal' | 'oc' | string;
+  aiOrigin?: 'public' | 'original' | string | null;
+  instanceNumber?: number | null;
+  sameNameNumber?: number | null;
 }
 
 const getFrameNameFromUrl = (url: any): string | null => {
@@ -74,6 +84,7 @@ const getFrameNameFromUrl = (url: any): string | null => {
 const ChatInput: React.FC<ChatInputProps> = ({ 
   onSendMessage, 
   onSendAudio,
+  onSendImage,
   onOpenMusicSearch,
   disabled = false, 
   placeholder,
@@ -91,10 +102,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onSpeakerModeChange,
   roomAiMembers = [],
   aiThinkingNames = [],
+  pendingReplyMention = null,
 }) => {
   const { isMobile } = useResponsive();
   const { t } = useI18n();
   const [inputValue, setInputValue] = useState('');
+  const lastReplyMentionTokenRef = useRef<number | null>(null);
   
   // 监听输入内容，触发正在输入状态
   useEffect(() => {
@@ -118,6 +131,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [showPersonaSwitch, setShowPersonaSwitch] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
   
   // 更多菜单状态
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -166,6 +181,31 @@ const ChatInput: React.FC<ChatInputProps> = ({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // 点击/滑动引用回复时，自动在输入框开头填入 @被回复者（防重复叠加，用户可自由修改或删除）
+  useEffect(() => {
+    if (!pendingReplyMention || !pendingReplyMention.name) return;
+    if (lastReplyMentionTokenRef.current === pendingReplyMention.token) return;
+    lastReplyMentionTokenRef.current = pendingReplyMention.token;
+
+    setInputValue((prev) => {
+      const next = prependMentionWithoutDuplicate(prev, pendingReplyMention.name);
+      return next.value;
+    });
+
+    const timer = window.setTimeout(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const end = el.value.length;
+      try {
+        el.setSelectionRange(end, end);
+      } catch {
+        // ignore selection errors on unsupported inputs
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [pendingReplyMention]);
 
   const hasContent = inputValue.trim().length > 0;
   
@@ -229,33 +269,66 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
     const aiMentions: MentionableMember[] = roomAiMembers
       .filter((item) => item.aiPersona.name.toLowerCase().includes(kw))
-      .map((item) => ({
-        _id: item.aiPersona._id,
-        displayName: item.aiPersona.name,
-        avatar: item.aiPersona.avatar,
-        title: `AI 共演 · ${item.aiPersona.personality || '读取上下文接戏'}`,
-        isAi: true,
-      }));
+      .map((item) => {
+        const formatted = formatPersonaNameWithNumber({
+          name: item.aiPersona.name,
+          category: 'ai',
+          aiOrigin: item.aiPersona.aiOrigin,
+          isAi: true,
+          instanceNumber: item.aiPersona.instanceNumber,
+        });
+        return {
+          _id: item.aiPersona._id,
+          displayName: item.aiPersona.name,
+          insertText: formatted,
+          avatar: item.aiPersona.avatar,
+          title: `AI 共演 · ${item.aiPersona.personality || '读取上下文接戏'}`,
+          isAi: true,
+          category: 'ai',
+          aiOrigin: item.aiPersona.aiOrigin,
+          instanceNumber: item.aiPersona.instanceNumber ?? null,
+        };
+      });
 
     if (/^[0-9a-f-]{36}$/i.test(roomId)) {
       try {
         const { data } = await supabase
           .from('room_members')
-          .select('role, personas:persona_id(id, name, display_name, avatar_url, title)')
+          .select(
+            'role, personas:persona_id(id, name, display_name, avatar_url, title, category, role_mode, ai_origin, instance_number, same_name_number)'
+          )
           .eq('room_id', roomId)
           .eq('status', 'active')
           .limit(30);
 
         const members: MentionableMember[] = (data || [])
           .filter((row: any) => row.personas)
-          .map((row: any) => ({
-            _id: String(row.personas.id),
-            displayName: String(row.personas.display_name || row.personas.name),
-            avatar: row.personas.avatar_url || undefined,
-            title: row.personas.title || undefined,
-            role: row.role,
-          }))
-          .filter((m) => m.displayName.toLowerCase().includes(kw));
+          .map((row: any) => {
+            const p = row.personas;
+            const rawName = String(p.display_name || p.name);
+            return {
+              _id: String(p.id),
+              displayName: rawName,
+              insertText: formatPersonaNameWithNumber({
+                name: p.name,
+                displayName: p.display_name,
+                category: p.category,
+                roleMode: p.role_mode,
+                aiOrigin: p.ai_origin,
+                instanceNumber: p.instance_number,
+                sameNameNumber: p.same_name_number,
+              }),
+              avatar: p.avatar_url || undefined,
+              title: p.title || undefined,
+              role: row.role,
+              category: p.category || undefined,
+              roleMode: p.role_mode || undefined,
+              aiOrigin: p.ai_origin || null,
+              instanceNumber: p.instance_number != null ? Number(p.instance_number) : null,
+              sameNameNumber: p.same_name_number != null ? Number(p.same_name_number) : null,
+            };
+          })
+          .filter((m) => (m.insertText || m.displayName).toLowerCase().includes(kw));
 
         setMentionList([...aiMentions, ...members]);
         setSelectedMentionIndex(0);
@@ -266,12 +339,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
 
     const fallback: MentionableMember[] = roomPersonas
-      .filter((p) => (p.displayName || p.name).toLowerCase().includes(kw))
+      .filter((p) => formatPersonaNameWithNumber(p).toLowerCase().includes(kw) || (p.displayName || p.name).toLowerCase().includes(kw))
       .map((p) => ({
         _id: p._id,
         displayName: p.displayName || p.name,
+        insertText: formatPersonaNameWithNumber(p),
         avatar: p.avatar,
         title: p.title,
+        category: p.category,
+        roleMode: p.roleMode,
+        aiOrigin: p.aiOrigin ?? null,
+        instanceNumber: p.instanceNumber ?? null,
+        sameNameNumber: p.sameNameNumber ?? null,
       }));
     setMentionList([...aiMentions, ...fallback]);
     setSelectedMentionIndex(0);
@@ -301,8 +380,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
     const textBeforeCursor = inputValue.slice(0, cursorPosition);
     const textAfterCursor = inputValue.slice(cursorPosition);
     const lastAtIndex = textBeforeCursor.lastIndexOf('@');
+    const targetMentionText = member.insertText || member.displayName;
     const newText = textBeforeCursor.slice(0, lastAtIndex) + 
-      `@${member.displayName} ` + textAfterCursor;
+      `@${targetMentionText} ` + textAfterCursor;
     
     setInputValue(newText);
     setShowMentionPanel(false);
@@ -555,7 +635,32 @@ const ChatInput: React.FC<ChatInputProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // 更多菜单项（音乐、礼物、红包）
+  // 更多菜单项（图片、音乐、礼物、红包）
+  const handlePickImage = () => {
+    setShowMoreMenu(false);
+    imageFileInputRef.current?.click();
+  };
+
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onSendImage) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('请选择图片文件');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('图片大小不能超过 15MB');
+      return;
+    }
+    setIsUploadingImage(true);
+    try {
+      await onSendImage(file);
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
+
   const moreMenuItems: Array<{
     icon: React.ReactNode;
     label: string;
@@ -563,6 +668,21 @@ const ChatInput: React.FC<ChatInputProps> = ({
     color: string;
     disabled?: boolean;
   }> = [
+    ...(onSendImage
+      ? [
+          {
+            icon: isUploadingImage ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ImageIcon className="w-4 h-4" />
+            ),
+            label: isUploadingImage ? '上传中...' : '发送图片',
+            onClick: handlePickImage,
+            color: 'from-indigo-500 to-blue-500',
+            disabled: isUploadingImage,
+          },
+        ]
+      : []),
     { icon: <Music2 className="w-4 h-4" />, label: '分享音乐 / 链接', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
     { icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
     { icon: <Coins className="w-4 h-4" />, label: t('chat.sendRedPacket'), onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
@@ -584,7 +704,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
           }}
           whileTap={{ scale: 0.95 }}
           className="focus:outline-none"
-          title={selectedPersona ? `发言角色：${selectedPersona.displayName || selectedPersona.name}` : '切换或申请入群角色'}
+          title={selectedPersona ? `发言角色：${formatPersonaNameWithNumber(selectedPersona)}` : '切换或申请入群角色'}
         >
           <AvatarFrame
             avatarUrl={selectedPersona?.avatar || ''}
@@ -721,28 +841,37 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 </div>
               )}
 
-              {roomAiMembers.map((ai) => (
-                <button
-                  key={ai._id}
-                  type="button"
-                  onClick={() => {
-                    const mentionText = `@${ai.aiPersona.name} `;
-                    setInputValue(
-                      inputValue.includes(mentionText.trim())
-                        ? inputValue
-                        : inputValue
-                        ? `${inputValue} ${mentionText}`
-                        : mentionText
-                    );
-                    inputRef.current?.focus();
-                  }}
-                  className="px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition flex items-center gap-1 whitespace-nowrap shrink-0"
-                  title={`@${ai.aiPersona.name}`}
-                >
-                  <Bot className="w-3 h-3" />
-                  <span>@{ai.aiPersona.name}</span>
-                </button>
-              ))}
+              {roomAiMembers.map((ai) => {
+                const aiLabel = formatPersonaNameWithNumber({
+                  name: ai.aiPersona.name,
+                  category: 'ai',
+                  aiOrigin: ai.aiPersona.aiOrigin,
+                  isAi: true,
+                  instanceNumber: ai.aiPersona.instanceNumber,
+                });
+                return (
+                  <button
+                    key={ai._id}
+                    type="button"
+                    onClick={() => {
+                      const mentionText = `@${aiLabel} `;
+                      setInputValue(
+                        inputValue.includes(mentionText.trim())
+                          ? inputValue
+                          : inputValue
+                          ? `${inputValue} ${mentionText}`
+                          : mentionText
+                      );
+                      inputRef.current?.focus();
+                    }}
+                    className="px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition flex items-center gap-1 whitespace-nowrap shrink-0"
+                    title={`@${aiLabel}`}
+                  >
+                    <Bot className="w-3 h-3" />
+                    <span>@{aiLabel}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {aiThinkingNames.length > 0 && (
@@ -858,6 +987,22 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           <Music2 className="w-5 h-5 text-blue-500" />
                           <span className="text-[11px] font-medium whitespace-nowrap">音乐 / 链接</span>
                         </button>
+                        {onSendImage && (
+                          <button
+                            onClick={handlePickImage}
+                            disabled={isUploadingImage}
+                            className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 transition border border-indigo-200/50 dark:border-indigo-700/30 disabled:opacity-50"
+                          >
+                            {isUploadingImage ? (
+                              <Loader2 className="w-5 h-5 text-indigo-500 animate-spin" />
+                            ) : (
+                              <ImageIcon className="w-5 h-5 text-indigo-500" />
+                            )}
+                            <span className="text-[11px] font-medium whitespace-nowrap">
+                              {isUploadingImage ? '上传中' : '发送图片'}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -1088,8 +1233,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           </div>
                         )}
                         <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5">
-                            <span>{member.displayName}</span>
+                          <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5 flex-wrap">
+                            <span className="truncate">{member.displayName}</span>
+                            <RoleIdentityBadges
+                              category={member.isAi ? 'ai' : (member.category as any)}
+                              roleMode={member.roleMode as any}
+                              aiOrigin={member.aiOrigin as any}
+                              instanceNumber={member.instanceNumber ?? undefined}
+                              sameNameNumber={member.sameNameNumber ?? undefined}
+                            />
                             {member.isAi && (
                               <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400">
                                 AI
@@ -1170,6 +1322,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
           onSuccess={() => setShowRedPacketModal(false)}
         />
       )}
+
+      {/* 隐藏的图片上传选择器 */}
+      <input
+        ref={imageFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleImageFileChange}
+        className="hidden"
+      />
     </>
   );
 };

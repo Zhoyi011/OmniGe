@@ -18,8 +18,33 @@ import { invokeAiProxy, ByokRequiredError } from '../../utils/aiProxyClient';
 import { type AIPersona } from '../../types/ai';
 import { resolvePersonaAvatar } from '../../constants/assets';
 import { formatDmRoomId } from '../../utils/chatHelpers';
+import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 import { resolveSelfSpeakerHintName } from '../../utils/personaIdentityHelpers';
+import { getEffectiveIdentityFallback } from '../../services/identitySnapshot';
+import { isGroupChatMessageSelf } from '../../services/notificationHelpers';
+import {
+  buildWeimingKnowledgePrompt,
+  isWeimingAiPersona,
+} from '../../data/omnigeKnowledgeBase';
+import {
+  AI_MUSIC_INTENT_INSTRUCTION,
+  parseStructuredAiReply,
+} from '../../utils/aiRichReply';
+import {
+  extractVisionContextFromMessages,
+  parseStructuredImageFromMessage,
+  type VisionContextImageCandidate,
+} from '../../utils/aiVisionContext';
+import { resolveAiMusicRecommendations } from '../../services/aiMusicResolver';
+import { parseReplyPreview, type ParsedReplyPreview } from '../../utils/replyPreview';
+import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
+import {
+  requestMediaModeration,
+  type MediaModerationStatus,
+} from '../../services/moderationService';
 import AvatarFrame from '../common/AvatarFrame';
+import SafeImage from '../common/SafeImage';
+import ImageLightbox from '../common/ImageLightbox';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
@@ -54,6 +79,9 @@ import {
   UserMinus,
   RefreshCw,
   ExternalLink,
+  Image as ImageIcon,
+  CornerUpLeft,
+  AlertCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
@@ -101,18 +129,100 @@ const getFrameNameFromUrl = (url: unknown): string | null => {
   return urlStr.toLowerCase();
 };
 
+interface PrivateReplyTarget {
+  id: string;
+  senderName: string;
+  preview: ParsedReplyPreview;
+  rawCandidate: VisionContextImageCandidate;
+}
+
 interface AiChatEntry {
   id: string;
   role: 'user' | 'ai';
   content: string;
   speakMode?: 'character' | 'self';
+  moderationStatus?: MediaModerationStatus;
+  moderationReason?: string;
+  metadata?: Record<string, unknown> | null;
+  replyTo?: {
+    id?: string;
+    senderName: string;
+    preview: ParsedReplyPreview;
+  };
   createdAt: string;
 }
 
+const PrivateReplyInlineBlock: React.FC<{
+  senderName: string;
+  preview: ParsedReplyPreview;
+  isSelf: boolean;
+  isRichCard: boolean;
+}> = ({ senderName, preview, isSelf, isRichCard }) => (
+  <div
+    className={
+      isRichCard
+        ? 'w-full text-left mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-slate-800/95 border border-slate-200/80 dark:border-slate-700/80 shadow-sm'
+        : `w-full text-left mb-2 pb-2 border-b ${
+            isSelf ? 'border-white/25' : 'border-slate-200 dark:border-slate-700'
+          }`
+    }
+  >
+    <div className="flex items-center gap-2 min-w-0">
+      {preview.thumbUrl && (
+        <img
+          src={preview.thumbUrl}
+          alt={preview.badge || '引用'}
+          referrerPolicy="no-referrer"
+          className="w-6 h-6 rounded object-cover shrink-0"
+        />
+      )}
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-1 mb-0.5">
+          <CornerUpLeft
+            className={`w-3 h-3 shrink-0 ${
+              isRichCard || !isSelf ? 'text-slate-400' : 'text-sky-100/85'
+            }`}
+          />
+          <span
+            className={`text-[10px] font-medium truncate ${
+              isRichCard || !isSelf ? 'text-slate-500 dark:text-slate-400' : 'text-sky-100'
+            }`}
+          >
+            回复 {senderName}
+            {preview.badge ? ` · ${preview.badge}` : ''}
+          </span>
+        </div>
+        <p
+          className={`text-xs truncate ${
+            isRichCard || !isSelf
+              ? 'text-slate-600 dark:text-slate-300'
+              : 'text-sky-50/95'
+          }`}
+        >
+          {preview.text}
+        </p>
+      </div>
+    </div>
+  </div>
+);
+
 const PrivateAiBubble: React.FC<{
   msg: AiChatEntry;
-}> = React.memo(({ msg }) => {
+  displayTargetName: string;
+  onReply: (entry: AiChatEntry) => void;
+  onOpenLightbox: (url: string, alt: string) => void;
+}> = React.memo(({ msg, displayTargetName, onReply, onOpenLightbox }) => {
   const isSelf = msg.role === 'user';
+  const parsedImage = useMemo(
+    () =>
+      parseStructuredImageFromMessage({
+        content: msg.content,
+        moderationStatus: msg.moderationStatus,
+        moderationMeta: msg.moderationReason ? { reason: msg.moderationReason } : undefined,
+        metadata: msg.metadata,
+      }),
+    [msg.content, msg.moderationStatus, msg.moderationReason, msg.metadata]
+  );
   const isMusicMsg = useMemo(() => {
     try {
       return JSON.parse(msg.content)?.type === 'music';
@@ -120,13 +230,15 @@ const PrivateAiBubble: React.FC<{
       return false;
     }
   }, [msg.content]);
+  const isRichCard = isMusicMsg || parsedImage.isImage;
   const urls = useMemo(
-    () => (!isMusicMsg ? extractUrls(msg.content || '') : []),
-    [isMusicMsg, msg.content]
+    () => (!isRichCard ? extractUrls(msg.content || '') : []),
+    [isRichCard, msg.content]
   );
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({
       content: msg.content || '',
+      disabled: parsedImage.isImage,
       isOwn: isSelf,
     });
 
@@ -149,7 +261,7 @@ const PrivateAiBubble: React.FC<{
         >
           <div
             className={
-              isMusicMsg
+              isRichCard
                 ? 'max-w-full min-w-0'
                 : `max-w-full min-w-0 px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
                     isSelf
@@ -158,12 +270,45 @@ const PrivateAiBubble: React.FC<{
                   }`
             }
           >
-            <TranslatableMessage
-              content={msg.content}
-              isOwn={isSelf}
-              controller={translation}
-              className="break-words whitespace-pre-wrap max-w-full"
-            />
+            {msg.replyTo && (
+              <PrivateReplyInlineBlock
+                senderName={msg.replyTo.senderName}
+                preview={msg.replyTo.preview}
+                isSelf={isSelf}
+                isRichCard={isRichCard}
+              />
+            )}
+
+            {parsedImage.isImage ? (
+              <div className="w-[210px] sm:w-[260px]">
+                <SafeImage
+                  src={parsedImage.url}
+                  alt="聊天图片"
+                  status={parsedImage.status}
+                  reason={parsedImage.reason}
+                  aspectClassName="aspect-[4/3]"
+                  onClick={
+                    parsedImage.status === 'blocked' ||
+                    parsedImage.status === 'pending' ||
+                    !parsedImage.url
+                      ? undefined
+                      : () =>
+                          onOpenLightbox(
+                            parsedImage.url,
+                            isSelf ? '我发送的图片' : `${displayTargetName} 的图片`
+                          )
+                  }
+                />
+              </div>
+            ) : (
+              <TranslatableMessage
+                content={msg.content}
+                isOwn={isSelf}
+                controller={translation}
+                className="break-words whitespace-pre-wrap max-w-full"
+              />
+            )}
+
             {urls.length > 0 && (
               <div className="mt-1">
                 <LinkPreviewContainer urls={urls} isSelf={isSelf} />
@@ -171,7 +316,7 @@ const PrivateAiBubble: React.FC<{
             )}
             <div
               className={`text-[10px] mt-1 ${
-                isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
+                isRichCard ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
               }`}
             >
               {new Date(msg.createdAt).toLocaleTimeString([], {
@@ -181,7 +326,11 @@ const PrivateAiBubble: React.FC<{
             </div>
           </div>
 
-          <BubbleOuterActions isOwn={isSelf} translation={translation} />
+          <BubbleOuterActions
+            isOwn={isSelf}
+            translation={translation}
+            onReply={() => onReply(msg)}
+          />
         </div>
       </div>
     </div>
@@ -195,130 +344,219 @@ const PrivateHumanBubble: React.FC<{
   isSelf: boolean;
   displayTargetName: string;
   canRecall: boolean;
+  onReply: (msg: Message) => void;
+  onOpenLightbox: (url: string, alt: string) => void;
   onRecall: (msg: Message) => void;
   onDelete: (msg: Message) => void;
-}> = React.memo(({ msg, isSelf, displayTargetName, canRecall, onRecall, onDelete }) => {
-  const isMusicMsg = useMemo(() => {
-    try {
-      return JSON.parse(msg.content)?.type === 'music';
-    } catch {
-      return false;
-    }
-  }, [msg.content]);
-  const urls = useMemo(
-    () =>
-      !isMusicMsg && msg.content && typeof msg.content === 'string' && !msg.isRecalled
-        ? extractUrls(msg.content)
-        : [],
-    [isMusicMsg, msg.content, msg.isRecalled]
-  );
-  const msgIsSelfMode = msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self';
-  const { containerRef: translationContainerRef, controller: translation } =
-    useMessageTranslation({
-      content: msg.content || '',
-      disabled: Boolean(msg.isRecalled),
-      isOwn: isSelf,
-    });
+}> = React.memo(
+  ({
+    msg,
+    isSelf,
+    displayTargetName,
+    canRecall,
+    onReply,
+    onOpenLightbox,
+    onRecall,
+    onDelete,
+  }) => {
+    const parsedImage = useMemo(
+      () =>
+        parseStructuredImageFromMessage({
+          content: msg.content,
+          type: msg.type,
+          isRecalled: msg.isRecalled,
+          moderationStatus: msg.moderationStatus,
+          moderationMeta: msg.moderationMeta,
+          metadata: msg.metadata,
+        }),
+      [
+        msg.content,
+        msg.type,
+        msg.isRecalled,
+        msg.moderationStatus,
+        msg.moderationMeta,
+        msg.metadata,
+      ]
+    );
+    const isMusicMsg = useMemo(() => {
+      try {
+        return JSON.parse(msg.content)?.type === 'music';
+      } catch {
+        return false;
+      }
+    }, [msg.content]);
+    const isRichCard = !msg.isRecalled && (isMusicMsg || parsedImage.isImage);
+    const urls = useMemo(
+      () =>
+        !isRichCard && msg.content && typeof msg.content === 'string' && !msg.isRecalled
+          ? extractUrls(msg.content)
+          : [],
+      [isRichCard, msg.content, msg.isRecalled]
+    );
+    const replyMeta = useMemo(() => {
+      if (msg.replyTo) {
+        return {
+          senderName: msg.replyTo.senderName || '消息',
+          preview: parseReplyPreview(msg.replyTo),
+        };
+      }
+      const metaReply =
+        msg.metadata?.replyTo && typeof msg.metadata.replyTo === 'object'
+          ? (msg.metadata.replyTo as Record<string, unknown>)
+          : null;
+      if (metaReply && typeof metaReply.senderName === 'string') {
+        return {
+          senderName: metaReply.senderName,
+          preview: parseReplyPreview({
+            content:
+              typeof metaReply.previewText === 'string' ? metaReply.previewText : '',
+          }),
+        };
+      }
+      return null;
+    }, [msg.metadata, msg.replyTo]);
+    const msgIsSelfMode = msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self';
+    const { containerRef: translationContainerRef, controller: translation } =
+      useMessageTranslation({
+        content: msg.content || '',
+        disabled: Boolean(msg.isRecalled) || parsedImage.isImage,
+        isOwn: isSelf,
+      });
 
-  const extraActions = (
-    <>
-      {canRecall && (
+    const extraActions = (
+      <>
+        {canRecall && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRecall(msg);
+            }}
+            className="w-7 h-7 rounded-full flex items-center justify-center bg-white/95 dark:bg-slate-800/95 text-slate-500 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 shadow-sm transition cursor-pointer"
+            title="撤回消息"
+            aria-label="撤回消息"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            onRecall(msg);
+            onDelete(msg);
           }}
-          className="w-7 h-7 rounded-full flex items-center justify-center bg-white/95 dark:bg-slate-800/95 text-slate-500 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 shadow-sm transition cursor-pointer"
-          title="撤回消息"
-          aria-label="撤回消息"
+          className="w-7 h-7 rounded-full flex items-center justify-center bg-white/95 dark:bg-slate-800/95 text-slate-500 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 shadow-sm transition cursor-pointer"
+          title="从我的视图删除"
+          aria-label="删除消息"
         >
-          <Undo2 className="w-3.5 h-3.5" />
+          <Trash2 className="w-3.5 h-3.5" />
         </button>
-      )}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onDelete(msg);
-        }}
-        className="w-7 h-7 rounded-full flex items-center justify-center bg-white/95 dark:bg-slate-800/95 text-slate-500 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 shadow-sm transition cursor-pointer"
-        title="从我的视图删除"
-        aria-label="删除消息"
-      >
-        <Trash2 className="w-3.5 h-3.5" />
-      </button>
-    </>
-  );
+      </>
+    );
 
-  return (
-    <div className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-      <div
-        className={`max-w-[88%] sm:max-w-[78%] min-w-0 flex flex-col ${
-          isSelf ? 'items-end' : 'items-start'
-        }`}
-      >
-        {msgIsSelfMode && !msg.isRecalled && (
-          <div className="mb-1 px-1">
-            <SpeakModeTag mode="self" />
-          </div>
-        )}
+    return (
+      <div className={`flex min-w-0 ${isSelf ? 'justify-end' : 'justify-start'}`}>
         <div
-          ref={translationContainerRef}
-          className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
-            isSelf ? 'flex-row-reverse' : 'flex-row'
+          className={`max-w-[88%] sm:max-w-[78%] min-w-0 flex flex-col ${
+            isSelf ? 'items-end' : 'items-start'
           }`}
         >
-          {msg.isRecalled ? (
-            <div className="px-3.5 py-2 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 text-xs italic border border-slate-200/60 dark:border-slate-700/60">
-              {isSelf ? '你撤回了一条消息' : `${displayTargetName} 撤回了一条消息`}
-            </div>
-          ) : (
-            <div
-              className={
-                isMusicMsg
-                  ? 'max-w-full min-w-0'
-                  : `max-w-full min-w-0 px-3.5 py-2.5 rounded-2xl ${
-                      isSelf
-                        ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
-                        : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
-                    }`
-              }
-            >
-              <TranslatableMessage
-                content={msg.content}
-                isOwn={isSelf}
-                controller={translation}
-                className="text-sm whitespace-pre-wrap break-words max-w-full"
-              />
-              {urls.length > 0 && (
-                <div className="mt-1">
-                  <LinkPreviewContainer urls={urls} isSelf={isSelf} />
-                </div>
-              )}
-              <div
-                className={`text-[10px] mt-1 ${
-                  isMusicMsg ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
-                }`}
-              >
-                {new Date(msg.createdAt).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </div>
+          {msgIsSelfMode && !msg.isRecalled && (
+            <div className="mb-1 px-1">
+              <SpeakModeTag mode="self" />
             </div>
           )}
+          <div
+            ref={translationContainerRef}
+            className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+              isSelf ? 'flex-row-reverse' : 'flex-row'
+            }`}
+          >
+            {msg.isRecalled ? (
+              <div className="px-3.5 py-2 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 text-xs italic border border-slate-200/60 dark:border-slate-700/60">
+                {isSelf ? '你撤回了一条消息' : `${displayTargetName} 撤回了一条消息`}
+              </div>
+            ) : (
+              <div
+                className={
+                  isRichCard
+                    ? 'max-w-full min-w-0'
+                    : `max-w-full min-w-0 px-3.5 py-2.5 rounded-2xl ${
+                        isSelf
+                          ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-br-sm shadow-sm'
+                          : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-bl-sm border border-slate-200/70 dark:border-slate-700 shadow-sm'
+                      }`
+                }
+              >
+                {replyMeta && (
+                  <PrivateReplyInlineBlock
+                    senderName={replyMeta.senderName}
+                    preview={replyMeta.preview}
+                    isSelf={isSelf}
+                    isRichCard={isRichCard}
+                  />
+                )}
 
-          <BubbleOuterActions
-            isOwn={isSelf}
-            translation={msg.isRecalled ? undefined : translation}
-            extraActions={extraActions}
-          />
+                {parsedImage.isImage ? (
+                  <div className="w-[210px] sm:w-[260px]">
+                    <SafeImage
+                      src={parsedImage.url}
+                      alt="聊天图片"
+                      status={parsedImage.status}
+                      reason={parsedImage.reason}
+                      aspectClassName="aspect-[4/3]"
+                      onClick={
+                        parsedImage.status === 'blocked' ||
+                        parsedImage.status === 'pending' ||
+                        !parsedImage.url
+                          ? undefined
+                          : () =>
+                              onOpenLightbox(
+                                parsedImage.url,
+                                isSelf ? '我发送的图片' : `${displayTargetName} 发送的图片`
+                              )
+                      }
+                    />
+                  </div>
+                ) : (
+                  <TranslatableMessage
+                    content={msg.content}
+                    isOwn={isSelf}
+                    controller={translation}
+                    className="text-sm whitespace-pre-wrap break-words max-w-full"
+                  />
+                )}
+
+                {urls.length > 0 && (
+                  <div className="mt-1">
+                    <LinkPreviewContainer urls={urls} isSelf={isSelf} />
+                  </div>
+                )}
+                <div
+                  className={`text-[10px] mt-1 ${
+                    isRichCard ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
+                  }`}
+                >
+                  {new Date(msg.createdAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </div>
+              </div>
+            )}
+
+            <BubbleOuterActions
+              isOwn={isSelf}
+              translation={msg.isRecalled ? undefined : translation}
+              onReply={msg.isRecalled ? undefined : () => onReply(msg)}
+              extraActions={extraActions}
+            />
+          </div>
         </div>
       </div>
-    </div>
-  );
-});
+    );
+  }
+);
 
 PrivateHumanBubble.displayName = 'PrivateHumanBubble';
 
@@ -327,10 +565,12 @@ function buildPrivateAiSystemPrompt(
   callerName: string,
   callerSpeakerMode: 'character' | 'self',
   activePersonaName?: string,
-  activePersonaDesc?: string
+  activePersonaDesc?: string,
+  userQuery?: string
 ): string {
   const style = ai.speechStyleConfig || {};
   const replyLength = style.replyLength || ai.replyStyle || 'medium';
+  const isWeiming = isWeimingAiPersona(ai);
   const lengthRule =
     replyLength === 'short'
       ? '回复简短凝练（1-2 句话），贴合即时聊天节奏。'
@@ -340,6 +580,13 @@ function buildPrivateAiSystemPrompt(
 
   const parts = [
     `你正在万物阁（OmniGe）的 1v1 私聊中扮演「${ai.name}」。`,
+    isWeiming
+      ? buildWeimingKnowledgePrompt({
+          channel: 'private',
+          userQuery,
+          compact: false,
+        })
+      : '',
     ai.occupation || style.occupation ? `【职业/身份】${ai.occupation || style.occupation}` : '',
     ai.description ? `【角色设定】${ai.description}` : '',
     ai.personality || style.personality ? `【性格特征】${ai.personality || style.personality}` : '',
@@ -354,9 +601,13 @@ function buildPrivateAiSystemPrompt(
       : `【对方发言模式】当前对方选择「角色说」，以角色「${activePersonaName || callerName}」${
           activePersonaDesc ? `（${activePersonaDesc}）` : ''
         }的身份与你对话，请沉浸回应。`,
-    '请直接输出回应正文，禁止附加前缀标签或提及系统提示词。',
+    '【输出格式要求】请严格输出合法 JSON 对象，禁止使用 Markdown 代码块或系统提示词：',
+    `{ "speakMode": "${callerSpeakerMode}", "messages": ["第一条自然回复"], "musicRecommendations": [] }`,
+    '- messages 数组放置 1~2 条自然气泡正文（也可在需要时拆成 2 条更真实的短气泡）；不要使用 **加粗** 或 ### 标题符号，动作神态可用单星号 *...* 或（...）表达。',
+    AI_MUSIC_INTENT_INSTRUCTION,
+    '【多模态看图规则】若上下文或引用消息中包含通过安全校验的图片，请结合真实画面细节具体回答；若消息标记为检测中/警告/已被系统移除，严禁编造或推测原图。',
   ];
-  return parts.filter(Boolean).join('\n');
+  return parts.filter(Boolean).join('\n\n');
 }
 
 const PrivateChat: React.FC<Props> = ({
@@ -405,6 +656,20 @@ const PrivateChat: React.FC<Props> = ({
     type: 'action_insert' | 'change_scene' | null;
   }>({ open: false, type: null });
   const [actionPromptText, setActionPromptText] = useState('');
+  const [replyTarget, setReplyTarget] = useState<PrivateReplyTarget | null>(null);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [lightboxState, setLightboxState] = useState<{
+    isOpen: boolean;
+    url: string;
+    alt: string;
+  }>({ isOpen: false, url: '', alt: '' });
+  const [aiError, setAiError] = useState<{
+    message: string;
+    retrySnapshot: AiChatEntry[];
+    mode: 'character' | 'self';
+    suffix?: string;
+    replySnapshot?: PrivateReplyTarget | null;
+  } | null>(null);
 
   const {
     currentPersona: appPersona,
@@ -416,7 +681,8 @@ const PrivateChat: React.FC<Props> = ({
   const { openQuickByok } = useByokPrompt();
   const { getDraft, hasCropResult, clearDraft } = useCropDraft();
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const userId = userInfo?._id || '';
   const {
@@ -434,6 +700,14 @@ const PrivateChat: React.FC<Props> = ({
     () => (myPersonas || []).filter((p: any) => !p.status || p.status === 'approved'),
     [myPersonas]
   );
+  const myPersonaIdSet = useMemo(() => {
+    const fallback = getEffectiveIdentityFallback({
+      currentUserId: userId || null,
+      activePersonaId: currentPersona?._id || currentPersona?.id || null,
+      myPersonaIds: (myPersonas || []).map((p: any) => String(p?._id || p?.id || '')).filter(Boolean),
+    });
+    return fallback.myPersonaIds;
+  }, [userId, currentPersona, myPersonas]);
 
   useEffect(() => {
     if (selectedFromPersonaId && approvedMyPersonas.some((p: any) => p._id === selectedFromPersonaId)) {
@@ -698,22 +972,70 @@ const PrivateChat: React.FC<Props> = ({
           setIsChecking(false);
 
           if (canAccessAi && userId) {
-            const { data: rows } = await supabase
+            let rows: any[] | null = null;
+            const richRes = await supabase
               .from('ai_messages')
-              .select('id, role, content, created_at')
+              .select('id, role, content, created_at, moderation_status, moderation_meta, metadata')
               .eq('user_id', userId)
               .eq('ai_persona_id', mappedAi._id)
               .order('created_at', { ascending: true })
               .limit(120);
 
+            if (!richRes.error) {
+              rows = richRes.data;
+            } else {
+              const basicRes = await supabase
+                .from('ai_messages')
+                .select('id, role, content, created_at')
+                .eq('user_id', userId)
+                .eq('ai_persona_id', mappedAi._id)
+                .order('created_at', { ascending: true })
+                .limit(120);
+              rows = basicRes.data;
+            }
+
             if (!cancelled) {
               setAiMessages(
-                (rows || []).map((r: any) => ({
-                  id: String(r.id),
-                  role: r.role === 'user' ? 'user' : 'ai',
-                  content: String(r.content || ''),
-                  createdAt: String(r.created_at),
-                }))
+                (rows || []).map((r: any) => {
+                  const rawMeta =
+                    r.metadata && typeof r.metadata === 'object'
+                      ? (r.metadata as Record<string, unknown>)
+                      : null;
+                  const modMeta =
+                    r.moderation_meta && typeof r.moderation_meta === 'object'
+                      ? (r.moderation_meta as Record<string, unknown>)
+                      : null;
+                  const rawReply =
+                    rawMeta?.replyTo && typeof rawMeta.replyTo === 'object'
+                      ? (rawMeta.replyTo as Record<string, unknown>)
+                      : null;
+                  return {
+                    id: String(r.id),
+                    role: r.role === 'user' ? 'user' : 'ai',
+                    content: String(r.content || ''),
+                    moderationStatus:
+                      typeof r.moderation_status === 'string'
+                        ? (r.moderation_status as MediaModerationStatus)
+                        : undefined,
+                    moderationReason:
+                      typeof modMeta?.reason === 'string' ? modMeta.reason : undefined,
+                    metadata: rawMeta,
+                    replyTo:
+                      rawReply && typeof rawReply.senderName === 'string'
+                        ? {
+                            id: typeof rawReply.id === 'string' ? rawReply.id : undefined,
+                            senderName: rawReply.senderName,
+                            preview: parseReplyPreview({
+                              content:
+                                typeof rawReply.previewText === 'string'
+                                  ? rawReply.previewText
+                                  : '',
+                            }),
+                          }
+                        : undefined,
+                    createdAt: String(r.created_at),
+                  };
+                })
               );
             }
           } else {
@@ -812,13 +1134,27 @@ const PrivateChat: React.FC<Props> = ({
         setMessages((prev) => prev.filter((m) => m._id !== String(updated.id)));
         return;
       }
-      if (updated.is_recalled) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m._id === String(updated.id) ? { ...m, isRecalled: true, content: '消息已撤回' } : m
-          )
-        );
-      }
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m._id !== String(updated.id)) return m;
+          const nextModStatus =
+            typeof updated.moderation_status === 'string'
+              ? (updated.moderation_status as MediaModerationStatus)
+              : m.moderationStatus;
+          return {
+            ...m,
+            isRecalled: updated.is_recalled ? true : m.isRecalled,
+            content: updated.is_recalled
+              ? String(updated.content || '消息已撤回')
+              : m.content,
+            moderationStatus: nextModStatus,
+            moderationMeta:
+              updated.moderation_meta && typeof updated.moderation_meta === 'object'
+                ? (updated.moderation_meta as Record<string, unknown>)
+                : m.moderationMeta,
+          };
+        })
+      );
     };
 
     const handleTyping = (data: any) => {
@@ -884,11 +1220,64 @@ const PrivateChat: React.FC<Props> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, aiMessages, isSending]);
 
+  const persistAiMessage = useCallback(
+    async (payload: {
+      role: 'user' | 'assistant';
+      content: string;
+      type?: string;
+      moderationStatus?: MediaModerationStatus;
+      metadata?: Record<string, unknown> | null;
+    }): Promise<{ id: string; createdAt: string } | null> => {
+      if (!userId || !aiPersona) return null;
+      const baseRow = {
+        user_id: userId,
+        ai_persona_id: aiPersona._id,
+        role: payload.role,
+        content: payload.content,
+      };
+      const extendedRow = {
+        ...baseRow,
+        ...(payload.type ? { type: payload.type } : {}),
+        ...(payload.moderationStatus ? { moderation_status: payload.moderationStatus } : {}),
+        ...(payload.metadata ? { metadata: payload.metadata } : {}),
+      };
+      const res = await supabase
+        .from('ai_messages')
+        .insert(extendedRow)
+        .select('id, created_at')
+        .maybeSingle();
+
+      if (!res.error && res.data?.id) {
+        return {
+          id: String(res.data.id),
+          createdAt: String(res.data.created_at),
+        };
+      }
+
+      // 若数据库尚未执行 20261221 迁移，则回退只写基础字段（图片内容已编码在 content JSON）
+      const fallbackRes = await supabase
+        .from('ai_messages')
+        .insert(baseRow)
+        .select('id, created_at')
+        .maybeSingle();
+
+      if (fallbackRes.data?.id) {
+        return {
+          id: String(fallbackRes.data.id),
+          createdAt: String(fallbackRes.data.created_at),
+        };
+      }
+      return null;
+    },
+    [aiPersona, userId]
+  );
+
   const requestAiReplyRef = useRef<
     ((
       historySnapshot: AiChatEntry[],
       modeForTurn: 'character' | 'self',
-      instructionSuffix?: string
+      instructionSuffix?: string,
+      quotedTarget?: PrivateReplyTarget | null
     ) => Promise<void>) | null
   >(null);
 
@@ -896,63 +1285,153 @@ const PrivateChat: React.FC<Props> = ({
     async (
       historySnapshot: AiChatEntry[],
       modeForTurn: 'character' | 'self',
-      instructionSuffix?: string
+      instructionSuffix?: string,
+      quotedTarget?: PrivateReplyTarget | null
     ) => {
       if (!aiPersona) return;
       setIsSending(true);
+      setAiError(null);
       try {
         const callerName =
           currentPersona?.displayName ||
           currentPersona?.name ||
           (modeForTurn === 'self' ? '匿名旅人' : '旅人');
+
+        const recentHistory = historySnapshot.slice(-18);
+        const lastUserText =
+          [...recentHistory].reverse().find((m) => m.role === 'user')?.content ||
+          instructionSuffix ||
+          '';
+
         const systemPrompt = buildPrivateAiSystemPrompt(
           aiPersona,
           callerName,
           modeForTurn,
           currentPersona?.displayName || currentPersona?.name,
-          currentPersona?.description
+          currentPersona?.description,
+          lastUserText
         );
 
-        const proxyMessages = historySnapshot.slice(-18).map((m) => ({
-          role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+        const activeQuote = quotedTarget ?? replyTarget;
+        const candidates: VisionContextImageCandidate[] = recentHistory.map((m) => ({
+          id: m.id,
           content: m.content,
+          moderationStatus: m.moderationStatus,
+          moderationMeta: m.moderationReason ? { reason: m.moderationReason } : undefined,
+          metadata: m.metadata,
+          speakerLabel: m.role === 'user' ? callerName : aiPersona.name,
+          isReplyTarget: Boolean(activeQuote && activeQuote.id === m.id),
         }));
+
+        if (activeQuote && !candidates.some((c) => c.id === activeQuote.id)) {
+          candidates.unshift({
+            ...activeQuote.rawCandidate,
+            id: activeQuote.id,
+            speakerLabel: activeQuote.senderName,
+            isReplyTarget: true,
+          });
+        }
+
+        const { visionImages, messageDescriptions } = extractVisionContextFromMessages(
+          candidates,
+          { maxImages: 3 }
+        );
+
+        const proxyMessages: Array<{
+          role: 'user' | 'assistant';
+          content: string;
+          images?: typeof visionImages;
+        }> = recentHistory.map((m) => ({
+          role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+          content: messageDescriptions.get(m.id) ?? m.content,
+        }));
+
+        if (activeQuote) {
+          const quoteDesc =
+            messageDescriptions.get(activeQuote.id) || activeQuote.preview.text || '[引用消息]';
+          const quoteNote = `[对方正在引用回复 ${activeQuote.senderName} 的消息：${quoteDesc}]`;
+          const lastUserIdx = [...proxyMessages].reverse().findIndex((m) => m.role === 'user');
+          if (lastUserIdx !== -1) {
+            const idx = proxyMessages.length - 1 - lastUserIdx;
+            proxyMessages[idx] = {
+              ...proxyMessages[idx],
+              content: `${quoteNote}\n${proxyMessages[idx].content}`,
+            };
+          }
+        }
+
         if (instructionSuffix) {
-          proxyMessages.push({ role: 'user', content: instructionSuffix });
+          proxyMessages.push({
+            role: 'user',
+            content: instructionSuffix,
+            images: visionImages.length > 0 ? visionImages : undefined,
+          });
+        } else if (visionImages.length > 0) {
+          const lastUserIdx = [...proxyMessages].reverse().findIndex((m) => m.role === 'user');
+          if (lastUserIdx !== -1) {
+            const idx = proxyMessages.length - 1 - lastUserIdx;
+            proxyMessages[idx] = {
+              ...proxyMessages[idx],
+              images: visionImages,
+            };
+          } else {
+            proxyMessages.push({
+              role: 'user',
+              content: '请结合对话与图片内容回应。',
+              images: visionImages,
+            });
+          }
         }
 
         const res = await invokeAiProxy({
           byokOnly: true,
           systemPrompt,
           messages: proxyMessages,
+          responseMimeType: 'application/json',
         });
 
-        const replyText = res.reply.trim();
-        const aiEntry: AiChatEntry = {
-          id: `ai-${Date.now()}`,
+        const parsed = parseStructuredAiReply(res.reply, modeForTurn, 3);
+        const replySegments: string[] = [...parsed.messages];
+
+        if (parsed.musicRecommendations.length > 0) {
+          const resolvedMusic = await resolveAiMusicRecommendations(
+            parsed.musicRecommendations
+          );
+          const musicCards = resolvedMusic.cardPayloads || resolvedMusic.cardJsonPayloads || [];
+          const musicFallbacks = resolvedMusic.fallbackLines || resolvedMusic.fallbackTextLines || [];
+          for (const cardJson of musicCards) {
+            replySegments.push(cardJson);
+          }
+          if (musicCards.length === 0 && musicFallbacks.length > 0) {
+            replySegments.push(musicFallbacks.join('\n'));
+          }
+        }
+
+        const cleanSegments = replySegments.filter(Boolean);
+        if (cleanSegments.length === 0) {
+          throw new Error('AI 返回内容为空，请点击重试');
+        }
+
+        const baseTs = Date.now();
+        const appendedEntries: AiChatEntry[] = cleanSegments.map((segContent, idx) => ({
+          id: `ai-${baseTs}-${idx}`,
           role: 'ai',
-          content: replyText,
-          createdAt: new Date().toISOString(),
-        };
-        setAiMessages([...historySnapshot, aiEntry]);
+          content: segContent,
+          createdAt: new Date(baseTs + idx * 5).toISOString(),
+        }));
 
-        if (userId) {
-          const { data: savedRow } = await supabase
-            .from('ai_messages')
-            .insert({
-              user_id: userId,
-              ai_persona_id: aiPersona._id,
-              role: 'assistant',
-              content: replyText,
-            })
-            .select('id, created_at')
-            .maybeSingle();
+        setAiMessages([...historySnapshot, ...appendedEntries]);
 
-          if (savedRow?.id) {
+        for (const entry of appendedEntries) {
+          const saved = await persistAiMessage({
+            role: 'assistant',
+            content: entry.content,
+          });
+          if (saved) {
             setAiMessages((prev) =>
               prev.map((m) =>
-                m.id === aiEntry.id
-                  ? { ...m, id: String(savedRow.id), createdAt: String(savedRow.created_at) }
+                m.id === entry.id
+                  ? { ...m, id: saved.id, createdAt: saved.createdAt }
                   : m
               )
             );
@@ -962,16 +1441,30 @@ const PrivateChat: React.FC<Props> = ({
         if (err instanceof ByokRequiredError) {
           openQuickByok({
             reason: `与「${aiPersona.name}」对话前，请先配置您个人的 AI API Key（仅消耗个人额度）`,
-            onSuccess: () => requestAiReplyRef.current?.(historySnapshot, modeForTurn, instructionSuffix),
+            onSuccess: () =>
+              requestAiReplyRef.current?.(
+                historySnapshot,
+                modeForTurn,
+                instructionSuffix,
+                quotedTarget
+              ),
           });
           return;
         }
-        toast.error(err?.message || 'AI 回复失败，请稍后重试');
+        const errMsg = err?.message || 'AI 回复失败，请稍后重试';
+        setAiError({
+          message: errMsg,
+          retrySnapshot: historySnapshot,
+          mode: modeForTurn,
+          suffix: instructionSuffix,
+          replySnapshot: quotedTarget ?? replyTarget,
+        });
+        toast.error(errMsg);
       } finally {
         setIsSending(false);
       }
     },
-    [aiPersona, currentPersona, openQuickByok, userId]
+    [aiPersona, currentPersona, openQuickByok, persistAiMessage, replyTarget]
   );
 
   useEffect(() => {
@@ -1013,7 +1506,12 @@ const PrivateChat: React.FC<Props> = ({
                 type: 'music',
                 id: standaloneMusicUrl,
                 title: standaloneMusicUrl,
-                artist: fallbackPlatform === 'youtube' ? 'YouTube' : fallbackPlatform === 'bilibili' ? 'Bilibili' : '音乐链接',
+                artist:
+                  fallbackPlatform === 'youtube'
+                    ? 'YouTube'
+                    : fallbackPlatform === 'bilibili'
+                    ? 'Bilibili'
+                    : '音乐链接',
                 coverUrl: '',
                 videoUrl: standaloneMusicUrl,
                 platform: fallbackPlatform,
@@ -1021,32 +1519,48 @@ const PrivateChat: React.FC<Props> = ({
         );
       }
 
+      const activeQuote = replyTarget;
+
       if (isAiChat && aiPersona) {
         const userEntry: AiChatEntry = {
           id: `user-${Date.now()}`,
           role: 'user',
           content,
           speakMode,
+          replyTo: activeQuote
+            ? {
+                id: activeQuote.id,
+                senderName: activeQuote.senderName,
+                preview: activeQuote.preview,
+              }
+            : undefined,
+          metadata: activeQuote
+            ? {
+                replyTo: {
+                  id: activeQuote.id,
+                  senderName: activeQuote.senderName,
+                  previewText: activeQuote.preview.text,
+                },
+              }
+            : undefined,
           createdAt: new Date().toISOString(),
         };
         const nextHistory = [...aiMessages, userEntry];
         setAiMessages(nextHistory);
         if (!overrideText) setInputValue('');
+        setReplyTarget(null);
 
-        if (userId) {
-          try {
-            await supabase.from('ai_messages').insert({
-              user_id: userId,
-              ai_persona_id: aiPersona._id,
-              role: 'user',
-              content,
-            });
-          } catch {
-            // ignore offline history write error
-          }
+        const saved = await persistAiMessage({
+          role: 'user',
+          content,
+          metadata: userEntry.metadata || null,
+        });
+        if (saved) {
+          userEntry.id = saved.id;
+          userEntry.createdAt = saved.createdAt;
         }
 
-        await requestAiReply(nextHistory, speakMode);
+        await requestAiReply(nextHistory, speakMode, undefined, activeQuote);
         return;
       }
 
@@ -1059,10 +1573,23 @@ const PrivateChat: React.FC<Props> = ({
           receiverPersonaId: targetPersonaId,
           content,
           speakMode,
-          metadata: { speakerMode: speakMode },
+          replyToId: activeQuote?.id,
+          metadata: {
+            speakerMode: speakMode,
+            ...(activeQuote
+              ? {
+                  replyTo: {
+                    id: activeQuote.id,
+                    senderName: activeQuote.senderName,
+                    previewText: activeQuote.preview.text,
+                  },
+                }
+              : {}),
+          },
         });
         setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
         if (!overrideText) setInputValue('');
+        setReplyTarget(null);
         socketService.sendTyping(privateRoomId, {
           personaId: senderPid,
           personaName: currentPersona.displayName || currentPersona.name,
@@ -1084,11 +1611,230 @@ const PrivateChat: React.FC<Props> = ({
       isFriend,
       isSending,
       markDmConversationRead,
+      persistAiMessage,
       privateRoomId,
+      replyTarget,
       requestAiReply,
       speakMode,
       targetPersonaId,
-      userId,
+    ]
+  );
+
+  const handleSendImage = useCallback(
+    async (file: File) => {
+      if (!isFriend || isSending || isUploadingImage) return;
+      if (!file.type.startsWith('image/')) {
+        toast.error('请选择图片文件');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        toast.error('单张图片不能超过 15MB');
+        return;
+      }
+
+      setIsUploadingImage(true);
+      const loadingToast = toast.loading('正在上传图片...');
+      try {
+        const uploaded = await uploadPostImageToCloudinary(file, {
+          tags: ['private-chat-image'],
+        });
+        const activeQuote = replyTarget;
+
+        if (isAiChat && aiPersona) {
+          const initialPayload = {
+            type: 'image',
+            imageUrl: uploaded.url,
+            imagePublicId: uploaded.publicId,
+            moderationStatus: 'pending' as MediaModerationStatus,
+            width: uploaded.width,
+            height: uploaded.height,
+          };
+          const initialJson = JSON.stringify(initialPayload);
+          const tempId = `user-img-${Date.now()}`;
+          const userEntry: AiChatEntry = {
+            id: tempId,
+            role: 'user',
+            content: initialJson,
+            speakMode,
+            moderationStatus: 'pending',
+            metadata: {
+              imageUrl: uploaded.url,
+              imagePublicId: uploaded.publicId,
+              moderationStatus: 'pending',
+            },
+            replyTo: activeQuote
+              ? {
+                  id: activeQuote.id,
+                  senderName: activeQuote.senderName,
+                  preview: activeQuote.preview,
+                }
+              : undefined,
+            createdAt: new Date().toISOString(),
+          };
+          setAiMessages((prev) => [...prev, userEntry]);
+          setReplyTarget(null);
+          toast.success('图片已上传，正在进行安全检测...', { id: loadingToast });
+
+          const saved = await persistAiMessage({
+            role: 'user',
+            content: initialJson,
+            type: 'image',
+            moderationStatus: 'pending',
+            metadata: userEntry.metadata || null,
+          });
+          const resolvedId = saved?.id || tempId;
+          if (saved) {
+            userEntry.id = saved.id;
+            userEntry.createdAt = saved.createdAt;
+          }
+
+          // 等待审核完成后再触发 AI 看图，确保绝不向模型泄露未过审或违规原图
+          let finalStatus: MediaModerationStatus = 'safe';
+          let finalReason: string | undefined;
+          if (saved?.id) {
+            const modRes = await requestMediaModeration({
+              targetType: 'ai_message',
+              targetId: saved.id,
+              items: [{ url: uploaded.url, publicId: uploaded.publicId }],
+            });
+            finalStatus = modRes.overallStatus;
+            finalReason = modRes.items[0]?.reason;
+          }
+
+          const finalJson = JSON.stringify({
+            type: 'image',
+            imageUrl: finalStatus === 'blocked' ? '' : uploaded.url,
+            imagePublicId: finalStatus === 'blocked' ? '' : uploaded.publicId,
+            moderationStatus: finalStatus,
+            reason: finalReason,
+            width: uploaded.width,
+            height: uploaded.height,
+          });
+
+          const updatedEntry: AiChatEntry = {
+            ...userEntry,
+            id: resolvedId,
+            content: finalJson,
+            moderationStatus: finalStatus,
+            moderationReason: finalReason,
+            metadata:
+              finalStatus === 'blocked'
+                ? { moderationStatus: 'blocked', reason: finalReason }
+                : {
+                    imageUrl: uploaded.url,
+                    imagePublicId: uploaded.publicId,
+                    moderationStatus: finalStatus,
+                  },
+          };
+
+          setAiMessages((prev) =>
+            prev.map((m) => (m.id === tempId || m.id === resolvedId ? updatedEntry : m))
+          );
+
+          if (saved?.id) {
+            try {
+              await supabase
+                .from('ai_messages')
+                .update({ content: finalJson })
+                .eq('id', saved.id);
+            } catch {
+              // ignore content sync error
+            }
+          }
+
+          if (finalStatus === 'blocked') {
+            toast.error('该图片涉嫌严重违规，已被系统移除');
+            return;
+          }
+          if (finalStatus === 'warning') {
+            toast('该图片已启用敏感内容遮罩');
+          }
+
+          const snapshotForAi = [...aiMessages, updatedEntry];
+          await requestAiReply(snapshotForAi, speakMode, undefined, activeQuote);
+          return;
+        }
+
+        if (!currentPersona || !privateRoomId) return;
+        const senderPid = String(currentPersona._id || currentPersona.id);
+        const sent = await friendApi.sendPrivateMessage({
+          senderPersonaId: senderPid,
+          receiverPersonaId: targetPersonaId,
+          content: '[图片]',
+          speakMode,
+          replyToId: activeQuote?.id,
+          metadata: {
+            speakerMode: speakMode,
+            imageUrl: uploaded.url,
+            imagePublicId: uploaded.publicId,
+            imageWidth: uploaded.width,
+            imageHeight: uploaded.height,
+            moderationStatus: 'pending',
+          },
+        });
+        const pendingMsg: Message = {
+          ...sent,
+          type: 'image',
+          moderationStatus: 'pending',
+        };
+        setMessages((prev) =>
+          prev.some((m) => m._id === pendingMsg._id) ? prev : [...prev, pendingMsg]
+        );
+        setReplyTarget(null);
+        toast.success('图片已发送，正在进行安全检测', { id: loadingToast });
+        void markDmConversationRead(privateRoomId, targetPersonaId);
+
+        void requestMediaModeration({
+          targetType: 'private_message',
+          targetId: pendingMsg._id,
+          items: [{ url: uploaded.url, publicId: uploaded.publicId }],
+        }).then((modRes) => {
+          const first = modRes.items[0];
+          setMessages((prev) =>
+            prev.map((m) =>
+              m._id === pendingMsg._id
+                ? {
+                    ...m,
+                    moderationStatus: modRes.overallStatus,
+                    isRecalled: modRes.recalled ? true : m.isRecalled,
+                    content: modRes.recalled
+                      ? '[图片因违规已被系统自动撤回]'
+                      : m.content,
+                    moderationMeta: {
+                      ...(m.moderationMeta || {}),
+                      reason: first?.reason,
+                    },
+                  }
+                : m
+            )
+          );
+          if (modRes.overallStatus === 'blocked') {
+            toast.error('该图片涉嫌严重违规，已被系统自动清除并撤回');
+          } else if (modRes.overallStatus === 'warning') {
+            toast('该图片被标记为敏感内容，已自动启用毛玻璃遮罩');
+          }
+        });
+      } catch (err: any) {
+        toast.error(err?.message || '图片上传失败，请重试', { id: loadingToast });
+      } finally {
+        setIsUploadingImage(false);
+      }
+    },
+    [
+      aiMessages,
+      aiPersona,
+      currentPersona,
+      isAiChat,
+      isFriend,
+      isSending,
+      isUploadingImage,
+      markDmConversationRead,
+      persistAiMessage,
+      privateRoomId,
+      replyTarget,
+      requestAiReply,
+      speakMode,
+      targetPersonaId,
     ]
   );
 
@@ -1130,6 +1876,8 @@ const PrivateChat: React.FC<Props> = ({
       .eq('user_id', userId)
       .eq('ai_persona_id', aiPersona._id);
     setAiMessages([]);
+    setReplyTarget(null);
+    setAiError(null);
     toast.success('已开启新的对话篇章');
   };
 
@@ -1489,8 +2237,7 @@ const PrivateChat: React.FC<Props> = ({
                   >
                     {approvedMyPersonas.map((p: any) => (
                       <option key={p._id} value={p._id}>
-                        {p.displayName || p.name}
-                        {p.instanceNumber ? ` #${p.instanceNumber}` : ''}
+                        {formatPersonaNameWithNumber(p)}
                       </option>
                     ))}
                   </select>
@@ -1822,12 +2569,68 @@ const PrivateChat: React.FC<Props> = ({
           ) : (
             <>
               {filteredAiMessages.map((msg) => (
-                <PrivateAiBubble key={msg.id} msg={msg} />
+                <PrivateAiBubble
+                  key={msg.id}
+                  msg={msg}
+                  displayTargetName={displayTargetName}
+                  onOpenLightbox={(url, alt) =>
+                    setLightboxState({ isOpen: true, url, alt })
+                  }
+                  onReply={(entry) => {
+                    const senderName =
+                      entry.role === 'user'
+                        ? currentPersona?.displayName || currentPersona?.name || '我'
+                        : displayTargetName;
+                    setReplyTarget({
+                      id: entry.id,
+                      senderName,
+                      preview: parseReplyPreview({
+                        content: entry.content,
+                        moderationStatus: entry.moderationStatus,
+                        metadata: entry.metadata,
+                      }),
+                      rawCandidate: {
+                        id: entry.id,
+                        content: entry.content,
+                        moderationStatus: entry.moderationStatus,
+                        moderationMeta: entry.moderationReason
+                          ? { reason: entry.moderationReason }
+                          : undefined,
+                        metadata: entry.metadata,
+                      },
+                    });
+                    inputRef.current?.focus();
+                  }}
+                />
               ))}
               {isSending && (
                 <div className="flex justify-start">
-                  <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-sky-600 dark:text-sky-400">
-                    {displayTargetName} 正在思考回应...
+                  <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-sky-600 dark:text-sky-400 flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse shrink-0" />
+                    <span>{displayTargetName} 正在思考回应...</span>
+                  </div>
+                </div>
+              )}
+              {aiError && !isSending && (
+                <div className="flex justify-start">
+                  <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-200 flex items-center gap-2.5 flex-wrap">
+                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span className="flex-1 min-w-0 break-words">{aiError.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const errCtx = aiError;
+                        void requestAiReply(
+                          errCtx.retrySnapshot,
+                          errCtx.mode,
+                          errCtx.suffix,
+                          errCtx.replySnapshot
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-semibold shrink-0 transition"
+                    >
+                      重试
+                    </button>
                   </div>
                 </div>
               )}
@@ -1843,16 +2646,13 @@ const PrivateChat: React.FC<Props> = ({
         ) : (
           <>
             {filteredHumanMessages.map((msg) => {
-              const senderPersonaId =
-                typeof msg.personaId === 'object' && msg.personaId !== null
-                  ? msg.personaId._id
-                  : msg.personaId;
               const myPersonaId = currentPersona?._id || currentPersona?.id;
-              const isSelf = !!(
-                senderPersonaId &&
-                myPersonaId &&
-                String(senderPersonaId) === String(myPersonaId)
-              );
+              const isSelf = isGroupChatMessageSelf({
+                rawMsg: msg as unknown as Record<string, unknown>,
+                currentUserId: userId || null,
+                selectedPersonaId: myPersonaId ? String(myPersonaId) : null,
+                myPersonaIds: myPersonaIdSet,
+              });
               const canRecall =
                 isSelf &&
                 !msg.isRecalled &&
@@ -1865,6 +2665,38 @@ const PrivateChat: React.FC<Props> = ({
                   isSelf={isSelf}
                   displayTargetName={displayTargetName}
                   canRecall={canRecall}
+                  onOpenLightbox={(url, alt) =>
+                    setLightboxState({ isOpen: true, url, alt })
+                  }
+                  onReply={(targetMsg) => {
+                    const senderName = isSelf
+                      ? currentPersona?.displayName || currentPersona?.name || '我'
+                      : displayTargetName;
+                    setReplyTarget({
+                      id: targetMsg._id,
+                      senderName,
+                      preview: parseReplyPreview({
+                        content: targetMsg.content,
+                        type: targetMsg.type,
+                        moderationStatus: targetMsg.moderationStatus,
+                        metadata: targetMsg.metadata,
+                        isRecalled: targetMsg.isRecalled,
+                        isAudio: targetMsg.isAudio,
+                        isEmoji: targetMsg.isEmoji,
+                        emojiUrl: targetMsg.emojiUrl,
+                      }),
+                      rawCandidate: {
+                        id: targetMsg._id,
+                        content: targetMsg.content,
+                        type: targetMsg.type,
+                        isRecalled: targetMsg.isRecalled,
+                        moderationStatus: targetMsg.moderationStatus,
+                        moderationMeta: targetMsg.moderationMeta,
+                        metadata: targetMsg.metadata,
+                      },
+                    });
+                    inputRef.current?.focus();
+                  }}
                   onRecall={(m) => void handleRecallHumanMessage(m)}
                   onDelete={(m) => void handleDeleteHumanMessage(m)}
                 />
@@ -1924,7 +2756,39 @@ const PrivateChat: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 底部输入栏（含「角色说 / 本人说」切换） */}
+      {/* 引用回复预览条 */}
+      {replyTarget && (
+        <div className="px-3 sm:px-4 py-2 bg-sky-50/90 dark:bg-sky-950/35 border-t border-sky-200/70 dark:border-sky-800/60 flex items-center gap-2.5 shrink-0 min-w-0">
+          <CornerUpLeft className="w-4 h-4 text-sky-500 shrink-0" />
+          {replyTarget.preview.thumbUrl && (
+            <img
+              src={replyTarget.preview.thumbUrl}
+              alt={replyTarget.preview.badge || '引用'}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-sky-200 dark:border-sky-800"
+            />
+          )}
+          <div className="flex-1 min-w-0">
+            <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 truncate">
+              回复 {replyTarget.senderName}
+              {replyTarget.preview.badge ? ` · ${replyTarget.preview.badge}` : ''}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+              {replyTarget.preview.text}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReplyTarget(null)}
+            aria-label="取消引用回复"
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800/70 transition shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 底部输入栏（含「角色说 / 本人说」切换、图片上传、音乐分享） */}
       <div className="px-2.5 sm:px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-shrink-0 space-y-2">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 shrink-0">
@@ -1962,20 +2826,46 @@ const PrivateChat: React.FC<Props> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void handleSendImage(file);
+          }}
+        />
+
+        <div className="flex items-end gap-1.5 sm:gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => imageInputRef.current?.click()}
+            disabled={isSending || isUploadingImage}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-slate-200/70 dark:border-slate-700 transition shrink-0 disabled:opacity-50"
+            title="发送图片（支持 AI 看图分析与安全检测）"
+            aria-label="发送图片"
+          >
+            {isUploadingImage ? (
+              <div className="w-4 h-4 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <ImageIcon className="w-4 h-4" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setShowShareModal(true)}
-            disabled={isSending}
+            disabled={isSending || isUploadingImage}
             className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 border border-slate-200/70 dark:border-slate-700 transition shrink-0 disabled:opacity-50"
             title="分享音乐或链接"
             aria-label="分享音乐或链接"
           >
             <Music2 className="w-4 h-4" />
           </button>
-          <input
+          <textarea
             ref={inputRef}
-            type="text"
+            rows={1}
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -1984,16 +2874,16 @@ const PrivateChat: React.FC<Props> = ({
                 ? t('chat.placeholderSelf', { name: displayTargetName })
                 : t('chat.placeholderPersona', { name: displayTargetName })
             }
-            className="flex-1 min-w-0 min-h-[44px] px-4 py-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 outline-none text-base sm:text-sm"
+            className="flex-1 min-w-0 min-h-[44px] max-h-28 px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 outline-none text-base sm:text-sm resize-none leading-snug"
             maxLength={2000}
             enterKeyHint="send"
           />
           <button
             type="button"
             onClick={() => void sendMessage()}
-            disabled={!inputValue.trim() || isSending}
+            disabled={!inputValue.trim() || isSending || isUploadingImage}
             className={`min-w-[44px] min-h-[44px] p-2.5 rounded-full transition-all flex items-center justify-center shrink-0 ${
-              inputValue.trim() && !isSending
+              inputValue.trim() && !isSending && !isUploadingImage
                 ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white hover:opacity-95 active:scale-95 shadow-sm'
                 : 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
             }`}
@@ -2098,6 +2988,17 @@ const PrivateChat: React.FC<Props> = ({
           }}
         />
       )}
+
+      <ImageLightbox
+        isOpen={lightboxState.isOpen}
+        images={
+          lightboxState.url
+            ? [{ url: lightboxState.url, alt: lightboxState.alt }]
+            : []
+        }
+        initialIndex={0}
+        onClose={() => setLightboxState({ isOpen: false, url: '', alt: '' })}
+      />
     </ChatOriginProvider>
   );
 };

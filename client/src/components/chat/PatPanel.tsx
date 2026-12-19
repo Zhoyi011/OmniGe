@@ -1,310 +1,684 @@
 // client/src/components/chat/PatPanel.tsx
-import React, { useState, useEffect } from 'react';
+// 真实可用的拍一拍动作选择与自订管理面板（预设 + 自订上限 50 条、增删改排序、云端+本地持久化）
+
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import {
+  X,
+  Plus,
+  Pencil,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Send,
+  Sparkles,
+  Check,
+  AlertCircle,
+  Bot,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
+import {
+  DEFAULT_PAT_ACTIONS,
+  MAX_CUSTOM_PAT_ACTIONS,
+  MAX_PAT_NAME_LENGTH,
+  MAX_PAT_TEMPLATE_LENGTH,
+  PAT_EMOJI_OPTIONS,
+  addCustomPatAction,
+  deleteCustomPatAction,
+  moveCustomPatAction,
+  renderPatText,
+  updateCustomPatAction,
+  type PatActionItem,
+} from '../../utils/patActions';
+import {
+  patActionService,
+  readCachedCustomPatActions,
+  subscribeCustomPatActions,
+} from '../../services/patActionService';
+import { useAppData } from '../../contexts/AppDataContext';
+import { RoleIdentityBadges } from '../common/RoleBadge';
+import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
 
-interface PatAction {
-  id: string;
-  name: string;
-  icon: string;
-  defaultPattern: string;
+export interface PatSendPayload {
+  action: PatActionItem;
+  renderedText: string;
+  actorName: string;
+  targetPersonaId: string;
+  targetPersonaName: string;
+  targetUserId?: string;
+  targetIsAi?: boolean;
+  targetCategory?: string;
+  targetRoleMode?: string;
+  targetAiOrigin?: string | null;
+  targetInstanceNumber?: number | null;
+  targetSameNameNumber?: number | null;
+  roomId: string;
 }
-
-const DEFAULT_PAT_ACTIONS: PatAction[] = [
-  { id: 'pat_head', name: '摸摸头', icon: '🫶', defaultPattern: '{actor} 轻轻摸了摸 {target} 的头' },
-  { id: 'hug', name: '抱一抱', icon: '🫂', defaultPattern: '{actor} 给了 {target} 一个温暖的拥抱' },
-  { id: 'poke', name: '戳一戳', icon: '👉', defaultPattern: '{actor} 悄悄戳了戳 {target} 的脸颊' },
-  { id: 'cheer', name: '加油打气', icon: '✨', defaultPattern: '{actor} 给 {target} 比了个大大的赞' },
-  { id: 'tea', name: '递茶', icon: '🍵', defaultPattern: '{actor} 给 {target} 递上一杯热茶' },
-  { id: 'highfive', name: '击掌', icon: '🙌', defaultPattern: '{actor} 和 {target} 默契击掌' },
-];
 
 interface PatPanelProps {
   isOpen: boolean;
   onClose: () => void;
   targetPersonaId: string;
   targetPersonaName: string;
+  targetUserId?: string;
+  targetIsAi?: boolean;
+  targetCategory?: string;
+  targetRoleMode?: string;
+  targetAiOrigin?: string | null;
+  targetInstanceNumber?: number | null;
+  targetSameNameNumber?: number | null;
+  actorName?: string;
   roomId: string;
+  onSendPat?: (payload: PatSendPayload) => Promise<void> | void;
   onSuccess?: () => void;
 }
 
-// 面板动画变体 - 修复类型
-const panelVariants = {
-  hidden: { opacity: 0, scale: 0.9, y: 20 },
-  visible: { 
-    opacity: 1, 
-    scale: 1, 
-    y: 0, 
-    transition: { type: 'spring' as const, damping: 25, stiffness: 300 } 
-  },
-  exit: { 
-    opacity: 0, 
-    scale: 0.95, 
-    y: 20, 
-    transition: { duration: 0.2 } 
-  }
-};
+type PanelTab = 'preset' | 'custom';
 
-const overlayVariants = {
-  hidden: { opacity: 0 },
-  visible: { opacity: 1, transition: { duration: 0.2 } },
-  exit: { opacity: 0, transition: { duration: 0.2 } }
-};
-
-const actionVariants = {
-  hidden: { opacity: 0, scale: 0.8 },
-  visible: { opacity: 1, scale: 1, transition: { delay: 0.1 } },
-  tap: { scale: 0.95 }
-};
-
-const PatPanel: React.FC<PatPanelProps> = ({
+export const PatPanel: React.FC<PatPanelProps> = ({
   isOpen,
   onClose,
   targetPersonaId,
   targetPersonaName,
+  targetUserId,
+  targetIsAi = false,
+  targetCategory,
+  targetRoleMode,
+  targetAiOrigin,
+  targetInstanceNumber,
+  targetSameNameNumber,
+  actorName,
   roomId,
-  onSuccess
+  onSendPat,
+  onSuccess,
 }) => {
-  const [actions, setActions] = useState<PatAction[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [customMode, setCustomMode] = useState(false);
-  const [customText, setCustomText] = useState('');
-  const [preview, setPreview] = useState('');
+  const { authSession, userInfo, currentPersona } = useAppData();
+  const userId = authSession?.user?.id || userInfo?._id || null;
 
-  // 获取当前角色名
-  const getCurrentPersonaName = () => {
-    const saved = localStorage.getItem('currentPersonaDisplay');
-    return saved || '我';
-  };
+  const resolvedActorName = useMemo(() => {
+    const explicit = (actorName || '').trim();
+    if (explicit) return explicit;
+    if (currentPersona) {
+      return formatPersonaNameWithNumber(currentPersona, '你');
+    }
+    return userInfo?.displayName || userInfo?.username || '你';
+  }, [actorName, currentPersona, userInfo]);
 
-  // 加载预设动作（纯静态）
+  const targetIdentity = useMemo(
+    () => ({
+      name: (targetPersonaName || '').trim() || '对方',
+      category: targetIsAi ? 'ai' : targetCategory,
+      roleMode: targetRoleMode,
+      aiOrigin: targetAiOrigin,
+      isAi: targetIsAi,
+      instanceNumber: targetInstanceNumber,
+      sameNameNumber: targetSameNameNumber,
+    }),
+    [
+      targetPersonaName,
+      targetCategory,
+      targetRoleMode,
+      targetAiOrigin,
+      targetIsAi,
+      targetInstanceNumber,
+      targetSameNameNumber,
+    ]
+  );
+
+  const resolvedTargetName = useMemo(
+    () => formatPersonaNameWithNumber(targetIdentity, '对方'),
+    [targetIdentity]
+  );
+  const resolvedTargetNumber = useMemo(
+    () => resolvePersonaNumber(targetIdentity),
+    [targetIdentity]
+  );
+
+  const [activeTab, setActiveTab] = useState<PanelTab>('preset');
+  const [customActions, setCustomActions] = useState<PatActionItem[]>(() =>
+    readCachedCustomPatActions(userId)
+  );
+  const [isSending, setIsSending] = useState(false);
+  const [isSavingCustom, setIsSavingCustom] = useState(false);
+  const [syncedToCloud, setSyncedToCloud] = useState<boolean | null>(null);
+
+  // 自订编辑态
+  const [showEditor, setShowEditor] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftIcon, setDraftIcon] = useState('✨');
+  const [draftName, setDraftName] = useState('');
+  const [draftPattern, setDraftPattern] = useState('{actor} 轻轻拍了拍 {target}');
+  const [editorError, setEditorError] = useState<string | null>(null);
+
+  // 打开面板时拉取最新自订动作并订阅跨组件/跨标签同步
   useEffect(() => {
     if (!isOpen) return;
-    setActions(DEFAULT_PAT_ACTIONS);
-    setLoading(false);
-  }, [isOpen]);
+    let active = true;
+    setCustomActions(readCachedCustomPatActions(userId));
+    patActionService.loadCustomActions(userId).then((res) => {
+      if (!active) return;
+      setCustomActions(res.items);
+      setSyncedToCloud(res.syncedToCloud);
+    });
+    const unsubscribe = subscribeCustomPatActions(userId, (nextItems) => {
+      if (active) setCustomActions(nextItems);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isOpen, userId]);
 
-  // 更新预览
+  // ESC 关闭
   useEffect(() => {
-    if (customMode) {
-      const actorName = getCurrentPersonaName();
-      let previewText = customText
-        .replace(/{actor}/g, actorName)
-        .replace(/{target}/g, targetPersonaName);
-      setPreview(previewText);
-    }
-  }, [customText, customMode, targetPersonaName]);
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showEditor) {
+          setShowEditor(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, showEditor, onClose]);
 
-  // 发送拍一拍（本地演示反馈）
-  const sendPat = (actionId?: string, customPattern?: string) => {
-    setSending(true);
-    const actorName = getCurrentPersonaName();
-    const matched = actions.find((a) => a.id === actionId);
-    const pattern = customPattern || matched?.defaultPattern || '{actor} 拍了拍 {target}';
-    const rendered = pattern.replace(/{actor}/g, actorName).replace(/{target}/g, targetPersonaName);
-    toast.success(rendered, { icon: '👋', duration: 2000 });
-    if (onSuccess) onSuccess();
-    setSending(false);
-    onClose();
-  };
+  const isAtLimit = customActions.length >= MAX_CUSTOM_PAT_ACTIONS;
 
-  // 处理自定义发送
-  const handleCustomSend = () => {
-    if (!customText.trim()) {
-      toast.error('请填写拍一拍内容');
+  const persistCustom = useCallback(
+    async (next: PatActionItem[]) => {
+      setCustomActions(next);
+      setIsSavingCustom(true);
+      try {
+        const res = await patActionService.saveCustomActions(userId, next);
+        setSyncedToCloud(res.syncedToCloud);
+      } finally {
+        setIsSavingCustom(false);
+      }
+    },
+    [userId]
+  );
+
+  const openCreateEditor = () => {
+    if (isAtLimit) {
+      toast.error(`自订动作已达上限（${MAX_CUSTOM_PAT_ACTIONS} 条），请先删除旧词条`);
       return;
     }
-    if (!customText.includes('{actor}') && !customText.includes('{target}')) {
-      toast.error('请使用 {actor} 和 {target} 占位符');
-      return;
-    }
-    sendPat(undefined, customText);
+    setEditingId(null);
+    setDraftIcon('✨');
+    setDraftName('');
+    setDraftPattern('{actor} 轻轻拍了拍 {target}');
+    setEditorError(null);
+    setShowEditor(true);
   };
 
-  if (!isOpen) return null;
+  const openEditEditor = (item: PatActionItem) => {
+    setEditingId(item.id);
+    setDraftIcon(item.icon || '✨');
+    setDraftName(item.name);
+    setDraftPattern(item.pattern);
+    setEditorError(null);
+    setShowEditor(true);
+  };
 
-  return (
+  const handleSaveDraft = async () => {
+    setEditorError(null);
+    if (editingId) {
+      const res = updateCustomPatAction(customActions, editingId, {
+        icon: draftIcon,
+        name: draftName,
+        pattern: draftPattern,
+      });
+      if (!res.ok) {
+        setEditorError(res.error);
+        return;
+      }
+      await persistCustom(res.items);
+      toast.success('已更新自订动作');
+    } else {
+      const res = addCustomPatAction(customActions, {
+        icon: draftIcon,
+        name: draftName,
+        pattern: draftPattern,
+      });
+      if (!res.ok) {
+        setEditorError(res.error);
+        toast.error(res.error);
+        return;
+      }
+      await persistCustom(res.items);
+      toast.success('已新增自订动作');
+    }
+    setShowEditor(false);
+    setEditingId(null);
+  };
+
+  const handleDeleteCustom = async (id: string) => {
+    const next = deleteCustomPatAction(customActions, id);
+    await persistCustom(next);
+    toast.success('已删除自订动作');
+  };
+
+  const handleMoveCustom = async (id: string, direction: 'up' | 'down') => {
+    const next = moveCustomPatAction(customActions, id, direction);
+    await persistCustom(next);
+  };
+
+  const handleSendAction = async (action: PatActionItem) => {
+    if (isSending || !roomId) return;
+    const renderedText = renderPatText(
+      action.pattern,
+      resolvedActorName,
+      resolvedTargetName
+    );
+    const payload: PatSendPayload = {
+      action,
+      renderedText,
+      actorName: resolvedActorName,
+      targetPersonaId,
+      targetPersonaName: resolvedTargetName,
+      targetUserId,
+      targetIsAi,
+      targetCategory,
+      targetRoleMode,
+      targetAiOrigin,
+      targetInstanceNumber: resolvedTargetNumber,
+      targetSameNameNumber: resolvedTargetNumber,
+      roomId,
+    };
+
+    if (!onSendPat) {
+      toast.error('当前界面未绑定拍一拍发送处理器');
+      return;
+    }
+
+    setIsSending(true);
+    try {
+      await onSendPat(payload);
+      onSuccess?.();
+      onClose();
+    } catch (err: any) {
+      console.error('发送拍一拍失败:', err);
+      toast.error(err?.message || '拍一拍发送失败，请稍后重试');
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const insertPlaceholder = (token: '{actor}' | '{target}') => {
+    setDraftPattern((prev) => {
+      const sep = prev && !prev.endsWith(' ') ? ' ' : '';
+      return `${prev}${sep}${token}`.slice(0, MAX_PAT_TEMPLATE_LENGTH);
+    });
+  };
+
+  const draftPreview = useMemo(
+    () => renderPatText(draftPattern, resolvedActorName, resolvedTargetName),
+    [draftPattern, resolvedActorName, resolvedTargetName]
+  );
+
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          {/* 遮罩层动画 */}
+        <div
+          className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`拍一拍 ${resolvedTargetName}`}
+        >
+          {/* 遮罩 */}
           <motion.div
-            variants={overlayVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
             onClick={onClose}
+            className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
           />
-          
-          {/* 面板动画 */}
+
+          {/* 面板主体：手机底部抽屉 / 平板桌面居中卡片 */}
           <motion.div
-            variants={panelVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="relative w-full max-w-md max-h-[85vh] overflow-y-auto bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/20 dark:border-gray-700/50"
+            initial={{ opacity: 0, y: 40, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 32, scale: 0.98 }}
+            transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+            className="relative w-full sm:max-w-lg max-h-[85dvh] flex flex-col bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 rounded-t-3xl sm:rounded-2xl shadow-2xl border border-gray-200/80 dark:border-gray-800 overflow-hidden"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
           >
             {/* 头部 */}
-            <div className="sticky top-0 bg-gradient-to-r from-purple-500 to-pink-500 px-5 py-4 rounded-t-2xl">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <motion.span 
-                    initial={{ rotate: -20, scale: 0 }}
-                    animate={{ rotate: 0, scale: 1 }}
-                    transition={{ type: 'spring', delay: 0.1 }}
-                    className="text-2xl"
-                  >
-                    👋
-                  </motion.span>
-                  <h2 className="text-white font-semibold text-lg">
-                    拍了拍 {targetPersonaName}
-                  </h2>
+            <div className="flex items-center justify-between px-4 sm:px-5 pt-4 pb-3 border-b border-gray-100 dark:border-gray-800 flex-shrink-0">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-600 dark:text-purple-300 shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </span>
+                  <h3 className="text-base font-semibold truncate">
+                    拍一拍 {resolvedTargetName}
+                  </h3>
+                  {(targetCategory || targetRoleMode || targetIsAi) && (
+                    <RoleIdentityBadges
+                      category={targetIsAi ? 'ai' : (targetCategory as any)}
+                      roleMode={targetRoleMode as any}
+                      aiOrigin={targetAiOrigin as any}
+                      instanceNumber={targetInstanceNumber ?? undefined}
+                      sameNameNumber={targetSameNameNumber ?? undefined}
+                    />
+                  )}
+                  {targetIsAi && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 flex-shrink-0">
+                      <Bot className="w-3 h-3" />
+                      会回应
+                    </span>
+                  )}
                 </div>
-                <button
-                  onClick={onClose}
-                  className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center transition"
-                >
-                  <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 truncate">
+                  发起方：{resolvedActorName} → 目标：{resolvedTargetName}
+                </p>
               </div>
-              <p className="text-white/80 text-xs mt-1">双击头像触发 · 选择想要的动作</p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition flex-shrink-0"
+                aria-label="关闭"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            
-            {/* 内容 */}
-            <div className="p-4">
-              {loading ? (
-                <div className="flex justify-center py-8">
-                  <div className="w-6 h-6 border-2 border-purple-500 border-t-transparent rounded-full animate-spin" />
-                </div>
-              ) : (
-                <>
-                  {/* 预设动作网格 */}
-                  {!customMode && (
-                    <div className="grid grid-cols-4 gap-3 mb-4">
-                      {actions.map(action => (
-                        <motion.button
-                          key={action.id}
-                          variants={actionVariants}
-                          initial="hidden"
-                          animate="visible"
-                          whileTap="tap"
-                          onClick={() => sendPat(action.id)}
-                          disabled={sending}
-                          className="flex flex-col items-center gap-1 p-3 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-purple-100 dark:hover:bg-purple-900/30 transition group"
-                        >
-                          <span className="text-2xl group-hover:scale-110 transition">
-                            {action.icon}
-                          </span>
-                          <span className="text-xs text-gray-600 dark:text-gray-400">
+
+            {/* Tab 切换 */}
+            <div className="flex items-center gap-2 px-4 sm:px-5 py-2.5 bg-gray-50/70 dark:bg-gray-900/60 border-b border-gray-100 dark:border-gray-800 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('preset');
+                  setShowEditor(false);
+                }}
+                className={`flex-1 py-2 px-3 rounded-xl text-sm font-medium transition ${
+                  activeTab === 'preset'
+                    ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-sm'
+                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+                }`}
+              >
+                预设动作 ({DEFAULT_PAT_ACTIONS.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('custom')}
+                className={`flex-1 py-2 px-3 rounded-xl text-sm font-medium transition ${
+                  activeTab === 'custom'
+                    ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-sm'
+                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+                }`}
+              >
+                自订 ({customActions.length}/{MAX_CUSTOM_PAT_ACTIONS})
+              </button>
+            </div>
+
+            {/* 内容区 */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3">
+              {activeTab === 'preset' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {DEFAULT_PAT_ACTIONS.map((action) => {
+                    const preview = renderPatText(
+                      action.pattern,
+                      resolvedActorName,
+                      resolvedTargetName
+                    );
+                    return (
+                      <button
+                        key={action.id}
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => void handleSendAction(action)}
+                        className="group text-left p-3 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-800/70 hover:border-purple-300 dark:hover:border-purple-600 hover:bg-purple-50/50 dark:hover:bg-purple-900/20 active:scale-[0.98] transition disabled:opacity-60 min-h-[72px] flex flex-col justify-between"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-lg leading-none">{action.icon}</span>
+                          <span className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate">
                             {action.name}
                           </span>
-                        </motion.button>
-                      ))}
-                      
-                      {/* 自定义按钮 */}
-                      <motion.button
-                        variants={actionVariants}
-                        initial="hidden"
-                        animate="visible"
-                        whileTap="tap"
-                        onClick={() => setCustomMode(true)}
-                        className="flex flex-col items-center gap-1 p-3 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-purple-100 dark:hover:bg-purple-900/30 transition"
-                      >
-                        <span className="text-2xl">✏️</span>
-                        <span className="text-xs text-gray-600 dark:text-gray-400">自定义</span>
-                      </motion.button>
+                        </div>
+                        <p className="text-[11px] text-gray-500 dark:text-gray-400 line-clamp-2 mt-1 leading-snug">
+                          {preview}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {/* 自订顶部操作栏 */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1.5 min-w-0">
+                      <span>
+                        已保存 {customActions.length}/{MAX_CUSTOM_PAT_ACTIONS} 条
+                      </span>
+                      {syncedToCloud === false && (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          · 本地存储
+                        </span>
+                      )}
+                      {isSavingCustom && <span>· 同步中…</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openCreateEditor}
+                      disabled={isAtLimit}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium transition flex-shrink-0 ${
+                        isAtLimit
+                          ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 cursor-not-allowed'
+                          : 'bg-purple-600 hover:bg-purple-700 text-white shadow-sm'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      新增动作
+                    </button>
+                  </div>
+
+                  {isAtLimit && (
+                    <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-700 dark:text-amber-300">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                      <span>
+                        已达到自订上限（{MAX_CUSTOM_PAT_ACTIONS} 条），删除任意旧词条后即可继续新增。
+                      </span>
                     </div>
                   )}
-                  
-                  {/* 自定义模式 */}
-                  {customMode && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 10 }}
-                      className="space-y-4"
-                    >
-                      <div className="bg-purple-50 dark:bg-purple-900/20 rounded-xl p-3">
-                        <p className="text-sm text-purple-600 dark:text-purple-400 mb-2">
-                          格式说明：
-                        </p>
-                        <ul className="text-xs text-gray-500 space-y-1">
-                          <li>• <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{'{actor}'}</code> = 你</li>
-                          <li>• <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{'{target}'}</code> = 对方</li>
-                        </ul>
-                        <p className="text-xs text-gray-500 mt-2">示例：</p>
-                        <ul className="text-xs text-gray-500 space-y-1">
-                          <li>• {`{actor} 亲了亲 {target} 的额头`}</li>
-                          <li>• {`{actor} 轻轻抱住了 {target}`}</li>
-                          <li>• {`{actor} 戳了戳 {target} 的脸颊`}</li>
-                        </ul>
-                      </div>
-                      
-                      <textarea
-                        value={customText}
-                        onChange={(e) => setCustomText(e.target.value)}
-                        placeholder="输入你想要的动作..."
-                        rows={3}
-                        className="w-full px-4 py-3 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 focus:ring-2 focus:ring-purple-500 outline-none resize-none"
-                      />
-                      
-                      {/* 预览 */}
-                      {preview && (
-                        <motion.div
-                          initial={{ opacity: 0, scale: 0.95 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          className="bg-purple-50 dark:bg-purple-900/20 rounded-xl p-3"
+
+                  {/* 新增/编辑表单 */}
+                  {showEditor && (
+                    <div className="p-3.5 rounded-2xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800/60 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-purple-800 dark:text-purple-200">
+                          {editingId ? '编辑自订动作' : '新增自订动作'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowEditor(false)}
+                          className="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-200"
                         >
-                          <p className="text-xs text-gray-500 mb-1">预览：</p>
-                          <p className="text-sm text-purple-600 dark:text-purple-400">
-                            {preview}
-                          </p>
-                        </motion.div>
+                          取消
+                        </button>
+                      </div>
+
+                      {/* 图标选择 */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {PAT_EMOJI_OPTIONS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => setDraftIcon(emoji)}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center text-base transition ${
+                              draftIcon === emoji
+                                ? 'bg-purple-600 text-white shadow-sm scale-105'
+                                : 'bg-white dark:bg-gray-800 hover:bg-purple-100 dark:hover:bg-purple-900/40'
+                            }`}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* 名称 */}
+                      <div>
+                        <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                          动作名称（最多 {MAX_PAT_NAME_LENGTH} 字）
+                        </label>
+                        <input
+                          type="text"
+                          value={draftName}
+                          maxLength={MAX_PAT_NAME_LENGTH}
+                          onChange={(e) => setDraftName(e.target.value)}
+                          placeholder="例如：递杯热茶"
+                          className="w-full px-3 py-2 rounded-xl text-sm bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        />
+                      </div>
+
+                      {/* 模板 */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+                            句式模板（最多 {MAX_PAT_TEMPLATE_LENGTH} 字）
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => insertPlaceholder('{actor}')}
+                              className="px-2 py-0.5 rounded-md text-[11px] bg-white dark:bg-gray-800 border border-purple-200 dark:border-purple-700 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/40"
+                            >
+                              + 发起方
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => insertPlaceholder('{target}')}
+                              className="px-2 py-0.5 rounded-md text-[11px] bg-white dark:bg-gray-800 border border-purple-200 dark:border-purple-700 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/40"
+                            >
+                              + 对方
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          value={draftPattern}
+                          maxLength={MAX_PAT_TEMPLATE_LENGTH}
+                          onChange={(e) => setDraftPattern(e.target.value)}
+                          rows={2}
+                          placeholder="{actor} 笑着拍了拍 {target} 的肩膀"
+                          className="w-full px-3 py-2 rounded-xl text-sm bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+                        />
+                      </div>
+
+                      {/* 实时预览 */}
+                      <div className="px-3 py-2 rounded-xl bg-white/80 dark:bg-gray-900/80 border border-dashed border-purple-200 dark:border-purple-800 text-center">
+                        <span className="text-[11px] text-gray-400 mr-1.5">预览：</span>
+                        <span className="text-xs text-purple-700 dark:text-purple-300">
+                          {draftIcon} {draftPreview}
+                        </span>
+                      </div>
+
+                      {editorError && (
+                        <p className="text-xs text-red-500">{editorError}</p>
                       )}
-                      
-                      <div className="flex gap-3">
-                        <button
-                          onClick={() => setCustomMode(false)}
-                          className="flex-1 py-2 rounded-xl border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition"
-                        >
-                          返回
-                        </button>
-                        <button
-                          onClick={handleCustomSend}
-                          disabled={sending || !customText.trim()}
-                          className="flex-1 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-xl font-medium hover:from-purple-600 hover:to-pink-600 transition disabled:opacity-50"
-                        >
-                          {sending ? (
-                            <span className="flex items-center justify-center gap-1">
-                              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-                              </svg>
-                              发送中...
-                            </span>
-                          ) : '发送'}
-                        </button>
-                      </div>
-                    </motion.div>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveDraft()}
+                        className="w-full py-2 rounded-xl text-sm font-medium bg-gradient-to-r from-purple-600 to-pink-500 text-white hover:opacity-95 active:scale-[0.99] transition flex items-center justify-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        {editingId ? '保存修改' : '保存自订动作'}
+                      </button>
+                    </div>
                   )}
-                </>
+
+                  {/* 列表 */}
+                  {customActions.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-gray-400 dark:text-gray-500">
+                      还没有自订拍一拍动作，点击上方「新增动作」创建专属互动（最多 {MAX_CUSTOM_PAT_ACTIONS} 条）
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {customActions.map((item, idx) => {
+                        const preview = renderPatText(
+                          item.pattern,
+                          resolvedActorName,
+                          resolvedTargetName
+                        );
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center gap-2 p-2.5 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-800/60"
+                          >
+                            <button
+                              type="button"
+                              disabled={isSending}
+                              onClick={() => void handleSendAction(item)}
+                              className="flex-1 min-w-0 text-left hover:bg-purple-50/50 dark:hover:bg-purple-900/20 rounded-lg px-1.5 py-1 transition disabled:opacity-60"
+                              title="点击直接发送"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-base leading-none">{item.icon}</span>
+                                <span className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate">
+                                  {item.name}
+                                </span>
+                                <Send className="w-3 h-3 text-purple-400 ml-auto flex-shrink-0" />
+                              </div>
+                              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
+                                {preview}
+                              </p>
+                            </button>
+
+                            <div className="flex items-center gap-0.5 flex-shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => void handleMoveCustom(item.id, 'up')}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 transition"
+                                aria-label="上移"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === customActions.length - 1}
+                                onClick={() => void handleMoveCustom(item.id, 'down')}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 transition"
+                                aria-label="下移"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditEditor(item)}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition"
+                                aria-label="编辑"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCustom(item.id)}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 transition"
+                                aria-label="删除"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
-            </div>
-            
-            {/* 提示 */}
-            <div className="border-t border-gray-100 dark:border-gray-800 px-5 py-3 bg-gray-50/50 dark:bg-gray-800/50">
-              <p className="text-xs text-gray-400 text-center">
-                💡 拍一拍消息会显示在聊天中，所有人都能看到
-              </p>
             </div>
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };
 

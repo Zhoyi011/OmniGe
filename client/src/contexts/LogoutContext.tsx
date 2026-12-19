@@ -3,6 +3,7 @@ import React, { createContext, useContext, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useWaveTransition } from '../components/common/WaveTransition';
 import { signOutSupabase } from '../lib/supabase';
+import { clearIdentitySnapshot } from '../services/identitySnapshot';
 
 interface LogoutContextType {
   isLoggingOut: boolean;
@@ -37,6 +38,7 @@ export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           // 登出清理兜底
         }
 
+        clearIdentitySnapshot();
         try {
           localStorage.removeItem('token');
           localStorage.removeItem('userId');

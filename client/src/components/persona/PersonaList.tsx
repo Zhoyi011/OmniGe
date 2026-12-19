@@ -2,6 +2,7 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { type Persona } from '../../services/api';
 import { useNavigate } from 'react-router-dom';
+import { resolvePersonaNumber } from '../../utils/personaNumber';
 
 interface Props {
   personas: Persona[];
@@ -111,7 +112,7 @@ const PersonaList: React.FC<Props> = ({ personas, onSelect, selectedId, showActi
                 {persona.displayName && (
                   <p className="text-xs text-gray-400 truncate">
                     @{persona.name}
-                    {persona.sameNameNumber && <span>#{persona.sameNameNumber}</span>}
+                    {resolvePersonaNumber(persona) ? <span> #{resolvePersonaNumber(persona)}</span> : null}
                   </p>
                 )}
               </div>

@@ -22,6 +22,7 @@ import { PortalFooter } from '../components/portal/PortalFooter';
 import { MailboxModal } from '../components/common/MailboxModal';
 import { LanguageSelector } from '../components/common/LanguageSelector';
 import { getRuntimePlatform } from '../utils/platform';
+import { hasLocalAuthSession } from '../services/identitySnapshot';
 
 const isAppOrPwa = (): boolean => {
   return getRuntimePlatform() !== 'web';
@@ -29,7 +30,7 @@ const isAppOrPwa = (): boolean => {
 
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
-  const { userInfo, personas, notifications } = useAppData();
+  const { userInfo, personas, notifications, isAuthenticated } = useAppData();
   const [landingConfig, setLandingConfig] = useState<LandingConfig>(() => getLandingConfig());
   const [isMailboxOpen, setIsMailboxOpen] = useState(false);
 
@@ -211,8 +212,8 @@ export const LandingPage: React.FC = () => {
 
   // Smart Environment Redirection: If running inside PWA Standalone, Capacitor Native, or Tauri Desktop shell
   if (isAppOrPwa()) {
-    const hasToken = localStorage.getItem('token') !== null || userInfo !== null;
-    return <Navigate to={hasToken ? '/chat' : '/login'} replace />;
+    const hasSession = isAuthenticated || hasLocalAuthSession();
+    return <Navigate to={hasSession ? '/chat' : '/login'} replace />;
   }
 
   const heroFeaturedPersonas: HeroFeaturedPersona[] = featuredCharacters.slice(0, 3).map((c) => ({

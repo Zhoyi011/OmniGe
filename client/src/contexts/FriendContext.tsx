@@ -25,6 +25,7 @@ import {
   isViewingDirectConversation,
   shouldTriggerIncomingMessageAlert,
 } from '../services/notificationHelpers';
+import { getEffectiveIdentityFallback } from '../services/identitySnapshot';
 import toast from 'react-hot-toast';
 
 export const getCompositeKey = (
@@ -194,8 +195,16 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // 监听 Supabase Realtime 好友表与私聊收件箱变更事件
   useEffect(() => {
+    const resolveIdentity = () =>
+      getEffectiveIdentityFallback({
+        currentUserId: currentUserIdRef.current,
+        activePersonaId: currentPersona?._id || null,
+        myPersonaIds: myPersonaIdsRef.current,
+      });
+
     const handleIncomingRequest = (row: any) => {
-      if (row?.friend_persona_id && myPersonaIdsRef.current.has(String(row.friend_persona_id))) {
+      const { myPersonaIds } = resolveIdentity();
+      if (row?.friend_persona_id && myPersonaIds.has(String(row.friend_persona_id))) {
         void refreshFriends();
         toast('收到一条新的角色好友申请 ✨', { icon: '💌', duration: 3000 });
       }
@@ -209,7 +218,8 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         void fetchOutgoingRequests();
         return;
       }
-      if (myPersonaIdsRef.current.has(p1) || myPersonaIdsRef.current.has(p2)) {
+      const { myPersonaIds } = resolveIdentity();
+      if (myPersonaIds.has(p1) || myPersonaIds.has(p2)) {
         void refreshFriends();
         void fetchOutgoingRequests();
       }
@@ -219,8 +229,9 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       const senderPid = String(msg?.senderPersonaId || msg?.personaId?._id || '').trim();
       const senderUid = String(msg?.senderUserId || msg?.userId?._id || '').trim();
       if (!senderPid) return;
-      if (myPersonaIdsRef.current.has(senderPid)) return;
-      if (currentUserIdRef.current && senderUid && senderUid === currentUserIdRef.current) return;
+      const { currentUserId, myPersonaIds } = resolveIdentity();
+      if (myPersonaIds.has(senderPid)) return;
+      if (currentUserId && senderUid && senderUid === currentUserId) return;
 
       const msgId = String(msg?._id || msg?.id || '').trim();
       const isNewDmId = !msgId || !seenDmMsgIdsRef.current.has(msgId);

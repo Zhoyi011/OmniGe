@@ -12,6 +12,7 @@ import PatPanel from './PatPanel';
 import { type Message, type Persona, type ReplyToInfo } from '../../services/api';
 import { extractUrls } from '../../utils/linkParser';
 import { parseReplyPreview } from '../../utils/replyPreview';
+import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 import toast from 'react-hot-toast';
 
 // ========== 辅助函数 ==========
@@ -200,11 +201,8 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
   // ========== 获取发送者名称 ==========
   const getSenderDisplayName = (): string => {
     const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    let name = pObj?.displayName || pObj?.name || '未知用户';
-    const number = pObj?.sameNameNumber;
-    const hasNumberInName = /#\d+/.test(name);
-    if (hasNumberInName) return name;
-    return number ? `${name} #${number}` : name;
+    if (!pObj) return '未知用户';
+    return formatPersonaNameWithNumber(pObj, '未知用户');
   };
 
   // ========== 格式化时间 ==========

@@ -559,3 +559,28 @@ export function onSupabaseAuthStateChange(
 ) {
   return supabase.auth.onAuthStateChange(callback);
 }
+
+/**
+ * 快速获取当前已登录的 Supabase Auth User：
+ * 优先读取本地会话（<1ms），仅当本地无会话或需刷新兜底时回退至远程 auth.getUser()，消除进群与高频查询的重复网络往返。
+ */
+export async function getFastAuthUser(): Promise<SupabaseUser | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.user) {
+      return session.user;
+    }
+  } catch {
+    // fallback to remote auth.getUser() below
+  }
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+  if (error || !user) return null;
+  return user;
+}
+

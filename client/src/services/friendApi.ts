@@ -2,9 +2,14 @@
 // 角色好友关系、好友动态流与独立私聊（private_messages）Supabase 原生接口
 
 import { OFFICIAL_WEIMING_PERSONA_ID, resolvePersonaAvatar } from '../constants/assets';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { SpeechStyleConfig } from '../types/ai';
 import { mapDbPrivateMessage } from './mappers';
+import {
+  normalizeModeratedImages,
+  type MediaModerationStatus,
+  type ModeratedImageItem,
+} from './moderationService';
 import { socketService } from './socket';
 
 export { OFFICIAL_WEIMING_PERSONA_ID };
@@ -106,8 +111,12 @@ export interface DmInboxSummary {
 
 export interface FeedPost {
   _id: string;
+  userId?: string;
   content: string;
   images?: string[];
+  imageItems?: ModeratedImageItem[];
+  moderationStatus?: MediaModerationStatus;
+  moderationMeta?: Record<string, unknown>;
   personaId?: {
     _id: string;
     name: string;
@@ -166,9 +175,7 @@ export async function getCurrentPersonaContext(requireAuth = true) {
       approvedPersonaIds: [] as string[],
     };
   }
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getFastAuthUser();
   if (!user) {
     if (requireAuth) throw new Error('请先登录');
     return {
@@ -1017,10 +1024,17 @@ export const friendApi = {
     };
   },
 
-  getFriendFeed: async (limit = 30): Promise<ApiResponse<FeedPost[]>> => {
+  getFriendFeed: async (
+    limit = 30,
+    options?: { onlyFriends?: boolean }
+  ): Promise<ApiResponse<FeedPost[]>> => {
     const { userId } = await getCurrentPersonaContext(false);
     const friendRes = await friendApi.getFriends();
     const friendIds = friendRes.data.map((f) => f.friend.id);
+
+    if (options?.onlyFriends && friendIds.length === 0) {
+      return { success: true, data: [] };
+    }
 
     let builder = supabase
       .from('posts')
@@ -1056,11 +1070,31 @@ export const friendApi = {
       const isOrig = pCategory === 'original' || (pCategory === 'ai' && pAiOrigin === 'original');
       const rawNum = persona?.instance_number ?? persona?.same_name_number;
       const pNum = !isOrig && rawNum != null ? Number(rawNum) : null;
+      const rawStatus = String(row.moderation_status || '').toLowerCase();
+      const moderationStatus: MediaModerationStatus =
+        rawStatus === 'pending' ||
+        rawStatus === 'warning' ||
+        rawStatus === 'blocked' ||
+        rawStatus === 'safe'
+          ? rawStatus
+          : 'safe';
+      const imageItems = normalizeModeratedImages(
+        Array.isArray(row.images) ? row.images : [],
+        row.image_items,
+        moderationStatus
+      );
 
       return {
         _id: String(row.id),
+        userId: row.user_id ? String(row.user_id) : undefined,
         content: String(row.content || ''),
         images: Array.isArray(row.images) ? row.images : [],
+        imageItems,
+        moderationStatus,
+        moderationMeta:
+          row.moderation_meta && typeof row.moderation_meta === 'object'
+            ? (row.moderation_meta as Record<string, unknown>)
+            : {},
         personaId: persona
           ? {
               _id: String(persona.id),

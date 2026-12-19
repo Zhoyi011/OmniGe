@@ -1,786 +1,581 @@
 // client/src/components/feed/MobileFeed.tsx
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { openLink } from '../../utils/openLink';
-import { 
-  Heart, 
-  MessageCircle, 
-  MoreVertical, 
-  UserPlus, 
-  Bell, 
-  Hash, 
-  X, 
-  Plus, 
-  Image as ImageIcon, 
-  Send, 
-  Sparkles,
+// 万物阁动态模块（重构版）：全部广场 / 好友 / 热门标签 三视图 + 快照秒开 + 真实评论 + 举报 + 站内灯箱 + 9图直传与分级审核
+
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  Globe,
+  Users,
+  Hash,
+  Plus,
+  RefreshCw,
+  Loader2,
+  X,
   TrendingUp,
-  Globe
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { friendApi, type FeedPost } from '../../services/friendApi';
-import { personaApi, postApi } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
-import AvatarFrame from '../common/AvatarFrame';
-import SmartBackButton from '../common/SmartBackButton';
-import { useI18n } from '../../i18n/I18nContext';
 import toast from 'react-hot-toast';
+import { friendApi, type FeedPost } from '../../services/friendApi';
+import { personaApi, postApi, type PostComment } from '../../services/api';
+import { useAppData } from '../../contexts/AppDataContext';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { normalizeModeratedImages } from '../../services/moderationService';
+import SmartBackButton from '../common/SmartBackButton';
+import ImageLightbox, { type LightboxImage } from '../common/ImageLightbox';
+import { ReportModal } from '../common/ReportModal';
+import FeedPostCard from './FeedPostCard';
+import FeedCommentsDrawer from './FeedCommentsDrawer';
+import FeedComposerModal from './FeedComposerModal';
+import FeedSidebar from './FeedSidebar';
+import {
+  readFeedSnapshot,
+  writeFeedSnapshot,
+  readPopularTagsSnapshot,
+  writePopularTagsSnapshot,
+  normalizeToFeedPost,
+  type CachedPopularTag,
+} from './feedSnapshot';
+
+type FeedTab = 'square' | 'friends' | 'tags';
 
 export const MobileFeed: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { t } = useI18n();
-  const { currentPersona, switchPersona, personas: personasList } = useAppData();
-  
-  // 核心状态
-  const [posts, setPosts] = useState<FeedPost[]>([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    userInfo,
+    currentPersona,
+    switchPersona,
+    personas: personasList = [],
+  } = useAppData();
+
+  const currentUserId = userInfo?._id || undefined;
+  const myPersonaIdSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of personasList) {
+      if (p?._id) s.add(String(p._id));
+    }
+    if (currentPersona?._id) s.add(String(currentPersona._id));
+    return s;
+  }, [personasList, currentPersona?._id]);
+
+  // 三视图 Tab 与标签状态
+  const [activeTab, setActiveTab] = useState<FeedTab>('square');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [popularTags, setPopularTags] = useState<CachedPopularTag[]>(() =>
+    readPopularTagsSnapshot()
+  );
+
+  // 动态列表与快照秒开
+  const scopeKey =
+    activeTab === 'tags' && selectedTag ? `tag:${selectedTag}` : activeTab;
+  const [posts, setPosts] = useState<FeedPost[]>(() => readFeedSnapshot('square') || []);
+  const [loading, setLoading] = useState<boolean>(() => !readFeedSnapshot('square'));
   const [refreshing, setRefreshing] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
 
-  // 标签系统状态
-  const [popularTags, setPopularTags] = useState<Array<{ name: string; count: number }>>([]);
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [tagPosts, setTagPosts] = useState<FeedPost[]>([]);
-  const [tagLoading, setTagLoading] = useState(false);
+  // 弹层状态
+  const [isComposerOpen, setIsComposerOpen] = useState(false);
+  const [commentTarget, setCommentTarget] = useState<FeedPost | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    isOpen: boolean;
+    images: LightboxImage[];
+    initialIndex: number;
+  }>({ isOpen: false, images: [], initialIndex: 0 });
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: 'post' | 'comment';
+    targetId: string;
+    targetName: string;
+  } | null>(null);
 
-  // 发布动态状态
-  const [isPublishOpen, setIsPublishOpen] = useState(false);
-  const [publishPersonaId, setPublishPersonaId] = useState<string>('');
-  const [publishContent, setPublishContent] = useState('');
-  const [selectedImages, setSelectedImages] = useState<string[]>([]);
-  const [isPublishing, setIsPublishing] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // 初始化发布角色
+  // 接收外部页面带入的 #tag 跳转
   useEffect(() => {
-    if (currentPersona?._id) {
-      setPublishPersonaId(currentPersona._id);
-    } else if (personasList && personasList.length > 0) {
-      setPublishPersonaId(personasList[0]._id);
-    }
-  }, [currentPersona, personasList]);
-
-  // 监听来自其他页面的标签跳转状态
-  useEffect(() => {
-    if (location.state && (location.state as any).tag) {
-      setSelectedTag((location.state as any).tag);
-      // 清除状态，防止返回时死循环
+    const stateTag = (location.state as { tag?: string } | null)?.tag;
+    if (stateTag) {
+      setActiveTab('tags');
+      setSelectedTag(stateTag);
       navigate(location.pathname, { replace: true, state: {} });
     }
   }, [location, navigate]);
 
-  // 获取好友动态
-  const fetchFeedPosts = useCallback(async (showRefresh = false) => {
-    if (showRefresh) setRefreshing(true);
+  // 拉取热门标签
+  const fetchPopularTags = useCallback(async () => {
     try {
-      const res = await friendApi.getFriendFeed(30);
-      if (res.success) {
-        setPosts(res.data);
+      const res = await postApi.getPopularTags();
+      if (res.success && Array.isArray(res.tags)) {
+        setPopularTags(res.tags);
+        writePopularTagsSnapshot(res.tags);
       }
-    } catch (error) {
-      console.error('获取动态失败:', error);
-      toast.error('加载动态失败');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+    } catch {
+      // 保持缓存内容，不打扰用户
     }
   }, []);
 
-  // 获取热门标签
-  const fetchPopularTags = async () => {
-    try {
-      const res = await postApi.getPopularTags();
-      if (res.success) {
-        setPopularTags(res.tags);
+  // 按当前视图加载动态（先用本地快照秒渲染，再后台静默刷新）
+  const fetchFeed = useCallback(
+    async (tab: FeedTab, tag: string | null, options?: { showSpinner?: boolean; manual?: boolean }) => {
+      const key = tab === 'tags' && tag ? `tag:${tag}` : tab;
+      if (options?.manual) {
+        setRefreshing(true);
+      } else if (options?.showSpinner) {
+        const cached = readFeedSnapshot(key);
+        if (cached) {
+          setPosts(cached);
+          setLoading(false);
+        } else {
+          setLoading(true);
+        }
       }
-    } catch (err) {
-      console.error('获取热门标签失败:', err);
+
+      try {
+        let nextPosts: FeedPost[] = [];
+        if (tab === 'square') {
+          const res = await postApi.getSquarePosts(40, 0);
+          nextPosts = (res.posts || []).map(normalizeToFeedPost);
+        } else if (tab === 'friends') {
+          const res = await friendApi.getFriendFeed(40, { onlyFriends: true });
+          nextPosts = res.data || [];
+        } else if (tab === 'tags') {
+          if (tag) {
+            const res = await postApi.getPostsByTag(tag, 1, 40);
+            nextPosts = (res.posts || []).map(normalizeToFeedPost);
+          } else {
+            const res = await postApi.getSquarePosts(40, 0);
+            nextPosts = (res.posts || []).map(normalizeToFeedPost);
+          }
+        }
+        setPosts(nextPosts);
+        writeFeedSnapshot(key, nextPosts);
+      } catch (err) {
+        console.error('[MobileFeed] fetch error:', err);
+        if (options?.manual) {
+          toast.error('刷新动态失败，请稍后重试');
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    []
+  );
+
+  // 初始化与视图切换
+  useEffect(() => {
+    fetchFeed(activeTab, selectedTag, { showSpinner: true });
+  }, [activeTab, selectedTag, fetchFeed]);
+
+  useEffect(() => {
+    fetchPopularTags();
+  }, [fetchPopularTags]);
+
+  // Realtime 监听帖子审核状态变更（如后端从 pending -> warning/blocked）
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const channel = supabase
+      .channel('feed_posts_moderation_sync')
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'posts' },
+        (payload) => {
+          const row = payload.new as Record<string, any> | undefined;
+          if (!row?.id) return;
+          const id = String(row.id);
+          if (row.is_deleted) {
+            setPosts((prev) => prev.filter((p) => p._id !== id));
+            return;
+          }
+          const rawStatus = String(row.moderation_status || 'safe');
+          const status =
+            rawStatus === 'pending' ||
+            rawStatus === 'warning' ||
+            rawStatus === 'blocked' ||
+            rawStatus === 'safe'
+              ? rawStatus
+              : 'safe';
+          const images = Array.isArray(row.images) ? row.images : [];
+          const imageItems = normalizeModeratedImages(images, row.image_items, status);
+          setPosts((prev) =>
+            prev.map((p) =>
+              p._id === id
+                ? {
+                    ...p,
+                    images,
+                    imageItems,
+                    moderationStatus: status,
+                    commentCount:
+                      row.comments_count != null ? Number(row.comments_count) : p.commentCount,
+                    likeCount:
+                      row.likes_count != null ? Number(row.likes_count) : p.likeCount,
+                  }
+                : p
+            )
+          );
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, []);
+
+  const handleSelectTag = (tag: string) => {
+    if (activeTab === 'tags' && selectedTag === tag) {
+      setSelectedTag(null);
+      return;
+    }
+    setActiveTab('tags');
+    setSelectedTag(tag);
+  };
+
+  const handleLike = async (postId: string, currentlyLiked: boolean) => {
+    const target = posts.find((p) => p._id === postId);
+    if (!target) return;
+
+    // 乐观更新
+    setPosts((prev) =>
+      prev.map((p) =>
+        p._id === postId
+          ? {
+              ...p,
+              isLiked: !currentlyLiked,
+              likeCount: Math.max(0, (p.likeCount || 0) + (currentlyLiked ? -1 : 1)),
+            }
+          : p
+      )
+    );
+
+    try {
+      const res = await personaApi.likePost(target.personaId?._id || '', postId);
+      setPosts((prev) => {
+        const next = prev.map((p) =>
+          p._id === postId
+            ? { ...p, isLiked: res.isLiked, likeCount: res.likeCount }
+            : p
+        );
+        writeFeedSnapshot(scopeKey, next);
+        return next;
+      });
+    } catch (err: any) {
+      // 回滚
+      setPosts((prev) =>
+        prev.map((p) =>
+          p._id === postId
+            ? { ...p, isLiked: currentlyLiked, likeCount: target.likeCount }
+            : p
+        )
+      );
+      toast.error(err?.message || '操作失败');
     }
   };
 
-  // 根据标签获取动态
-  const fetchPostsByTag = async (tagName: string) => {
-    setTagLoading(true);
+  const handleDeletePost = async (postId: string) => {
     try {
-      const res = await postApi.getPostsByTag(tagName, 1, 30);
-      if (res.success) {
-        setTagPosts(res.posts);
-      }
-    } catch (err) {
-      console.error('获取标签动态失败:', err);
-      toast.error('加载标签动态失败');
-    } finally {
-      setTagLoading(false);
+      await postApi.deletePost(postId);
+      setPosts((prev) => {
+        const next = prev.filter((p) => p._id !== postId);
+        writeFeedSnapshot(scopeKey, next);
+        return next;
+      });
+      toast.success('动态已删除');
+    } catch (err: any) {
+      toast.error(err?.message || '删除动态失败');
     }
   };
 
-  // 快捷切换化身角色
-  const handleSwitchPersona = async (p: any) => {
-    if (p._id === currentPersona?._id) return;
-    setSwitchingId(p._id);
+  const handleSwitchPersona = async (persona: any) => {
+    if (!persona?._id || persona._id === currentPersona?._id) return;
+    setSwitchingId(persona._id);
     try {
-      const success = await switchPersona(p);
-      if (success) {
-        toast.success(`切换成功！已化身为 ${p.displayName || p.name}`);
-        setPublishPersonaId(p._id);
-        // 切换后立即刷新
-        await fetchFeedPosts(true);
+      const ok = await switchPersona(persona);
+      if (ok) {
+        toast.success(`已切换为「${persona.displayName || persona.name}」`);
       } else {
-        toast.error('切换失败');
+        toast.error('切换角色失败');
       }
-    } catch (err) {
-      toast.error('切换出错');
+    } catch {
+      toast.error('切换角色出错');
     } finally {
       setSwitchingId(null);
     }
   };
 
-  // 初始加载数据
-  useEffect(() => {
-    fetchFeedPosts();
-    fetchPopularTags();
-  }, [fetchFeedPosts]);
+  const handlePublished = (created: FeedPost) => {
+    setPosts((prev) => {
+      const next = [created, ...prev.filter((p) => p._id !== created._id)];
+      writeFeedSnapshot(scopeKey, next);
+      return next;
+    });
+    void fetchPopularTags();
+  };
 
-  // 监听标签切换
-  useEffect(() => {
-    if (selectedTag) {
-      fetchPostsByTag(selectedTag);
-    }
-  }, [selectedTag]);
+  const handleModerationUpdated = (postId: string, updated: Partial<FeedPost>) => {
+    setPosts((prev) => {
+      const next = prev.map((p) => (p._id === postId ? { ...p, ...updated } : p));
+      writeFeedSnapshot(scopeKey, next);
+      return next;
+    });
+  };
 
-  // 点赞
-  const handleLike = async (postId: string, isLiked: boolean) => {
-    const postList = selectedTag ? tagPosts : posts;
-    const post = postList.find(p => p._id === postId);
-    if (!post || !post.personaId?._id) {
-      toast.error('找不到关联的角色');
-      return;
-    }
-
-    // 乐观更新
-    const updateFn = (prev: FeedPost[]) => prev.map(p => 
-      p._id === postId 
-        ? { 
-            ...p, 
-            isLiked: !isLiked, 
-            likeCount: Math.max(0, p.likeCount + (isLiked ? -1 : 1)) 
-          }
-        : p
-    );
-
-    if (selectedTag) {
-      setTagPosts(updateFn);
-    } else {
-      setPosts(updateFn);
-    }
-
-    try {
-      const res = await personaApi.likePost(post.personaId._id, postId);
-      if (res) {
-        toast.success(isLiked ? '已取消点赞' : '点赞成功');
-      }
-    } catch (error) {
-      console.error('点赞失败:', error);
-      // 回滚
-      const rollbackFn = (prev: FeedPost[]) => prev.map(p => 
-        p._id === postId 
-          ? { 
-              ...p, 
-              isLiked: isLiked, 
-              likeCount: p.likeCount + (isLiked ? 1 : -1) 
-            }
+  const handleCommentCountChange = (postId: string, delta: number) => {
+    setPosts((prev) => {
+      const next = prev.map((p) =>
+        p._id === postId
+          ? { ...p, commentCount: Math.max(0, (p.commentCount || 0) + delta) }
           : p
       );
-      if (selectedTag) {
-        setTagPosts(rollbackFn);
-      } else {
-        setPosts(rollbackFn);
-      }
-      toast.error('操作失败，请稍后重试');
-    }
-  };
-
-  // 处理图片选择 (转为 base64)
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    
-    if (selectedImages.length + files.length > 2) {
-      toast.error('最多只能上传2张图片');
-      return;
-    }
-
-    Array.from(files).forEach(file => {
-      if (file.size > 5 * 1024 * 1024) {
-        toast.error('图片大小不能超过 5MB');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setSelectedImages(prev => [...prev, reader.result as string].slice(0, 2));
-        }
-      };
-      reader.readAsDataURL(file);
+      writeFeedSnapshot(scopeKey, next);
+      return next;
     });
   };
 
-  // 发布动态
-  const handlePublish = async () => {
-    if (!publishContent.trim()) {
-      toast.error('内容不能为空');
-      return;
-    }
-    if (!publishPersonaId) {
-      toast.error('请选择要发布动态的化身角色');
-      return;
-    }
-
-    setIsPublishing(true);
-    try {
-      const res = await postApi.createPost(publishPersonaId, publishContent.trim(), selectedImages);
-      if (res.success) {
-        toast.success('动态发布成功！');
-        setPublishContent('');
-        setSelectedImages([]);
-        setIsPublishOpen(false);
-        // 重新获取动态与热门标签
-        await fetchFeedPosts(true);
-        await fetchPopularTags();
-      } else {
-        toast.error('发布失败');
-      }
-    } catch (err: any) {
-      console.error('发布动态出错:', err);
-      toast.error(err.message || '发布失败，请检查网络');
-    } finally {
-      setIsPublishing(false);
-    }
-  };
-
-  // 点击快捷标签添加
-  const handleQuickAddTag = (tagName: string) => {
-    const tagString = ` #${tagName} `;
-    if (!publishContent.includes(tagString.trim())) {
-      setPublishContent(prev => prev + tagString);
-    }
-  };
-
-  // 格式化时间
-  const formatTime = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diff = now.getTime() - date.getTime();
-    const minutes = Math.floor(diff / 60000);
-    const hours = Math.floor(diff / 3600000);
-    const days = Math.floor(diff / 86400000);
-
-    if (minutes < 1) return t('friends.justNow');
-    if (minutes < 60) return t('friends.minutesAgo', { n: minutes });
-    if (hours < 24) return t('friends.hoursAgo', { n: hours });
-    if (days < 7) return t('friends.daysAgo', { n: days });
-    return date.toLocaleDateString();
-  };
-
-  // 智能渲染动态文本（将 #标签 渲染为高亮交互按钮）
-  const renderContentWithTags = (content: string) => {
-    if (!content) return null;
-    const parts = content.split(/(#[^\s#.,，。！？!?()[\]{}<>;；:：'\"“”‘’`~@$%^&*+=\-\/\\|]+)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith('#')) {
-        const tagName = part.slice(1);
-        return (
-          <button
-            key={idx}
-            onClick={(e) => {
-              e.stopPropagation();
-              setSelectedTag(tagName);
-            }}
-            className="inline-flex items-center text-purple-500 hover:text-purple-600 font-bold bg-purple-500/5 hover:bg-purple-500/10 px-1.5 py-0.5 rounded transition mx-0.5 text-[13px] align-baseline border border-purple-500/10 active:scale-95"
-          >
-            <Hash className="w-3 h-3 mr-0.5" />
-            {tagName}
-          </button>
-        );
-      }
-      return <span key={idx}>{part}</span>;
-    });
-  };
-
-  // 获取显示名称
-  const getDisplayName = (post: FeedPost) => {
-    return post.personaId?.displayName || post.personaId?.name || '未知角色';
-  };
-
-  // 渲染动态卡片
-  const renderPostCard = (post: FeedPost, index: number) => {
-    return (
-      <motion.div
-        key={post._id}
-        initial={{ opacity: 0, y: 15 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: Math.min(index * 0.04, 0.4) }}
-        className="bg-white dark:bg-gray-900 p-4 border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50/50 dark:hover:bg-gray-900/50 transition-colors"
-      >
-        <div className="flex items-start gap-3">
-          <AvatarFrame
-            avatarUrl={post.personaId?.avatar || 'https://ui-avatars.com/api/?name=U&background=3b82f6&color=fff&size=128'}
-            frameName={
-              typeof post.personaId?.equipped?.avatarFrame === 'object'
-                ? (post.personaId?.equipped?.avatarFrame?.image || post.personaId?.equipped?.avatarFrame?.name || null)
-                : (post.personaId?.equipped?.avatarFrame || post.personaId?.avatarFrame || null)
-            }
-            size="md"
-          />
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-bold text-gray-900 dark:text-white hover:text-purple-500 transition-colors cursor-pointer text-[15px]">
-                {getDisplayName(post)}
-              </span>
-              {post.personaId?.sameNameNumber && (
-                <span className="text-[10px] font-black bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 px-1 py-0.5 rounded">
-                  #{post.personaId.sameNameNumber}
-                </span>
-              )}
-              <span className="text-xs text-gray-400 dark:text-gray-500">
-                {formatTime(post.createdAt)}
-              </span>
-            </div>
-            
-            {/* 动态内容 */}
-            <p className="text-gray-700 dark:text-gray-300 mt-2 whitespace-pre-wrap break-words leading-relaxed text-[14.5px]">
-              {renderContentWithTags(post.content)}
-            </p>
-            
-            {/* 图片附件 */}
-            {post.images && post.images.length > 0 && (
-              <div className={`grid gap-2 mt-3 max-w-md ${
-                post.images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-              }`}>
-                {post.images.filter(img => !!img).map((img, idx) => (
-                  <div key={idx} className="relative rounded-xl overflow-hidden group border border-gray-100 dark:border-gray-800">
-                    <img
-                      src={img || undefined}
-                      alt=""
-                      className="object-cover w-full aspect-square cursor-pointer hover:scale-105 transition-transform duration-300"
-                      onClick={() => openLink(img)}
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-            
-            {/* 底部操作按钮 */}
-            <div className="flex items-center gap-6 mt-3.5">
-              <button
-                onClick={() => handleLike(post._id, post.isLiked || false)}
-                className={`flex items-center gap-1.5 py-1 px-2.5 rounded-full text-xs font-semibold transition ${
-                  post.isLiked 
-                    ? 'bg-red-50 text-red-500 dark:bg-red-500/10' 
-                    : 'text-gray-400 hover:text-red-500 hover:bg-gray-100 dark:hover:bg-gray-800'
-                }`}
-              >
-                <Heart className={`w-4 h-4 ${post.isLiked ? 'fill-red-500' : ''}`} />
-                <span>{post.likeCount || 0}</span>
-              </button>
-              <button className="flex items-center gap-1.5 py-1 px-2.5 rounded-full text-xs font-semibold text-gray-400 hover:text-blue-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition">
-                <MessageCircle className="w-4 h-4" />
-                <span>{post.commentCount || 0}</span>
-              </button>
-              <button className="ml-auto p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition">
-                <MoreVertical className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </motion.div>
-    );
-  };
+  const tabs: Array<{ id: FeedTab; label: string; icon: React.ReactNode }> = [
+    { id: 'square', label: '全部广场', icon: <Globe className="w-4 h-4" /> },
+    { id: 'friends', label: '好友', icon: <Users className="w-4 h-4" /> },
+    { id: 'tags', label: '热门标签', icon: <Hash className="w-4 h-4" /> },
+  ];
 
   return (
-    <div className="min-h-[100dvh] overflow-x-hidden bg-gray-50 dark:bg-gray-950 pb-24 text-gray-900 dark:text-gray-100">
-      {/* 头部 */}
-      <div className="sticky top-0 z-30 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 px-4 py-3 shadow-sm">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <SmartBackButton
-              fallback="/chat"
-              variant="ghost"
-              className="!rounded-full"
-              title={t('common.back')}
-              ariaLabel={t('common.back')}
-            />
-            <div>
-              <h1 className="text-lg font-black text-transparent bg-clip-text bg-gradient-to-r from-purple-600 to-indigo-500 dark:from-purple-400 dark:to-indigo-300">
-                {t('feed.title')}
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24 sm:pb-12">
+      {/* 紧凑单层吸顶顶栏（移动端严格控制高度占比） */}
+      <header className="sticky top-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6">
+          <div className="h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <SmartBackButton fallback="/chat" />
+              <h1 className="text-base sm:text-lg font-bold tracking-tight truncate">
+                万物阁动态
               </h1>
-              <p className="text-[10px] text-gray-400 dark:text-gray-500 font-medium">
-                {selectedTag ? t('feed.subtitleTag', { tag: selectedTag }) : t('feed.subtitleDefault')}
-              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => fetchFeed(activeTab, selectedTag, { manual: true })}
+                disabled={refreshing}
+                aria-label="刷新动态"
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsComposerOpen(true)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm transition active:scale-95 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>发布</span>
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => {
-                fetchFeedPosts(true);
-                fetchPopularTags();
-                if (selectedTag) fetchPostsByTag(selectedTag);
-              }}
-              disabled={refreshing}
-              className="p-2 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all"
-              title={t('common.refresh')}
-            >
-              <Bell className={`w-5 h-5 text-gray-500 ${refreshing ? 'animate-spin text-purple-500' : ''}`} />
-            </button>
-          </div>
-        </div>
-      </div>
 
-      {/* 热门标签滚动排 (新功能) */}
-      <div className="bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 px-4 py-3">
-        <div className="flex items-center gap-1.5 mb-2 text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-          <TrendingUp className="w-3.5 h-3.5 text-purple-500" />
-          <span>{t('feed.hotTags')}</span>
-        </div>
-        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
-          {/* 全部 按钮 */}
-          <button
-            onClick={() => setSelectedTag(null)}
-            className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold transition flex-shrink-0 active:scale-95 ${
-              selectedTag === null
-                ? 'bg-purple-600 text-white shadow-md shadow-purple-500/20'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-            }`}
-          >
-            <Globe className="w-3 h-3" />
-            <span>{t('feed.allTab')}</span>
-          </button>
-
-          {popularTags.length > 0 && popularTags.map((tag) => {
-            const isTagActive = selectedTag === tag.name;
-            return (
-              <button
-                key={tag.name}
-                onClick={() => setSelectedTag(tag.name)}
-                className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold transition flex-shrink-0 active:scale-95 border ${
-                  isTagActive
-                    ? 'bg-gradient-to-r from-sky-500 to-indigo-600 border-transparent text-white shadow-md shadow-sky-500/20'
-                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300'
-                }`}
-              >
-                <Hash className={`w-3 h-3 ${isTagActive ? 'text-white' : 'text-sky-500'}`} />
-                <span>{tag.name}</span>
-                {tag.count > 0 && (
-                  <span className={`text-[9px] px-1 rounded-full ${
-                    isTagActive ? 'bg-white/20 text-white' : 'bg-sky-500/10 text-sky-600'
-                  }`}>
-                    {tag.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 标签过滤顶横条 */}
-      {selectedTag && (
-        <div className="bg-purple-50/60 dark:bg-purple-950/20 px-4 py-2 flex items-center justify-between border-b border-purple-100 dark:border-purple-900/30">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-purple-700 dark:text-purple-300">
-            <Sparkles className="w-3.5 h-3.5 animate-pulse text-purple-500" />
-            <span>正在浏览热门话题 </span>
-            <span className="bg-purple-100 dark:bg-purple-900/50 px-1.5 py-0.5 rounded text-purple-800 dark:text-purple-200">
-              #{selectedTag}
-            </span>
-          </div>
-          <button
-            onClick={() => setSelectedTag(null)}
-            className="p-1 rounded-full text-purple-500 hover:bg-purple-100 dark:hover:bg-purple-900/30 transition-all"
-            title="清除筛选"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* 快捷切换角色（只在主页模式显示） */}
-      {!selectedTag && personasList && personasList.length > 0 && (
-        <div className="bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800/50 px-4 py-2.5 flex items-center gap-2">
-          <span className="text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-wider flex-shrink-0">
-            我的化身:
-          </span>
-          <div className="flex gap-2 overflow-x-auto pb-0.5 scrollbar-none flex-1">
-            {personasList.map((p) => {
-              const isActive = p._id === currentPersona?._id;
+          {/* 三视图切换 Tab */}
+          <nav aria-label="动态视图切换" className="flex items-center gap-1 -mb-px overflow-x-auto">
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
               return (
                 <button
-                  key={p._id}
-                  disabled={switchingId === p._id}
-                  onClick={() => handleSwitchPersona(p)}
-                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold transition flex-shrink-0 relative active:scale-95 ${
-                    isActive
-                      ? 'bg-purple-500/10 border-purple-500/30 text-purple-600 dark:text-purple-400 shadow-sm'
-                      : 'bg-gray-50 dark:bg-gray-950 border-gray-200/50 dark:border-gray-800 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (tab.id !== 'tags') setSelectedTag(null);
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative min-h-[44px] px-3.5 inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap transition shrink-0 ${
+                    active
+                      ? 'text-indigo-600 dark:text-indigo-400'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
-                  <img 
-                    src={p.avatar || undefined} 
-                    alt={p.displayName || p.name} 
-                    className="w-4 h-4 rounded-full object-cover border border-gray-300 dark:border-gray-700" 
-                  />
-                  <span className="truncate max-w-[80px]">{p.displayName || p.name}</span>
-                  {switchingId === p._id && (
-                    <div className="absolute inset-0 bg-black/10 dark:bg-black/25 rounded-full flex items-center justify-center">
-                      <div className="w-3 h-3 border border-purple-500 border-t-transparent rounded-full animate-spin"></div>
-                    </div>
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {active && (
+                    <span className="absolute left-3 right-3 bottom-0 h-0.5 bg-indigo-600 dark:bg-indigo-400 rounded-full" />
                   )}
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
-      )}
+      </header>
 
-      {/* 动态列表区 */}
-      <div className="bg-white dark:bg-gray-900">
-        {selectedTag ? (
-          // 标签筛选动态列表
-          tagLoading ? (
-            <div className="flex flex-col items-center justify-center py-20">
-              <div className="animate-spin rounded-full h-8 w-8 border-2 border-purple-500 border-t-transparent"></div>
-              <p className="text-gray-500 dark:text-gray-400 mt-3 text-xs">加载标签动态中...</p>
-            </div>
-          ) : tagPosts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
-              <Hash className="w-12 h-12 text-gray-300 dark:text-gray-600 mb-3" />
-              <p className="text-gray-500 dark:text-gray-400 font-semibold mb-1">话题下暂无动态</p>
-              <p className="text-xs text-gray-400">去发布新动态，并带上 #{selectedTag} 话题吧！</p>
-            </div>
-          ) : (
-            tagPosts.map((post, idx) => renderPostCard(post, idx))
-          )
-        ) : (
-          // 主流好友动态列表
-          loading ? (
-            <div className="flex flex-col items-center justify-center py-20">
-              <div className="animate-spin rounded-full h-8 w-8 border-2 border-purple-500 border-t-transparent"></div>
-              <p className="text-gray-500 dark:text-gray-400 mt-3 text-xs">加载动态中...</p>
-            </div>
-          ) : posts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 px-6 text-center m-4 bg-white/80 border border-sky-100 shadow-xl shadow-sky-900/5 rounded-3xl backdrop-blur-xl">
-              <Sparkles className="w-12 h-12 text-sky-400 mb-3 animate-pulse" />
-              <p className="text-slate-700 font-bold mb-1 text-base">暂无动态，快来发布第一条墨香动态吧~</p>
-              <p className="text-xs text-slate-400">关注好友或使用角色化身发表感悟，展现专属精彩故事</p>
-            </div>
-          ) : (
-            posts.map((post, idx) => renderPostCard(post, idx))
-          )
-        )}
-      </div>
-
-      {/* 底封线 */}
-      {!loading && !tagLoading && (
-        <div className="text-center py-6">
-          <p className="text-xs text-gray-400 dark:text-gray-600">—— 已到达万物核心尽头 ——</p>
-        </div>
-      )}
-
-      {/* 悬浮发布按钮 FAB */}
-      <motion.button
-        onClick={() => setIsPublishOpen(true)}
-        whileHover={{ scale: 1.08 }}
-        whileTap={{ scale: 0.95 }}
-        className="fixed bottom-6 right-6 z-40 bg-gradient-to-r from-purple-600 to-indigo-600 text-white p-4 rounded-full shadow-lg shadow-purple-500/30 flex items-center justify-center border border-purple-500/20 focus:outline-none"
-        title="写动态"
-      >
-        <Plus className="w-6 h-6" />
-      </motion.button>
-
-      {/* 发布动态 Overlay Modal */}
-      <AnimatePresence>
-        {isPublishOpen && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            {/* Backdrop */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsPublishOpen(false)}
-              className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-            />
-
-            {/* Modal Body */}
-            <motion.div
-              initial={{ y: '100%', opacity: 0.5 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: '100%', opacity: 0.5 }}
-              transition={{ type: 'spring', damping: 25, stiffness: 220 }}
-              className="relative w-full sm:max-w-md bg-white dark:bg-gray-900 rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[85vh]"
-            >
-              {/* Modal Head */}
-              <div className="px-4 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between bg-gray-50/50 dark:bg-gray-900/50">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="w-5 h-5 text-purple-500" />
-                  <h3 className="font-bold text-gray-900 dark:text-white">发布化身动态</h3>
+      {/* 主体：移动端单列 / 桌面端 2 列（max-w-6xl） */}
+      <main className="max-w-6xl mx-auto sm:px-6 pt-3 sm:pt-6 flex items-start gap-6">
+        <div className="flex-1 min-w-0">
+          {/* 热门标签条（在“热门标签”视图或已选中标签时显示） */}
+          {(activeTab === 'tags' || selectedTag) && (
+            <section className="mb-3 sm:mb-4 px-3 sm:px-0">
+              <div className="sm:rounded-2xl bg-white dark:bg-slate-900 border-y sm:border border-slate-200/80 dark:border-slate-800 p-3.5">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                    <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
+                    {selectedTag ? `当前筛选：#${selectedTag}` : '点击标签筛选动态'}
+                  </span>
+                  {selectedTag && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTag(null)}
+                      className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      清除
+                    </button>
+                  )}
                 </div>
-                <button
-                  onClick={() => setIsPublishOpen(false)}
-                  className="p-1 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {/* Modal Content */}
-              <div className="p-4 overflow-y-auto flex-1 space-y-4">
-                {/* 1. 发布者化身角色切换 */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2">
-                    发布化身角色:
-                  </label>
-                  <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
-                    {personasList && personasList.map((p) => {
-                      const isPublishActive = p._id === publishPersonaId;
+                {popularTags.length === 0 ? (
+                  <p className="text-xs text-slate-400">暂无热门标签</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {popularTags.map((tag) => {
+                      const isActive = selectedTag === tag.name;
                       return (
                         <button
-                          key={p._id}
+                          key={tag.name}
                           type="button"
-                          onClick={() => setPublishPersonaId(p._id)}
-                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold transition flex-shrink-0 active:scale-95 ${
-                            isPublishActive
-                              ? 'bg-purple-600 border-transparent text-white shadow-md shadow-purple-500/20'
-                              : 'bg-gray-50 dark:bg-gray-950 border-gray-200 dark:border-gray-800 text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
+                          onClick={() => handleSelectTag(tag.name)}
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1 border transition ${
+                            isActive
+                              ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:border-indigo-300'
                           }`}
                         >
-                          <img 
-                            src={p.avatar || undefined} 
-                            alt={p.displayName || p.name} 
-                            className="w-4 h-4 rounded-full object-cover" 
-                          />
-                          <span>{p.displayName || p.name}</span>
+                          <span>#{tag.name}</span>
+                          <span className="text-[11px] opacity-60 tabular-nums">{tag.count}</span>
                         </button>
                       );
                     })}
                   </div>
-                </div>
-
-                {/* 2. 写动态文本区 */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2">
-                    动态故事内容:
-                  </label>
-                  <div className="relative">
-                    <textarea
-                      value={publishContent}
-                      onChange={(e) => setPublishContent(e.target.value)}
-                      placeholder="这一刻在想什么？带上 #话题 会同步到热门板块中哦~"
-                      maxLength={500}
-                      rows={4}
-                      className="w-full p-3 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl resize-none focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent text-base sm:text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-600"
-                    />
-                    <div className="absolute bottom-2.5 right-2.5 text-[10px] font-black text-gray-400 dark:text-gray-600">
-                      {publishContent.length}/500
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. 热门话题快捷添加 */}
-                {popularTags.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
-                      <TrendingUp className="w-3.5 h-3.5 text-sky-500" />
-                      <span>快捷添加热门标签:</span>
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {popularTags.map((tag) => (
-                        <button
-                          key={tag.name}
-                          type="button"
-                          onClick={() => handleQuickAddTag(tag.name)}
-                          className="flex items-center text-[11px] font-bold text-sky-600 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-0.5 rounded-full transition active:scale-95 cursor-pointer"
-                        >
-                          <Plus className="w-2.5 h-2.5 mr-0.5" />
-                          <span>#{tag.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 )}
+              </div>
+            </section>
+          )}
 
-                {/* 4. 上传图片附件 */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2">
-                    添加图片 (最多2张):
-                  </label>
-                  <div className="flex items-center gap-2">
-                    {selectedImages.map((img, i) => (
-                      <div key={i} className="relative w-16 h-16 rounded-lg overflow-hidden border border-gray-200 dark:border-gray-800">
-                        <img src={img || undefined} alt="" className="w-full h-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setSelectedImages(prev => prev.filter((_, idx) => idx !== i))}
-                          className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center text-[10px] font-bold shadow shadow-black/20"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    ))}
-
-                    {selectedImages.length < 2 && (
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="w-16 h-16 border-2 border-dashed border-gray-200 dark:border-gray-800 hover:border-purple-500 hover:bg-purple-50/10 rounded-lg flex flex-col items-center justify-center text-gray-400 transition"
-                      >
-                        <ImageIcon className="w-5 h-5 mb-0.5" />
-                        <span className="text-[9px] font-bold">加图</span>
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={handleFileChange}
-                    className="hidden"
+          {/* 动态列表 */}
+          {loading && posts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-2.5">
+              <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
+              <span className="text-sm">正在同步动态...</span>
+            </div>
+          ) : posts.length === 0 ? (
+            <div className="mx-3 sm:mx-0 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 py-16 px-6 text-center">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                {activeTab === 'friends'
+                  ? '暂无好友动态'
+                  : selectedTag
+                  ? `标签 #${selectedTag} 下还没有动态`
+                  : '广场暂时还没有动态'}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-400 dark:text-slate-500">
+                {activeTab === 'friends'
+                  ? '添加角色好友或前往“全部广场”发现更多内容'
+                  : '点击右上角“发布”，分享角色的第一个故事'}
+              </p>
+              <div className="mt-5 flex items-center justify-center gap-2.5">
+                {activeTab === 'friends' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('square')}
+                    className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                  >
+                    逛逛广场
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsComposerOpen(true)}
+                  className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium transition"
+                >
+                  发布动态
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-0 sm:space-y-4">
+              {posts.map((post) => {
+                const isOwn = Boolean(
+                  (currentUserId && post.userId && post.userId === currentUserId) ||
+                    (post.personaId?._id && myPersonaIdSet.has(post.personaId._id))
+                );
+                return (
+                  <FeedPostCard
+                    key={post._id}
+                    post={post}
+                    isOwnPost={isOwn}
+                    onLike={handleLike}
+                    onOpenComments={(p) => setCommentTarget(p)}
+                    onSelectTag={handleSelectTag}
+                    onOpenLightbox={(images, initialIndex) =>
+                      setLightboxState({ isOpen: true, images, initialIndex })
+                    }
+                    onReport={(p) =>
+                      setReportTarget({
+                        targetType: 'post',
+                        targetId: p._id,
+                        targetName: `${p.personaId?.displayName || p.personaId?.name || '旅人'}的动态`,
+                      })
+                    }
+                    onDelete={handleDeletePost}
+                    onOpenPersona={(pid) => navigate(`/persona/${pid}`)}
                   />
-                </div>
-              </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-              {/* Modal Foot */}
-              <div className="p-4 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/50 flex gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsPublishOpen(false)}
-                  className="flex-1 py-2 rounded-xl border border-gray-200 dark:border-gray-800 text-xs font-black text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all"
-                >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePublish}
-                  disabled={isPublishing || !publishContent.trim()}
-                  className="flex-1 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 disabled:from-purple-400 disabled:to-indigo-400 text-xs font-black text-white hover:opacity-95 shadow-md shadow-purple-500/15 disabled:opacity-50 active:scale-95 transition-all flex items-center justify-center gap-1.5"
-                >
-                  {isPublishing ? (
-                    <>
-                      <div className="w-3.5 h-3.5 border border-white border-t-transparent rounded-full animate-spin"></div>
-                      <span>发布中...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-3.5 h-3.5" />
-                      <span>发布动态</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+        {/* 桌面端右侧边栏 */}
+        <FeedSidebar
+          popularTags={popularTags}
+          selectedTag={selectedTag}
+          onSelectTag={handleSelectTag}
+          personas={personasList}
+          currentPersonaId={currentPersona?._id}
+          switchingId={switchingId}
+          onSwitchPersona={handleSwitchPersona}
+        />
+      </main>
+
+      {/* 发布动态弹窗（最多 9 图直传 Cloudinary + 触发审核） */}
+      <FeedComposerModal
+        isOpen={isComposerOpen}
+        personas={personasList}
+        defaultPersonaId={currentPersona?._id}
+        onClose={() => setIsComposerOpen(false)}
+        onPublished={handlePublished}
+        onModerationUpdated={handleModerationUpdated}
+      />
+
+      {/* 真实评论区抽屉 */}
+      <FeedCommentsDrawer
+        post={commentTarget}
+        currentUserId={currentUserId}
+        currentPersona={currentPersona}
+        onClose={() => setCommentTarget(null)}
+        onCommentCountChange={handleCommentCountChange}
+        onReportComment={(comment: PostComment) =>
+          setReportTarget({
+            targetType: 'comment',
+            targetId: comment._id,
+            targetName: `${comment.personaId?.displayName || comment.personaId?.name || '旅人'}的评论`,
+          })
+        }
+      />
+
+      {/* 站内多图大图预览 */}
+      <ImageLightbox
+        images={lightboxState.images}
+        initialIndex={lightboxState.initialIndex}
+        isOpen={lightboxState.isOpen}
+        onClose={() => setLightboxState((prev) => ({ ...prev, isOpen: false }))}
+      />
+
+      {/* 举报弹窗 */}
+      <ReportModal
+        isOpen={Boolean(reportTarget)}
+        onClose={() => setReportTarget(null)}
+        targetType={reportTarget?.targetType || 'post'}
+        targetId={reportTarget?.targetId || ''}
+        targetName={reportTarget?.targetName || ''}
+      />
     </div>
   );
 };

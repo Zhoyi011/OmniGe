@@ -1,0 +1,567 @@
+// supabase/functions/moderate-media/index.ts
+// Supabase Edge Function：敏感图片分级检测与处置（Sightengine nudity-2.1,gore-2.0 + Cloudinary SHA-1 destroy）
+// 部署命令：supabase functions deploy moderate-media --no-verify-jwt=false
+// 必需服务端 Secrets（严禁写入前端 VITE_）：
+//   SIGHTENGINE_API_USER, SIGHTENGINE_API_SECRET
+//   CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+};
+
+type ModerationStatus = 'safe' | 'pending' | 'warning' | 'blocked';
+
+interface IncomingMediaItem {
+  url: string;
+  publicId?: string;
+}
+
+type TargetType = 'post' | 'message' | 'private_message' | 'ai_message';
+
+interface RequestPayload {
+  targetType: TargetType;
+  targetId: string;
+  items: IncomingMediaItem[];
+}
+
+interface SightengineResponse {
+  status?: string;
+  nudity?: {
+    sexual_activity?: number;
+    sexual_display?: number;
+    erotica?: number;
+    very_suggestive?: number;
+    suggestive?: number;
+    mildly_suggestive?: number;
+    none?: number;
+  };
+  gore?: {
+    prob?: number;
+    classes?: Record<string, number>;
+    here_classes?: Record<string, number>;
+  };
+  error?: { message?: string };
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  });
+}
+
+function isAllowedCloudinaryUrl(rawUrl: string, expectedCloudName: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname !== 'res.cloudinary.com') return false;
+    if (!expectedCloudName) return true;
+    const prefix = `/${expectedCloudName}/`;
+    return parsed.pathname.startsWith(prefix);
+  } catch {
+    return false;
+  }
+}
+
+function isValidOmnigePublicId(publicId: string): boolean {
+  if (!publicId || publicId.length > 256) return false;
+  // 限制只允许销毁本站 omnige/ 目录前缀下的资源，防止越权删图
+  if (!publicId.startsWith('omnige/')) return false;
+  return /^[a-zA-Z0-9/_-]+$/.test(publicId) && !publicId.includes('..');
+}
+
+function evaluateSightengineDecision(payload: SightengineResponse): {
+  status: ModerationStatus;
+  reason?: string;
+  scores: Record<string, unknown>;
+} {
+  const nudity = payload.nudity || {};
+  const gore = payload.gore || {};
+  const goreClasses = gore.classes || gore.here_classes || {};
+  const scores = { nudity, gore };
+
+  if ((nudity.sexual_activity ?? 0) >= 0.65) {
+    return { status: 'blocked', reason: '检测到明确色情行为内容', scores };
+  }
+  if ((nudity.sexual_display ?? 0) >= 0.65) {
+    return { status: 'blocked', reason: '检测到明确暴露/低俗内容', scores };
+  }
+  if ((nudity.erotica ?? 0) >= 0.75) {
+    return { status: 'blocked', reason: '检测到明确成人 R18 内容', scores };
+  }
+  if ((goreClasses.body_organ ?? 0) >= 0.6) {
+    return { status: 'blocked', reason: '检测到极度血腥/器官暴露内容', scores };
+  }
+  if ((goreClasses.very_bloody ?? 0) >= 0.7) {
+    return { status: 'blocked', reason: '检测到重度血腥画面', scores };
+  }
+  if ((goreClasses.serious_injury ?? 0) >= 0.7) {
+    return { status: 'blocked', reason: '检测到严重创伤/暴力画面', scores };
+  }
+
+  if ((nudity.very_suggestive ?? 0) >= 0.6 || (nudity.suggestive ?? 0) >= 0.7) {
+    return { status: 'warning', reason: '可能包含令人不适或偏露骨的内容', scores };
+  }
+  if (
+    (gore.prob ?? 0) >= 0.45 ||
+    (goreClasses.slightly_bloody ?? 0) >= 0.55 ||
+    (goreClasses.superficial_injury ?? 0) >= 0.6
+  ) {
+    return { status: 'warning', reason: '可能包含轻微血腥或伤口画面', scores };
+  }
+
+  return { status: 'safe', scores };
+}
+
+function aggregateStatus(statuses: ModerationStatus[]): ModerationStatus {
+  if (statuses.includes('blocked')) return 'blocked';
+  if (statuses.includes('warning')) return 'warning';
+  if (statuses.includes('pending')) return 'pending';
+  return 'safe';
+}
+
+async function sha1Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-1', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function destroyCloudinaryImage(
+  publicId: string,
+  cloudName: string,
+  apiKey: string,
+  apiSecret: string
+): Promise<boolean> {
+  if (!isValidOmnigePublicId(publicId) || !cloudName || !apiKey || !apiSecret) {
+    console.warn('[moderate-media] skip cloudinary destroy due to invalid publicId or missing credentials:', {
+      publicId,
+      hasCloudName: Boolean(cloudName),
+      hasApiKey: Boolean(apiKey),
+      hasApiSecret: Boolean(apiSecret),
+    });
+    return false;
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  // 按 Cloudinary 规则严格按参数名字母顺序拼接后追加 api_secret 进行 SHA-1 签名
+  const stringToSign = `invalidate=true&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+  const signature = await sha1Hex(stringToSign);
+
+  const form = new URLSearchParams();
+  form.append('invalidate', 'true');
+  form.append('public_id', publicId);
+  form.append('timestamp', String(timestamp));
+  form.append('api_key', apiKey);
+  form.append('signature', signature);
+
+  const resp = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!resp.ok) {
+    console.error('[moderate-media] cloudinary destroy failed:', resp.status, await resp.text());
+    return false;
+  }
+  const result = (await resp.json().catch(() => ({}))) as { result?: string };
+  return result.result === 'ok' || result.result === 'not found';
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders });
+  }
+  if (req.method !== 'POST') {
+    return jsonResponse({ success: false, error: 'Method Not Allowed' }, 405);
+  }
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
+
+  if (!supabaseUrl || !serviceRoleKey || !anonKey) {
+    return jsonResponse({ success: false, error: 'Supabase environment not configured' }, 500);
+  }
+
+  const authHeader = req.headers.get('Authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
+  }
+
+  const userClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authHeader } },
+  });
+  const adminClient = createClient(supabaseUrl, serviceRoleKey);
+
+  const { data: userData, error: userErr } = await userClient.auth.getUser();
+  if (userErr || !userData?.user?.id) {
+    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
+  }
+  const callerId = userData.user.id;
+
+  let body: RequestPayload;
+  try {
+    body = (await req.json()) as RequestPayload;
+  } catch {
+    return jsonResponse({ success: false, error: 'Invalid JSON body' }, 400);
+  }
+
+  const targetType = body?.targetType;
+  const targetId = String(body?.targetId || '').trim();
+  const rawItems = Array.isArray(body?.items) ? body.items.slice(0, 9) : [];
+
+  const validTargetTypes = new Set<TargetType>(['post', 'message', 'private_message', 'ai_message']);
+  if (!validTargetTypes.has(targetType) || !targetId || rawItems.length === 0) {
+    return jsonResponse({ success: false, error: 'Invalid moderation payload' }, 400);
+  }
+
+  // 校验目标记录存在性与调用者归属（作者本人或平台管理员）
+  const table =
+    targetType === 'post'
+      ? 'posts'
+      : targetType === 'private_message'
+      ? 'private_messages'
+      : targetType === 'ai_message'
+      ? 'ai_messages'
+      : 'messages';
+  const { data: targetRow, error: targetErr } = await adminClient
+    .from(table)
+    .select('*')
+    .eq('id', targetId)
+    .maybeSingle();
+
+  if (targetErr || !targetRow) {
+    return jsonResponse({ success: false, error: 'Target record not found' }, 404);
+  }
+
+  const ownerUserId = String(targetRow.user_id || targetRow.sender_user_id || '');
+  if (ownerUserId !== callerId) {
+    const { data: prof } = await adminClient
+      .from('profiles')
+      .select('role')
+      .eq('id', callerId)
+      .maybeSingle();
+    const isAdmin = prof && ['owner', 'super_admin', 'admin'].includes(String(prof.role));
+    if (!isAdmin) {
+      return jsonResponse({ success: false, error: 'Forbidden' }, 403);
+    }
+  }
+
+  const sightengineUser = Deno.env.get('SIGHTENGINE_API_USER') || '';
+  const sightengineSecret = Deno.env.get('SIGHTENGINE_API_SECRET') || '';
+  const cloudName = Deno.env.get('CLOUDINARY_CLOUD_NAME') || 'dz8luzlsg';
+  const cloudApiKey = Deno.env.get('CLOUDINARY_API_KEY') || '';
+  const cloudApiSecret = Deno.env.get('CLOUDINARY_API_SECRET') || '';
+
+  // 校验所有 URL 均来自允许的 Cloudinary 域名
+  for (const item of rawItems) {
+    if (!item?.url || !isAllowedCloudinaryUrl(item.url, cloudName)) {
+      return jsonResponse({ success: false, error: 'Unsupported media host' }, 400);
+    }
+  }
+
+  const persistTargetModeration = async (
+    status: ModerationStatus,
+    meta: Record<string, unknown>,
+    itemsPayload: Array<Record<string, unknown>>,
+    shouldRecall: boolean
+  ) => {
+    if (targetType === 'post') {
+      const keptUrls = itemsPayload
+        .filter((r) => r.status !== 'blocked' && typeof r.url === 'string' && r.url)
+        .map((r) => String(r.url));
+      const hasTextContent = Boolean(String(targetRow.content || '').trim());
+      const postUpdates: Record<string, unknown> = {
+        images: keptUrls,
+        image_items: itemsPayload,
+        moderation_status: status,
+        moderation_meta: meta,
+      };
+      if (shouldRecall && keptUrls.length === 0 && !hasTextContent) {
+        postUpdates.is_deleted = true;
+      }
+      await adminClient.from('posts').update(postUpdates).eq('id', targetId);
+      return;
+    }
+
+    const existingMetadata =
+      targetRow.metadata && typeof targetRow.metadata === 'object'
+        ? (targetRow.metadata as Record<string, unknown>)
+        : {};
+    const nextMetadata: Record<string, unknown> = {
+      ...existingMetadata,
+      moderationStatus: status,
+      moderationReason: meta.reason || undefined,
+      ...(shouldRecall ? { imageUrl: '', imagePublicId: '' } : {}),
+    };
+
+    if (targetType === 'message') {
+      const msgUpdates: Record<string, unknown> = {
+        moderation_status: status,
+        moderation_meta: { ...meta, imageItems: itemsPayload },
+      };
+      if (shouldRecall) {
+        msgUpdates.is_recalled = true;
+        msgUpdates.content = '图片涉嫌严重违规，已被系统移除并撤回';
+        msgUpdates.emoji_url = null;
+      }
+      await adminClient.from('messages').update(msgUpdates).eq('id', targetId);
+      return;
+    }
+
+    if (targetType === 'private_message') {
+      const fullUpdate: Record<string, unknown> = {
+        moderation_status: status,
+        moderation_meta: { ...meta, imageItems: itemsPayload },
+        metadata: nextMetadata,
+      };
+      if (shouldRecall) {
+        fullUpdate.is_recalled = true;
+        fullUpdate.content = '图片涉嫌严重违规，已被系统移除并撤回';
+      }
+      const res = await adminClient.from('private_messages').update(fullUpdate).eq('id', targetId);
+      if (res.error) {
+        const legacyUpdate: Record<string, unknown> = {
+          metadata: nextMetadata,
+        };
+        if (shouldRecall) {
+          legacyUpdate.is_recalled = true;
+          legacyUpdate.content = '图片涉嫌严重违规，已被系统移除并撤回';
+        }
+        await adminClient.from('private_messages').update(legacyUpdate).eq('id', targetId);
+      }
+      return;
+    }
+
+    // ai_message
+    const aiUpdate: Record<string, unknown> = {
+      moderation_status: status,
+      moderation_meta: { ...meta, imageItems: itemsPayload },
+      metadata: nextMetadata,
+    };
+    if (shouldRecall) {
+      aiUpdate.content = '图片涉嫌严重违规，已被系统移除并撤回';
+    }
+    const aiRes = await adminClient.from('ai_messages').update(aiUpdate).eq('id', targetId);
+    if (aiRes.error) {
+      // 兼容旧版 ai_messages 表仅有 content 列的场景
+      const firstUrl = typeof itemsPayload[0]?.url === 'string' ? itemsPayload[0].url : '';
+      const encodedContent = shouldRecall
+        ? '图片涉嫌严重违规，已被系统移除并撤回'
+        : JSON.stringify({
+            type: 'image',
+            imageUrl: firstUrl,
+            moderationStatus: status,
+            reason: meta.reason || undefined,
+            caption: typeof existingMetadata.caption === 'string' ? existingMetadata.caption : undefined,
+          });
+      await adminClient.from('ai_messages').update({ content: encodedContent }).eq('id', targetId);
+    }
+  };
+
+  // 无 API Key 安全降级：标为 safe 正常显示并记录降级日志
+  if (!sightengineUser || !sightengineSecret) {
+    console.warn('[moderate-media] DEGRADED: SIGHTENGINE credentials missing; marking media safe', {
+      targetType,
+      targetId,
+      itemCount: rawItems.length,
+    });
+
+    const safeItems = rawItems.map((item) => ({
+      url: item.url,
+      publicId: item.publicId || '',
+      status: 'safe' as ModerationStatus,
+      degraded: true,
+    }));
+
+    const meta = {
+      ...(targetRow.moderation_meta && typeof targetRow.moderation_meta === 'object'
+        ? targetRow.moderation_meta
+        : {}),
+      provider: 'none',
+      degraded: true,
+      degradedReason: 'missing_credentials',
+      checkedAt: new Date().toISOString(),
+    };
+
+    await persistTargetModeration('safe', meta, safeItems, false);
+
+    try {
+      await adminClient.from('moderation_logs').insert({
+        target_type: targetType,
+        target_id: targetId,
+        sender_user_id: ownerUserId || null,
+        provider: 'none',
+        decision: 'safe',
+        reason: 'missing_credentials',
+        scores: {},
+        degraded: true,
+      });
+    } catch {
+      // 忽略尚未扩展 target_type 约束的旧库日志写入错误
+    }
+
+    return jsonResponse({
+      success: true,
+      overallStatus: 'safe',
+      degraded: true,
+      recalled: false,
+      provider: 'none',
+      items: safeItems,
+    });
+  }
+
+  // 调用 Sightengine API 逐张检测
+  const results: Array<{
+    url: string;
+    publicId?: string;
+    status: ModerationStatus;
+    reason?: string;
+    cloudinaryDeleted?: boolean;
+    degraded?: boolean;
+  }> = [];
+
+  let anyBlocked = false;
+  let blockedReason = '';
+
+  for (const item of rawItems) {
+    try {
+      const apiUrl = new URL('https://api.sightengine.com/1.0/check.json');
+      apiUrl.searchParams.set('models', 'nudity-2.1,gore-2.0');
+      apiUrl.searchParams.set('url', item.url);
+      apiUrl.searchParams.set('api_user', sightengineUser);
+      apiUrl.searchParams.set('api_secret', sightengineSecret);
+
+      const resp = await fetch(apiUrl.toString(), { method: 'GET' });
+      const data = (await resp.json()) as SightengineResponse;
+
+      if (!resp.ok || data.status !== 'success') {
+        console.warn('[moderate-media] sightengine returned non-success, degrading item to safe:', data);
+        results.push({ url: item.url, publicId: item.publicId, status: 'safe', degraded: true });
+        await adminClient.from('moderation_logs').insert({
+          target_type: targetType,
+          target_id: targetId,
+          sender_user_id: ownerUserId || null,
+          provider: 'sightengine',
+          decision: 'safe',
+          reason: data.error?.message || `http_${resp.status}`,
+          scores: {},
+          cloudinary_public_id: item.publicId || null,
+          degraded: true,
+        });
+        continue;
+      }
+
+      const decision = evaluateSightengineDecision(data);
+      let cloudinaryDeleted = false;
+
+      if (decision.status === 'blocked') {
+        anyBlocked = true;
+        blockedReason = blockedReason || decision.reason || '图片涉嫌严重违规';
+        if (item.publicId) {
+          cloudinaryDeleted = await destroyCloudinaryImage(
+            item.publicId,
+            cloudName,
+            cloudApiKey,
+            cloudApiSecret
+          );
+        }
+      }
+
+      results.push({
+        url: decision.status === 'blocked' ? '' : item.url,
+        publicId: item.publicId,
+        status: decision.status,
+        reason: decision.reason,
+        cloudinaryDeleted,
+      });
+
+      await adminClient.from('moderation_logs').insert({
+        target_type: targetType,
+        target_id: targetId,
+        sender_user_id: ownerUserId || null,
+        provider: 'sightengine',
+        decision: decision.status,
+        reason: decision.reason || null,
+        scores: decision.scores,
+        cloudinary_public_id: item.publicId || null,
+        cloudinary_deleted: cloudinaryDeleted,
+        degraded: false,
+      });
+    } catch (err) {
+      console.error('[moderate-media] item check error, degrading to safe:', err);
+      results.push({ url: item.url, publicId: item.publicId, status: 'safe', degraded: true });
+    }
+  }
+
+  const overallStatus = aggregateStatus(results.map((r) => r.status));
+  const checkedAt = new Date().toISOString();
+  let recalled = false;
+
+  const updatedMeta = {
+    ...(targetRow.moderation_meta && typeof targetRow.moderation_meta === 'object'
+      ? targetRow.moderation_meta
+      : {}),
+    provider: 'sightengine',
+    degraded: results.some((r) => r.degraded),
+    reason: blockedReason || results.find((r) => r.reason)?.reason || undefined,
+    checkedAt,
+  };
+
+  recalled = anyBlocked;
+  await persistTargetModeration(overallStatus, updatedMeta, results, anyBlocked);
+
+  // 若存在 blocked 图片且尚未警告过，则向发送者推送系统警告通知（幂等）
+  const alreadyWarned = Boolean(
+    targetRow.moderation_meta &&
+      typeof targetRow.moderation_meta === 'object' &&
+      (targetRow.moderation_meta as Record<string, unknown>).warnedAt
+  );
+  if (anyBlocked && ownerUserId && !alreadyWarned) {
+    const sceneLabel =
+      targetType === 'message'
+        ? '群聊图片消息'
+        : targetType === 'private_message'
+        ? '好友私聊图片'
+        : targetType === 'ai_message'
+        ? 'AI 对话图片'
+        : '动态配图';
+    const warnMsg = `您发送的${sceneLabel}因「${blockedReason || '涉嫌严重违规'}」已被系统自动移除并撤回。请遵守万物阁社区规范，多次违规可能导致禁言或封禁。`;
+    await adminClient.from('notifications').insert({
+      user_id: ownerUserId,
+      type: 'moderation_warning',
+      title: '内容安全处置警告',
+      message: warnMsg,
+      content: warnMsg,
+      metadata: {
+        targetType,
+        targetId,
+        reason: blockedReason || '严重违规',
+        severity: 'blocked',
+      },
+    });
+
+    await persistTargetModeration(
+      overallStatus,
+      { ...updatedMeta, warnedAt: checkedAt },
+      results,
+      anyBlocked
+    );
+  }
+
+  return jsonResponse({
+    success: true,
+    overallStatus,
+    degraded: results.some((r) => r.degraded),
+    recalled,
+    provider: 'sightengine',
+    items: results,
+  });
+});

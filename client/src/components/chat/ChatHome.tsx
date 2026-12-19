@@ -1,7 +1,7 @@
 // client/src/components/chat/ChatHome.tsx
 import React, { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
-import { motion, AnimatePresence, type PanInfo } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { Joyride, type Step as JoyrideStep, type EventData } from 'react-joyride';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useLongPress } from '../../hooks/useLongPress';
@@ -16,7 +16,14 @@ import ChatInput from './ChatInput';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
-import { isSelfAuthoredMessage } from '../../services/notificationHelpers';
+import { isGroupChatMessageSelf, isSelfAuthoredMessage } from '../../services/notificationHelpers';
+import {
+  getCachedRoomPersonas,
+  getCachedRoomSpeakerId,
+  getEffectiveIdentityFallback,
+  setCachedRoomSpeakerId,
+  updateIdentitySnapshot,
+} from '../../services/identitySnapshot';
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
@@ -24,7 +31,10 @@ import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
 import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
-import PatPanel from './PatPanel';
+import PatPanel, { type PatSendPayload } from './PatPanel';
+import { buildAiPatPrompt } from '../../utils/patActions';
+import { buildMentionPayload, hasExactAtMention } from '../../utils/mentionHelper';
+import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
 import { smartConvert } from '../../services/translateApi';
 import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff, Upload } from 'lucide-react';
 import { parseReplyPreview } from '../../utils/replyPreview';
@@ -51,6 +61,14 @@ import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
 import { useI18n } from '../../i18n/I18nContext';
 import AddFriendModal from '../friends/AddFriendModal';
+import { applyRoomWordFilter, maskBannedWords } from '../../utils/bannedWordFilter';
+import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
+import {
+  requestMediaModeration,
+  type MediaModerationStatus,
+} from '../../services/moderationService';
+import SafeImage from '../common/SafeImage';
+import ImageLightbox, { type LightboxImage } from '../common/ImageLightbox';
 import FriendRequests from '../friends/FriendRequests';
 import {
   chatArchiveDb,
@@ -215,10 +233,12 @@ const ReplyPreviewBar: React.FC<{
         </svg>
       )}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">回复消息</span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 truncate">
+            {replyTo.senderName ? `回复 ${replyTo.senderName}` : '回复消息'}
+          </span>
           {preview.badge && (
-            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">· {preview.badge}</span>
+            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">· {preview.badge}</span>
           )}
         </div>
         <p className="text-xs text-slate-600 dark:text-slate-300 truncate leading-snug">
@@ -254,18 +274,41 @@ const MessageBubble: React.FC<{
     msgId: string,
     ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
   ) => void;
-}> = React.memo(({ message, isSelf, isMobile, navigate, selectedPersona, onLongPress, onReply, onRegisterTranslate }) => {
-  const urls = extractUrls(message.content);
-  const [swipeOffset, setSwipeOffset] = useState(0);
+  roomBannedWords?: readonly string[];
+  onOpenImageLightbox?: (url: string, alt?: string) => void;
+  onOpenPat?: (target: {
+    id: string;
+    name: string;
+    userId?: string;
+    isAi?: boolean;
+    category?: string;
+    roleMode?: string;
+    aiOrigin?: string | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number | null;
+  }) => void;
+  onJumpToMessage?: (messageId: string) => void;
+}> = React.memo(({ message, isSelf, isMobile, navigate, selectedPersona, onLongPress, onReply, onRegisterTranslate, roomBannedWords, onOpenImageLightbox, onOpenPat, onJumpToMessage }) => {
+  const maskedContent = useMemo(
+    () => applyRoomWordFilter(message.content, roomBannedWords),
+    [message.content, roomBannedWords]
+  );
+  const urls = extractUrls(maskedContent);
   const dragRef = useRef<HTMLDivElement>(null);
-  
-  const [showPatPanel, setShowPatPanel] = useState(false);
-  const [patTarget, setPatTarget] = useState<{ id: string; name: string } | null>(null);
+  const swipeIconRef = useRef<HTMLDivElement>(null);
+  const swipeStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    dx: number;
+    axis: 'none' | 'x' | 'y';
+  }>({ active: false, pointerId: null, startX: 0, startY: 0, dx: 0, axis: 'none' });
   const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDoubleClickRef = useRef(false);
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({
-      content: message.content,
+      content: maskedContent,
       isAudio: message.isAudio,
       isOwn: isSelf,
     });
@@ -355,79 +398,141 @@ const MessageBubble: React.FC<{
   const handleDoubleClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    
+
     if (clickTimeoutRef.current) {
       clearTimeout(clickTimeoutRef.current);
       clickTimeoutRef.current = null;
     }
-    
+
     isDoubleClickRef.current = true;
-    
-    if (message.isRecalled || isAiReply) {
+
+    if (message.isRecalled) {
       setTimeout(() => { isDoubleClickRef.current = false; }, 300);
       return;
     }
-    
-    const roomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
-    if (!roomId) {
+
+    const rId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
+    if (!rId) {
       setTimeout(() => { isDoubleClickRef.current = false; }, 300);
       return;
     }
-    
-    setPatTarget({
-      id: message.personaId?._id || '',
-      name: getSenderDisplayName()
+
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    const targetId = String(
+      (isAiReply ? message.aiPersonaId || message.metadata?.aiPersonaId : null) ||
+        pObj?._id ||
+        ''
+    );
+    const targetUserId = typeof message.userId === 'object' ? message.userId?._id : undefined;
+
+    onOpenPat?.({
+      id: targetId,
+      name: getSenderDisplayName(),
+      userId: isAiReply ? undefined : targetUserId,
+      isAi: isAiReply,
+      category: isAiReply ? 'ai' : pObj?.category,
+      roleMode: pObj?.roleMode,
+      aiOrigin: pObj?.aiOrigin ?? (message.metadata?.personaAiOrigin as string | null) ?? null,
+      instanceNumber: pObj?.instanceNumber ?? (message.metadata?.personaInstanceNumber as number | null) ?? null,
+      sameNameNumber: pObj?.sameNameNumber ?? null,
     });
-    setShowPatPanel(true);
-    
-    setTimeout(() => { isDoubleClickRef.current = false; }, 500);
-  }, [message, getSenderDisplayName, isAiReply]);
 
-  const handleDrag = useCallback((_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    const maxOffset = 80;
-    if (isSelf) {
-      const newOffset = Math.max(-maxOffset, Math.min(0, info.offset.x));
-      setSwipeOffset(newOffset);
-    } else {
-      const newOffset = Math.min(maxOffset, Math.max(0, info.offset.x));
-      setSwipeOffset(newOffset);
+    setTimeout(() => { isDoubleClickRef.current = false; }, 400);
+  }, [message, getSenderDisplayName, isAiReply, onOpenPat]);
+
+  // ========== 轴锁定丝滑滑动回复（零 React 重渲染，不抢占纵向滚动，不回弹打架） ==========
+  const applySwipeVisual = useCallback((dx: number, animated: boolean) => {
+    const bubbleEl = dragRef.current;
+    const iconEl = swipeIconRef.current;
+    const transition = animated ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    if (bubbleEl) {
+      bubbleEl.style.transition = transition;
+      bubbleEl.style.transform = dx === 0 ? '' : `translate3d(${dx}px, 0, 0)`;
     }
-  }, [isSelf]);
+    if (iconEl) {
+      const progress = Math.min(1, Math.abs(dx) / 52);
+      iconEl.style.transition = animated ? 'opacity 180ms ease, transform 180ms ease' : 'none';
+      iconEl.style.opacity = String(progress);
+      iconEl.style.transform = `translateY(-50%) scale(${0.65 + progress * 0.35})`;
+    }
+  }, []);
 
-  const handleDragEnd = useCallback(() => {
-    const threshold = 50;
-    if (Math.abs(swipeOffset) >= threshold) {
-      onReply(message);
-      if (window.navigator && window.navigator.vibrate) {
-        window.navigator.vibrate(50);
+  const handleTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1 || message.isRecalled) return;
+    const t0 = e.touches[0];
+    swipeStateRef.current = {
+      active: true,
+      pointerId: null,
+      startX: t0.clientX,
+      startY: t0.clientY,
+      dx: 0,
+      axis: 'none',
+    };
+  }, [message.isRecalled]);
+
+  const handleTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    const st = swipeStateRef.current;
+    if (!st.active || e.touches.length !== 1) return;
+    const t0 = e.touches[0];
+    const rawDx = t0.clientX - st.startX;
+    const rawDy = t0.clientY - st.startY;
+
+    if (st.axis === 'none') {
+      if (Math.abs(rawDy) > 10 && Math.abs(rawDy) >= Math.abs(rawDx)) {
+        // 判定为纵向滚动，立即放弃横向手势
+        st.axis = 'y';
+        st.active = false;
+        return;
       }
-      toast.success(`回复 ${getSenderDisplayName()}`, { icon: '💬', duration: 1500 });
+      if (Math.abs(rawDx) > 12 && Math.abs(rawDx) > Math.abs(rawDy) * 1.35) {
+        st.axis = 'x';
+      } else {
+        return;
+      }
     }
-    setSwipeOffset(0);
-  }, [swipeOffset, onReply, message, getSenderDisplayName]);
+
+    if (st.axis !== 'x') return;
+
+    const maxDrag = 72;
+    const clampedDx = isSelf
+      ? Math.max(-maxDrag, Math.min(0, rawDx))
+      : Math.min(maxDrag, Math.max(0, rawDx));
+
+    if (clampedDx !== 0) {
+      st.dx = clampedDx;
+      applySwipeVisual(clampedDx, false);
+    }
+  }, [isSelf, applySwipeVisual]);
+
+  const finishSwipe = useCallback(() => {
+    const st = swipeStateRef.current;
+    const finalDx = st.dx;
+    const wasHorizontal = st.axis === 'x';
+    st.active = false;
+    st.axis = 'none';
+    st.dx = 0;
+
+    if (wasHorizontal) {
+      applySwipeVisual(0, true);
+      if (Math.abs(finalDx) >= 52) {
+        onReply(message);
+        if (typeof window !== 'undefined' && window.navigator?.vibrate) {
+          window.navigator.vibrate(30);
+        }
+      }
+    }
+  }, [applySwipeVisual, onReply, message]);
 
   const getBubbleClasses = useCallback(() => {
     if (musicCheck) {
-      return "relative p-0 rounded-xl max-w-full transition-all duration-200 select-text";
+      return "relative p-0 rounded-xl max-w-full transition-shadow duration-200 select-text touch-pan-y";
     }
-    const baseClasses = "relative px-4 py-2.5 rounded-2xl max-w-full transition-all duration-200 select-text";
+    const baseClasses = "relative px-4 py-2.5 rounded-2xl max-w-full transition-shadow duration-200 select-text touch-pan-y";
     if (isSelf) {
       return `${baseClasses} bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-br-md shadow-md`;
     }
     return `${baseClasses} bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-md shadow-sm hover:shadow-md`;
   }, [isSelf, musicCheck]);
-
-  const getBubbleStyle = useCallback((): React.CSSProperties => {
-    if (swipeOffset !== 0) {
-      return {
-        transform: `translateX(${swipeOffset}px)`,
-        transition: 'transform 0.1s ease-out',
-      };
-    }
-    return {};
-  }, [swipeOffset]);
-
-  const roomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
 
   return (
     <>
@@ -500,27 +605,48 @@ const MessageBubble: React.FC<{
               isSelf ? 'flex-row-reverse' : 'flex-row'
             }`}
           >
-            <motion.div
+            {/* 滑动回复提示图标（直接由 ref 控制透明度和缩放） */}
+            <div
+              ref={swipeIconRef}
+              className="pointer-events-none absolute top-1/2 -translate-y-1/2 z-0 flex items-center justify-center"
+              style={{
+                opacity: 0,
+                left: isSelf ? undefined : '-32px',
+                right: isSelf ? '-32px' : undefined,
+              }}
+              aria-hidden="true"
+            >
+              <div className="w-7 h-7 rounded-full bg-blue-500/15 dark:bg-blue-400/20 text-blue-600 dark:text-blue-300 flex items-center justify-center border border-blue-500/20">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+                </svg>
+              </div>
+            </div>
+
+            <div
               ref={dragRef}
-              drag={isMobile ? "x" : false}
-              dragConstraints={{ left: isSelf ? -80 : 0, right: isSelf ? 0 : 80 }}
-              dragElastic={0.5}
-              dragMomentum={false}
-              onDrag={handleDrag}
-              onDragEnd={handleDragEnd}
-              style={getBubbleStyle()}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={finishSwipe}
+              onTouchCancel={finishSwipe}
               className={getBubbleClasses()}
               {...longPressProps}
-              whileHover={{ scale: 1.01 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 25 }}
             >
               {replyPreview && (
-                <div
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (message.replyTo?._id) {
+                      onJumpToMessage?.(message.replyTo._id);
+                    }
+                  }}
                   className={
                     musicCheck
-                      ? 'mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm'
-                      : `mb-2 pb-2 border-b ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
+                      ? 'w-full text-left mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:opacity-90 transition cursor-pointer'
+                      : `w-full text-left mb-2 pb-2 border-b hover:opacity-90 transition cursor-pointer ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
                   }
+                  title="点击定位到被引用消息"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {replyPreview.thumbUrl && (
@@ -543,13 +669,14 @@ const MessageBubble: React.FC<{
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
                         </svg>
                         <span
-                          className={`text-[10px] font-medium ${
+                          className={`text-[10px] font-medium truncate ${
                             musicCheck || !isSelf
                               ? 'text-gray-500 dark:text-gray-400'
                               : 'text-blue-100'
                           }`}
                         >
-                          回复{replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
+                          {message.replyTo?.senderName ? `回复 ${message.replyTo.senderName}` : '回复'}
+                          {replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
                         </span>
                       </div>
                       <p
@@ -559,26 +686,57 @@ const MessageBubble: React.FC<{
                             : 'text-blue-50/95'
                         }`}
                       >
-                        {replyPreview.text}
+                        {applyRoomWordFilter(replyPreview.text, roomBannedWords)}
                       </p>
                     </div>
                   </div>
-                </div>
+                </button>
               )}
-              
-              <TranslatableMessage 
-                content={message.content}
-                isOwn={isSelf}
-                isAudio={message.isAudio}
-                audioUrl={message.audioUrl}
-                audioDuration={message.audioDuration}
-                controller={translation}
-                className={`break-words whitespace-pre-wrap ${
-                  isSelf 
-                    ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
-                    : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
-                }`}
-              />
+
+              {(message.type === 'image' || message.metadata?.imageUrl) ? (
+                <div className="w-[220px] sm:w-[260px]">
+                  <SafeImage
+                    src={
+                      message.moderationStatus === 'blocked'
+                        ? ''
+                        : String(message.metadata?.imageUrl || '')
+                    }
+                    alt="聊天图片"
+                    status={message.moderationStatus || 'safe'}
+                    reason={
+                      typeof message.moderationMeta?.reason === 'string'
+                        ? message.moderationMeta.reason
+                        : undefined
+                    }
+                    aspectClassName="aspect-[4/3]"
+                    onClick={
+                      message.moderationStatus === 'blocked' ||
+                      message.moderationStatus === 'pending' ||
+                      !message.metadata?.imageUrl
+                        ? undefined
+                        : () =>
+                            onOpenImageLightbox?.(
+                              String(message.metadata?.imageUrl),
+                              `${getSenderDisplayName()} 发送的图片`
+                            )
+                    }
+                  />
+                </div>
+              ) : (
+                <TranslatableMessage 
+                  content={maskedContent}
+                  isOwn={isSelf}
+                  isAudio={message.isAudio}
+                  audioUrl={message.audioUrl}
+                  audioDuration={message.audioDuration}
+                  controller={translation}
+                  className={`break-words whitespace-pre-wrap ${
+                    isSelf 
+                      ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
+                      : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
+                  }`}
+                />
+              )}
               
               {!musicCheck && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
               
@@ -587,7 +745,7 @@ const MessageBubble: React.FC<{
                   {formatBubbleTime(new Date(message.createdAt))}
                 </span>
               </div>
-            </motion.div>
+            </div>
 
             <BubbleOuterActions
               isOwn={isSelf}
@@ -597,10 +755,17 @@ const MessageBubble: React.FC<{
           </div>
         </div>
 
-        {isSelf && selectedPersona && (
+        {isSelf && (
           <AvatarFrame
-            avatarUrl={selectedPersona.avatar || ''}
-            frameName={getFrameNameFromUrl(selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame)}
+            avatarUrl={
+              (typeof message.personaId === 'object' && message.personaId?.avatar) ||
+              selectedPersona?.avatar ||
+              DEFAULT_AVATAR_URL
+            }
+            frameName={
+              getFrameName() ||
+              getFrameNameFromUrl(selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame)
+            }
             size="sm"
             className="flex-shrink-0 cursor-pointer"
             onClick={handleClick}
@@ -608,20 +773,6 @@ const MessageBubble: React.FC<{
           />
         )}
       </motion.div>
-
-      {patTarget && roomId && (
-        <PatPanel
-          isOpen={showPatPanel}
-          onClose={() => {
-            setShowPatPanel(false);
-            setPatTarget(null);
-          }}
-          targetPersonaId={patTarget.id}
-          targetPersonaName={patTarget.name}
-          roomId={roomId}
-          onSuccess={() => {}}
-        />
-      )}
     </>
   );
 });
@@ -646,6 +797,8 @@ const VirtualMessageItem: React.FC<{
 const MessageList: React.FC<{
   messages: Message[];
   user: any;
+  currentUserId?: string | null;
+  myPersonaIds?: ReadonlySet<string> | null;
   selectedPersona: Persona | null;
   isMobile: boolean;
   navigate: (path: string) => void;
@@ -665,8 +818,45 @@ const MessageList: React.FC<{
   isRoomOwner?: boolean;
   initialLoadEpoch?: number;
   onInitialScrollSettled?: () => void;
-}> = React.memo(({ messages, user, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false, initialLoadEpoch = 0, onInitialScrollSettled }) => {
+  roomBannedWords?: readonly string[];
+  onOpenImageLightbox?: (url: string, alt?: string) => void;
+  onOpenPat?: (target: {
+    id: string;
+    name: string;
+    userId?: string;
+    isAi?: boolean;
+    category?: string;
+    roleMode?: string;
+    aiOrigin?: string | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number | null;
+  }) => void;
+  onJumpToMessage?: (messageId: string) => void;
+}> = React.memo(({ messages, user, currentUserId, myPersonaIds, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false, initialLoadEpoch = 0, onInitialScrollSettled, roomBannedWords, onOpenImageLightbox, onOpenPat, onJumpToMessage }) => {
   const { t } = useI18n();
+  const effectiveIdentity = useMemo(
+    () =>
+      getEffectiveIdentityFallback({
+        currentUserId: currentUserId || user?.uid || user?._id || null,
+        activePersonaId: selectedPersona?._id || null,
+        myPersonaIds: myPersonaIds || null,
+      }),
+    [currentUserId, user?.uid, user?._id, selectedPersona?._id, myPersonaIds]
+  );
+  const checkIsSelfMessage = useCallback(
+    (msg: Message) =>
+      isGroupChatMessageSelf({
+        rawMsg: msg as unknown as Record<string, unknown>,
+        currentUserId: effectiveIdentity.currentUserId,
+        selectedPersonaId: effectiveIdentity.activePersonaId,
+        myPersonaIds: effectiveIdentity.myPersonaIds,
+      }),
+    [
+      effectiveIdentity.currentUserId,
+      effectiveIdentity.activePersonaId,
+      effectiveIdentity.myPersonaIds,
+    ]
+  );
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
   const translateRegistryRef = useRef<
@@ -763,7 +953,7 @@ const MessageList: React.FC<{
       }
     } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
       // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
-      const isSelf = selectedPersona && lastMsg.personaId?._id === selectedPersona._id;
+      const isSelf = checkIsSelfMessage(lastMsg);
       const container = messagesContainerRef.current;
       const isNearBottom =
         !container ||
@@ -788,7 +978,7 @@ const MessageList: React.FC<{
     };
   }, [
     messages,
-    selectedPersona,
+    checkIsSelfMessage,
     roomId,
     initialUnreadCount,
     lastSeenAt,
@@ -811,7 +1001,7 @@ const MessageList: React.FC<{
   }, []);
 
   const getMenuItems = useCallback((message: Message): MenuItem[] => {
-    const isSelf = selectedPersona && message.personaId?._id === selectedPersona._id;
+    const isSelf = checkIsSelfMessage(message);
     const canRecall = isSelf && !message.isRecalled && (Date.now() - new Date(message.createdAt).getTime()) <= 5 * 60 * 1000;
     const canDelete = isSelf && !message.isDeleted;
     
@@ -819,6 +1009,36 @@ const MessageList: React.FC<{
       { key: 'reply', label: t('chat.reply'), onClick: () => onReply(message) },
       { key: 'share', label: t('chat.share'), onClick: () => handleShare(message) },
     ];
+
+    if (!message.isRecalled && onOpenPat) {
+      const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+      const isAiMsg = Boolean(message.metadata?.isAiReply || message.aiPersonaId || pObj?.isAi);
+      const targetName =
+        pObj?.displayName ||
+        pObj?.name ||
+        (message.metadata?.aiPersonaName as string) ||
+        '对方';
+      const targetId = String(
+        (isAiMsg ? message.aiPersonaId || message.metadata?.aiPersonaId : null) || pObj?._id || ''
+      );
+      const targetUserId = typeof message.userId === 'object' ? message.userId?._id : undefined;
+      items.splice(1, 0, {
+        key: 'pat',
+        label: '拍一拍',
+        onClick: () =>
+          onOpenPat({
+            id: targetId,
+            name: targetName,
+            userId: isAiMsg ? undefined : targetUserId,
+            isAi: isAiMsg,
+            category: isAiMsg ? 'ai' : pObj?.category,
+            roleMode: pObj?.roleMode,
+            aiOrigin: pObj?.aiOrigin ?? (message.metadata?.personaAiOrigin as string | null) ?? null,
+            instanceNumber: pObj?.instanceNumber ?? (message.metadata?.personaInstanceNumber as number | null) ?? null,
+            sameNameNumber: pObj?.sameNameNumber ?? null,
+          }),
+      });
+    }
 
     const translateCtrl = message._id ? translateRegistryRef.current.get(message._id) : undefined;
     if (translateCtrl?.isTranslatable) {
@@ -849,7 +1069,7 @@ const MessageList: React.FC<{
     }
     
     return items;
-  }, [selectedPersona, onReply, handleShare, onRecall, onDeleteSelf, roomId, isRoomAdmin, isRoomOwner, pinnedMessages, onPinMessage, onUnpinMessage, t]);
+  }, [checkIsSelfMessage, onReply, onOpenPat, handleShare, onRecall, onDeleteSelf, roomId, isRoomAdmin, isRoomOwner, pinnedMessages, onPinMessage, onUnpinMessage, t]);
 
   const handleTranslate = useCallback(async (content: string, msgId: string) => {
     if (translatingMsgId === msgId) return;
@@ -948,27 +1168,39 @@ const MessageList: React.FC<{
                 }
                 
                 if (msg.isPat === true) {
+                  const patIcon = typeof msg.patData?.icon === 'string' && msg.patData.icon ? msg.patData.icon : '✨';
                   return (
                     <motion.div 
                       variants={patMessageVariants}
                       initial="hidden"
                       animate="visible"
                       exit="exit"
-                      className="flex justify-center my-1"
+                      className="flex justify-center my-1.5 px-4"
                     >
-                      <motion.span 
-                        whileHover={{ scale: 1.02 }}
-                        className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full cursor-default shadow-sm"
-                      >
-                        ✨ {msg.content} ✨
-                      </motion.span>
+                      <span className="max-w-full text-center text-xs text-purple-700 dark:text-purple-300 bg-purple-50/90 dark:bg-purple-900/35 border border-purple-200/70 dark:border-purple-700/40 px-3.5 py-1 rounded-full cursor-default shadow-sm break-words">
+                        <span className="mr-1">{patIcon}</span>
+                        <span>{applyRoomWordFilter(msg.content, roomBannedWords)}</span>
+                      </span>
                     </motion.div>
                   );
                 }
                 
                 if (msg.isAction) {
                   const pObj = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId : null;
-                  const senderName = pObj?.displayName || pObj?.name || '未知用户';
+                  const isActionAi = Boolean(msg.metadata?.isAiReply || msg.aiPersonaId || pObj?.isAi);
+                  const senderName = formatPersonaNameWithNumber(
+                    {
+                      name: pObj?.name || (msg.metadata?.aiPersonaName as string) || undefined,
+                      displayName: pObj?.displayName || (msg.metadata?.personaDisplayName as string) || undefined,
+                      category: isActionAi ? 'ai' : pObj?.category ?? (msg.metadata?.personaCategory as string | undefined),
+                      roleMode: pObj?.roleMode ?? (msg.metadata?.personaRoleMode as string | undefined),
+                      aiOrigin: pObj?.aiOrigin ?? (msg.metadata?.personaAiOrigin as string | null | undefined),
+                      isAi: isActionAi,
+                      instanceNumber: pObj?.instanceNumber ?? (msg.metadata?.personaInstanceNumber as number | null | undefined),
+                      sameNameNumber: pObj?.sameNameNumber,
+                    },
+                    '未知用户'
+                  );
                   return (
                     <motion.div 
                       variants={messageVariants}
@@ -977,7 +1209,7 @@ const MessageList: React.FC<{
                       className="flex justify-center my-1"
                     >
                       <span className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full">
-                        * {senderName} {msg.content} *
+                        * {senderName} {applyRoomWordFilter(msg.content, roomBannedWords)} *
                       </span>
                     </motion.div>
                   );
@@ -987,7 +1219,7 @@ const MessageList: React.FC<{
                 if ((msg as any).isEmoji && (msg as any).emojiUrl) {
                   const pObj = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId : null;
                   const pId = pObj?._id || (typeof msg.personaId === 'string' ? msg.personaId : undefined);
-                  const isSelf = selectedPersona && pId === selectedPersona._id;
+                  const isSelf = checkIsSelfMessage(msg);
                   const senderName = pObj?.displayName || pObj?.name || '未知用户';
                   const avatarUrl = pObj?.avatar || DEFAULT_AVATAR_URL;
                   const frameName = getFrameNameFromUrl(pObj?.avatarFrame || pObj?.equipped?.avatarFrame);
@@ -1012,10 +1244,19 @@ const MessageList: React.FC<{
                       )}
                       
                       <div className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
-                        <div className={`flex items-center gap-2 mb-1 ${isSelf ? 'justify-end' : ''}`}>
+                        <div className={`flex items-center flex-wrap gap-1.5 mb-1 ${isSelf ? 'justify-end' : ''}`}>
                           <span className="text-xs font-medium text-gray-600 dark:text-gray-400">
                             {senderName}
                           </span>
+                          {pObj && (
+                            <RoleIdentityBadges
+                              category={pObj.category}
+                              roleMode={pObj.roleMode}
+                              aiOrigin={pObj.aiOrigin}
+                              instanceNumber={pObj.instanceNumber}
+                              sameNameNumber={pObj.sameNameNumber}
+                            />
+                          )}
                           {(msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self') && (
                             <SpeakModeTag mode="self" />
                           )}
@@ -1030,10 +1271,15 @@ const MessageList: React.FC<{
                         />
                       </div>
                       
-                      {isSelf && selectedPersona && (
+                      {isSelf && (pObj || selectedPersona) && (
                         <AvatarFrame
-                          avatarUrl={selectedPersona.avatar || ''}
-                          frameName={getFrameNameFromUrl(selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame)}
+                          avatarUrl={pObj?.avatar || selectedPersona?.avatar || DEFAULT_AVATAR_URL}
+                          frameName={getFrameNameFromUrl(
+                            pObj?.avatarFrame ||
+                              pObj?.equipped?.avatarFrame ||
+                              selectedPersona?.avatarFrame ||
+                              selectedPersona?.equipped?.avatarFrame
+                          )}
                           size="sm"
                           className="flex-shrink-0 cursor-pointer"
                         />
@@ -1048,8 +1294,7 @@ const MessageList: React.FC<{
                   try {
                     giftData = JSON.parse(msg.content);
                   } catch { return null; }
-                  const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
-                  const isSelf = selectedPersona && pId === selectedPersona._id;
+                  const isSelf = checkIsSelfMessage(msg);
                   return (
                     <motion.div
                       key={msg._id}
@@ -1078,8 +1323,7 @@ const MessageList: React.FC<{
                   try {
                     redpacketData = JSON.parse(msg.content);
                   } catch { return null; }
-                  const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
-                  const isSelf = selectedPersona && pId === selectedPersona._id;
+                  const isSelf = checkIsSelfMessage(msg);
                   const expiresAt = redpacketData.expiresAt || redpacketData.expiresAt;
                   const isExpired = new Date() > new Date(expiresAt);
                   const isFinished = redpacketData.status === 'finished';
@@ -1113,8 +1357,7 @@ const MessageList: React.FC<{
                   );
                 }
                 
-                const pId = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId._id : (typeof msg.personaId === 'string' ? msg.personaId : undefined);
-                const isSelf = Boolean(selectedPersona && pId === selectedPersona._id && !msg.metadata?.isAiReply);
+                const isSelf = checkIsSelfMessage(msg);
                 
                 return (
                   <MessageBubble
@@ -1129,6 +1372,10 @@ const MessageList: React.FC<{
                     onLongPress={handleMessageLongPress}
                     onReply={onReply}
                     onRegisterTranslate={registerTranslateControl}
+                    roomBannedWords={roomBannedWords}
+                    onOpenImageLightbox={onOpenImageLightbox}
+                    onOpenPat={onOpenPat}
+                    onJumpToMessage={onJumpToMessage}
                   />
                 );
               })()}
@@ -1187,9 +1434,20 @@ const ChatHome = () => {
   const currentRoomIdRef = useRef<string | null>(null);
   const selectedRoomRef = useRef<Room | null>(null);
   const selectedPersonaRef = useRef<Persona | null>(null);
-  const currentUserIdRef = useRef<string | null>(userInfo?._id ? String(userInfo._id) : null);
-  const myPersonaIdsRef = useRef<Set<string>>(new Set());
-  const [authChecked, setAuthChecked] = useState(Boolean(userInfo));
+  const initialIdentityFallback = useMemo(
+    () =>
+      getEffectiveIdentityFallback({
+        currentUserId: userInfo?._id ? String(userInfo._id) : null,
+        myPersonaIds: (myAccountPersonas || []).map((p) => String(p._id)).filter(Boolean),
+      }),
+    [userInfo?._id, myAccountPersonas]
+  );
+  const currentUserIdRef = useRef<string | null>(initialIdentityFallback.currentUserId);
+  const myPersonaIdsRef = useRef<Set<string>>(initialIdentityFallback.myPersonaIds);
+  const myAccountPersonasRef = useRef<Persona[]>(myAccountPersonas || []);
+  const [authChecked, setAuthChecked] = useState(
+    Boolean(userInfo || initialIdentityFallback.currentUserId)
+  );
   const [user, setUser] = useState<any>(() =>
     userInfo ? { ...userInfo, uid: userInfo._id } : null
   );
@@ -1198,7 +1456,7 @@ const ChatHome = () => {
   const [selectedPersona, setSelectedPersona] = useState<Persona | null>(null);
   const [roomPersonas, setRoomPersonas] = useState<Persona[]>([]);
   const [showChatWindow, setShowChatWindow] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !userInfo);
   const [error, setError] = useState('');
   const [isRoomAdmin, setIsRoomAdmin] = useState(false);
   const [isRoomOwner, setIsRoomOwner] = useState(false);
@@ -1213,12 +1471,30 @@ const ChatHome = () => {
     return Boolean(getDraft<{ isOpen?: boolean }>(CREATE_ROOM_DRAFT_KEY)?.isOpen) || hasCropResult(CREATE_ROOM_CROP_SCOPE);
   });
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
+  const [pendingReplyMention, setPendingReplyMention] = useState<{ token: number; name: string } | null>(null);
+  const [patPanelTarget, setPatPanelTarget] = useState<{
+    id: string;
+    name: string;
+    userId?: string;
+    isAi?: boolean;
+    category?: string;
+    roleMode?: string;
+    aiOrigin?: string | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number | null;
+  } | null>(null);
   const [roomAiMembers, setRoomAiMembers] = useState<RoomAiMember[]>([]);
   const [aiThinkingNames, setAiThinkingNames] = useState<string[]>([]);
+  const inFlightAiTriggerKeysRef = useRef<Set<string>>(new Set());
+  const lastAiTriggerAtRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     selectedRoomRef.current = selectedRoom;
   }, [selectedRoom]);
+
+  useEffect(() => {
+    myAccountPersonasRef.current = myAccountPersonas || [];
+  }, [myAccountPersonas]);
 
   useEffect(() => {
     selectedPersonaRef.current = selectedPersona;
@@ -1228,17 +1504,25 @@ const ChatHome = () => {
   }, [selectedPersona]);
 
   useEffect(() => {
-    currentUserIdRef.current = user?.uid || user?._id || userInfo?._id || null;
-  }, [user?.uid, user?._id, userInfo?._id]);
+    currentUserIdRef.current =
+      user?.uid || user?._id || userInfo?._id || initialIdentityFallback.currentUserId || null;
+  }, [user?.uid, user?._id, userInfo?._id, initialIdentityFallback.currentUserId]);
+
+  const myPersonaIdSet = useMemo(() => {
+    const fallback = getEffectiveIdentityFallback({
+      currentUserId: user?.uid || user?._id || userInfo?._id || null,
+      activePersonaId: selectedPersona?._id || null,
+      myPersonaIds: [
+        ...(myAccountPersonas || []).map((p) => String(p._id)).filter(Boolean),
+        ...(roomPersonas || []).map((p) => String(p._id)).filter(Boolean),
+      ],
+    });
+    return fallback.myPersonaIds;
+  }, [user?.uid, user?._id, userInfo?._id, myAccountPersonas, roomPersonas, selectedPersona?._id]);
 
   useEffect(() => {
-    const ids = new Set<string>();
-    for (const p of myAccountPersonas || []) {
-      if (p?._id) ids.add(String(p._id));
-    }
-    if (selectedPersona?._id) ids.add(String(selectedPersona._id));
-    myPersonaIdsRef.current = ids;
-  }, [myAccountPersonas, selectedPersona?._id]);
+    myPersonaIdsRef.current = myPersonaIdSet;
+  }, [myPersonaIdSet]);
   const [speakerMode, setSpeakerMode] = useState<'character' | 'self'>(() => {
     try {
       return localStorage.getItem('omnige_speaker_mode') === 'self' ? 'self' : 'character';
@@ -1772,6 +2056,66 @@ const ChatHome = () => {
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [pinnedMessages, setPinnedMessages] = useState<any[]>([]);
   const [typingUsers, setTypingUsers] = useState<Record<string, { name: string; timestamp: number }>>({});
+  const [chatLightbox, setChatLightbox] = useState<{ isOpen: boolean; images: LightboxImage[] }>({
+    isOpen: false,
+    images: [],
+  });
+
+  // 实时监听当前房间消息更新（例如后端敏感图审核从 pending -> warning/blocked + 自动撤回）
+  useEffect(() => {
+    const activeRoomId = selectedRoom?._id;
+    if (!activeRoomId || !/^[0-9a-f-]{36}$/i.test(activeRoomId)) return;
+
+    const channel = supabase
+      .channel(`room_messages_moderation_${activeRoomId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `room_id=eq.${activeRoomId}`,
+        },
+        (payload) => {
+          const row = payload.new as Record<string, any> | undefined;
+          if (!row?.id) return;
+          const msgId = String(row.id);
+          const rawStatus = String(row.moderation_status || 'safe');
+          const status: MediaModerationStatus =
+            rawStatus === 'pending' ||
+            rawStatus === 'warning' ||
+            rawStatus === 'blocked' ||
+            rawStatus === 'safe'
+              ? rawStatus
+              : 'safe';
+          setMessages((prev) =>
+            prev.map((m) =>
+              m._id === msgId
+                ? {
+                    ...m,
+                    isRecalled: row.is_recalled != null ? Boolean(row.is_recalled) : m.isRecalled,
+                    content: row.content != null ? String(row.content) : m.content,
+                    moderationStatus: status,
+                    moderationMeta:
+                      row.moderation_meta && typeof row.moderation_meta === 'object'
+                        ? (row.moderation_meta as Record<string, unknown>)
+                        : m.moderationMeta,
+                    metadata:
+                      row.metadata && typeof row.metadata === 'object'
+                        ? (row.metadata as Record<string, any>)
+                        : m.metadata,
+                  }
+                : m
+            )
+          );
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [selectedRoom?._id]);
 
   // 监听 typingUsers 定时清除过期状态
   useEffect(() => {
@@ -2075,11 +2419,7 @@ const ChatHome = () => {
   }, []);
 
   const saveRoomSpeakerPersona = useCallback((targetRoomId: string, personaId: string) => {
-    try {
-      localStorage.setItem(`omnige_room_speaker_${targetRoomId}`, personaId);
-    } catch {
-      // ignore storage errors
-    }
+    setCachedRoomSpeakerId(targetRoomId, personaId, currentUserIdRef.current);
   }, []);
 
   const loadRoomPersonas = useCallback(async () => {
@@ -2090,6 +2430,28 @@ const ChatHome = () => {
       setSelectedPersona(null);
       return;
     }
+
+    const uid = currentUserIdRef.current;
+    const storedRoomPid = getCachedRoomSpeakerId(targetRoomId, uid);
+    const cachedJoined = getCachedRoomPersonas(targetRoomId, uid);
+    const fallbackSeed =
+      cachedJoined.length > 0
+        ? cachedJoined
+        : storedRoomPid
+        ? myAccountPersonasRef.current.filter((p) => p._id === storedRoomPid)
+        : [];
+
+    if (fallbackSeed.length > 0) {
+      setRoomPersonas(fallbackSeed);
+      setAvailablePersonas(fallbackSeed);
+      const currentObj = selectedPersonaRef.current;
+      const instantPick =
+        (currentObj && fallbackSeed.find((p) => p._id === currentObj._id)) ||
+        (storedRoomPid && fallbackSeed.find((p) => p._id === storedRoomPid)) ||
+        fallbackSeed[0];
+      setSelectedPersona(instantPick);
+    }
+
     try {
       const joined = await roomApi.getMyRoomJoinedPersonas(targetRoomId);
       if (selectedRoomRef.current?._id !== targetRoomId) return;
@@ -2099,27 +2461,38 @@ const ChatHome = () => {
 
       if (joined.length === 0) {
         setSelectedPersona(null);
+        if (uid) {
+          updateIdentitySnapshot(uid, {
+            roomId: targetRoomId,
+            roomJoinedPersonas: [],
+            roomSpeakerPersonaId: null,
+          });
+        }
         return;
       }
 
-      let storedRoomPid: string | null = null;
-      try {
-        storedRoomPid = localStorage.getItem(`omnige_room_speaker_${targetRoomId}`);
-      } catch {
-        storedRoomPid = null;
-      }
-
+      const latestStoredRoomPid = getCachedRoomSpeakerId(targetRoomId, uid);
       const currentPersonaObj = selectedPersonaRef.current;
       const preferredPersona =
         (currentPersonaObj && joined.find((p) => p._id === currentPersonaObj._id)) ||
-        (storedRoomPid && joined.find((p) => p._id === storedRoomPid)) ||
+        (latestStoredRoomPid && joined.find((p) => p._id === latestStoredRoomPid)) ||
         joined[0];
       setSelectedPersona(preferredPersona);
+
+      if (uid) {
+        updateIdentitySnapshot(uid, {
+          roomId: targetRoomId,
+          roomJoinedPersonas: joined,
+          roomSpeakerPersonaId: preferredPersona?._id || null,
+        });
+      }
     } catch (error) {
       console.error('加载群内已加入角色失败:', error);
-      setRoomPersonas([]);
-      setAvailablePersonas([]);
-      setSelectedPersona(null);
+      if (fallbackSeed.length === 0) {
+        setRoomPersonas([]);
+        setAvailablePersonas([]);
+        setSelectedPersona(null);
+      }
     }
   }, [selectedRoom?._id]);
 
@@ -2211,14 +2584,290 @@ const ChatHome = () => {
     }
   }, []);
 
+  const handleJumpToMessage = useCallback((targetMsgId: string) => {
+    if (!targetMsgId) return;
+    const el = document.getElementById(`msg-${targetMsgId}`);
+    if (!el) {
+      toast('原消息不在当前已加载范围内，可上滑加载更多历史记录', { duration: 2200 });
+      return;
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('ring-2', 'ring-blue-400/70', 'rounded-2xl', 'bg-blue-50/40', 'dark:bg-blue-900/20', 'transition-colors');
+    window.setTimeout(() => {
+      el.classList.remove('ring-2', 'ring-blue-400/70', 'rounded-2xl', 'bg-blue-50/40', 'dark:bg-blue-900/20');
+    }, 1400);
+  }, []);
+
+  const handleOpenPat = useCallback(
+    (target: {
+      id: string;
+      name: string;
+      userId?: string;
+      isAi?: boolean;
+      category?: string;
+      roleMode?: string;
+      aiOrigin?: string | null;
+      instanceNumber?: number | null;
+      sameNameNumber?: number | null;
+    }) => {
+      if (!selectedRoom) return;
+      const matchedAi = roomAiMembers.find((member) => {
+        const aiId = member.aiPersona._id;
+        const linkedId = member.aiPersona.linkedPersonaId || '';
+        const aiName = (member.aiPersona.name || '').trim().toLowerCase();
+        return (
+          (target.id && (target.id === aiId || (linkedId && target.id === linkedId))) ||
+          (target.isAi && aiName && aiName === target.name.trim().toLowerCase())
+        );
+      });
+      if (matchedAi) {
+        setPatPanelTarget({
+          ...target,
+          id: matchedAi.aiPersona._id,
+          name: matchedAi.aiPersona.name,
+          isAi: true,
+          category: 'ai',
+          aiOrigin: matchedAi.aiPersona.aiOrigin,
+          instanceNumber:
+            matchedAi.aiPersona.aiOrigin === 'public'
+              ? matchedAi.aiPersona.instanceNumber ?? null
+              : null,
+          sameNameNumber: null,
+        });
+      } else {
+        setPatPanelTarget(target);
+      }
+    },
+    [selectedRoom, roomAiMembers]
+  );
+
   const handleReply = useCallback((message: Message) => {
     setReplyToMessage(message);
-    toast.success(`正在回复 ${message.personaId?.displayName || message.personaId?.name}`, { icon: '💬', duration: 2000 });
+    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+    const isAiMsg = Boolean(message.metadata?.isAiReply || message.aiPersonaId || pObj?.isAi);
+    const rawName = (
+      pObj?.displayName ||
+      pObj?.name ||
+      (message.metadata?.aiPersonaName as string) ||
+      ''
+    ).trim();
+    if (rawName) {
+      const formattedTarget = formatPersonaNameWithNumber({
+        name: pObj?.name || (message.metadata?.aiPersonaName as string) || rawName,
+        displayName: pObj?.displayName || (message.metadata?.aiPersonaName as string) || rawName,
+        category: isAiMsg ? 'ai' : pObj?.category ?? (message.metadata?.personaCategory as string | undefined),
+        roleMode: pObj?.roleMode ?? (message.metadata?.personaRoleMode as string | undefined),
+        aiOrigin: pObj?.aiOrigin ?? (message.metadata?.personaAiOrigin as string | null | undefined),
+        isAi: isAiMsg,
+        instanceNumber: pObj?.instanceNumber ?? (message.metadata?.personaInstanceNumber as number | null | undefined),
+        sameNameNumber: pObj?.sameNameNumber,
+      });
+      setPendingReplyMention({ token: Date.now() + Math.random(), name: formattedTarget });
+    }
   }, []);
 
   const handleCancelReply = useCallback(() => {
     setReplyToMessage(null);
   }, []);
+
+  const triggerAiMemberSafely = useCallback(
+    async (params: {
+      member: RoomAiMember;
+      callerDisplayName: string;
+      callerSpeakerMode: 'character' | 'self';
+      userMessageText: string;
+      reasonLabel: string;
+      cooldownMs?: number;
+      replyToMessage?: Message | null;
+      triggerMessage?: Message | null;
+    }) => {
+      if (!selectedRoom) return;
+      const {
+        member,
+        callerDisplayName,
+        callerSpeakerMode,
+        userMessageText,
+        reasonLabel,
+        cooldownMs = 1500,
+        replyToMessage: quotedMsg,
+        triggerMessage,
+      } = params;
+      const guardKey = `${selectedRoom._id}:${member.aiPersona._id}`;
+      const now = Date.now();
+      const lastAt = lastAiTriggerAtRef.current.get(guardKey) || 0;
+      if (inFlightAiTriggerKeysRef.current.has(guardKey) || now - lastAt < cooldownMs) {
+        return;
+      }
+
+      inFlightAiTriggerKeysRef.current.add(guardKey);
+      lastAiTriggerAtRef.current.set(guardKey, now);
+      setAiThinkingNames((prev) => Array.from(new Set([...prev, member.aiPersona.name])));
+      try {
+        const aiReplies = await groupAiService.triggerGroupAiReply({
+          roomId: selectedRoom._id,
+          roomName: selectedRoom.name,
+          aiPersona: member.aiPersona,
+          callerName: callerDisplayName,
+          callerSpeakerMode,
+          userMessageText,
+          activePersonaName: selectedPersona?.displayName || selectedPersona?.name,
+          replyToMessage: quotedMsg,
+          triggerMessage,
+          onSegmentSent: (segMsg) => {
+            setMessages((prev) => (prev.some((m) => m._id === segMsg._id) ? prev : [...prev, segMsg]));
+          },
+        });
+        if (Array.isArray(aiReplies) && aiReplies.length > 0) {
+          setMessages((prev) => {
+            const existing = new Set(prev.map((m) => m._id));
+            const next = aiReplies.filter((m) => !existing.has(m._id));
+            return next.length > 0 ? [...prev, ...next] : prev;
+          });
+        }
+      } catch (aiErr: any) {
+        if (aiErr instanceof ByokRequiredError) {
+          openQuickByok({
+            reason: `${reasonLabel} @${member.aiPersona.name} 需要先配置个人 AI API Key（仅消耗个人额度）`,
+            onSuccess: () => {
+              inFlightAiTriggerKeysRef.current.delete(guardKey);
+              lastAiTriggerAtRef.current.delete(guardKey);
+              void triggerAiMemberSafely(params);
+            },
+          });
+          return;
+        }
+        console.error('群聊 AI 共演回复失败:', aiErr);
+        toast.error(aiErr?.message || `${member.aiPersona.name} 暂时无法回应`);
+      } finally {
+        inFlightAiTriggerKeysRef.current.delete(guardKey);
+        setAiThinkingNames((prev) => prev.filter((n) => n !== member.aiPersona.name));
+      }
+    },
+    [selectedRoom, selectedPersona, openQuickByok]
+  );
+
+  const handleSendPat = useCallback(
+    async (payload: PatSendPayload) => {
+      if (!selectedRoom || !user) {
+        toast.error('请先选择聊天室');
+        return;
+      }
+      const effectiveMode: 'character' | 'self' = speakerMode;
+      const joinedSpeakerPersona = selectedPersona?._id
+        ? roomPersonas.find((p) => p._id === selectedPersona._id) || null
+        : null;
+      const pid = joinedSpeakerPersona ? joinedSpeakerPersona._id : null;
+      const actorDisplayName =
+        effectiveMode === 'self'
+          ? user?.displayName || user?.username || (selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : payload.actorName || '你')
+          : selectedPersona
+          ? formatPersonaNameWithNumber(selectedPersona)
+          : user?.displayName || user?.username || payload.actorName || '你';
+
+      const activeBannedWords = selectedRoom.bannedWords;
+      const patText =
+        Array.isArray(activeBannedWords) && activeBannedWords.length > 0
+          ? maskBannedWords(payload.renderedText, activeBannedWords).masked
+          : payload.renderedText;
+
+      const actorNum = effectiveMode === 'character' ? resolvePersonaNumber(selectedPersona) : null;
+      const patData = {
+        actionId: payload.action.id,
+        icon: payload.action.icon,
+        name: payload.action.name,
+        pattern: payload.action.pattern,
+        actorName: actorDisplayName,
+        actorPersonaId: pid,
+        actorNumber: actorNum,
+        actorCategory: effectiveMode === 'character' ? selectedPersona?.category ?? null : null,
+        targetPersonaId: payload.targetPersonaId,
+        targetPersonaName: payload.targetPersonaName,
+        targetNumber: payload.targetInstanceNumber ?? null,
+        targetCategory: payload.targetIsAi ? 'ai' : payload.targetCategory ?? null,
+        targetUserId: payload.targetUserId,
+        targetIsAi: Boolean(payload.targetIsAi),
+      };
+
+      const { message } = await roomApi.sendMessageWithReply(selectedRoom._id, patText, pid, {
+        isPat: true,
+        patData,
+        speakMode: effectiveMode,
+        mentions: [
+          {
+            ...(payload.targetUserId ? { userId: payload.targetUserId } : {}),
+            ...(payload.targetPersonaId ? { personaId: payload.targetPersonaId } : {}),
+            name: payload.targetPersonaName,
+            ...(payload.targetIsAi ? { isAi: true } : {}),
+          },
+        ],
+        metadata: {
+          speakerMode: effectiveMode,
+          patData,
+          ...(selectedPersona
+            ? {
+                personaName: selectedPersona.name,
+                personaDisplayName: selectedPersona.displayName || selectedPersona.name,
+                personaAvatar: selectedPersona.avatar,
+                personaCategory: selectedPersona.category,
+                personaRoleMode: selectedPersona.roleMode,
+                personaAiOrigin: selectedPersona.aiOrigin ?? null,
+                personaInstanceNumber: resolvePersonaNumber(selectedPersona),
+                personaAvatarFrame:
+                  selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+              }
+            : {}),
+        },
+      });
+
+      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
+      setMessages((prev) => {
+        const next = prev.some((m) => m._id === message._id) ? prev : [...prev, message];
+        try {
+          localStorage.setItem(`cached_messages_${selectedRoom._id}`, JSON.stringify(next.slice(-40)));
+        } catch {
+          // ignore cache failure
+        }
+        return next;
+      });
+
+      // 若拍的是群内 AI 角色，防抖/防重复触发 AI 回应
+      if (roomAiMembers.length > 0) {
+        const matchedAi = roomAiMembers.find((member) => {
+          const aiId = member.aiPersona._id;
+          const linkedId = member.aiPersona.linkedPersonaId || '';
+          const aiName = (member.aiPersona.name || '').trim().toLowerCase();
+          return (
+            (payload.targetPersonaId &&
+              (payload.targetPersonaId === aiId ||
+                (linkedId && payload.targetPersonaId === linkedId))) ||
+            (payload.targetIsAi && aiName && payload.targetPersonaName.trim().toLowerCase().startsWith(aiName))
+          );
+        });
+        if (matchedAi) {
+          const targetFormattedAiName = formatPersonaNameWithNumber({
+            name: matchedAi.aiPersona.name,
+            category: 'ai',
+            aiOrigin: matchedAi.aiPersona.aiOrigin,
+            isAi: true,
+            instanceNumber: matchedAi.aiPersona.instanceNumber,
+          });
+          void triggerAiMemberSafely({
+            member: matchedAi,
+            callerDisplayName: actorDisplayName,
+            callerSpeakerMode: effectiveMode,
+            userMessageText: buildAiPatPrompt({
+              actorName: actorDisplayName,
+              targetName: targetFormattedAiName,
+              patText,
+            }),
+            reasonLabel: '拍一拍召唤',
+            cooldownMs: 2500,
+          });
+        }
+      }
+    },
+    [selectedRoom, user, speakerMode, selectedPersona, roomPersonas, roomAiMembers, triggerAiMemberSafely]
+  );
 
   const handleSwitchRoomPersona = useCallback(async (persona: Persona) => {
     if (!selectedRoom) return;
@@ -2272,6 +2921,16 @@ const ChatHome = () => {
       messageContent = content;
     }
 
+    // 群敏感词发送前拦截替换（全员生效，含群主/管理员，等长 * 替换）
+    const activeBannedWords = selectedRoom?.bannedWords;
+    if (!isEmoji && Array.isArray(activeBannedWords) && activeBannedWords.length > 0) {
+      const maskResult = maskBannedWords(messageContent, activeBannedWords);
+      if (maskResult.hitCount > 0) {
+        messageContent = maskResult.masked;
+        toast('部分内容命中本群敏感词，已自动替换为 *', { duration: 2200 });
+      }
+    }
+
     const standaloneMusicUrl =
       !isEmoji && !isAction && !forcePlainLink ? extractStandaloneMusicUrl(content) : null;
     if (standaloneMusicUrl) {
@@ -2310,8 +2969,83 @@ const ChatHome = () => {
       );
     }
     
-    const currentReplyId = replyToMessage?._id;
+    const currentReplyMsg = replyToMessage;
+    const currentReplyId = currentReplyMsg?._id;
     setReplyToMessage(null);
+
+    const replyTargetPersonaObj =
+      currentReplyMsg && typeof currentReplyMsg.personaId === 'object' && currentReplyMsg.personaId !== null
+        ? currentReplyMsg.personaId
+        : null;
+    const replyTargetIsAi = Boolean(
+      currentReplyMsg &&
+        (currentReplyMsg.metadata?.isAiReply ||
+          currentReplyMsg.aiPersonaId ||
+          replyTargetPersonaObj?.isAi)
+    );
+    const rawReplyTargetName =
+      replyTargetPersonaObj?.displayName ||
+      replyTargetPersonaObj?.name ||
+      (currentReplyMsg?.metadata?.aiPersonaName as string) ||
+      '';
+    const replyTargetName = rawReplyTargetName
+      ? formatPersonaNameWithNumber({
+          name: replyTargetPersonaObj?.name || (currentReplyMsg?.metadata?.aiPersonaName as string) || rawReplyTargetName,
+          displayName: replyTargetPersonaObj?.displayName || (currentReplyMsg?.metadata?.aiPersonaName as string) || rawReplyTargetName,
+          category: replyTargetIsAi
+            ? 'ai'
+            : replyTargetPersonaObj?.category ?? (currentReplyMsg?.metadata?.personaCategory as string | undefined),
+          roleMode: replyTargetPersonaObj?.roleMode ?? (currentReplyMsg?.metadata?.personaRoleMode as string | undefined),
+          aiOrigin: replyTargetPersonaObj?.aiOrigin ?? (currentReplyMsg?.metadata?.personaAiOrigin as string | null | undefined),
+          isAi: replyTargetIsAi,
+          instanceNumber:
+            replyTargetPersonaObj?.instanceNumber ??
+            (currentReplyMsg?.metadata?.personaInstanceNumber as number | null | undefined),
+          sameNameNumber: replyTargetPersonaObj?.sameNameNumber,
+        })
+      : '';
+    const replyTargetUserId =
+      currentReplyMsg && typeof currentReplyMsg.userId === 'object'
+        ? currentReplyMsg.userId?._id
+        : undefined;
+    const replyTargetPersonaId =
+      (replyTargetIsAi
+        ? currentReplyMsg?.aiPersonaId || (currentReplyMsg?.metadata?.aiPersonaId as string | undefined)
+        : undefined) || replyTargetPersonaObj?._id;
+
+    const mentionCandidates = [
+      ...roomAiMembers.map((m) => ({
+        personaId: m.aiPersona._id,
+        name: formatPersonaNameWithNumber({
+          name: m.aiPersona.name,
+          category: 'ai',
+          aiOrigin: m.aiPersona.aiOrigin,
+          isAi: true,
+          instanceNumber: m.aiPersona.instanceNumber,
+        }),
+        isAi: true,
+      })),
+      ...roomPersonas.map((p) => ({
+        personaId: p._id,
+        name: formatPersonaNameWithNumber(p),
+        userId: p.userId,
+        isAi: Boolean(p.category === 'ai'),
+      })),
+    ];
+    const mentionsPayload = isEmoji
+      ? []
+      : buildMentionPayload({
+          text: messageContent,
+          replyTarget: currentReplyMsg
+            ? {
+                userId: replyTargetIsAi ? undefined : replyTargetUserId,
+                personaId: replyTargetPersonaId,
+                name: replyTargetName,
+                isAi: replyTargetIsAi,
+              }
+            : null,
+          candidates: mentionCandidates,
+        });
 
     try {
       if (selectedPersona) {
@@ -2320,11 +3054,18 @@ const ChatHome = () => {
       const { message } = await roomApi.sendMessageWithReply(selectedRoom._id, messageContent, pid, {
         isAction,
         replyToId: currentReplyId,
+        mentions: mentionsPayload,
         isEmoji,
         emojiUrl: isEmoji ? content : undefined,
         speakMode: effectiveMode,
         metadata: {
           speakerMode: effectiveMode,
+          ...(currentReplyMsg
+            ? {
+                replyToUserId: replyTargetIsAi ? null : replyTargetUserId || null,
+                replyToPersonaId: replyTargetPersonaId || null,
+              }
+            : {}),
           ...(selectedPersona
             ? {
                 personaName: selectedPersona.name,
@@ -2352,63 +3093,71 @@ const ChatHome = () => {
         return next;
       });
 
-      // 检测是否 @ 了群内 AI 共演伙伴（单条最多触发 2 位）
+      // 检测是否 @ 了群内 AI，或引用回复了群内 AI 消息（去重、单条最多触发 2 位）
       if (!isEmoji && roomAiMembers.length > 0) {
-        const lowerText = content.toLowerCase();
-        const mentionedAis = roomAiMembers
-          .filter((member) => {
-            const name = (member.aiPersona?.name || '').trim().toLowerCase();
-            return name && lowerText.includes(`@${name}`);
-          })
-          .slice(0, 2);
+        const triggeredMap = new Map<string, RoomAiMember>();
 
-        if (mentionedAis.length > 0) {
-          const callerDisplayName =
-            selectedPersona?.displayName ||
-            selectedPersona?.name ||
-            (effectiveMode === 'self' ? '匿名旅人' : '旅人');
+        // 1) 引用回复目标属于 AI 角色
+        if (currentReplyMsg) {
+          const replyAi = roomAiMembers.find((member) => {
+            const aiId = member.aiPersona._id;
+            const linkedId = member.aiPersona.linkedPersonaId || '';
+            const aiName = (member.aiPersona.name || '').trim().toLowerCase();
+            return (
+              (replyTargetPersonaId &&
+                (replyTargetPersonaId === aiId || (linkedId && replyTargetPersonaId === linkedId))) ||
+              (currentReplyMsg.replyTo?.aiPersonaId &&
+                currentReplyMsg.replyTo.aiPersonaId === aiId) ||
+              (replyTargetIsAi && aiName && aiName === replyTargetName.trim().toLowerCase())
+            );
+          });
+          if (replyAi) {
+            triggeredMap.set(replyAi.aiPersona._id, replyAi);
+          }
+        }
 
-          const runMentionAi = async (member: RoomAiMember) => {
-            setAiThinkingNames((prev) => Array.from(new Set([...prev, member.aiPersona.name])));
-            try {
-              const aiReplies = await groupAiService.triggerGroupAiReply({
-                roomId: selectedRoom._id,
-                roomName: selectedRoom.name,
-                aiPersona: member.aiPersona,
-                callerName: callerDisplayName,
-                callerSpeakerMode: effectiveMode,
-                userMessageText: messageContent,
-                activePersonaName: selectedPersona?.displayName || selectedPersona?.name,
-                onSegmentSent: (segMsg) => {
-                  setMessages((prev) => (prev.some((m) => m._id === segMsg._id) ? prev : [...prev, segMsg]));
-                },
-              });
-              if (Array.isArray(aiReplies) && aiReplies.length > 0) {
-                setMessages((prev) => {
-                  const existing = new Set(prev.map((m) => m._id));
-                  const next = aiReplies.filter((m) => !existing.has(m._id));
-                  return next.length > 0 ? [...prev, ...next] : prev;
-                });
-              }
-            } catch (aiErr: any) {
-              if (aiErr instanceof ByokRequiredError) {
-                openQuickByok({
-                  reason: `召唤 @${member.aiPersona.name} 需要先配置个人 AI API Key（仅消耗个人额度）`,
-                  onSuccess: () => {
-                    void runMentionAi(member);
-                  },
-                });
-                return;
-              }
-              console.error('群聊 @AI 共演回复失败:', aiErr);
-              toast.error(aiErr?.message || `${member.aiPersona.name} 暂时无法回应`);
-            } finally {
-              setAiThinkingNames((prev) => prev.filter((n) => n !== member.aiPersona.name));
-            }
-          };
+        // 2) 文本中 @ 了 AI 角色（精确边界匹配，兼容 @名称 与 @名称 #编号）
+        for (const member of roomAiMembers) {
+          const bareName = (member.aiPersona?.name || '').trim();
+          const formattedAiName = formatPersonaNameWithNumber({
+            name: bareName,
+            category: 'ai',
+            aiOrigin: member.aiPersona.aiOrigin,
+            isAi: true,
+            instanceNumber: member.aiPersona.instanceNumber,
+          });
+          if (
+            (formattedAiName && hasExactAtMention(content, formattedAiName)) ||
+            (bareName && hasExactAtMention(content, bareName))
+          ) {
+            triggeredMap.set(member.aiPersona._id, member);
+          }
+        }
 
-          for (const member of mentionedAis) {
-            await runMentionAi(member);
+        const triggeredAis = Array.from(triggeredMap.values()).slice(0, 2);
+
+        if (triggeredAis.length > 0) {
+          const callerDisplayName = selectedPersona
+            ? formatPersonaNameWithNumber(selectedPersona)
+            : effectiveMode === 'self'
+            ? '匿名旅人'
+            : '旅人';
+
+          const contextText = currentReplyMsg
+            ? `（引用「${replyTargetName || '消息'}」：“${String(currentReplyMsg.content || '').slice(0, 120)}”）\n${messageContent}`
+            : messageContent;
+
+          for (const member of triggeredAis) {
+            await triggerAiMemberSafely({
+              member,
+              callerDisplayName,
+              callerSpeakerMode: effectiveMode,
+              userMessageText: contextText,
+              reasonLabel: currentReplyMsg ? '引用回复召唤' : '召唤',
+              cooldownMs: 1200,
+              replyToMessage: currentReplyMsg,
+              triggerMessage: message,
+            });
           }
         }
       }
@@ -2416,7 +3165,7 @@ const ChatHome = () => {
       console.error('发送消息失败:', error);
       toast.error(error?.message || '发送失败，请稍后重试');
     }
-  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode, roomAiMembers, openQuickByok]);
+  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode, roomAiMembers, triggerAiMemberSafely]);
 
   // ========== 🎙️ 发送语音消息 ==========
   const handleSendAudio = useCallback(async (audioBlob: Blob, duration: number) => {
@@ -2480,6 +3229,104 @@ const ChatHome = () => {
     } catch (error: any) {
       console.error('发送语音消息失败:', error);
       toast.error(error?.message || '发送失败，请重试');
+    }
+  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
+
+  // ========== 🖼️ 发送图片消息（直传 Cloudinary + 自动触发 Sightengine 审核） ==========
+  const handleSendImage = useCallback(async (file: File) => {
+    if (!selectedRoom || !user) {
+      toast.error('请先选择聊天室');
+      return;
+    }
+    const joinedSpeaker = selectedPersona
+      ? roomPersonas.find((p) => p._id === selectedPersona._id) || null
+      : null;
+    if (speakerMode === 'character' && !joinedSpeaker) {
+      toast.error('当前角色尚未加入本群，请先申请角色入群后再发送图片');
+      return;
+    }
+
+    const loadingToast = toast.loading('正在上传图片...');
+    try {
+      const uploaded = await uploadPostImageToCloudinary(file, {
+        tags: ['chat-image'],
+      });
+      const currentReplyId = replyToMessage?._id;
+      if (joinedSpeaker) {
+        socketService.cachePersonaSummary(joinedSpeaker as unknown as Record<string, any>);
+      }
+
+      const { message } = await roomApi.sendMessageWithReply(
+        selectedRoom._id,
+        '[图片]',
+        joinedSpeaker?._id || null,
+        {
+          isAction: false,
+          replyToId: currentReplyId,
+          speakMode: speakerMode,
+          type: 'image',
+          moderationStatus: 'pending',
+          mediaPublicIds: uploaded.publicId ? [uploaded.publicId] : [],
+          metadata: {
+            speakerMode,
+            imageUrl: uploaded.url,
+            imagePublicId: uploaded.publicId,
+            imageWidth: uploaded.width,
+            imageHeight: uploaded.height,
+            ...(joinedSpeaker
+              ? {
+                  personaName: joinedSpeaker.name,
+                  personaDisplayName: joinedSpeaker.displayName || joinedSpeaker.name,
+                  personaAvatar: joinedSpeaker.avatar,
+                  personaCategory: joinedSpeaker.category,
+                  personaRoleMode: joinedSpeaker.roleMode,
+                  personaAiOrigin: joinedSpeaker.aiOrigin ?? null,
+                  personaInstanceNumber:
+                    joinedSpeaker.instanceNumber ?? joinedSpeaker.sameNameNumber ?? null,
+                  personaAvatarFrame:
+                    joinedSpeaker.avatarFrame || joinedSpeaker.equipped?.avatarFrame || null,
+                }
+              : {}),
+          },
+        }
+      );
+
+      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
+      setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
+      setReplyToMessage(null);
+      toast.success('图片已发送，正在进行安全检测', { id: loadingToast });
+
+      // 异步调用 Sightengine 分级审核与自动处置
+      void requestMediaModeration({
+        targetType: 'message',
+        targetId: message._id,
+        items: [{ url: uploaded.url, publicId: uploaded.publicId }],
+      }).then((modRes) => {
+        const first = modRes.items[0];
+        setMessages((prev) =>
+          prev.map((m) =>
+            m._id === message._id
+              ? {
+                  ...m,
+                  moderationStatus: modRes.overallStatus,
+                  isRecalled: modRes.recalled ? true : m.isRecalled,
+                  content: modRes.recalled ? '[图片因违规已被系统自动撤回]' : m.content,
+                  moderationMeta: {
+                    ...(m.moderationMeta || {}),
+                    reason: first?.reason,
+                  },
+                }
+              : m
+          )
+        );
+        if (modRes.overallStatus === 'blocked') {
+          toast.error('该图片涉嫌严重违规，已被系统自动清除并撤回');
+        } else if (modRes.overallStatus === 'warning') {
+          toast('该图片被标记为敏感内容，已自动启用毛玻璃遮罩');
+        }
+      });
+    } catch (error: any) {
+      toast.error(error?.message || '图片发送失败，请重试', { id: loadingToast });
     }
   }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
 
@@ -2786,12 +3633,18 @@ const ChatHome = () => {
     };
   }, [hasMoreMessages, isLoadingMore, loadMoreMessages, initialUnreadCount]);
 
-  // ========== 认证和初始化（连接真实 Supabase 登录用户） ==========
+  // ========== 认证和初始化（优先使用全局水合用户，消除重复 getCurrentUser RTT） ==========
   useEffect(() => {
     let cancelled = false;
     if (userInfo) {
       setUser({ ...userInfo, uid: userInfo._id });
       setAuthChecked(true);
+      setLoading(false);
+      try {
+        localStorage.setItem('userId', userInfo._id);
+      } catch {
+        // ignore
+      }
       return;
     }
     authApi
@@ -2799,36 +3652,28 @@ const ChatHome = () => {
       .then((current) => {
         if (!cancelled && current) {
           setUser({ ...current, uid: current._id });
+          try {
+            localStorage.setItem('userId', current._id);
+          } catch {
+            // ignore
+          }
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setAuthChecked(true);
+        if (!cancelled) {
+          setAuthChecked(true);
+          setLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [userInfo]);
 
+  // 监听 URL 参数 roomId，自动选择对应的已加入群聊房间（有本地缓存房间的不再被 appLoading 阻塞）
   useEffect(() => {
-    if (!authChecked || !user) return;
-    const loadData = async () => {
-      try {
-        setLoading(true);
-        const token = localStorage.getItem('token');
-        const userInfo = await authApi.getCurrentUser();
-        if (userInfo && userInfo._id) {
-          localStorage.setItem('userId', userInfo._id);
-          console.log('✅ 已保存 userId:', userInfo._id);
-        }
-      } catch (err: any) { setError(err.message || '加载失败'); } finally { setLoading(false); }
-    };
-    loadData();
-  }, [authChecked, user]);
-
-  // 监听 URL 参数 roomId，自动选择对应的已加入群聊房间
-  useEffect(() => {
-    if (!isInitialized || appLoading || !rooms) return;
+    if (!isInitialized || !rooms) return;
     if (roomId) {
       const room = rooms.find(r => r._id === roomId);
       if (room) {
@@ -2847,7 +3692,7 @@ const ChatHome = () => {
           setAiSuggestion(null);
           if (isMobile) setShowChatWindow(true);
         }
-      } else {
+      } else if (!appLoading) {
         // 未加入或已退出该群：若是待审批群跳转入群状态页，否则返回大厅避免越权拉取消息
         currentRoomIdRef.current = null;
         setSelectedRoom(null);
@@ -3173,11 +4018,17 @@ const ChatHome = () => {
         });
       }
 
-      const isSelf = isSelfAuthoredMessage({
-        rawMsg: message,
+      const effectiveIdentity = getEffectiveIdentityFallback({
         currentUserId: currentUserIdRef.current || user?.uid || user?._id || null,
         activePersonaId: activePersona?._id || null,
         myPersonaIds: myPersonaIdsRef.current,
+      });
+
+      const isSelf = isSelfAuthoredMessage({
+        rawMsg: message,
+        currentUserId: effectiveIdentity.currentUserId,
+        activePersonaId: effectiveIdentity.activePersonaId,
+        myPersonaIds: effectiveIdentity.myPersonaIds,
       });
       if (!isSelf && !message.isEmoji && !isGiftMessage(message.content) && !isRedPacketMessage(message.content)) {
         const frameName = getFrameNameFromUrl(message.personaId?.avatarFrame || message.personaId?.equipped?.avatarFrame);
@@ -3629,18 +4480,28 @@ const ChatHome = () => {
                     </div>
                     
                     {room.lastMessage ? (
-                      <div className="mt-0.5">
+                      <div className="mt-0.5 flex items-center gap-1 min-w-0">
+                        {(room.hasUnreadMention || (room.unreadMentionCount ?? 0) > 0) && (
+                          <span className="text-xs font-semibold text-red-500 dark:text-red-400 flex-shrink-0">
+                            [有人@我]
+                          </span>
+                        )}
                         {room.lastMessage.isAction ? (
-                          <p className="text-xs text-purple-500 dark:text-purple-400 truncate">
-                            * {room.lastMessage.senderName} {room.lastMessage.content} *
+                          <p className="text-xs text-purple-500 dark:text-purple-400 truncate min-w-0">
+                            * {room.lastMessage.senderName} {applyRoomWordFilter(room.lastMessage.content, room.bannedWords)} *
                           </p>
                         ) : (
-                          <p className="text-xs text-gray-400 truncate">
+                          <p className="text-xs text-gray-400 truncate min-w-0">
                             <span className="font-medium text-gray-500 dark:text-gray-400">{room.lastMessage.senderName}:</span>{' '}
-                            {room.lastMessage.content.length > 35 ? room.lastMessage.content.substring(0, 35) + '...' : room.lastMessage.content}
+                            {(() => {
+                              const filtered = applyRoomWordFilter(room.lastMessage.content, room.bannedWords);
+                              return filtered.length > 35 ? filtered.substring(0, 35) + '...' : filtered;
+                            })()}
                           </p>
                         )}
                       </div>
+                    ) : (room.hasUnreadMention || (room.unreadMentionCount ?? 0) > 0) ? (
+                      <p className="text-xs font-semibold text-red-500 dark:text-red-400 mt-0.5">[有人@我]</p>
                     ) : (
                       <p className="text-xs text-gray-400 mt-0.5">暂无消息</p>
                     )}
@@ -3977,7 +4838,7 @@ const ChatHome = () => {
               >
                 {selectedPersona ? (
                   <>
-                    <span className="truncate">发言: {selectedPersona.displayName || selectedPersona.name}</span>
+                    <span className="truncate">发言: {formatPersonaNameWithNumber(selectedPersona)}</span>
                     <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
@@ -4029,7 +4890,7 @@ const ChatHome = () => {
               </span>
               <div className="truncate">
                 <span className="font-bold">置顶消息: </span>
-                <span>{pinnedMessages[pinnedMessages.length - 1].content}</span>
+                <span>{applyRoomWordFilter(pinnedMessages[pinnedMessages.length - 1].content, selectedRoom?.bannedWords)}</span>
               </div>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -4084,7 +4945,7 @@ const ChatHome = () => {
         <div className="flex-1 relative flex flex-col min-h-0 overflow-hidden">
           <div 
             ref={messagesContainerRef}
-            className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-3 sm:px-5 sm:py-3.5 space-y-3 bg-inherit"
+            className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y min-h-0 p-3 sm:px-5 sm:py-3.5 space-y-3 bg-inherit"
           >
             {isLoadingMore && (
               <div className="text-center py-2">
@@ -4194,6 +5055,8 @@ const ChatHome = () => {
               <MessageList 
                 messages={filteredMessages} 
                 user={user} 
+                currentUserId={uKey || currentUserIdRef.current}
+                myPersonaIds={myPersonaIdSet}
                 selectedPersona={selectedPersona} 
                 isMobile={isMobile} 
                 navigate={navigate}
@@ -4213,6 +5076,12 @@ const ChatHome = () => {
                 isRoomOwner={isRoomOwner}
                 initialLoadEpoch={initialLoadEpoch}
                 onInitialScrollSettled={handleInitialScrollSettled}
+                roomBannedWords={selectedRoom?.bannedWords}
+                onOpenImageLightbox={(url, alt) =>
+                  setChatLightbox({ isOpen: true, images: [{ url, alt }] })
+                }
+                onOpenPat={handleOpenPat}
+                onJumpToMessage={handleJumpToMessage}
               />
             </ChatOriginProvider>
           </div>
@@ -4246,22 +5115,43 @@ const ChatHome = () => {
           </div>
         </div>
 
-        {replyToMessage && (
-          <div className="px-4">
-            <ReplyPreviewBar
-              replyTo={{
-                _id: replyToMessage._id,
-                content: replyToMessage.content,
-                isRecalled: replyToMessage.isRecalled || false,
-                isDeleted: replyToMessage.isDeleted || false,
-                isAudio: replyToMessage.isAudio || false,
-                isEmoji: replyToMessage.isEmoji || false,
-                emojiUrl: replyToMessage.emojiUrl,
-              }}
-              onCancel={handleCancelReply}
-            />
-          </div>
-        )}
+        {replyToMessage && (() => {
+          const rPersona = typeof replyToMessage.personaId === 'object' && replyToMessage.personaId !== null ? replyToMessage.personaId : null;
+          const rIsAi = Boolean(replyToMessage.metadata?.isAiReply || replyToMessage.aiPersonaId || rPersona?.isAi);
+          const rSenderName = formatPersonaNameWithNumber(
+            {
+              name: rPersona?.name || (replyToMessage.metadata?.aiPersonaName as string) || undefined,
+              displayName: rPersona?.displayName || (replyToMessage.metadata?.personaDisplayName as string) || undefined,
+              category: rIsAi ? 'ai' : rPersona?.category ?? (replyToMessage.metadata?.personaCategory as string | undefined),
+              roleMode: rPersona?.roleMode ?? (replyToMessage.metadata?.personaRoleMode as string | undefined),
+              aiOrigin: rPersona?.aiOrigin ?? (replyToMessage.metadata?.personaAiOrigin as string | null | undefined),
+              isAi: rIsAi,
+              instanceNumber: rPersona?.instanceNumber ?? (replyToMessage.metadata?.personaInstanceNumber as number | null | undefined),
+              sameNameNumber: rPersona?.sameNameNumber,
+            },
+            ''
+          );
+          return (
+            <div className="px-4">
+              <ReplyPreviewBar
+                replyTo={{
+                  _id: replyToMessage._id,
+                  content: applyRoomWordFilter(replyToMessage.content, selectedRoom?.bannedWords),
+                  type: replyToMessage.type,
+                  moderationStatus: replyToMessage.moderationStatus,
+                  metadata: replyToMessage.metadata,
+                  senderName: rSenderName || undefined,
+                  isRecalled: replyToMessage.isRecalled || false,
+                  isDeleted: replyToMessage.isDeleted || false,
+                  isAudio: replyToMessage.isAudio || false,
+                  isEmoji: replyToMessage.isEmoji || false,
+                  emojiUrl: replyToMessage.emojiUrl,
+                }}
+                onCancel={handleCancelReply}
+              />
+            </div>
+          );
+        })()}
 
         {/* 输入状态指示器 */}
         {Object.keys(typingUsers).length > 0 && (
@@ -4280,6 +5170,7 @@ const ChatHome = () => {
         <ChatInput
           onSendMessage={handleSendMessage}
           onSendAudio={handleSendAudio}
+          onSendImage={handleSendImage}
           onOpenMusicSearch={() => setShowMusicSearch(true)}
           disabled={!selectedRoom}
           roomId={selectedRoom?._id}
@@ -4296,11 +5187,12 @@ const ChatHome = () => {
           onSpeakerModeChange={handleSpeakerModeChange}
           roomAiMembers={roomAiMembers}
           aiThinkingNames={aiThinkingNames}
+          pendingReplyMention={pendingReplyMention}
           onTyping={(isTyping) => {
             if (selectedRoom && selectedPersona) {
               socketService.sendTyping(selectedRoom._id, {
                 personaId: selectedPersona._id,
-                personaName: selectedPersona.displayName || selectedPersona.name,
+                personaName: formatPersonaNameWithNumber(selectedPersona),
                 isTyping
               });
             }
@@ -4322,6 +5214,36 @@ const ChatHome = () => {
           roomId={selectedRoom?._id || ''}
           onSuccess={() => {}}
         />
+
+        <ImageLightbox
+          images={chatLightbox.images}
+          initialIndex={0}
+          isOpen={chatLightbox.isOpen}
+          onClose={() => setChatLightbox({ isOpen: false, images: [] })}
+        />
+
+        {patPanelTarget && selectedRoom && (
+          <PatPanel
+            isOpen={Boolean(patPanelTarget)}
+            onClose={() => setPatPanelTarget(null)}
+            targetPersonaId={patPanelTarget.id}
+            targetPersonaName={patPanelTarget.name}
+            targetUserId={patPanelTarget.userId}
+            targetIsAi={patPanelTarget.isAi}
+            targetCategory={patPanelTarget.category}
+            targetRoleMode={patPanelTarget.roleMode}
+            targetAiOrigin={patPanelTarget.aiOrigin}
+            targetInstanceNumber={patPanelTarget.instanceNumber}
+            targetSameNameNumber={patPanelTarget.sameNameNumber}
+            actorName={
+              speakerMode === 'self'
+                ? user?.displayName || user?.username || (selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : undefined)
+                : selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : user?.displayName || user?.username
+            }
+            roomId={selectedRoom._id}
+            onSendPat={handleSendPat}
+          />
+        )}
 
         {selectedRedPacketId && (
           <RedPacketDetail

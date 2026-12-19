@@ -114,11 +114,11 @@ export function useMessageTranslation({
   const isMountedRef = useRef(true);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const musicData = useMemo<Record<string, unknown> | null>(() => {
+  const parsedJsonType = useMemo<Record<string, unknown> | null>(() => {
     if (!content) return null;
     try {
       const parsed = JSON.parse(content);
-      if (parsed && typeof parsed === 'object' && parsed.type === 'music') {
+      if (parsed && typeof parsed === 'object') {
         return parsed as Record<string, unknown>;
       }
     } catch {
@@ -127,7 +127,18 @@ export function useMessageTranslation({
     return null;
   }, [content]);
 
-  const isTranslatable = Boolean(!disabled && !musicData && !isAudio && content && content.trim());
+  const musicData = useMemo<Record<string, unknown> | null>(() => {
+    if (parsedJsonType && parsedJsonType.type === 'music') {
+      return parsedJsonType;
+    }
+    return null;
+  }, [parsedJsonType]);
+
+  const isImagePayload = Boolean(parsedJsonType && parsedJsonType.type === 'image');
+
+  const isTranslatable = Boolean(
+    !disabled && !musicData && !isImagePayload && !isAudio && content && content.trim()
+  );
 
   useEffect(() => {
     isMountedRef.current = true;

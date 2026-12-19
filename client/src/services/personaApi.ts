@@ -4,7 +4,7 @@
 import type { Persona } from './api';
 import type { SpeechStyleConfig } from '../types/ai';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
 import { invokeAiProxy } from '../utils/aiProxyClient';
 import { mapDbPersona, mapDbPost } from './mappers';
 
@@ -123,11 +123,8 @@ const ADMIN_PERSONA_SELECT =
 
 async function getCurrentUserId(): Promise<string> {
   if (!isSupabaseConfigured) throw new Error('Supabase 未配置');
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-  if (error || !user) throw new Error('请先登录后再进行操作');
+  const user = await getFastAuthUser();
+  if (!user) throw new Error('请先登录后再进行操作');
   return user.id;
 }
 

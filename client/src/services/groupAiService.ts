@@ -2,9 +2,23 @@
 // 自定义 AI 角色 CRUD、入群审批管理与群聊 @AI 严格个人 BYOK 共演服务
 
 import { resolvePersonaAvatar } from '../constants/assets';
-import { supabase } from '../lib/supabase';
+import {
+  buildWeimingKnowledgePrompt,
+  isWeimingAiPersona,
+} from '../data/omnigeKnowledgeBase';
+import { getFastAuthUser, supabase } from '../lib/supabase';
 import { type AIPersona, type SpeechStyleConfig } from '../types/ai';
 import { invokeAiProxy } from '../utils/aiProxyClient';
+import {
+  AI_MUSIC_INTENT_INSTRUCTION,
+  parseStructuredAiReply as parseRichStructuredAiReply,
+  type AiMusicRecommendation,
+} from '../utils/aiRichReply';
+import {
+  extractVisionContextFromMessages,
+  type VisionContextImageCandidate,
+} from '../utils/aiVisionContext';
+import { resolveAiMusicRecommendations } from './aiMusicResolver';
 import { roomApi, type Message } from './api';
 
 export interface CreateAiPersonaPayload {
@@ -85,11 +99,8 @@ export function mapDbAiPersona(row: Record<string, any>): AIPersona {
 }
 
 async function requireUser() {
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-  if (error || !user) {
+  const user = await getFastAuthUser();
+  if (!user) {
     throw new Error('请先登录后再管理 AI 角色');
   }
   return user;
@@ -102,36 +113,12 @@ function normalizeCharacterKey(raw: string): string {
 export function parseStructuredAiReply(
   rawText: string,
   fallbackSpeakMode: 'character' | 'self'
-): { speakMode: 'character' | 'self'; messages: string[] } {
-  const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  try {
-    const parsed = JSON.parse(cleaned) as { speakMode?: unknown; messages?: unknown };
-    const speakMode: 'character' | 'self' =
-      parsed.speakMode === 'self' || parsed.speakMode === 'character'
-        ? parsed.speakMode
-        : fallbackSpeakMode;
-    if (Array.isArray(parsed.messages)) {
-      const segments = parsed.messages
-        .map((m) => (typeof m === 'string' ? m.trim() : ''))
-        .filter(Boolean)
-        .slice(0, 3);
-      if (segments.length > 0) {
-        return { speakMode, messages: segments };
-      }
-    }
-  } catch {
-    // 非 JSON 回退拆分
-  }
-
-  const lines = cleaned
-    .split(/\n{2,}/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 3);
-  return {
-    speakMode: fallbackSpeakMode,
-    messages: lines.length > 0 ? lines : [cleaned].filter(Boolean),
-  };
+): {
+  speakMode: 'character' | 'self';
+  messages: string[];
+  musicRecommendations: AiMusicRecommendation[];
+} {
+  return parseRichStructuredAiReply(rawText, fallbackSpeakMode, 3);
 }
 
 export const groupAiService = {
@@ -446,7 +433,13 @@ export const groupAiService = {
     callerSpeakerMode: 'character' | 'self';
     userMessageText: string;
     activePersonaName?: string;
-  }): Promise<{ speakMode: 'character' | 'self'; segments: string[] }> {
+    replyToMessage?: Message | null;
+    triggerMessage?: Message | null;
+  }): Promise<{
+    speakMode: 'character' | 'self';
+    segments: string[];
+    musicRecommendations: AiMusicRecommendation[];
+  }> {
     const {
       roomId,
       roomName,
@@ -455,34 +448,118 @@ export const groupAiService = {
       callerSpeakerMode,
       userMessageText,
       activePersonaName,
+      replyToMessage,
+      triggerMessage,
     } = params;
 
     const { data: rawHistory } = await supabase
       .from('messages')
-      .select('id, content, is_action, speak_mode, metadata, personas:persona_id(name, display_name), created_at')
+      .select(
+        'id, content, type, is_action, is_recalled, moderation_status, moderation_meta, speak_mode, metadata, personas:persona_id(name, display_name), created_at'
+      )
       .eq('room_id', roomId)
       .eq('is_deleted', false)
-      .eq('is_recalled', false)
       .order('created_at', { ascending: false })
       .limit(20);
 
     const chronological = (rawHistory || []).slice().reverse();
-    const historyLines = chronological.map((row: any) => {
+    const candidates: VisionContextImageCandidate[] = chronological.map((row: any) => {
       const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
       const personaObj = row.personas && typeof row.personas === 'object' ? row.personas : null;
       const speakerName = meta.isAiReply
         ? String(meta.aiPersonaName || 'AI成员')
         : String(personaObj?.display_name || personaObj?.name || '群成员');
+      return {
+        id: String(row.id),
+        content: row.content,
+        type: row.type,
+        isRecalled: Boolean(row.is_recalled),
+        moderationStatus: row.moderation_status,
+        moderationMeta: row.moderation_meta,
+        metadata: meta,
+        speakerLabel: speakerName,
+        isReplyTarget: Boolean(replyToMessage && String(row.id) === replyToMessage._id),
+      };
+    });
+
+    // 若用户引用了一条较早的消息（不在最近 20 条内），单独纳入多模态上下文并标记高优先级
+    if (
+      replyToMessage &&
+      !candidates.some((c) => c.id === replyToMessage._id)
+    ) {
+      const rPersona =
+        typeof replyToMessage.personaId === 'object' && replyToMessage.personaId
+          ? replyToMessage.personaId
+          : null;
+      candidates.push({
+        id: replyToMessage._id,
+        content: replyToMessage.content,
+        type: replyToMessage.type,
+        isRecalled: Boolean(replyToMessage.isRecalled),
+        moderationStatus: replyToMessage.moderationStatus,
+        moderationMeta: replyToMessage.moderationMeta || null,
+        metadata: replyToMessage.metadata || null,
+        speakerLabel: rPersona?.displayName || rPersona?.name || '被引用成员',
+        isReplyTarget: true,
+      });
+    }
+
+    // 确保刚发送的触发消息也在视觉候选中
+    if (
+      triggerMessage &&
+      !candidates.some((c) => c.id === triggerMessage._id)
+    ) {
+      candidates.push({
+        id: triggerMessage._id,
+        content: triggerMessage.content,
+        type: triggerMessage.type,
+        isRecalled: Boolean(triggerMessage.isRecalled),
+        moderationStatus: triggerMessage.moderationStatus,
+        moderationMeta: triggerMessage.moderationMeta || null,
+        metadata: triggerMessage.metadata || null,
+        speakerLabel: callerName,
+      });
+    }
+
+    const { visionImages, messageDescriptions } = extractVisionContextFromMessages(candidates, {
+      maxImages: 3,
+    });
+
+    const historyLines = chronological.map((row: any) => {
+      const rowId = String(row.id);
+      const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+      const personaObj = row.personas && typeof row.personas === 'object' ? row.personas : null;
+      const speakerName = meta.isAiReply
+        ? String(meta.aiPersonaName || 'AI成员')
+        : String(personaObj?.display_name || personaObj?.name || '群成员');
+      const displayBody = messageDescriptions.get(rowId) || String(row.content || '');
 
       if (meta.isAiReply) {
-        return `[AI角色·${speakerName}]: ${row.content}`;
+        return `[AI角色·${speakerName}]: ${displayBody}`;
       }
       if (row.speak_mode === 'self' || meta.speakerMode === 'self') {
-        return `[本人说·${speakerName}]: ${row.content}`;
+        return `[本人说·${speakerName}]: ${displayBody}`;
       }
       const actionTag = row.is_action ? '·动作' : '';
-      return `[角色说·${speakerName}${actionTag}]: ${row.content}`;
+      return `[角色说·${speakerName}${actionTag}]: ${displayBody}`;
     });
+
+    // 补充引用消息的多模态安全描述（尤其防止 blocked/pending/warning 原图被猜测）
+    let replySummaryNote = '';
+    if (replyToMessage) {
+      const replyDesc =
+        messageDescriptions.get(replyToMessage._id) || String(replyToMessage.content || '');
+      const rPersona =
+        typeof replyToMessage.personaId === 'object' && replyToMessage.personaId
+          ? replyToMessage.personaId
+          : null;
+      const rSpeaker =
+        rPersona?.displayName ||
+        rPersona?.name ||
+        (replyToMessage.metadata?.aiPersonaName as string) ||
+        '群成员';
+      replySummaryNote = `（引用「${rSpeaker}」的消息：${replyDesc.slice(0, 180)}）`;
+    }
 
     const callerLabel =
       callerSpeakerMode === 'self'
@@ -498,6 +575,14 @@ export const groupAiService = {
         ? '整体描写细腻丰满（每次拆为2-3条气泡，循序渐进表达）。'
         : '整体自然均衡（每次拆为1-3条贴合即时聊天节奏的气泡）。';
 
+    const weimingKnowledge = isWeimingAiPersona(aiPersona)
+      ? buildWeimingKnowledgePrompt({
+          channel: 'group',
+          userQuery: userMessageText,
+          compact: true,
+        })
+      : '';
+
     const systemPrompt = [
       `你是群聊「${roomName}」中的 AI 角色「${aiPersona.name}」。`,
       aiPersona.occupation || style.occupation
@@ -512,32 +597,48 @@ export const groupAiService = {
         : '',
       style.pacing ? `【表达节奏】${style.pacing}` : '',
       style.sampleLine ? `【口吻参考备注】${style.sampleLine}` : '',
+      weimingKnowledge,
       `【回复规则】${styleGuide}`,
-      '【对话模式区分】',
+      '【对话模式与看图规范】',
       '- 历史消息中标记 [角色说] 表示成员在角色扮演；标记 [本人说] 表示用户本人直接交流。',
+      '- 若附带了通过安全检测的图片，请直接结合真实画面内容自然回应；若图片标注为「已撤回/违规/检测中/遮罩」，严禁猜测或还原原图。',
+      '- 正文中禁止使用 raw Markdown 井号标题（###）、代码块（```）或冗余星号加粗，若表达动作或心理可用 *动作* 或（心理）。',
       callerSpeakerMode === 'self'
         ? `- 本次唤醒你的成员选择了 [本人说]（${callerLabel}），请保持你自身的性格底色，自然回应其本人发言，不要强行硬套剧本误判。`
         : `- 本次唤醒你的成员选择了 [角色说]（${callerLabel}），请完全沉浸在角色状态中接戏互动。`,
+      AI_MUSIC_INTENT_INSTRUCTION,
       '【输出格式（严格 JSON）】',
-      '请仅返回如下 JSON 对象，不要包含额外说明：',
-      '{ "speakMode": "character", "messages": ["第一句回复", "可选第二句跟进"] }',
-      '要求：messages 数组包含 1 至 3 条适合逐条发送的连贯消息文本，禁止带发言人前缀标签。',
+      '请仅返回合法 JSON 对象，不要包含额外说明：',
+      '{ "speakMode": "character", "messages": ["第一句回复", "可选第二句跟进"], "musicRecommendations": [] }',
+      '要求：messages 数组包含 1 至 3 条适合逐条发送的连贯消息文本，禁止带发言人前缀标签；仅在推荐/讨论具体歌曲时填写 musicRecommendations，其余情况保持为空数组 []。',
     ]
       .filter(Boolean)
-      .join('\n');
+      .join('\n\n');
 
     const prompt = [
       '=== 近期聊天记录 ===',
       historyLines.length > 0 ? historyLines.join('\n') : '（聊天刚刚开始）',
       '',
       '=== 本次 @ 互动 ===',
+      replySummaryNote,
       `${callerSpeakerMode === 'self' ? '[本人说]' : '[角色说]'} ${callerLabel}: ${userMessageText}`,
-    ].join('\n');
+      visionImages.length > 0
+        ? `=== 附带已过审图片（共 ${visionImages.length} 张，请结合真实画面回答） ===`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const res = await invokeAiProxy({
       byokOnly: true,
       systemPrompt,
-      messages: [{ role: 'user', content: prompt }],
+      messages: [
+        {
+          role: 'user',
+          content: prompt,
+          ...(visionImages.length > 0 ? { images: visionImages } : {}),
+        },
+      ],
       responseMimeType: 'application/json',
     });
 
@@ -545,6 +646,7 @@ export const groupAiService = {
     return {
       speakMode: parsed.speakMode,
       segments: parsed.messages,
+      musicRecommendations: parsed.musicRecommendations,
     };
   },
 
@@ -556,19 +658,38 @@ export const groupAiService = {
     callerSpeakerMode: 'character' | 'self';
     userMessageText: string;
     activePersonaName?: string;
+    replyToMessage?: Message | null;
+    triggerMessage?: Message | null;
     onSegmentSent?: (msg: Message, index: number, total: number) => void;
   }): Promise<Message[]> {
     const { roomId, aiPersona, callerSpeakerMode, onSegmentSent } = params;
-    const { speakMode, segments } = await groupAiService.generateGroupAiReplySegments(params);
+    const { speakMode, segments, musicRecommendations } =
+      await groupAiService.generateGroupAiReplySegments(params);
+
+    const resolvedMusic =
+      musicRecommendations.length > 0
+        ? await resolveAiMusicRecommendations(musicRecommendations)
+        : { cardPayloads: [], fallbackLines: [] };
+
+    const allPayloads = [
+      ...segments,
+      ...resolvedMusic.fallbackLines,
+      ...resolvedMusic.cardPayloads,
+    ].filter(Boolean);
+
+    if (allPayloads.length === 0) {
+      allPayloads.push('嗯，我听着呢。');
+    }
+
     const sentMessages: Message[] = [];
 
-    for (let i = 0; i < segments.length; i++) {
+    for (let i = 0; i < allPayloads.length; i++) {
       if (i > 0) {
         await new Promise((resolve) => setTimeout(resolve, 650));
       }
       const { message } = await roomApi.sendMessageWithReply(
         roomId,
-        segments[i],
+        allPayloads[i],
         aiPersona.linkedPersonaId || null,
         {
           isAction: false,
@@ -587,13 +708,19 @@ export const groupAiService = {
               isDefault: aiPersona.isDefault,
               avatarUrl: aiPersona.avatar,
             }),
+            personaCategory: 'ai',
+            personaAiOrigin: aiPersona.aiOrigin || 'original',
+            personaInstanceNumber:
+              aiPersona.aiOrigin === 'public' && aiPersona.instanceNumber != null
+                ? aiPersona.instanceNumber
+                : null,
             speakerMode: speakMode,
             replyToCallerMode: callerSpeakerMode,
           },
         }
       );
       sentMessages.push(message);
-      onSegmentSent?.(message, i, segments.length);
+      onSegmentSent?.(message, i, allPayloads.length);
     }
 
     return sentMessages;

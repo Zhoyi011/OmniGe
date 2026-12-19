@@ -42,9 +42,16 @@ export function isByokConfigurationError(message: string, code?: string, status?
   );
 }
 
+export interface AiProxyImageInput {
+  url: string;
+  mimeType?: string;
+  label?: string;
+}
+
 export interface AiProxyMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+  images?: AiProxyImageInput[];
 }
 
 export interface InvokeAiProxyOptions {
@@ -63,11 +70,42 @@ export interface InvokeAiProxyResponse {
 }
 
 const MAX_CLIENT_PROMPT_CHARS = 23500;
+const MAX_CLIENT_IMAGES = 4;
+
+function sanitizeImages(images?: AiProxyImageInput[]): AiProxyImageInput[] | undefined {
+  if (!Array.isArray(images) || images.length === 0) return undefined;
+  const cleaned: AiProxyImageInput[] = [];
+  const seen = new Set<string>();
+  for (const img of images) {
+    if (!img || typeof img.url !== 'string') continue;
+    const url = img.url.trim();
+    if (!/^https:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    cleaned.push({
+      url,
+      ...(typeof img.mimeType === 'string' && img.mimeType.trim()
+        ? { mimeType: img.mimeType.trim() }
+        : {}),
+      ...(typeof img.label === 'string' && img.label.trim()
+        ? { label: img.label.trim().slice(0, 80) }
+        : {}),
+    });
+    if (cleaned.length >= MAX_CLIENT_IMAGES) break;
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
 
 function compactProxyMessages(messages: AiProxyMessage[], maxChars = MAX_CLIENT_PROMPT_CHARS): AiProxyMessage[] {
   const normalized = (messages || [])
-    .map((m) => ({ role: m.role, content: (m.content || '').trim() }))
-    .filter((m) => m.content.length > 0);
+    .map((m) => {
+      const cleanImages = sanitizeImages(m.images);
+      return {
+        role: m.role,
+        content: (m.content || '').trim(),
+        ...(cleanImages ? { images: cleanImages } : {}),
+      };
+    })
+    .filter((m) => m.content.length > 0 || (m.images && m.images.length > 0));
 
   if (normalized.length === 0) return [];
 
@@ -81,7 +119,23 @@ function compactProxyMessages(messages: AiProxyMessage[], maxChars = MAX_CLIENT_
     normalized[0] = {
       role: normalized[0].role,
       content: normalized[0].content.slice(normalized[0].content.length - maxChars),
+      ...(normalized[0].images ? { images: normalized[0].images } : {}),
     };
+  }
+
+  // 全局控制图片总数量上限，保留最近消息中的图片
+  let remainingImages = MAX_CLIENT_IMAGES;
+  for (let i = normalized.length - 1; i >= 0; i--) {
+    const imgs = normalized[i].images;
+    if (!imgs || imgs.length === 0) continue;
+    if (remainingImages <= 0) {
+      delete normalized[i].images;
+    } else if (imgs.length > remainingImages) {
+      normalized[i].images = imgs.slice(imgs.length - remainingImages);
+      remainingImages = 0;
+    } else {
+      remainingImages -= imgs.length;
+    }
   }
 
   return normalized;
@@ -90,10 +144,15 @@ function compactProxyMessages(messages: AiProxyMessage[], maxChars = MAX_CLIENT_
 function serializePromptFallback(messages: AiProxyMessage[], maxChars = MAX_CLIENT_PROMPT_CHARS): string {
   if (messages.length === 0) return '';
   if (messages.length === 1) {
-    return messages[0].content.slice(-maxChars);
+    const m = messages[0];
+    const base = m.content || (m.images?.length ? '请结合图片内容回复' : '');
+    return base.slice(-maxChars);
   }
   const serialized = messages
-    .map((m) => `${m.role === 'assistant' ? '[AI]' : m.role === 'system' ? '[System]' : '[User]'}: ${m.content}`)
+    .map((m) => {
+      const imgSuffix = m.images?.length ? ` [附带 ${m.images.length} 张安全图片]` : '';
+      return `${m.role === 'assistant' ? '[AI]' : m.role === 'system' ? '[System]' : '[User]'}: ${m.content}${imgSuffix}`;
+    })
     .join('\n\n');
   if (serialized.length <= maxChars) return serialized;
   return serialized.slice(serialized.length - maxChars);

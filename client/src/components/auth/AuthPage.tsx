@@ -34,6 +34,7 @@ import {
 } from '../../lib/supabase';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useI18n } from '../../i18n/I18nContext';
+import { hasLocalAuthSession } from '../../services/identitySnapshot';
 
 const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
 
@@ -277,6 +278,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   };
 
   const isBusy = loading || oauthLoading !== null;
+
+  if (isAuthenticated || (!isInitialized && hasLocalAuthSession())) {
+    return (
+      <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex items-center justify-center">
+        <div className="text-center">
+          <div className="w-10 h-10 border-4 border-sky-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">正在进入万物阁...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

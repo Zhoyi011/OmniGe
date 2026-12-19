@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { UserPlus } from 'lucide-react';
 import { type Persona } from '../../services/api';
 import AvatarFrame from '../common/AvatarFrame';
+import { isOriginalPersona, resolvePersonaNumber } from '../../utils/personaNumber';
 
 interface Props {
   personas: Persona[];
@@ -203,7 +204,13 @@ const PersonaSwitchPanel: React.FC<Props> = ({
                   />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold truncate">{persona.displayName || persona.name}</div>
-                    <div className={`text-[10px] font-mono ${isCurrent ? 'text-sky-100' : 'text-slate-400'}`}>#{persona.sameNameNumber || '?'}</div>
+                    {isOriginalPersona(persona) ? (
+                      <div className={`text-[10px] font-medium ${isCurrent ? 'text-sky-100' : 'text-amber-600'}`}>原创</div>
+                    ) : resolvePersonaNumber(persona) ? (
+                      <div className={`text-[10px] font-mono ${isCurrent ? 'text-sky-100' : 'text-slate-400'}`}>
+                        #{resolvePersonaNumber(persona)}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
                 {isCurrent && (

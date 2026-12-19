@@ -31,6 +31,11 @@ export interface P2PWireMessage {
   isEmoji?: boolean;
   isAudio?: boolean;
   isRecalled?: boolean;
+  senderCategory?: string;
+  senderRoleMode?: string;
+  senderAiOrigin?: string | null;
+  senderInstanceNumber?: number | null;
+  senderSameNameNumber?: number | null;
 }
 
 export interface ArchivedChatMessage extends P2PWireMessage {
@@ -147,6 +152,11 @@ export function normalizeToWireMessage(
       isEmoji: Boolean(raw.isEmoji) || undefined,
       isAudio: Boolean(raw.isAudio) || undefined,
       isRecalled: Boolean(raw.isRecalled) || undefined,
+      senderCategory: pObj?.category || undefined,
+      senderRoleMode: pObj?.roleMode || undefined,
+      senderAiOrigin: pObj?.aiOrigin ?? null,
+      senderInstanceNumber: pObj?.instanceNumber ?? null,
+      senderSameNameNumber: pObj?.sameNameNumber ?? null,
     };
   }
 
@@ -177,6 +187,11 @@ export function normalizeToWireMessage(
     isEmoji: Boolean(raw.isEmoji) || undefined,
     isAudio: Boolean(raw.isAudio) || undefined,
     isRecalled: Boolean(raw.isRecalled) || undefined,
+    senderCategory: raw.senderCategory || undefined,
+    senderRoleMode: raw.senderRoleMode || undefined,
+    senderAiOrigin: raw.senderAiOrigin ?? null,
+    senderInstanceNumber: raw.senderInstanceNumber ?? null,
+    senderSameNameNumber: raw.senderSameNameNumber ?? null,
   };
 }
 
@@ -199,7 +214,11 @@ export function archivedToChatMessage(item: ArchivedChatMessage): Message {
       name: item.senderName || '旅人',
       displayName: item.senderName || '旅人',
       avatar: item.senderAvatar || DEFAULT_AVATAR_URL,
-      category: 'public',
+      category: (item.senderCategory as 'public' | 'original' | 'ai') || 'public',
+      roleMode: (item.senderRoleMode as 'normal' | 'oc') || undefined,
+      aiOrigin: (item.senderAiOrigin as 'public' | 'original') || undefined,
+      instanceNumber: item.senderInstanceNumber ?? undefined,
+      sameNameNumber: item.senderSameNameNumber ?? undefined,
     },
     userId: {
       _id: item.userId || '',

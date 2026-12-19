@@ -27,24 +27,246 @@ function shuffleArray<T>(array: T[]): T[] {
   return arr;
 }
 
+interface ImageAttachment {
+  url: string;
+  mimeType?: string;
+  label?: string;
+}
+
+interface ResolvedInlineImage {
+  mimeType: string;
+  data: string;
+  label?: string;
+}
+
 interface NormalizedTurn {
   role: 'user' | 'assistant';
   content: string;
+  images?: ImageAttachment[];
 }
 
 const MAX_TOTAL_CHARS = 24000;
+const MAX_IMAGES_PER_REQUEST = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
 
-function toGeminiContents(turns: NormalizedTurn[]) {
-  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+function isPrivateOrUnsafeHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  if (/^(fc|fd|fe80)/i.test(host)) return true;
+  return false;
+}
+
+function sanitizeImageAttachments(raw: unknown): ImageAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: ImageAttachment[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const urlStr = typeof obj.url === 'string' ? obj.url.trim() : '';
+    if (!urlStr || seen.has(urlStr)) continue;
+    try {
+      const parsed = new URL(urlStr);
+      if (parsed.protocol !== 'https:' || isPrivateOrUnsafeHost(parsed.hostname)) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    seen.add(urlStr);
+    out.push({
+      url: urlStr,
+      mimeType: typeof obj.mimeType === 'string' ? obj.mimeType.trim() : undefined,
+      label: typeof obj.label === 'string' ? obj.label.trim().slice(0, 80) : undefined,
+    });
+    if (out.length >= MAX_IMAGES_PER_REQUEST) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+async function fetchInlineImage(
+  attachment: ImageAttachment,
+  cache: Map<string, ResolvedInlineImage | null>
+): Promise<ResolvedInlineImage | null> {
+  if (cache.has(attachment.url)) {
+    const cached = cache.get(attachment.url) ?? null;
+    return cached ? { ...cached, label: attachment.label } : null;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(attachment.url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      cache.set(attachment.url, null);
+      return null;
+    }
+    // 校验最终跳转目标也非私网地址
+    try {
+      const finalUrl = new URL(resp.url || attachment.url);
+      if (finalUrl.protocol !== 'https:' || isPrivateOrUnsafeHost(finalUrl.hostname)) {
+        cache.set(attachment.url, null);
+        return null;
+      }
+    } catch {
+      cache.set(attachment.url, null);
+      return null;
+    }
+
+    const contentLength = Number(resp.headers.get('content-length') || 0);
+    if (contentLength > MAX_IMAGE_BYTES) {
+      cache.set(attachment.url, null);
+      return null;
+    }
+
+    const rawMime = (resp.headers.get('content-type') || attachment.mimeType || 'image/jpeg')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const mimeType = ALLOWED_IMAGE_MIME_TYPES.has(rawMime)
+      ? rawMime
+      : attachment.mimeType && ALLOWED_IMAGE_MIME_TYPES.has(attachment.mimeType.toLowerCase())
+      ? attachment.mimeType.toLowerCase()
+      : 'image/jpeg';
+
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) {
+      cache.set(attachment.url, null);
+      return null;
+    }
+
+    const resolved: ResolvedInlineImage = {
+      mimeType,
+      data: arrayBufferToBase64(buf),
+      label: attachment.label,
+    };
+    cache.set(attachment.url, resolved);
+    return resolved;
+  } catch {
+    cache.set(attachment.url, null);
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function resolveTurnsImagesForGemini(
+  turns: NormalizedTurn[]
+): Promise<Map<string, ResolvedInlineImage>> {
+  const cache = new Map<string, ResolvedInlineImage | null>();
+  const resolvedMap = new Map<string, ResolvedInlineImage>();
+  const uniqueAttachments: ImageAttachment[] = [];
+  const seen = new Set<string>();
+
   for (const turn of turns) {
-    const mappedRole: 'user' | 'model' = turn.role === 'assistant' ? 'model' : 'user';
-    const prev = contents[contents.length - 1];
-    if (prev && prev.role === mappedRole) {
-      prev.parts[0].text = `${prev.parts[0].text}\n\n${turn.content}`;
-    } else {
-      contents.push({ role: mappedRole, parts: [{ text: turn.content }] });
+    for (const img of turn.images || []) {
+      if (seen.has(img.url)) continue;
+      seen.add(img.url);
+      uniqueAttachments.push(img);
+      if (uniqueAttachments.length >= MAX_IMAGES_PER_REQUEST) break;
+    }
+    if (uniqueAttachments.length >= MAX_IMAGES_PER_REQUEST) break;
+  }
+
+  if (uniqueAttachments.length === 0) return resolvedMap;
+
+  const results = await Promise.all(
+    uniqueAttachments.map(async (att) => ({
+      url: att.url,
+      resolved: await fetchInlineImage(att, cache),
+    }))
+  );
+  for (const item of results) {
+    if (item.resolved) {
+      resolvedMap.set(item.url, item.resolved);
     }
   }
+  return resolvedMap;
+}
+
+type GeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+function toGeminiContents(
+  turns: NormalizedTurn[],
+  resolvedImageMap: Map<string, ResolvedInlineImage>
+) {
+  const contents: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
+
+  for (const turn of turns) {
+    const mappedRole: 'user' | 'model' = turn.role === 'assistant' ? 'model' : 'user';
+    const turnParts: GeminiPart[] = [];
+    if (turn.content) {
+      turnParts.push({ text: turn.content });
+    }
+    for (const img of turn.images || []) {
+      const resolved = resolvedImageMap.get(img.url);
+      if (resolved) {
+        if (img.label) {
+          turnParts.push({ text: `[附图说明：${img.label}]` });
+        }
+        turnParts.push({
+          inlineData: {
+            mimeType: resolved.mimeType,
+            data: resolved.data,
+          },
+        });
+      } else {
+        turnParts.push({
+          text: `[附图${img.label ? `（${img.label}）` : ''}暂时无法拉取像素内容]`,
+        });
+      }
+    }
+    if (turnParts.length === 0) continue;
+
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === mappedRole) {
+      prev.parts.push(...turnParts);
+    } else {
+      contents.push({ role: mappedRole, parts: turnParts });
+    }
+  }
+
   if (contents.length > 0 && contents[0].role === 'model') {
     contents.unshift({ role: 'user', parts: [{ text: '（继续当前对话）' }] });
   }
@@ -53,8 +275,12 @@ function toGeminiContents(turns: NormalizedTurn[]) {
 
 function compactTurns(turns: NormalizedTurn[], maxChars = MAX_TOTAL_CHARS): NormalizedTurn[] {
   const cleaned = turns
-    .map((t) => ({ role: t.role, content: t.content.trim() }))
-    .filter((t) => t.content.length > 0);
+    .map((t) => ({
+      role: t.role,
+      content: t.content.trim(),
+      ...(t.images && t.images.length > 0 ? { images: t.images } : {}),
+    }))
+    .filter((t) => t.content.length > 0 || (t.images && t.images.length > 0));
 
   if (cleaned.length === 0) return [];
 
@@ -68,7 +294,23 @@ function compactTurns(turns: NormalizedTurn[], maxChars = MAX_TOTAL_CHARS): Norm
     cleaned[0] = {
       role: cleaned[0].role,
       content: cleaned[0].content.slice(cleaned[0].content.length - maxChars),
+      ...(cleaned[0].images ? { images: cleaned[0].images } : {}),
     };
+  }
+
+  // 全局限制图片总数，优先保留近期 turn 的附图
+  let remainingImages = MAX_IMAGES_PER_REQUEST;
+  for (let i = cleaned.length - 1; i >= 0; i--) {
+    const imgs = cleaned[i].images;
+    if (!imgs || imgs.length === 0) continue;
+    if (remainingImages <= 0) {
+      delete cleaned[i].images;
+    } else if (imgs.length > remainingImages) {
+      cleaned[i].images = imgs.slice(imgs.length - remainingImages);
+      remainingImages = 0;
+    } else {
+      remainingImages -= imgs.length;
+    }
   }
 
   return cleaned;
@@ -78,6 +320,7 @@ async function callGeminiSingleAttempt(
   apiKey: string,
   model: string,
   turns: NormalizedTurn[],
+  resolvedImageMap: Map<string, ResolvedInlineImage>,
   systemInstruction?: string,
   responseMimeType?: string,
   temperature?: number
@@ -95,7 +338,7 @@ async function callGeminiSingleAttempt(
     }
 
     const payload: Record<string, unknown> = {
-      contents: toGeminiContents(turns),
+      contents: toGeminiContents(turns, resolvedImageMap),
       ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     };
 
@@ -129,6 +372,10 @@ async function callGeminiSingleAttempt(
   }
 }
 
+type OpenAiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 async function callOpenAiCompatibleEndpoint(
   apiKey: string,
   baseUrl: string,
@@ -146,18 +393,52 @@ async function callOpenAiCompatibleEndpoint(
     ? normalizedBase
     : `${normalizedBase}/chat/completions`;
 
-  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
-  if (systemInstruction) {
-    messages.push({ role: 'system', content: systemInstruction });
-  }
-  for (const turn of turns) {
-    messages.push({ role: turn.role, content: turn.content });
-  }
+  const hasAnyImages = turns.some((t) => Array.isArray(t.images) && t.images.length > 0);
 
-  const sendAttempt = async (withJsonFormat: boolean) => {
+  const buildMessages = (withImages: boolean) => {
+    const messages: Array<{
+      role: 'system' | 'user' | 'assistant';
+      content: string | OpenAiContentPart[];
+    }> = [];
+    if (systemInstruction) {
+      messages.push({ role: 'system', content: systemInstruction });
+    }
+    for (const turn of turns) {
+      if (withImages && turn.images && turn.images.length > 0) {
+        const parts: OpenAiContentPart[] = [];
+        const labelHints = turn.images
+          .map((img) => img.label)
+          .filter(Boolean)
+          .join('；');
+        const textContent = [
+          turn.content,
+          labelHints ? `[附图说明：${labelHints}]` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        parts.push({ type: 'text', text: textContent || '请结合图片内容回应' });
+        for (const img of turn.images) {
+          parts.push({ type: 'image_url', image_url: { url: img.url } });
+        }
+        messages.push({ role: turn.role, content: parts });
+      } else {
+        const fallbackNote =
+          !withImages && turn.images && turn.images.length > 0
+            ? '\n[提示：当前模型端点暂不支持直接看图，请基于上下文自然回应并温和告知图片无法直接解析]'
+            : '';
+        messages.push({
+          role: turn.role,
+          content: `${turn.content || '（用户发送了图片）'}${fallbackNote}`.trim(),
+        });
+      }
+    }
+    return messages;
+  };
+
+  const sendAttempt = async (withJsonFormat: boolean, withImages: boolean) => {
     const bodyPayload: Record<string, unknown> = {
       model: model || 'gpt-4o-mini',
-      messages,
+      messages: buildMessages(withImages),
       ...(typeof temperature === 'number' && !Number.isNaN(temperature) ? { temperature } : {}),
       ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
     };
@@ -177,9 +458,16 @@ async function callOpenAiCompatibleEndpoint(
 
   try {
     const wantsJson = responseMimeType === 'application/json';
-    let result = await sendAttempt(wantsJson);
+    let result = await sendAttempt(wantsJson, hasAnyImages);
     if (!result.ok && wantsJson && result.status === 400) {
-      result = await sendAttempt(false);
+      result = await sendAttempt(false, hasAnyImages);
+    }
+    // 若自定义端点模型不支持多模态 image_url，自动回退纯文本请求避免整轮对话报错
+    if (!result.ok && hasAnyImages && (result.status === 400 || result.status === 422)) {
+      result = await sendAttempt(wantsJson, false);
+      if (!result.ok && wantsJson && result.status === 400) {
+        result = await sendAttempt(false, false);
+      }
     }
     return result;
   } catch (err) {
@@ -272,18 +560,18 @@ Deno.serve(async (req) => {
     if (Array.isArray(body?.messages)) {
       for (const item of body.messages) {
         if (!item || typeof item !== 'object') continue;
-        const roleRaw = String((item as Record<string, unknown>).role || '').toLowerCase();
+        const itemObj = item as Record<string, unknown>;
+        const roleRaw = String(itemObj.role || '').toLowerCase();
         const contentRaw =
-          typeof (item as Record<string, unknown>).content === 'string'
-            ? ((item as Record<string, unknown>).content as string).trim()
-            : '';
-        if (!contentRaw) continue;
+          typeof itemObj.content === 'string' ? itemObj.content.trim() : '';
+        const images = sanitizeImageAttachments(itemObj.images);
+        if (!contentRaw && (!images || images.length === 0)) continue;
         if (roleRaw === 'system') {
-          rawSystemParts.push(contentRaw);
+          if (contentRaw) rawSystemParts.push(contentRaw);
         } else if (roleRaw === 'assistant' || roleRaw === 'ai' || roleRaw === 'model') {
-          rawTurns.push({ role: 'assistant', content: contentRaw });
+          rawTurns.push({ role: 'assistant', content: contentRaw, images });
         } else {
-          rawTurns.push({ role: 'user', content: contentRaw });
+          rawTurns.push({ role: 'user', content: contentRaw, images });
         }
       }
     }
@@ -487,22 +775,43 @@ Deno.serve(async (req) => {
       modelChain.push(customPreferredModel, ...filtered);
     }
 
+    const resolvedImageMap = await resolveTurnsImagesForGemini(turns);
     let lastErrorMessage = 'All Gemini models and keys exhausted';
     let lastStatus = 503;
 
     for (const keyItem of keyQueue) {
       for (const model of modelChain) {
-        const result = await callGeminiSingleAttempt(
+        let result = await callGeminiSingleAttempt(
           keyItem.key,
           model,
           turns,
+          resolvedImageMap,
           systemInstruction,
           responseMimeType,
           temperature
         );
 
+        // 若模型对附图返回 400，降级纯文本再试一次
+        if (!result.ok && result.status === 400 && resolvedImageMap.size > 0) {
+          result = await callGeminiSingleAttempt(
+            keyItem.key,
+            model,
+            turns,
+            new Map<string, ResolvedInlineImage>(),
+            systemInstruction,
+            responseMimeType,
+            temperature
+          );
+        }
+
         if (result.ok) {
-          const text = result.data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          const parts = result.data?.candidates?.[0]?.content?.parts;
+          const text = Array.isArray(parts)
+            ? parts
+                .map((p: { text?: unknown }) => (typeof p?.text === 'string' ? p.text : ''))
+                .filter(Boolean)
+                .join('')
+            : '';
           return new Response(
             JSON.stringify({
               success: true,

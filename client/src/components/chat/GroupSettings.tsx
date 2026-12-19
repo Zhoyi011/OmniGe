@@ -15,6 +15,7 @@ import SmartBackButton from '../common/SmartBackButton';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
 import { useCropDraft } from '../../contexts/CropDraftContext';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
+import BannedWordsPanel from './BannedWordsPanel';
 
 // 动画变体（修复类型）
 const pageVariants = {
@@ -75,7 +76,7 @@ const GroupSettings = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [activeTab, setActiveTab] = useState<'basic' | 'announcement' | 'members' | 'titles' | 'ai'>('basic');
+  const [activeTab, setActiveTab] = useState<'basic' | 'announcement' | 'members' | 'titles' | 'ai' | 'moderation'>('basic');
   const [selectedMember, setSelectedMember] = useState<any>(null);
   const [showTitleModal, setShowTitleModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -97,6 +98,7 @@ const GroupSettings = () => {
       requireApproval?: boolean;
       headerBg?: string;
       accentColor?: string;
+      bannedWords?: string[];
     }>(draftKey);
     return {
       name: draft?.name || '',
@@ -107,6 +109,7 @@ const GroupSettings = () => {
       requireApproval: draft?.requireApproval !== false,
       headerBg: draft?.headerBg || '',
       accentColor: draft?.accentColor || '',
+      bannedWords: Array.isArray(draft?.bannedWords) ? draft.bannedWords : [],
     };
   });
 
@@ -156,6 +159,11 @@ const GroupSettings = () => {
               draft?.requireApproval !== undefined ? draft.requireApproval : mapped.requireApproval !== false,
             headerBg: draft?.headerBg ?? (mapped.headerBg || ''),
             accentColor: draft?.accentColor ?? (mapped.accentColor || ''),
+            bannedWords: Array.isArray(draft?.bannedWords)
+              ? draft.bannedWords
+              : Array.isArray(mapped.bannedWords)
+              ? mapped.bannedWords
+              : [],
           });
         }
       } catch (err: any) {
@@ -483,6 +491,12 @@ const GroupSettings = () => {
             className={`px-4 py-2 text-sm font-medium rounded-t-lg transition whitespace-nowrap ${activeTab === 'ai' ? 'bg-white text-blue-600' : 'text-white hover:bg-white/10'}`}
           >
             🤖 AI 共演 ({roomAiMembers.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('moderation')}
+            className={`px-4 py-2 text-sm font-medium rounded-t-lg transition whitespace-nowrap ${activeTab === 'moderation' ? 'bg-white text-blue-600' : 'text-white hover:bg-white/10'}`}
+          >
+            🛡️ 敏感词 ({formData.bannedWords.length})
           </button>
         </div>
       </div>
@@ -959,6 +973,52 @@ const GroupSettings = () => {
                   })}
                 </div>
               </div>
+            </motion.div>
+          )}
+
+          {/* 敏感词屏蔽管理 */}
+          {activeTab === 'moderation' && (
+            <motion.div
+              key="moderation"
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              variants={cardVariants}
+              className="space-y-4"
+            >
+              <BannedWordsPanel
+                words={formData.bannedWords}
+                canManage={isOwner || isAdmin}
+                saving={saving}
+                onChange={(nextWords) => {
+                  setFormData((prev) => {
+                    const next = { ...prev, bannedWords: nextWords };
+                    saveDraft(draftKey, next);
+                    return next;
+                  });
+                }}
+                onSave={async (nextWords) => {
+                  if (!roomId) return;
+                  setSaving(true);
+                  try {
+                    const res = await roomApi.updateSettings(roomId, { bannedWords: nextWords });
+                    setRoom(res.room);
+                    setFormData((prev) => ({
+                      ...prev,
+                      bannedWords: Array.isArray(res.room?.bannedWords)
+                        ? res.room.bannedWords
+                        : nextWords,
+                    }));
+                    clearDraft(draftKey);
+                    window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
+                    toast.success('敏感词配置已保存，全员生效');
+                  } catch (err: any) {
+                    toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              />
             </motion.div>
           )}
         </AnimatePresence>

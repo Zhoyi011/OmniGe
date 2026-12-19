@@ -8,6 +8,7 @@ import {
   computeSafeNotificationId,
   extractNormalizedAppPath,
   extractSenderIdentifiers,
+  isGroupChatMessageSelf,
   isPageVisiblyBackground,
   isSelfAuthoredMessage,
   isViewingDirectConversation,
@@ -259,4 +260,61 @@ test('extractNormalizedAppPath & conversation matchers allow foreground alerts o
   assert.equal(isViewingRoomConversation({ hash: '#/chat/room-target?from=notif' }, 'room-target'), true);
   assert.equal(isViewingDirectConversation({ pathname: '/private-chat/persona-A' }, 'persona-A'), true);
   assert.equal(extractNormalizedAppPath({ pathname: '/' }), '/');
+});
+
+test('isGroupChatMessageSelf resolves account-wide owned personas and self-mode immediately without waiting for selectedPersona', () => {
+  // 进群首帧 selectedPersona 尚未选出时，只要命中名下角色集合即可秒判为己方消息
+  assert.equal(
+    isGroupChatMessageSelf({
+      rawMsg: { _id: 'm1', personaId: { _id: 'persona-2' }, userId: { _id: 'user-other-cached-empty' } },
+      currentUserId: 'user-a',
+      selectedPersonaId: null,
+      myPersonaIds: ['persona-1', 'persona-2'],
+    }),
+    true
+  );
+
+  // 同账号曾切换多角色发言时，名下所有角色依然判定靠右
+  assert.equal(
+    isGroupChatMessageSelf({
+      rawMsg: { _id: 'm2', personaId: { _id: 'persona-1' }, userId: { _id: 'user-a' } },
+      currentUserId: 'user-a',
+      selectedPersonaId: 'persona-2',
+      myPersonaIds: ['persona-1', 'persona-2'],
+    }),
+    true
+  );
+
+  // 本人模式发言（无角色）通过 currentUserId 秒判靠右
+  assert.equal(
+    isGroupChatMessageSelf({
+      rawMsg: { _id: 'm3', personaId: { _id: '' }, userId: { _id: 'user-a' }, speakMode: 'self' },
+      currentUserId: 'user-a',
+      selectedPersonaId: 'persona-2',
+      myPersonaIds: ['persona-1', 'persona-2'],
+    }),
+    true
+  );
+
+  // AI 回复即使带 user_id 也不判为己方气泡
+  assert.equal(
+    isGroupChatMessageSelf({
+      rawMsg: { _id: 'm4', userId: { _id: 'user-a' }, personaId: { _id: 'ai-1' }, metadata: { isAiReply: true } },
+      currentUserId: 'user-a',
+      selectedPersonaId: 'persona-1',
+      myPersonaIds: ['persona-1'],
+    }),
+    false
+  );
+
+  // 他人消息
+  assert.equal(
+    isGroupChatMessageSelf({
+      rawMsg: { _id: 'm5', userId: { _id: 'user-b' }, personaId: { _id: 'persona-9' } },
+      currentUserId: 'user-a',
+      selectedPersonaId: 'persona-1',
+      myPersonaIds: ['persona-1'],
+    }),
+    false
+  );
 });

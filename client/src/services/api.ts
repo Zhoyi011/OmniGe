@@ -3,6 +3,7 @@
 
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import {
+  getFastAuthUser,
   getSupabaseKeepaliveCredentials,
   isSupabaseConfigured,
   mapSupabaseUserToAppUser,
@@ -26,6 +27,13 @@ import { translateApi } from './translateApi';
 import { userApi } from './userApi';
 import { inviteApi } from './inviteApi';
 import { socketService } from './socket';
+import { normalizeBannedWords } from '../utils/bannedWordFilter';
+import {
+  formatMessageSenderWithNumber,
+  formatPersonaNameWithNumber,
+  resolvePersonaNumber,
+} from '../utils/personaNumber';
+import type { MediaModerationStatus, ModeratedImageItem } from './moderationService';
 import type { SpeechStyleConfig } from '../types/ai';
 
 export type { SpeechStyleConfig };
@@ -39,11 +47,8 @@ async function requireAuthUser() {
   if (!isSupabaseConfigured) {
     throw new Error('Supabase 服务未配置，请检查环境变量');
   }
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-  if (error || !user) {
+  const user = await getFastAuthUser();
+  if (!user) {
     throw new Error('请先登录后再继续操作');
   }
   return user;
@@ -261,12 +266,15 @@ export interface Room {
   isActive?: boolean;
   messageCount?: number;
   unreadCount?: number;
+  hasUnreadMention?: boolean;
+  unreadMentionCount?: number;
   memberCount?: number;
   onlineCount?: number;
   inviteCode?: string;
   pinnedMessages?: any[];
   headerBg?: string;
   accentColor?: string;
+  bannedWords?: string[];
   lastMessage?: {
     _id?: string;
     content: string;
@@ -331,6 +339,16 @@ export interface ReplyToInfo {
   isAudio?: boolean;
   isEmoji?: boolean;
   emojiUrl?: string;
+  userId?: string;
+  personaId?: string;
+  aiPersonaId?: string | null;
+  senderName?: string;
+  senderCategory?: 'public' | 'original' | 'ai';
+  senderRoleMode?: 'normal' | 'oc';
+  senderAiOrigin?: 'public' | 'original' | null;
+  senderInstanceNumber?: number | null;
+  senderSameNameNumber?: number;
+  isAi?: boolean;
 }
 
 export interface Message {
@@ -338,6 +356,8 @@ export interface Message {
   content: string;
   isAction: boolean;
   isPat?: boolean;
+  patData?: Record<string, any> | null;
+  mentions?: any[];
   isAudio?: boolean;
   audioUrl?: string;
   audioDuration?: number;
@@ -372,6 +392,10 @@ export interface Message {
   };
   isRecalled?: boolean;
   isDeleted?: boolean;
+  type?: string;
+  moderationStatus?: MediaModerationStatus;
+  mediaPublicIds?: string[];
+  moderationMeta?: Record<string, unknown>;
   replyTo?: ReplyToInfo | null;
   metadata?: {
     speakerMode?: 'character' | 'self';
@@ -379,6 +403,10 @@ export interface Message {
     aiPersonaId?: string;
     aiPersonaName?: string;
     aiPersonaAvatar?: string;
+    imageUrl?: string;
+    imagePublicId?: string;
+    imageReason?: string;
+    imageItems?: ModeratedImageItem[];
     [key: string]: unknown;
   };
 }
@@ -478,10 +506,33 @@ export interface CreateInviteResponse {
   maxUses?: number;
 }
 
+export interface PostComment {
+  _id: string;
+  postId: string;
+  userId: string;
+  content: string;
+  createdAt: string;
+  personaId?: {
+    _id: string;
+    name: string;
+    displayName?: string;
+    avatar?: string;
+    avatarFrame?: string | null;
+    category?: 'public' | 'original' | 'ai';
+    roleMode?: 'normal' | 'oc';
+    aiOrigin?: 'public' | 'original' | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number;
+  };
+}
+
 export interface Post {
   _id: string;
   content: string;
   images?: string[];
+  imageItems?: ModeratedImageItem[];
+  moderationStatus?: MediaModerationStatus;
+  moderationMeta?: Record<string, unknown>;
   userId: {
     _id: string;
     username: string;
@@ -492,6 +543,13 @@ export interface Post {
     name: string;
     displayName?: string;
     avatar?: string;
+    avatarFrame?: string;
+    equipped?: { avatarFrame?: string | { name?: string; image?: string } };
+    category?: 'public' | 'original' | 'ai';
+    roleMode?: 'normal' | 'oc';
+    aiOrigin?: 'public' | 'original' | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number | null;
   };
   likes: string[];
   likeCount: number;
@@ -586,13 +644,207 @@ export const postApi = {
     return { success: true, post: res.posts?.[0] || null, posts: res.posts };
   },
 
+  getSquarePosts: async (limit = 40, offset = 0) => {
+    const user = await getFastAuthUser();
+    const { data, error } = await supabase
+      .from('posts')
+      .select(
+        '*, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped), post_likes(user_id)'
+      )
+      .eq('is_deleted', false)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+    if (error) throw error;
+    const posts = (data || []).map((row: any) => {
+      if (row.personas && typeof row.personas === 'object') {
+        socketService.cachePersonaSummary(row.personas as Record<string, any>);
+      }
+      return mapDbPost(row as Record<string, any>, user?.id || null);
+    });
+    return { success: true, posts };
+  },
+
+  createModeratedPost: async (
+    personaId: string,
+    content: string,
+    imageItems: ModeratedImageItem[] = []
+  ) => {
+    const user = await requireAuthUser();
+    const urls = imageItems.map((item) => item.url).filter(Boolean);
+    const initialStatus: MediaModerationStatus = imageItems.length > 0 ? 'pending' : 'safe';
+
+    const { data, error } = await supabase
+      .from('posts')
+      .insert({
+        user_id: user.id,
+        persona_id: personaId,
+        content: content.trim(),
+        images: urls,
+        image_items: imageItems,
+        moderation_status: initialStatus,
+      })
+      .select(
+        '*, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped), post_likes(user_id)'
+      )
+      .single();
+
+    if (error) throw error;
+    return {
+      success: true,
+      post: mapDbPost(data as Record<string, any>, user.id),
+    };
+  },
+
+  deletePost: async (postId: string) => {
+    const user = await requireAuthUser();
+    const { error } = await supabase
+      .from('posts')
+      .update({ is_deleted: true })
+      .eq('id', postId)
+      .eq('user_id', user.id);
+    if (error) throw error;
+    return { success: true };
+  },
+
+  getComments: async (postId: string): Promise<{ success: boolean; comments: PostComment[] }> => {
+    const { data, error } = await supabase
+      .from('post_comments')
+      .select('id, post_id, user_id, content, created_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped)')
+      .eq('post_id', postId)
+      .eq('is_deleted', false)
+      .order('created_at', { ascending: true })
+      .limit(100);
+    if (error) throw error;
+
+    const mapCommentPersona = (p: any) => {
+      if (!p) return undefined;
+      const frame = p?.equipped?.avatarFrame;
+      const pCategory: 'public' | 'original' | 'ai' =
+        p.category === 'ai' || p.category === 'original' || p.category === 'public'
+          ? p.category
+          : p.role_mode === 'oc'
+          ? 'original'
+          : 'public';
+      const pAiOrigin: 'public' | 'original' | null =
+        pCategory === 'ai' ? (p.ai_origin === 'public' ? 'public' : 'original') : null;
+      const resolvedNum = resolvePersonaNumber({
+        category: pCategory,
+        roleMode: p.role_mode,
+        aiOrigin: pAiOrigin,
+        instanceNumber: p.instance_number,
+        sameNameNumber: p.same_name_number,
+      });
+      return {
+        _id: String(p.id),
+        name: String(p.name || '旅人'),
+        displayName: String(p.display_name || p.name || '旅人'),
+        avatar: p.avatar_url || undefined,
+        avatarFrame: typeof frame === 'string' ? frame : frame?.image || frame?.name || null,
+        category: pCategory,
+        roleMode: (p.role_mode === 'oc' ? 'oc' : 'normal') as 'normal' | 'oc',
+        aiOrigin: pAiOrigin,
+        instanceNumber: resolvedNum,
+        sameNameNumber: resolvedNum ?? undefined,
+      };
+    };
+
+    const comments: PostComment[] = (data || []).map((row: any) => ({
+      _id: String(row.id),
+      postId: String(row.post_id),
+      userId: String(row.user_id),
+      content: String(row.content || ''),
+      createdAt: String(row.created_at),
+      personaId: mapCommentPersona(row.personas),
+    }));
+    return { success: true, comments };
+  },
+
+  addComment: async (
+    postId: string,
+    personaId: string | null,
+    content: string
+  ): Promise<{ success: boolean; comment: PostComment }> => {
+    const user = await requireAuthUser();
+    const trimmed = content.trim();
+    if (!trimmed) throw new Error('评论内容不能为空');
+
+    const { data, error } = await supabase
+      .from('post_comments')
+      .insert({
+        post_id: postId,
+        user_id: user.id,
+        persona_id: personaId || null,
+        content: trimmed,
+      })
+      .select('id, post_id, user_id, content, created_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped)')
+      .single();
+    if (error) throw error;
+
+    const row = data as any;
+    const p = row.personas;
+    const frame = p?.equipped?.avatarFrame;
+    const pCategory: 'public' | 'original' | 'ai' =
+      p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
+        ? p.category
+        : p?.role_mode === 'oc'
+        ? 'original'
+        : 'public';
+    const pAiOrigin: 'public' | 'original' | null =
+      pCategory === 'ai' ? (p?.ai_origin === 'public' ? 'public' : 'original') : null;
+    const resolvedNum = p
+      ? resolvePersonaNumber({
+          category: pCategory,
+          roleMode: p.role_mode,
+          aiOrigin: pAiOrigin,
+          instanceNumber: p.instance_number,
+          sameNameNumber: p.same_name_number,
+        })
+      : null;
+    return {
+      success: true,
+      comment: {
+        _id: String(row.id),
+        postId: String(row.post_id),
+        userId: String(row.user_id),
+        content: String(row.content || ''),
+        createdAt: String(row.created_at),
+        personaId: p
+          ? {
+              _id: String(p.id),
+              name: String(p.name || '旅人'),
+              displayName: String(p.display_name || p.name || '旅人'),
+              avatar: p.avatar_url || undefined,
+              avatarFrame:
+                typeof frame === 'string' ? frame : frame?.image || frame?.name || null,
+              category: pCategory,
+              roleMode: p.role_mode === 'oc' ? 'oc' : 'normal',
+              aiOrigin: pAiOrigin,
+              instanceNumber: resolvedNum,
+              sameNameNumber: resolvedNum ?? undefined,
+            }
+          : undefined,
+      },
+    };
+  },
+
+  deleteComment: async (commentId: string) => {
+    const user = await requireAuthUser();
+    const { error } = await supabase
+      .from('post_comments')
+      .update({ is_deleted: true })
+      .eq('id', commentId)
+      .eq('user_id', user.id);
+    if (error) throw error;
+    return { success: true };
+  },
+
   getPopularTags: async () => {
     const { data } = await supabase
       .from('posts')
       .select('content')
       .eq('is_deleted', false)
       .order('created_at', { ascending: false })
-      .limit(60);
+      .limit(80);
     const tagCounts = new Map<string, number>();
     for (const p of data || []) {
       const matches = (String((p as any).content || '')).match(/#([^\s#]{1,24})/g) || [];
@@ -613,7 +865,7 @@ export const postApi = {
     let query = supabase
       .from('posts')
       .select(
-        '*, personas:persona_id(id, name, display_name, avatar_url, equipped), post_likes(user_id)',
+        '*, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped), post_likes(user_id)',
         { count: 'exact' }
       )
       .eq('is_deleted', false)
@@ -730,7 +982,7 @@ export const roomApi = {
           const [latestRes, countRes] = await Promise.all([
             supabase
               .from('messages')
-              .select('id, room_id, content, is_action, is_recalled, is_emoji, is_audio, metadata, created_at, personas:persona_id(id, name, display_name, avatar_url)')
+              .select('id, room_id, content, is_action, is_pat, is_recalled, is_emoji, is_audio, ai_persona_id, metadata, created_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number)')
               .eq('room_id', room._id)
               .eq('is_deleted', false)
               .order('created_at', { ascending: false })
@@ -748,17 +1000,16 @@ export const roomApi = {
           const last = latestRes.data as any;
           if (last) {
             const meta = last.metadata && typeof last.metadata === 'object' ? last.metadata : {};
+            const formattedSender = formatMessageSenderWithNumber({
+              persona: last.personas,
+              metadata: meta,
+              isAiReply: Boolean(last.ai_persona_id || meta.isAiReply),
+              fallbackName: '旅人',
+            });
             room.lastMessage = {
               _id: String(last.id),
               content: formatRoomLastMessagePreview(last),
-              senderName: String(
-                last.personas?.display_name ||
-                  last.personas?.name ||
-                  meta.personaDisplayName ||
-                  meta.personaName ||
-                  meta.aiPersonaName ||
-                  '旅人'
-              ),
+              senderName: formattedSender,
               createdAt: String(last.created_at),
               isAction: Boolean(last.is_action),
               isRecalled: Boolean(last.is_recalled),
@@ -900,9 +1151,37 @@ export const roomApi = {
     if (replyIds.length > 0) {
       const { data: replyRows } = await supabase
         .from('messages')
-        .select('id, content, is_recalled, is_deleted, is_audio, is_emoji, emoji_url')
+        .select('id, content, is_recalled, is_deleted, is_audio, is_emoji, emoji_url, user_id, persona_id, ai_persona_id, metadata, personas:persona_id(id, name, display_name, category, role_mode, ai_origin, instance_number, same_name_number)')
         .in('id', replyIds);
       for (const rr of replyRows || []) {
+        const meta = rr.metadata && typeof rr.metadata === 'object' ? (rr.metadata as Record<string, any>) : {};
+        const rp = (rr as any).personas && typeof (rr as any).personas === 'object' ? (rr as any).personas : null;
+        const rIsAi = Boolean(meta.isAiReply || rr.ai_persona_id || meta.aiPersonaId || rp?.category === 'ai');
+        const rCategory: 'public' | 'original' | 'ai' = rIsAi
+          ? 'ai'
+          : rp?.category === 'original' || meta.personaCategory === 'original' || rp?.role_mode === 'oc'
+          ? 'original'
+          : 'public';
+        const rAiOrigin: 'public' | 'original' | null = rIsAi
+          ? ((rp?.ai_origin ?? meta.personaAiOrigin) === 'public' ? 'public' : 'original')
+          : null;
+        const rNumber = resolvePersonaNumber({
+          category: rCategory,
+          roleMode: rp?.role_mode ?? meta.personaRoleMode,
+          aiOrigin: rAiOrigin,
+          isAi: rIsAi,
+          instanceNumber: rp?.instance_number ?? meta.personaInstanceNumber,
+          sameNameNumber: rp?.same_name_number,
+        });
+        const formattedSender = formatPersonaNameWithNumber({
+          name: rp?.name || (rIsAi ? meta.aiPersonaName : meta.personaName),
+          displayName: rp?.display_name || rp?.name || (rIsAi ? meta.aiPersonaName : meta.personaDisplayName || meta.personaName),
+          category: rCategory,
+          roleMode: rp?.role_mode ?? meta.personaRoleMode,
+          aiOrigin: rAiOrigin,
+          isAi: rIsAi,
+          instanceNumber: rNumber,
+        }, '');
         replyMap.set(String(rr.id), {
           _id: String(rr.id),
           content: String(rr.content || ''),
@@ -911,6 +1190,16 @@ export const roomApi = {
           isAudio: Boolean(rr.is_audio),
           isEmoji: Boolean(rr.is_emoji),
           emojiUrl: rr.emoji_url ? String(rr.emoji_url) : undefined,
+          userId: rr.user_id ? String(rr.user_id) : undefined,
+          personaId: rr.persona_id ? String(rr.persona_id) : undefined,
+          aiPersonaId: rr.ai_persona_id ? String(rr.ai_persona_id) : meta.aiPersonaId ? String(meta.aiPersonaId) : null,
+          senderName: formattedSender || undefined,
+          senderCategory: rCategory,
+          senderRoleMode: (rp?.role_mode === 'oc' ? 'oc' : 'normal'),
+          senderAiOrigin: rAiOrigin,
+          senderInstanceNumber: rNumber,
+          senderSameNameNumber: rNumber ?? undefined,
+          isAi: rIsAi,
         });
       }
     }
@@ -951,6 +1240,9 @@ export const roomApi = {
       speakMode?: 'character' | 'self';
       aiPersonaId?: string | null;
       metadata?: Record<string, any>;
+      type?: string;
+      moderationStatus?: MediaModerationStatus;
+      mediaPublicIds?: string[];
     }
   ): Promise<{ success: boolean; message: Message }> => {
     const user = await requireAuthUser();
@@ -1089,6 +1381,9 @@ export const roomApi = {
       emoji_url: options?.emojiUrl || null,
       reply_to: options?.replyToId || null,
       mentions: options?.mentions || [],
+      type: options?.type || 'text',
+      moderation_status: options?.moderationStatus || 'safe',
+      media_public_ids: options?.mediaPublicIds || [],
       metadata: {
         ...(options?.metadata || {}),
         speakerMode: resolvedSpeakMode,
@@ -1110,14 +1405,24 @@ export const roomApi = {
       .select(MESSAGE_SELECT)
       .single();
 
-    // 兼容尚未新增 sender_user_id 列的早期库结构
+    // 兼容尚未新增 sender_user_id / type / moderation_status / media_public_ids 列的早期库结构
     if (error) {
       const msgLower = String(error.message || '').toLowerCase();
       if (
         (error.code === 'PGRST204' || error.code === '42703') &&
-        msgLower.includes('sender_user_id')
+        (msgLower.includes('sender_user_id') ||
+          msgLower.includes('moderation_status') ||
+          msgLower.includes('media_public_ids') ||
+          msgLower.includes('column messages.type') ||
+          msgLower.includes("'type' column"))
       ) {
-        const { sender_user_id: _omitted, ...legacyPayload } = basePayload;
+        const {
+          sender_user_id: _omitted,
+          type: _typeOmitted,
+          moderation_status: _modOmitted,
+          media_public_ids: _pubOmitted,
+          ...legacyPayload
+        } = basePayload;
         const retry = await supabase
           .from('messages')
           .insert(legacyPayload)
@@ -1346,6 +1651,9 @@ export const roomApi = {
     if (settings.requireApproval !== undefined) updates.require_approval = settings.requireApproval;
     if (settings.headerBg !== undefined) updates.header_bg = settings.headerBg;
     if (settings.accentColor !== undefined) updates.accent_color = settings.accentColor;
+    if (settings.bannedWords !== undefined) {
+      updates.banned_words = normalizeBannedWords(settings.bannedWords);
+    }
 
     const { data, error } = await supabase
       .from('rooms')

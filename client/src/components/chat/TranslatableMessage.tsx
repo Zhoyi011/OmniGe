@@ -30,21 +30,34 @@ export interface TranslatableMessageProps {
   controller?: TranslationController;
 }
 
-// 🎭 沉浸式对戏动作与心理活动高亮渲染
+// 🎭 沉浸式对戏动作、心理活动与清洁富文本渲染（消除 ** / ### 等原始 Markdown 噪点）
 const renderRoleplayText = (text: string, isOwn: boolean) => {
   if (!text) return null;
 
-  // 匹配 *动作* 或 【动作】 或 （心理活动）
-  const parts = text.split(/(\*[^*]+\*|【[^】]+】|（[^）]+）)/g);
+  // 清除行首 Markdown 标题井号（保留角色编号如 #12），并将行内反引号转为干净文本
+  const cleaned = text
+    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1');
+
+  // 匹配 **加粗**、*动作*、【动作】或（心理活动）
+  const parts = cleaned.split(/(\*\*[^*\n]+\*\*|\*[^*\n]+\*|【[^】]+】|（[^）]+）)/g);
 
   if (parts.length <= 1) {
-    return text;
+    return cleaned;
   }
 
   return parts.map((part, index) => {
     if (!part) return null;
 
-    const isStarAction = part.startsWith('*') && part.endsWith('*');
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={index} className="font-semibold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+
+    const isStarAction = part.startsWith('*') && part.endsWith('*') && part.length > 2;
     const isBracketAction = part.startsWith('【') && part.endsWith('】');
     const isParenThought = part.startsWith('（') && part.endsWith('）');
 

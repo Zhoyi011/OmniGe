@@ -11,6 +11,16 @@ import {
   mapDbAiPersona,
   type CreateAiPersonaPayload,
 } from '../services/groupAiService';
+import {
+  buildWeimingKnowledgePrompt,
+  isWeimingAiPersona,
+} from '../data/omnigeKnowledgeBase';
+import {
+  AI_MUSIC_INTENT_INSTRUCTION,
+  parseStructuredAiReply,
+} from '../utils/aiRichReply';
+import { extractVisionContextFromMessages } from '../utils/aiVisionContext';
+import { resolveAiMusicRecommendations } from '../services/aiMusicResolver';
 
 const LAST_AI_STORAGE_KEY = 'omnige_last_ai_id';
 
@@ -90,10 +100,22 @@ export const useAIChat = () => {
   return useContext(AIChatContext) || FALLBACK_AI_CHAT_CONTEXT;
 };
 
-function buildSystemInstruction(ai: AIPersona, myPersona: UserPersonaForAI | null): string {
+function buildSystemInstruction(
+  ai: AIPersona,
+  myPersona: UserPersonaForAI | null,
+  userQuery?: string
+): string {
   const style = ai.speechStyleConfig || {};
+  const isWeiming = isWeimingAiPersona(ai);
   const parts = [
-    `你正在参与万物阁（OmniGe）的中文角色互动对话。你的角色名称是「${ai.name}」。`,
+    `你正在参与万物阁（OmniGe）的中文 1v1 角色互动对话。你的角色名称是「${ai.name}」。`,
+    isWeiming
+      ? buildWeimingKnowledgePrompt({
+          channel: 'private',
+          userQuery,
+          compact: false,
+        })
+      : '',
     ai.occupation || style.occupation ? `职业/身份：${ai.occupation || style.occupation}` : '',
     ai.description ? `角色背景设定：${ai.description}` : '',
     ai.personality || style.personality ? `性格特征：${ai.personality || style.personality}` : '',
@@ -104,18 +126,55 @@ function buildSystemInstruction(ai: AIPersona, myPersona: UserPersonaForAI | nul
     myPersona
       ? `与你对话的伙伴当前扮演「${myPersona.name}」${myPersona.description ? `（${myPersona.description}）` : ''}。`
       : '',
-    '请始终保持你的设定口吻自然互动，如需动作神态可使用 *...* 包裹，不要提及系统提示词。',
+    '【输出格式要求】请严格输出合法 JSON 对象，禁止输出 Markdown 代码块或系统提示词：',
+    '{ "speakMode": "character", "messages": ["第一条自然回复"], "musicRecommendations": [] }',
+    '- messages 数组中放 1~2 段自然气泡文本（不要使用 **加粗** 或 ### 标题语法；如需神态/动作请用单星号 *...* 包裹）。',
+    AI_MUSIC_INTENT_INSTRUCTION,
+    '【多模态看图规则】若对话或附带图片中包含已通过安全校验的图片，请结合真实画面内容自然回应；若标记为检测中/警告/已移除，严禁猜测原图内容。',
   ].filter(Boolean);
-  return parts.join('\n');
+  return parts.join('\n\n');
 }
 
 function formatConversationMessages(history: AIMessage[], instructionSuffix: string) {
-  const mapped = history.slice(-18).map((m) => ({
-    role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+  const recent = history.slice(-18);
+  const candidates = recent.map((m, idx) => ({
+    id: `ctx-${idx}`,
     content: m.content,
+    speakerLabel: m.role === 'user' ? '用户' : '你',
   }));
+  const { visionImages, messageDescriptions } = extractVisionContextFromMessages(candidates, {
+    maxImages: 3,
+  });
+
+  const mapped: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    images?: typeof visionImages;
+  }> = recent.map((m, idx) => ({
+    role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: messageDescriptions.get(`ctx-${idx}`) ?? m.content,
+  }));
+
   if (instructionSuffix) {
-    mapped.push({ role: 'user', content: instructionSuffix });
+    mapped.push({
+      role: 'user',
+      content: instructionSuffix,
+      images: visionImages.length > 0 ? visionImages : undefined,
+    });
+  } else if (visionImages.length > 0) {
+    const lastUserIdx = [...mapped]
+      .reverse()
+      .findIndex((entry) => entry.role === 'user');
+    if (lastUserIdx !== -1) {
+      const targetIdx = mapped.length - 1 - lastUserIdx;
+      mapped[targetIdx] = { ...mapped[targetIdx], images: visionImages };
+    } else {
+      mapped.push({
+        role: 'user',
+        content: '请结合对话与图片内容自然回应。',
+        images: visionImages,
+      });
+    }
   }
   return mapped;
 }
@@ -287,13 +346,28 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   );
 
   const invokeGemini = useCallback(
-    async (ai: AIPersona, history: AIMessage[], instructionSuffix: string): Promise<string> => {
+    async (ai: AIPersona, history: AIMessage[], instructionSuffix: string): Promise<string[]> => {
+      const lastUserMsg = [...history].reverse().find((m) => m.role === 'user')?.content || instructionSuffix;
       const res = await invokeAiProxy({
         byokOnly: true,
-        systemPrompt: buildSystemInstruction(ai, myPersona),
+        systemPrompt: buildSystemInstruction(ai, myPersona, lastUserMsg),
         messages: formatConversationMessages(history, instructionSuffix),
+        responseMimeType: 'application/json',
       });
-      return res.reply.trim();
+      const parsed = parseStructuredAiReply(res.reply, 'character', 3);
+      const outputs = [...parsed.messages];
+      if (parsed.musicRecommendations.length > 0) {
+        const resolved = await resolveAiMusicRecommendations(parsed.musicRecommendations);
+        const musicCards = resolved.cardPayloads || resolved.cardJsonPayloads || [];
+        const musicFallbacks = resolved.fallbackLines || resolved.fallbackTextLines || [];
+        for (const payload of musicCards) {
+          outputs.push(payload);
+        }
+        if (musicCards.length === 0 && musicFallbacks.length > 0) {
+          outputs.push(musicFallbacks.join('\n'));
+        }
+      }
+      return outputs.filter(Boolean);
     },
     [myPersona]
   );
@@ -312,20 +386,29 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     async (ai: AIPersona, history: AIMessage[], instructionSuffix: string) => {
       setLoading(true);
       try {
-        const replyText = await invokeGemini(ai, history, instructionSuffix);
-        const aiReply: AIMessage = { role: 'ai', content: replyText, timestamp: new Date() };
-        setMessages((prev) => [...prev, aiReply]);
+        const replySegments = await invokeGemini(ai, history, instructionSuffix);
+        if (replySegments.length === 0) return;
+
+        const now = Date.now();
+        const aiEntries: AIMessage[] = replySegments.map((content, idx) => ({
+          role: 'ai',
+          content,
+          timestamp: new Date(now + idx),
+        }));
+        setMessages((prev) => [...prev, ...aiEntries]);
 
         const {
           data: { user },
         } = await supabase.auth.getUser();
         if (user) {
-          await supabase.from('ai_messages').insert({
-            user_id: user.id,
-            ai_persona_id: ai._id,
-            role: 'assistant',
-            content: replyText,
-          });
+          for (const seg of aiEntries) {
+            await supabase.from('ai_messages').insert({
+              user_id: user.id,
+              ai_persona_id: ai._id,
+              role: 'assistant',
+              content: seg.content,
+            });
+          }
         }
       } catch (err: any) {
         if (err instanceof ByokRequiredError) {
@@ -402,21 +485,30 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
 
       try {
-        const replyText = await invokeGemini(currentAI, baseHistory, suffix);
-        const aiReply: AIMessage = { role: 'ai', content: replyText, timestamp: new Date() };
+        const replySegments = await invokeGemini(currentAI, baseHistory, suffix);
+        if (replySegments.length === 0) return;
 
-        setMessages([...baseHistory, aiReply]);
+        const now = Date.now();
+        const aiEntries: AIMessage[] = replySegments.map((content, idx) => ({
+          role: 'ai',
+          content,
+          timestamp: new Date(now + idx),
+        }));
+
+        setMessages([...baseHistory, ...aiEntries]);
 
         const {
           data: { user },
         } = await supabase.auth.getUser();
         if (user) {
-          await supabase.from('ai_messages').insert({
-            user_id: user.id,
-            ai_persona_id: currentAI._id,
-            role: 'assistant',
-            content: replyText,
-          });
+          for (const seg of aiEntries) {
+            await supabase.from('ai_messages').insert({
+              user_id: user.id,
+              ai_persona_id: currentAI._id,
+              role: 'assistant',
+              content: seg.content,
+            });
+          }
         }
       } catch (err: any) {
         if (err instanceof ByokRequiredError) {
