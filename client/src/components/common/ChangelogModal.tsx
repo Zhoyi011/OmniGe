@@ -176,7 +176,7 @@ export const ChangelogModal: React.FC<Props> = ({
   if (!isOpen && !isStandalone) return null;
 
   const contentBody = (
-    <div className="relative w-full max-w-3xl max-h-[85vh] flex flex-col rounded-3xl bg-slate-900/90 text-slate-100 border border-slate-800/80 backdrop-blur-xl shadow-2xl overflow-hidden">
+    <div className="relative w-full max-w-3xl max-h-[85dvh] flex flex-col rounded-3xl bg-slate-900/90 text-slate-100 border border-slate-800/80 backdrop-blur-xl shadow-2xl overflow-hidden">
       <div className="px-4 sm:px-6 py-4 bg-slate-900/95 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {isStandalone && !onClose && (
@@ -375,7 +375,7 @@ export const ChangelogModal: React.FC<Props> = ({
 
   if (isStandalone) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 md:p-8">
+      <div className="min-h-[100dvh] bg-slate-950 flex items-center justify-center p-4 md:p-8">
         {contentBody}
       </div>
     );

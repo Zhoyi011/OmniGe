@@ -24,9 +24,13 @@ import {
 import { LanguageSelector } from '../common/LanguageSelector';
 import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
 import {
+  clearPostAuthRedirect,
   isSupabaseConfigured,
+  readPostAuthRedirect,
   requestPasswordResetEmail,
+  resolvePostAuthDestination,
   sanitizeInternalRedirectPath,
+  savePostAuthRedirect,
   signInWithEmailPassword,
   signInWithOAuthProvider,
   signUpWithEmailPassword,
@@ -35,8 +39,7 @@ import {
 import { useAppData } from '../../contexts/AppDataContext';
 import { useI18n } from '../../i18n/I18nContext';
 import { hasLocalAuthSession } from '../../services/identitySnapshot';
-
-const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
+import { openSmartLink } from '../../utils/openSmartLink';
 
 interface AuthPageProps {
   initialMode?: 'login' | 'register';
@@ -103,7 +106,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
   const getRedirectTarget = (defaultTarget = '/chat'): string => {
     const params = new URLSearchParams(location.search);
-    return sanitizeInternalRedirectPath(params.get('redirect'), defaultTarget);
+    const pending = getPendingAction();
+    return resolvePostAuthDestination({
+      pendingRedirect: pending?.redirectUrl,
+      queryRedirect: params.get('redirect'),
+      storedRedirect: readPostAuthRedirect(),
+      fallback: defaultTarget,
+    });
   };
 
   const activePopupAuth = isAuthenticated ? null : pendingPopupAuth;
@@ -111,8 +120,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   useEffect(() => {
     if (isInitialized && isAuthenticated) {
       const params = new URLSearchParams(location.search);
-      const target = sanitizeInternalRedirectPath(params.get('redirect'), '/chat');
-      navigate(target, { replace: true });
+      const pending = getPendingAction();
+      const target = resolvePostAuthDestination({
+        pendingRedirect: pending?.redirectUrl,
+        queryRedirect: params.get('redirect'),
+        storedRedirect: readPostAuthRedirect(),
+        fallback: '/chat',
+      });
+      clearPostAuthRedirect();
+      if (pending && pending.redirectUrl) {
+        consumeAndExecutePendingAction((p) => navigate(p, { replace: true }));
+      } else {
+        navigate(target, { replace: true });
+      }
     }
   }, [isAuthenticated, isInitialized, location.search, navigate]);
 
@@ -120,12 +140,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     const params = new URLSearchParams(location.search);
     const rawRedirect = params.get('redirect');
     if (rawRedirect) {
-      const safePath = sanitizeInternalRedirectPath(rawRedirect, '/chat');
-      try {
-        sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, safePath);
-      } catch {
-        // ignore storage errors
-      }
+      savePostAuthRedirect(sanitizeInternalRedirectPath(rawRedirect, ''));
     }
   }, [location.search]);
 
@@ -148,15 +163,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const navigateAfterAuth = (welcomeMessage: string) => {
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
     const pending = getPendingAction();
-    const finalTarget =
-      pending && pending.redirectUrl ? pending.redirectUrl : getRedirectTarget('/chat');
+    const finalTarget = getRedirectTarget('/chat');
+    clearPostAuthRedirect();
 
     triggerWave(
       () => {
         if (pending && pending.redirectUrl) {
-          consumeAndExecutePendingAction(navigate);
+          consumeAndExecutePendingAction((p) => navigate(p, { replace: true }));
         } else {
-          navigate(finalTarget);
+          navigate(finalTarget, { replace: true });
         }
       },
       '进入万物阁',
@@ -173,11 +188,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     setPendingPopupAuth(null);
     try {
       const target = getRedirectTarget('/chat');
-      try {
-        sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, target);
-      } catch {
-        // ignore
-      }
+      savePostAuthRedirect(target);
       const result = await signInWithOAuthProvider(provider);
       if (result.cancelled) {
         setOauthLoading(null);
@@ -390,7 +401,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 {activePopupAuth.url && (
                   <button
                     type="button"
-                    onClick={() => window.open(activePopupAuth.url, '_blank', 'noopener,noreferrer')}
+                    onClick={() => {
+                      void openSmartLink(activePopupAuth.url);
+                    }}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500 text-white font-semibold hover:bg-sky-600 transition"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />

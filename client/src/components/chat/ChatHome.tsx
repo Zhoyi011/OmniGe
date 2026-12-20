@@ -27,6 +27,7 @@ import {
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
+import { copyTextWithPermission } from '../../utils/clipboard';
 import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
@@ -988,10 +989,10 @@ const MessageList: React.FC<{
   ]);
 
   const handleShare = useCallback(async (message: Message) => {
-    try {
-      await navigator.clipboard.writeText(message.content);
+    const ok = await copyTextWithPermission(message.content);
+    if (ok) {
       toast.success(t('chat.copied'));
-    } catch (error) {
+    } else {
       toast.error(t('common.error'));
     }
   }, [t]);

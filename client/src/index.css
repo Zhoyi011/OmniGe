@@ -3,12 +3,13 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ========== 字体定义 ========== */
+/* ========== 字体定义（优先加载子集化 WOFF2，体积减少 94%，弱网友好）========== */
 @font-face {
   font-family: 'MaokenZhuyuanTi';
   font-style: normal;
   font-weight: 400;
-  src: url('/fonts/MaokenZhuyuanTi.ttf') format('truetype');
+  src: url('/fonts/MaokenZhuyuanTi-subset.woff2') format('woff2'),
+       url('/fonts/MaokenZhuyuanTi.ttf') format('truetype');
   font-display: swap;
 }
 
@@ -81,218 +82,53 @@ html.dark #root {
   color: #f1f5f9;
 }
 
-/* ========== 深色模式全局覆盖 ========== */
+/* ========== 深色模式兼容层（真正零权重 @layer base + :where() 回退，不压过工具类与显式 dark:*）========== */
+@layer base {
+  /* 仅对未标记 data-unified-ui 且未显式声明 dark:bg-* 的旧版浅色容器提供柔和深色底 */
+  :where(html.dark) :where(.bg-white, .bg-gray-50, .bg-gray-100, .bg-slate-50, .bg-slate-100):where(:not([data-unified-ui] *)):where(:not([class*="dark:bg-"])) {
+    background-color: #1e293b;
+  }
 
-/* 基础容器背景 */
-html.dark .bg-gray-50:not([data-unified-ui] *),
-html.dark .bg-gray-100:not([data-unified-ui] *),
-html.dark .bg-gray-50\/50:not([data-unified-ui] *),
-html.dark .bg-white\/90:not([data-unified-ui] *),
-html.dark .bg-white\/80:not([data-unified-ui] *),
-html.dark .bg-white:not([data-unified-ui] *),
-html.dark .bg-white\/50:not([data-unified-ui] *),
-html.dark .bg-gray-100\/50:not([data-unified-ui] *),
-html.dark .bg-gray-100\/90:not([data-unified-ui] *) {
+  :where(html.dark) :where(.bg-white\/95, .bg-white\/90, .bg-white\/85, .bg-white\/80, .bg-gray-50\/80, .bg-gray-100\/90, .bg-slate-50\/80):where(:not([data-unified-ui] *)):where(:not([class*="dark:bg-"])) {
+    background-color: rgba(30, 41, 59, 0.9);
+  }
+
+  /* 仅对未显式配置 dark:border-* 的旧版灰边框提供回退 */
+  :where(html.dark) :where(.border-gray-100, .border-gray-200, .border-gray-300, .border-slate-100, .border-slate-200, .border-slate-300, .divide-gray-100, .divide-gray-200, .divide-slate-100, .divide-slate-200):where(:not([data-unified-ui] *)):where(:not([class*="dark:border-"])) {
+    border-color: #334155;
+  }
+
+  /* 仅对未显式配置 dark:text-* 的旧版灰字/slate 字保持清晰层次（避免暗底暗字） */
+  :where(html.dark) :where(.text-gray-900, .text-gray-800, .text-gray-700, .text-slate-900, .text-slate-800, .text-slate-700, .text-black):where(:not([data-unified-ui] *)):where(:not([class*="dark:text-"])) {
+    color: #f1f5f9;
+  }
+
+  :where(html.dark) :where(.text-gray-600, .text-gray-500, .text-slate-600, .text-slate-500):where(:not([data-unified-ui] *)):where(:not([class*="dark:text-"])) {
+    color: #cbd5e1;
+  }
+
+  :where(html.dark) :where(.text-gray-400, .text-slate-400):where(:not([data-unified-ui] *)):where(:not([class*="dark:text-"])) {
+    color: #94a3b8;
+  }
+
+  /* 未标记 dark:bg-* 的表单控件兼容回退（透明输入框除外） */
+  :where(html.dark) :where(input, textarea, select):where(:not([data-unified-ui] *)):where(:not([class*="bg-transparent"])):where(:not([class*="dark:bg-"])) {
+    background-color: #334155;
+    color: #f1f5f9;
+    border-color: #475569;
+  }
+
+  :where(html.dark) :where(input, textarea):where(:not([data-unified-ui] *))::placeholder {
+    color: #94a3b8;
+  }
+}
+
+/* Toast 通知深色兼容 */
+html.dark .goober,
+html.dark [class*="goober"] {
   background-color: #1e293b !important;
-}
-
-/* 卡片和侧边栏背景 */
-html.dark .bg-white\/80:not([data-unified-ui] *),
-html.dark .backdrop-blur-xl:not([data-unified-ui] *) {
-  background-color: #1e293b !important;
-  backdrop-filter: none !important;
-}
-
-/* 输入框背景 */
-html.dark input:not([class*="bg-transparent"]),
-html.dark textarea:not([class*="bg-transparent"]),
-html.dark select:not([class*="bg-transparent"]),
-html.dark .bg-gray-100,
-html.dark .bg-gray-100\/90,
-html.dark .bg-gray-50 {
-  background-color: #334155 !important;
-}
-
-/* 输入框聚焦 */
-html.dark input:focus,
-html.dark textarea:focus {
-  background-color: #3b4a6b !important;
-  outline: none;
-}
-
-/* 边框颜色 */
-html.dark .border-t,
-html.dark .border-b,
-html.dark .border-l,
-html.dark .border-r,
-html.dark .border,
-html.dark .border-gray-100,
-html.dark .border-gray-200,
-html.dark .divide-gray-100,
-html.dark .divide-gray-200,
-html.dark .border-gray-300 {
-  border-color: #334155 !important;
-}
-
-/* 文字颜色 */
-html.dark .text-gray-900,
-html.dark .text-gray-800,
-html.dark .text-gray-700,
-html.dark .text-gray-600,
-html.dark .text-gray-500,
-html.dark .text-gray-400,
-html.dark .text-gray-300,
-html.dark .text-gray-200,
-html.dark .text-gray-100,
-html.dark .text-black {
   color: #e2e8f0 !important;
-}
-
-/* 占位符 */
-html.dark input::placeholder,
-html.dark textarea::placeholder {
-  color: #64748b !important;
-}
-
-/* 彩色文字保留 */
-html.dark .text-blue-600,
-html.dark .text-blue-500 {
-  color: #60a5fa !important;
-}
-html.dark .text-purple-600,
-html.dark .text-purple-500 {
-  color: #c084fc !important;
-}
-html.dark .text-red-600,
-html.dark .text-red-500 {
-  color: #f87171 !important;
-}
-html.dark .text-green-600,
-html.dark .text-green-500 {
-  color: #4ade80 !important;
-}
-html.dark .text-amber-600,
-html.dark .text-amber-500,
-html.dark .text-orange-600,
-html.dark .text-orange-500 {
-  color: #fbbf24 !important;
-}
-html.dark .text-cyan-600,
-html.dark .text-cyan-500 {
-  color: #22d3ee !important;
-}
-html.dark .text-yellow-600,
-html.dark .text-yellow-500 {
-  color: #facc15 !important;
-}
-html.dark .text-pink-600,
-html.dark .text-pink-500 {
-  color: #f472b6 !important;
-}
-
-/* 消息气泡 - 对方 */
-html.dark .rounded-2xl.bg-white:not(.bg-gradient-to-r),
-html.dark .rounded-2xl:not(.bg-gradient-to-r) {
-  background-color: #334155 !important;
-  color: #f1f5f9 !important;
-}
-
-/* 消息气泡 - 自己（保留渐变） */
-html.dark .bg-gradient-to-r.from-blue-500,
-html.dark .bg-gradient-to-r.from-purple-500,
-html.dark .bg-gradient-to-r.from-amber-500,
-html.dark .bg-gradient-to-r.from-blue-500.to-cyan-500 {
-  background: linear-gradient(135deg, #3b82f6, #06b6d4) !important;
-}
-
-/* 动作扮演标签 */
-html.dark .bg-purple-50 {
-  background-color: #4c1d95 !important;
-}
-html.dark .text-purple-600 {
-  color: #d8b4fe !important;
-}
-
-/* 角色切换面板 */
-html.dark .absolute.bg-white,
-html.dark [class*="rounded-xl"].bg-white,
-html.dark .shadow-xl.bg-white {
-  background-color: #1e293b !important;
-  border-color: #334155 !important;
-}
-
-/* 悬停效果 */
-html.dark .hover\:bg-gray-50:hover,
-html.dark .hover\:bg-gray-100:hover {
-  background-color: #334155 !important;
-}
-html.dark .hover\:bg-blue-50:hover {
-  background-color: #1e3a5f !important;
-}
-html.dark .hover\:bg-purple-50:hover {
-  background-color: #4c1d95 !important;
-}
-html.dark .hover\:bg-red-50:hover {
-  background-color: #7f1d1d !important;
-}
-html.dark .hover\:bg-amber-50:hover {
-  background-color: #78350f !important;
-}
-
-/* 群列表项 */
-html.dark .px-4.py-3\.5:not(.bg-blue-50) {
-  background-color: transparent !important;
-}
-html.dark .px-4.py-3\.5:hover {
-  background-color: #334155 !important;
-}
-html.dark .bg-blue-50 {
-  background-color: #1e3a5f !important;
-}
-
-/* 渐变按钮 */
-html.dark button.bg-gradient-to-r:not([data-unified-ui] *),
-html.dark .bg-gradient-to-r:not([data-unified-ui] *) {
-  background-color: transparent !important;
-}
-
-/* 禁用按钮 */
-html.dark button:disabled:not([data-unified-ui] *) {
-  background-color: #334155 !important;
-  color: #64748b !important;
-}
-
-/* 图标按钮 */
-html.dark button.text-gray-400:hover:not([data-unified-ui] *) {
-  background-color: #334155 !important;
-}
-
-/* 待审核面板 */
-html.dark .bg-amber-50,
-html.dark .bg-blue-50,
-html.dark .bg-red-50,
-html.dark .bg-green-50 {
-  background-color: #1e293b !important;
-}
-html.dark .text-amber-700,
-html.dark .text-blue-700,
-html.dark .text-red-700,
-html.dark .text-green-700 {
-  color: #e2e8f0 !important;
-}
-
-/* 个人资料页面 */
-html.dark .bg-white.rounded-2xl {
-  background-color: #1e293b !important;
-}
-
-/* 阴影调整 */
-html.dark .shadow-sm,
-html.dark .shadow-md,
-html.dark .shadow-lg,
-html.dark .shadow-xl {
-  --tw-shadow-color: rgba(0, 0, 0, 0.5);
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3), 0 4px 6px -2px rgba(0, 0, 0, 0.2);
+  border: 1px solid #334155 !important;
 }
 
 /* 滚动条 */
@@ -323,13 +159,28 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
 
-/* ========== 工具类 ========== */
-.safe-top {
-  padding-top: env(safe-area-inset-top, 0px);
-}
+/* ========== 安全区工具类（位于 @layer utilities，避免在桌面/网页端无条件把 px-*/py-*/pb-* 覆盖为 0）========== */
+@layer utilities {
+  .safe-top {
+    padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+  }
 
-.safe-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 16px);
+  .safe-bottom {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+  }
+
+  .safe-left {
+    padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  }
+
+  .safe-right {
+    padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+  }
+
+  .safe-x {
+    padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+  }
 }
 
 /* 动画 */
@@ -372,257 +223,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   animation: slideDown 0.3s ease-out;
 }
 
-/* =============================================== */
-/* ========== 深色模式强制覆盖（修复所有未适配组件）========== */
-/* =============================================== */
-
-/* 所有白色/灰色背景强制替换 */
-html.dark .bg-white:not([data-unified-ui] *),
-html.dark .bg-gray-50:not([data-unified-ui] *),
-html.dark .bg-gray-100:not([data-unified-ui] *),
-html.dark .bg-gray-200:not([data-unified-ui] *),
-html.dark .bg-gray-50\/50:not([data-unified-ui] *),
-html.dark .bg-white\/90:not([data-unified-ui] *),
-html.dark .bg-white\/80:not([data-unified-ui] *),
-html.dark .bg-white\/50:not([data-unified-ui] *),
-html.dark .bg-gray-100\/50:not([data-unified-ui] *),
-html.dark .bg-gray-100\/90:not([data-unified-ui] *),
-html.dark .bg-gray-50\/80:not([data-unified-ui] *),
-html.dark [class*="bg-white"]:not([data-unified-ui] *),
-html.dark [class*="bg-gray-50"]:not([data-unified-ui] *),
-html.dark [class*="bg-gray-100"]:not([data-unified-ui] *) {
-  background-color: #1e293b !important;
-}
-
-/* 深色背景（已经是深色的保持不变） */
-html.dark .bg-gray-800:not([data-unified-ui] *),
-html.dark .bg-gray-900:not([data-unified-ui] *),
-html.dark .bg-gray-800\/90:not([data-unified-ui] *),
-html.dark .bg-gray-900\/90:not([data-unified-ui] *) {
-  background-color: #0f172a !important;
-}
-
-/* 所有文字颜色强制替换 */
-html.dark .text-gray-900:not([data-unified-ui] *),
-html.dark .text-gray-800:not([data-unified-ui] *),
-html.dark .text-gray-700:not([data-unified-ui] *),
-html.dark .text-gray-600:not([data-unified-ui] *),
-html.dark .text-gray-500:not([data-unified-ui] *),
-html.dark .text-gray-400:not([data-unified-ui] *),
-html.dark .text-gray-300:not([data-unified-ui] *),
-html.dark .text-gray-200:not([data-unified-ui] *),
-html.dark .text-gray-100:not([data-unified-ui] *),
-html.dark .text-black:not([data-unified-ui] *),
-html.dark .text-slate-900:not([data-unified-ui] *),
-html.dark .text-slate-800:not([data-unified-ui] *),
-html.dark .text-slate-700:not([data-unified-ui] *),
-html.dark .text-slate-600:not([data-unified-ui] *) {
-  color: #e2e8f0 !important;
-}
-
-/* 次要文字保留一点灰色 */
-html.dark .text-gray-500:not([data-unified-ui] *),
-html.dark .text-gray-400:not([data-unified-ui] *) {
-  color: #94a3b8 !important;
-}
-
-/* 所有边框强制替换 */
-html.dark .border:not([data-unified-ui] *),
-html.dark .border-t:not([data-unified-ui] *),
-html.dark .border-b:not([data-unified-ui] *),
-html.dark .border-l:not([data-unified-ui] *),
-html.dark .border-r:not([data-unified-ui] *),
-html.dark .border-gray-100:not([data-unified-ui] *),
-html.dark .border-gray-200:not([data-unified-ui] *),
-html.dark .border-gray-300:not([data-unified-ui] *),
-html.dark .border-gray-50:not([data-unified-ui] *),
-html.dark [class*="border-gray-"]:not([data-unified-ui] *) {
-  border-color: #334155 !important;
-}
-
-/* 分割线 */
-html.dark .divide-gray-100:not([data-unified-ui] *),
-html.dark .divide-gray-200:not([data-unified-ui] *),
-html.dark .divide-gray-300:not([data-unified-ui] *) {
-  border-color: #334155 !important;
-}
-
-/* 输入框和表单元素 */
-html.dark input:not([data-unified-ui] *),
-html.dark textarea:not([data-unified-ui] *),
-html.dark select:not([data-unified-ui] *),
-html.dark .input:not([data-unified-ui] *),
-html.dark .form-input:not([data-unified-ui] *),
-html.dark .form-textarea:not([data-unified-ui] *),
-html.dark .form-select:not([data-unified-ui] *) {
-  background-color: #334155 !important;
-  color: #e2e8f0 !important;
-  border-color: #475569 !important;
-}
-
-html.dark input:not([data-unified-ui] *)::placeholder,
-html.dark textarea:not([data-unified-ui] *)::placeholder {
-  color: #64748b !important;
-}
-
-/* 按钮（非渐变） */
-html.dark button:not(.bg-gradient-to-r):not(.bg-gradient-to-br):not([class*="bg-gradient"]):not([data-unified-ui] *) {
-  background-color: #334155 !important;
-  color: #e2e8f0 !important;
-}
-
-html.dark button:not(.bg-gradient-to-r):not(.bg-gradient-to-br):hover:not(:disabled):not([data-unified-ui] *) {
-  background-color: #475569 !important;
-}
-
-/* 卡片和容器 */
-html.dark .rounded-lg:not([data-unified-ui] *),
-html.dark .rounded-xl:not([data-unified-ui] *),
-html.dark .rounded-2xl:not([data-unified-ui] *),
-html.dark .shadow-sm:not([data-unified-ui] *),
-html.dark .shadow-md:not([data-unified-ui] *),
-html.dark .shadow-lg:not([data-unified-ui] *),
-html.dark .shadow-xl:not([data-unified-ui] *) {
-  background-color: #1e293b !important;
-}
-
-/* 悬停效果 */
-html.dark .hover\:bg-gray-50:hover,
-html.dark .hover\:bg-gray-100:hover,
-html.dark .hover\:bg-gray-200:hover {
-  background-color: #334155 !important;
-}
-
-html.dark .hover\:text-gray-900:hover,
-html.dark .hover\:text-gray-800:hover,
-html.dark .hover\:text-gray-700:hover {
-  color: #f1f5f9 !important;
-}
-
-/* 角色列表项悬停 */
-html.dark .hover\:bg-gray-50,
-html.dark .hover\:bg-gray-100 {
-  background-color: transparent !important;
-}
-
-html.dark .hover\:bg-gray-50:hover,
-html.dark .hover\:bg-gray-100:hover {
-  background-color: #334155 !important;
-}
-
-/* 消息气泡 - 对方消息（非渐变） */
-html.dark .rounded-2xl:not(.bg-gradient-to-r):not(.from-blue-500) {
-  background-color: #334155 !important;
-  color: #e2e8f0 !important;
-}
-
-/* 消息气泡 - 自己消息（保留渐变，但微调） */
-html.dark .bg-gradient-to-r.from-blue-500,
-html.dark .bg-gradient-to-r.from-purple-500,
-html.dark .bg-gradient-to-r.from-amber-500,
-html.dark .bg-gradient-to-r.from-blue-500.to-cyan-500 {
-  background: linear-gradient(135deg, #3b82f6, #2563eb) !important;
-}
-
-/* 链接 */
-html.dark a:not([data-unified-ui] *),
-html.dark .link:not([data-unified-ui] *) {
-  color: #60a5fa !important;
-}
-
-html.dark a:not([data-unified-ui] *):hover,
-html.dark .link:not([data-unified-ui] *):hover {
-  color: #93c5fd !important;
-}
-
-/* 图标按钮 */
-html.dark button.text-gray-400,
-html.dark button.text-gray-500,
-html.dark .icon-button {
-  color: #94a3b8 !important;
-}
-
-html.dark button.text-gray-400:hover,
-html.dark button.text-gray-500:hover {
-  color: #cbd5e1 !important;
-  background-color: #334155 !important;
-}
-
-/* 滚动条（深色） */
-html.dark ::-webkit-scrollbar-thumb {
-  background: #475569 !important;
-}
-
-html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #64748b !important;
-}
-
-/* Toast 通知深色 */
-html.dark .goober,
-html.dark [class*="goober"] {
-  background-color: #1e293b !important;
-  color: #e2e8f0 !important;
-  border: 1px solid #334155 !important;
-}
-
-/* 模态框背景 */
-html.dark .fixed.bg-black\/50,
-html.dark .fixed.bg-black\/40,
-html.dark .fixed.bg-black\/60 {
-  background-color: rgba(0, 0, 0, 0.7) !important;
-}
-
-/* 角色切换面板 */
-html.dark [class*="PersonaSwitchPanel"],
-html.dark .absolute.bg-white.shadow-xl {
-  background-color: #1e293b !important;
-  border-color: #334155 !important;
-}
-
-/* 表情选择器 */
-html.dark .emoji-picker,
-html.dark [class*="EmojiPicker"] {
-  background-color: #1e293b !important;
-  border-color: #334155 !important;
-}
-
-/* 上下文菜单 */
-html.dark .context-menu,
-html.dark [class*="ContextMenu"] {
-  background-color: #1e293b !important;
-  border-color: #334155 !important;
-}
-
-/* 空状态文字 */
-html.dark .text-center.text-gray-400,
-html.dark .text-center.text-gray-500 {
-  color: #64748b !important;
-}
-
-/* 加载动画 */
-html.dark .animate-spin {
-  border-color: #334155 !important;
-  border-top-color: #3b82f6 !important;
-}
-
-/* 聊天区域背景强制深色 */
-html.dark .bg-gradient-to-br.from-gray-50,
-html.dark .bg-gradient-to-br.from-gray-100,
-html.dark .bg-gradient-to-br {
-  background: #0f172a !important;
-}
-
-/* 聊天消息列表容器 */
-html.dark .overflow-y-auto.bg-inherit,
-html.dark .flex-1.overflow-y-auto {
-  background-color: #0f172a !important;
-}
-
-/* 每个消息行的容器 */
-html.dark .p-4.space-y-4,
-html.dark .space-y-4 {
-  background-color: transparent !important;
-}
+/* （已移除重复的全局 !important 深色模式强覆盖规则，统一由上方低优先级兼容层管理） */
 
 @keyframes fadeSlideUp {
   from {

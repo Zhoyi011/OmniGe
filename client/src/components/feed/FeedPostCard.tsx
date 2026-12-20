@@ -20,6 +20,7 @@ import SafeImage from '../common/SafeImage';
 import type { LightboxImage } from '../common/ImageLightbox';
 import { isOriginalPersona, resolvePersonaNumber } from '../../utils/personaNumber';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { copyTextWithPermission } from '../../utils/clipboard';
 
 interface FeedPostCardProps {
   post: FeedPost;
@@ -145,11 +146,11 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
 
   const handleCopyText = async () => {
     setMenuOpen(false);
-    try {
-      await navigator.clipboard.writeText(post.content || '');
+    const ok = await copyTextWithPermission(post.content || '');
+    if (ok) {
       toast.success('已复制动态内容');
-    } catch {
-      toast.error('复制失败');
+    } else {
+      toast.error('复制失败，请手动复制');
     }
   };
 

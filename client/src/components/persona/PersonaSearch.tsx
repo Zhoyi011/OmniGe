@@ -144,7 +144,7 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
         initial={{ scale: 0.95, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.95, opacity: 0 }}
-        className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-2xl"
+        className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-2xl max-h-[80dvh] flex flex-col shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
         {/* 头部 */}

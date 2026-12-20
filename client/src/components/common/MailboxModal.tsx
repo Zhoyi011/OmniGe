@@ -242,7 +242,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
           initial={{ opacity: 0, scale: 0.96, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 10 }}
-          className="bg-white/90 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 rounded-3xl w-full max-w-4xl max-h-[90vh] md:max-h-[85vh] flex flex-col overflow-hidden shadow-2xl text-slate-800 dark:text-slate-100 backdrop-blur-2xl"
+          className="bg-white/90 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 rounded-3xl w-full max-w-4xl max-h-[90dvh] md:max-h-[85dvh] flex flex-col overflow-hidden shadow-2xl text-slate-800 dark:text-slate-100 backdrop-blur-2xl"
           onClick={e => e.stopPropagation()}
         >
           {/* Header 顶栏 (固顶 - 清爽浅色渐变) */}

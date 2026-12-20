@@ -420,7 +420,7 @@ const GroupSettings = () => {
 
   if (isLoading || loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="min-h-[100dvh] flex items-center justify-center">
         <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
       </div>
     );
@@ -428,7 +428,7 @@ const GroupSettings = () => {
 
   if (!isOwner && !isAdmin) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="min-h-[100dvh] flex items-center justify-center">
         <div className="bg-white dark:bg-gray-800 rounded-2xl shadow p-8 text-center max-w-sm">
           <div className="text-6xl mb-4">🔒</div>
           <h2 className="text-xl font-semibold mb-2">无权限访问</h2>
@@ -445,7 +445,7 @@ const GroupSettings = () => {
       animate="animate"
       exit="exit"
       variants={pageVariants}
-      className="min-h-screen bg-gray-50 dark:bg-gray-900"
+      className="min-h-[100dvh] bg-gray-50 dark:bg-gray-900"
     >
       {/* 头部 */}
       <div className="bg-gradient-to-r from-blue-500 to-cyan-600 text-white sticky top-0 z-10 shadow-md">

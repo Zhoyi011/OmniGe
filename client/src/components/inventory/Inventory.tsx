@@ -330,7 +330,7 @@ const Inventory: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center text-zinc-400 gap-4">
+      <div className="min-h-[100dvh] bg-zinc-950 flex flex-col items-center justify-center text-zinc-400 gap-4">
         <Loader2 className="w-10 h-10 text-blue-500 animate-spin" />
         <p className="text-sm font-semibold tracking-wide text-zinc-300">正在整理您的精美背包中...</p>
       </div>
@@ -340,7 +340,7 @@ const Inventory: React.FC = () => {
   const isGiftTab = activeTab === 'receivedGifts' || activeTab === 'sentGifts';
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-200 pb-16 flex flex-col font-sans select-none overflow-x-hidden">
+    <div className="min-h-[100dvh] bg-zinc-950 text-zinc-200 pb-16 flex flex-col font-sans select-none overflow-x-hidden">
       {/* 头部导航 */}
       <div className="sticky top-0 z-30 bg-zinc-900/90 backdrop-blur-md border-b border-zinc-800/80 px-4 py-4 flex items-center justify-between">
         <div className="flex items-center gap-3.5">

@@ -45,7 +45,7 @@ const UserPersonaSettings: React.FC<Props> = ({ myPersona, onClose, onUpdate }) 
         initial={{ scale: 0.95, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.95, opacity: 0 }}
-        className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-md max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+        className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-md max-h-[88dvh] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 头部 - 固顶 */}

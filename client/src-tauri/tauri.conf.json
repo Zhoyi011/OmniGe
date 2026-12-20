@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' tauri: asset: https://asset.localhost; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob: asset: https://asset.localhost https: http:; media-src 'self' data: blob: asset: https://asset.localhost https:; connect-src 'self' ipc: http://ipc.localhost tauri: https: wss: ws://localhost:* http://localhost:*; frame-src 'self' https://player.bilibili.com https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com https://music.163.com https://w.soundcloud.com https://player.vimeo.com https://player.twitch.tv https://clips.twitch.tv https://www.dailymotion.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {
@@ -48,6 +48,13 @@
       },
       "deb": {
         "depends": []
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["omnige", "wanwuge"]
       }
     }
   }

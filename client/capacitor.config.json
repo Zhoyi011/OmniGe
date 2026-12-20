@@ -6,7 +6,16 @@
     "androidScheme": "https",
     "cleartext": false,
     "allowNavigation": [
-      "*"
+      "omnige.ai.studio",
+      "*.omnige.ai.studio",
+      "moxiangge.ai.studio",
+      "*.ai.studio",
+      "*.run.app",
+      "*.supabase.co",
+      "*.supabase.in",
+      "accounts.google.com",
+      "github.com",
+      "discord.com"
     ]
   },
   "android": {

@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PlayCircle, ChevronDown, ExternalLink, AlertCircle, Camera, Loader2 } from 'lucide-react';
+import { PlayCircle, ChevronDown, ExternalLink, AlertCircle, Camera, Loader2, FileText } from 'lucide-react';
 import { authApi, type User, type UserSettings } from '../../services/api';
 import { userApi } from '../../services/userApi';
 import { notificationService } from '../../services/Notification';
@@ -21,6 +21,7 @@ import BirthdayPicker from '../common/BirthdayPicker';
 import { LanguageSelector } from '../common/LanguageSelector';
 import SmartBackButton from '../common/SmartBackButton';
 import AccountSecurityPanel from './AccountSecurityPanel';
+import AppLogsModal from './AppLogsModal';
 import { PWAInstallButton } from '../common/PWAStatusPrompt';
 import {
   checkForAppUpdate,
@@ -148,6 +149,7 @@ const Settings: React.FC = () => {
   const [isStandalone, setIsStandalone] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [showAppLogs, setShowAppLogs] = useState(false);
   const currentVersion = getCurrentAppVersion();
   const runtimePlatform = getRuntimePlatform();
   const currentOS = getOS();
@@ -1343,11 +1345,39 @@ const Settings: React.FC = () => {
                   </div>
                 </div>
               </motion.div>
+
+              {/* 📋 应用运行日志与诊断上报 */}
+              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-900/30 border border-sky-200/70 dark:border-sky-800/50 flex items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-base font-semibold text-gray-800 dark:text-gray-200">
+                        应用日志
+                      </h2>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed">
+                        查看本地脱敏运行日志与异常堆栈，支持按级别搜索、复制或上传至管理员排查
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAppLogs(true)}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap shrink-0"
+                  >
+                    查看应用日志
+                  </button>
+                </div>
+              </motion.div>
             </motion.div>
           )}
 
         </AnimatePresence>
       </div>
+
+      <AppLogsModal open={showAppLogs} onClose={() => setShowAppLogs(false)} />
 
       <AnimatePresence>
         {showAccountAvatarUpload && (

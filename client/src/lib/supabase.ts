@@ -14,28 +14,39 @@ import type { User } from '../services/api';
 import { DEFAULT_AVATAR_URL, DEFAULT_USER_EQUIPPED_ITEMS } from '../constants/assets';
 import { resolveSupabaseClientKey } from './supabaseKey';
 import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
+import { openExternalUrlSafely, triggerSafeAnchorOpen } from '../constants/externalLinks';
 import {
   AUTH_CALLBACK_PATH,
   DEFAULT_CAPACITOR_SCHEME,
+  POST_AUTH_REDIRECT_KEY,
   RESET_PASSWORD_PATH,
+  clearPostAuthRedirect,
   getAuthRedirectUrl,
   getPasswordResetRedirectUrl,
   isCapacitorNative,
   isEmbeddedIframe,
   parseOAuthCallbackParams,
+  readPostAuthRedirect,
+  resolvePostAuthDestination,
   sanitizeInternalRedirectPath,
+  savePostAuthRedirect,
 } from './authRedirect';
 
 export {
   AUTH_CALLBACK_PATH,
   DEFAULT_CAPACITOR_SCHEME,
+  POST_AUTH_REDIRECT_KEY,
   RESET_PASSWORD_PATH,
+  clearPostAuthRedirect,
   getAuthRedirectUrl,
   getPasswordResetRedirectUrl,
   isCapacitorNative,
   isEmbeddedIframe,
   parseOAuthCallbackParams,
+  readPostAuthRedirect,
+  resolvePostAuthDestination,
   sanitizeInternalRedirectPath,
+  savePostAuthRedirect,
 };
 
 export type SupportedOAuthProvider = 'github' | 'discord' | 'google';
@@ -169,10 +180,31 @@ async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIfra
   }
 
   if (inIframe) {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const win =
+      typeof window !== 'undefined'
+        ? (window as Window & { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown })
+        : null;
+    if (win && (win.__TAURI_INTERNALS__ || win.__TAURI__)) {
+      try {
+        const { openUrl } = await import('@tauri-apps/plugin-opener');
+        await openUrl(url);
+        return { mode: 'popup', url };
+      } catch {
+        // fall through to browser popup fallback
+      }
+    }
+    const openResult = openExternalUrlSafely(url, undefined, triggerSafeAnchorOpen);
+    if (openResult.blocked && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent('showToast', {
+          detail: { message: '浏览器拦截了授权弹窗，请允许弹窗或点击“打开授权页”按钮手动继续' },
+        })
+      );
+    }
     return {
       mode: 'popup',
       url,
+      popupBlocked: openResult.blocked,
     };
   }
 

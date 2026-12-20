@@ -23,6 +23,7 @@ import { useCropDraft } from '../../contexts/CropDraftContext';
 import { useByokPrompt } from '../../contexts/ByokPromptContext';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
+import { copyTextWithPermission } from '../../utils/clipboard';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
@@ -198,19 +199,13 @@ const PersonaDetail = () => {
     }
   };
 
-  const handleCopyFriendCode = (code: string) => {
-    if (!navigator.clipboard) {
-      const textArea = document.createElement('textarea');
-      textArea.value = code;
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textArea);
-      toast.success('好友码已复制');
-      return;
+  const handleCopyFriendCode = async (code: string) => {
+    const ok = await copyTextWithPermission(code);
+    if (ok) {
+      toast.success('好友码已复制到剪贴板');
+    } else {
+      toast.error('复制失败，请手动复制');
     }
-    void navigator.clipboard.writeText(code);
-    toast.success('好友码已复制到剪贴板');
   };
 
   const handleQuickSwitch = async (selectedPersona: Persona) => {

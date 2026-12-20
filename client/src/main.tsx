@@ -2,7 +2,7 @@
 // 🚀 全局 PWA 安装事件监听
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
-  (window as any).deferredPrompt = e;
+  (window as Window & { deferredPrompt?: Event }).deferredPrompt = e;
   window.dispatchEvent(new CustomEvent('pwa-installable'));
 });
 
@@ -14,6 +14,9 @@ import '@fortawesome/fontawesome-free/css/all.min.css';
 import App from './App.tsx';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import { I18nProvider } from './i18n/I18nContext';
+import { initGlobalClientLogListeners } from './services/clientLogService';
+
+initGlobalClientLogListeners();
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -40,4 +43,4 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>
 );
 
-(window as any).__reactMounted = true;
+(window as Window & { __reactMounted?: boolean }).__reactMounted = true;

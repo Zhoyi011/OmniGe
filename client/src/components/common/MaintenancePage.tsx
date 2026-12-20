@@ -161,7 +161,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({ message, endTime, onA
   const formatNumber = (num: number) => num.toString().padStart(2, '0');
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 flex items-center justify-center p-4 relative overflow-hidden">
+    <div className="min-h-[100dvh] bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 flex items-center justify-center p-4 relative overflow-hidden">
       
       {/* ========== 背景动画区域（请勿随意修改）========== */}
       

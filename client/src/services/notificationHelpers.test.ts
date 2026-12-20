@@ -227,7 +227,7 @@ test('parseNotificationNavigation extracts safe internal route and mailbox flag'
   );
   assert.deepEqual(
     parseNotificationNavigation({ roomId: 'room-9', openMailbox: true }),
-    { url: '/chat/room-9', openMailbox: true }
+    { url: '/chat/room-9?mailbox=1', openMailbox: true }
   );
   assert.deepEqual(
     parseNotificationNavigation({ url: 'https://evil.example', openMailbox: false }),

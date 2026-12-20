@@ -323,6 +323,22 @@ export function sanitizeNotificationPath(rawUrl?: unknown, fallback = '/chat'): 
   return trimmed;
 }
 
+export function appendMailboxParamToPath(rawPath: string): string {
+  const safePath = sanitizeNotificationPath(rawPath, '/chat');
+  const hashIdx = safePath.indexOf('#');
+  const withoutHash = hashIdx >= 0 ? safePath.slice(0, hashIdx) : safePath;
+  const hashPart = hashIdx >= 0 ? safePath.slice(hashIdx) : '';
+  const queryIdx = withoutHash.indexOf('?');
+  const pathPart = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+  const queryPart = queryIdx >= 0 ? withoutHash.slice(queryIdx + 1) : '';
+  const params = new URLSearchParams(queryPart);
+  if (params.get('mailbox') !== '1') {
+    params.set('mailbox', '1');
+  }
+  const nextQuery = params.toString();
+  return `${pathPart}${nextQuery ? `?${nextQuery}` : ''}${hashPart}`;
+}
+
 export function parseNotificationNavigation(
   extraOrData: unknown,
   fallbackUrl = '/chat'
@@ -339,8 +355,11 @@ export function parseNotificationNavigation(
       ? `/chat/${rawRoomId}`
       : fallbackUrl;
 
+  const openMailbox = Boolean(record.openMailbox);
+  const cleanUrl = sanitizeNotificationPath(candidateUrl, fallbackUrl);
   return {
-    url: sanitizeNotificationPath(candidateUrl, fallbackUrl),
-    openMailbox: Boolean(record.openMailbox),
+    url: openMailbox ? appendMailboxParamToPath(cleanUrl) : cleanUrl,
+    openMailbox,
   };
 }
+

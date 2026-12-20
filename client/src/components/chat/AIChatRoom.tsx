@@ -29,14 +29,27 @@ interface Props {
 }
 
 const AIChatMessageItem: React.FC<{
-  msg: { role: 'user' | 'assistant' | string; content: string; timestamp: string | number | Date };
+  msg: {
+    role: 'user' | 'assistant' | string;
+    content: string;
+    timestamp: string | number | Date;
+    moderationStatus?: 'safe' | 'pending' | 'warning' | 'blocked';
+    moderationMeta?: Record<string, unknown> | null;
+    metadata?: Record<string, unknown> | null;
+  };
   myPersona: { name?: string; avatar?: string } | null;
   currentAI: { name?: string; avatar?: string } | null;
 }> = React.memo(({ msg, myPersona, currentAI }) => {
   const isOwn = msg.role === 'user';
   const parsedImage = React.useMemo(
-    () => parseStructuredImageFromMessage({ content: msg.content }),
-    [msg.content]
+    () =>
+      parseStructuredImageFromMessage({
+        content: msg.content,
+        moderationStatus: msg.moderationStatus,
+        moderationMeta: msg.moderationMeta || null,
+        metadata: msg.metadata || null,
+      }),
+    [msg.content, msg.moderationStatus, msg.moderationMeta, msg.metadata]
   );
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({

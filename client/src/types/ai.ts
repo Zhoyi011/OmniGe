@@ -39,7 +39,11 @@ export interface UserPersonaForAI {
 }
 
 export interface AIMessage {
+  id?: string;
   role: 'user' | 'ai';
   content: string;
   timestamp: Date;
+  moderationStatus?: 'safe' | 'pending' | 'warning' | 'blocked';
+  moderationMeta?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
 }

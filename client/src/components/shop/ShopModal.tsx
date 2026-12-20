@@ -13,7 +13,7 @@ export const ShopModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-2 sm:p-4 animate-fadeIn overflow-y-auto">
-      <div className="relative w-full max-w-5xl bg-slate-950 border border-pink-500/30 rounded-3xl overflow-hidden shadow-2xl max-h-[90vh] flex flex-col">
+      <div className="relative w-full max-w-5xl bg-slate-950 border border-pink-500/30 rounded-3xl overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col">
         {/* 关闭按钮 */}
         <button
           onClick={onClose}

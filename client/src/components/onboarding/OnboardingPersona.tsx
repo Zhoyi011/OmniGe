@@ -126,7 +126,7 @@ const OnboardingPersona: React.FC<OnboardingPersonaProps> = ({ onComplete }) => 
   }, [view, pendingPersonaId, onComplete]);
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 selection:bg-indigo-500/30">
+    <div className="min-h-[100dvh] bg-slate-950 flex items-center justify-center p-4 selection:bg-indigo-500/30">
       <AnimatePresence mode="wait">
         
         {/* 1. 角色选择与激活 */}

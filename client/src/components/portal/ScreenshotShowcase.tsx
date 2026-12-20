@@ -225,12 +225,12 @@ export const ScreenshotShowcase: React.FC = () => {
                 <X className="w-5 h-5" />
               </button>
 
-              <div className="p-2 bg-slate-950 flex items-center justify-center max-h-[75vh]">
+              <div className="p-2 bg-slate-950 flex items-center justify-center max-h-[75dvh]">
                 <img
                   src={selectedImage.src}
                   alt={selectedImage.title}
                   referrerPolicy="no-referrer"
-                  className="max-h-[70vh] w-auto object-contain rounded-2xl"
+                  className="max-h-[70dvh] w-auto object-contain rounded-2xl"
                 />
               </div>
 

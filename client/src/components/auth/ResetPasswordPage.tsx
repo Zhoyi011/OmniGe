@@ -195,22 +195,25 @@ export const ResetPasswordPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 flex items-center justify-center p-4 relative overflow-hidden selection:bg-sky-200">
-      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-pink-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob pointer-events-none" />
-      <div className="absolute top-1/3 right-1/4 w-96 h-96 bg-purple-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob animation-delay-2000 pointer-events-none" />
-      <div className="absolute bottom-1/4 left-1/3 w-96 h-96 bg-sky-300/40 rounded-full mix-blend-multiply filter blur-3xl animate-blob animation-delay-4000 pointer-events-none" />
+    <div
+      data-unified-ui="true"
+      className="min-h-[100dvh] bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center p-4 relative overflow-hidden selection:bg-sky-200"
+    >
+      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-pink-300/40 dark:bg-pink-500/10 rounded-full mix-blend-multiply dark:mix-blend-normal filter blur-3xl animate-blob pointer-events-none" />
+      <div className="absolute top-1/3 right-1/4 w-96 h-96 bg-purple-300/40 dark:bg-purple-500/10 rounded-full mix-blend-multiply dark:mix-blend-normal filter blur-3xl animate-blob animation-delay-2000 pointer-events-none" />
+      <div className="absolute bottom-1/4 left-1/3 w-96 h-96 bg-sky-300/40 dark:bg-sky-500/10 rounded-full mix-blend-multiply dark:mix-blend-normal filter blur-3xl animate-blob animation-delay-4000 pointer-events-none" />
 
       <motion.div
         initial={{ opacity: 0, y: 20, scale: 0.95 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.45, ease: 'easeOut' }}
-        className="relative bg-white/85 backdrop-blur-2xl rounded-3xl shadow-2xl shadow-purple-500/10 w-full max-w-md border border-white/90 overflow-hidden text-slate-800"
+        className="relative bg-white/90 dark:bg-slate-900/90 backdrop-blur-2xl rounded-3xl shadow-2xl shadow-purple-500/10 w-full max-w-md border border-white/90 dark:border-slate-700/80 overflow-hidden text-slate-800 dark:text-slate-100"
       >
         <div className="h-2 bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400" />
 
         <div className="p-6 sm:p-8">
           <div className="text-center mb-6">
-            <div className="inline-flex items-center justify-center w-14 h-14 bg-gradient-to-br from-sky-50 to-indigo-50 rounded-2xl border border-sky-100 mb-3 shadow-sm">
+            <div className="inline-flex items-center justify-center w-14 h-14 bg-gradient-to-br from-sky-50 to-indigo-50 dark:from-slate-800 dark:to-slate-800 rounded-2xl border border-sky-100 dark:border-slate-700 mb-3 shadow-sm">
               {recoveryState === 'verifying' && (
                 <Loader2 className="w-7 h-7 text-sky-500 animate-spin" />
               )}
@@ -222,8 +225,8 @@ export const ResetPasswordPage: React.FC = () => {
             </div>
 
             <h1
-              className="text-2xl font-extrabold text-slate-800 tracking-tight"
-              style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}
+              className="text-2xl font-extrabold text-slate-800 dark:text-slate-100 tracking-tight"
+              style={{ fontFamily: 'var(--font-family-base)' }}
             >
               {recoveryState === 'verifying'
                 ? '正在校验重置凭证'
@@ -233,7 +236,7 @@ export const ResetPasswordPage: React.FC = () => {
                 ? '密码重置完成'
                 : '重置链接无效'}
             </h1>
-            <p className="text-slate-500 text-xs mt-1.5">
+            <p className="text-slate-500 dark:text-slate-400 text-xs mt-1.5">
               {recoveryState === 'verifying'
                 ? '请稍候，正在核对您的安全恢复会话...'
                 : recoveryState === 'ready'
@@ -256,13 +259,13 @@ export const ResetPasswordPage: React.FC = () => {
                   autoComplete="new-password"
                   minLength={6}
                   maxLength={72}
-                  className="w-full pl-10 pr-10 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                  className="w-full pl-10 pr-10 py-2.5 bg-slate-50/80 dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
                   aria-label={showPassword ? '隐藏密码' : '显示密码'}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -279,7 +282,7 @@ export const ResetPasswordPage: React.FC = () => {
                   autoComplete="new-password"
                   minLength={6}
                   maxLength={72}
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/90 rounded-xl text-slate-800 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white outline-none transition"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-sky-400 focus:border-transparent focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                   required
                 />
               </div>

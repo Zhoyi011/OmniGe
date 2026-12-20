@@ -164,7 +164,7 @@ const GroupDetail = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
+      <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
       </div>
     );
@@ -176,7 +176,7 @@ const GroupDetail = () => {
       animate="animate"
       exit="exit"
       variants={pageVariants}
-      className="min-h-screen bg-slate-50 dark:bg-slate-950"
+      className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950"
     >
       {/* 头部 */}
       <div className="bg-gradient-to-r from-sky-500 to-cyan-600 text-white sticky top-0 z-10 shadow-md">

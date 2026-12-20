@@ -102,7 +102,7 @@ export const RedPacketDetail: React.FC<RedPacketDetailProps> = ({
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden max-h-[90vh] flex flex-col"
+            className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden max-h-[90dvh] flex flex-col"
           >
             {/* 头部 - 红包封面 */}
             <div className="relative bg-gradient-to-r from-red-500 to-orange-500 p-6 text-center">

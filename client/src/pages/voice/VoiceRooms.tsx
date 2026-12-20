@@ -234,10 +234,10 @@ export const VoiceRooms: React.FC = () => {
   return (
     <div
       data-unified-ui="true"
-      className="min-h-[100dvh] bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 pb-20 safe-bottom flex flex-col"
+      className="min-h-[100dvh] bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] flex flex-col"
     >
       {/* 顶部标题栏：统一万物阁风格 */}
-      <header className="sticky top-0 z-20 safe-top bg-white/85 dark:bg-slate-900/90 backdrop-blur-md border-b border-sky-100 dark:border-slate-800 px-3 sm:px-6 py-3">
+      <header className="sticky top-0 z-20 bg-white/85 dark:bg-slate-900/90 backdrop-blur-md border-b border-sky-100 dark:border-slate-800 px-3 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-3">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <SmartBackButton

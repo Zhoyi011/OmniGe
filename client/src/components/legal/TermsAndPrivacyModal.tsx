@@ -177,7 +177,7 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
   const currentTab = legalSections.find(s => s.id === activeTab) || legalSections[0];
 
   const modalContent = (
-    <div className="relative w-full max-w-4xl max-h-[88vh] md:max-h-[85vh] flex flex-col rounded-3xl bg-white/90 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 backdrop-blur-xl shadow-2xl overflow-hidden">
+    <div className="relative w-full max-w-4xl max-h-[88dvh] md:max-h-[85dvh] flex flex-col rounded-3xl bg-white/90 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 backdrop-blur-xl shadow-2xl overflow-hidden">
       
       {/* 顶栏 Header (固定浅色系 Header) */}
       <div className="px-4 sm:px-5 py-4 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
@@ -307,7 +307,7 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
 
   if (isStandalone) {
     return (
-      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-3 md:p-6">
+      <div className="min-h-[100dvh] bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-3 md:p-6">
         {modalContent}
       </div>
     );

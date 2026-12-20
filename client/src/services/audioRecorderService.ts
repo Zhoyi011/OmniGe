@@ -2,6 +2,8 @@
 // 支持 Web 和未来原生 APP 的统一录音服务
 // 🔥 优先使用 MP3 格式以获得最佳兼容性
 
+import { ensurePermission } from './permissionService';
+
 export interface AudioRecording {
   blob: Blob;
   duration: number;  // 秒
@@ -80,6 +82,11 @@ class WebAudioRecorder implements IAudioRecorder {
     if (this.isRecordingFlag) {
       console.warn('已经在录音中');
       return;
+    }
+
+    const perm = await ensurePermission('microphone', { showGuideOnDenied: true });
+    if (!perm.granted) {
+      throw new Error('未获得麦克风权限');
     }
 
     try {

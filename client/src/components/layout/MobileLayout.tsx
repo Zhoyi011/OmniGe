@@ -461,7 +461,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
       className="h-[100dvh] w-full flex flex-col overflow-hidden bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950"
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
-        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
       }}
     >
       {/* 顶部弹性导航栏 (紧凑单排，不遮挡内容) */}
@@ -583,7 +584,10 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         !location.pathname.startsWith('/chat/') &&
         !location.pathname.startsWith('/private-chat/') &&
         !location.pathname.startsWith('/voice-room/') && (
-        <nav className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-t border-sky-100/80 dark:border-slate-800 z-20 tour-mobile-tabs shadow-lg shadow-sky-900/5">
+        <nav
+          className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-t border-sky-100/80 dark:border-slate-800 z-20 tour-mobile-tabs shadow-lg shadow-sky-900/5"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        >
           <div className="flex justify-around items-center h-14 px-2">
             {tabs.map((tab) => {
               const active = !tab.external && activeTab === tab.id;

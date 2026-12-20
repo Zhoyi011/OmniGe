@@ -354,7 +354,7 @@ const PersonaCreate = () => {
   );
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-sky-50/40 to-cyan-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-slate-900 py-6 sm:py-8">
+    <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 via-sky-50/40 to-cyan-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-slate-900 py-6 sm:py-8">
       <div className="max-w-2xl mx-auto px-4">
         <div className="mb-6">
           <SmartBackButton

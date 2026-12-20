@@ -7,15 +7,16 @@ import { motion } from 'framer-motion';
 import { CheckCircle2, AlertCircle, Loader2, ArrowLeft } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
+  clearPostAuthRedirect,
   isSupabaseConfigured,
   parseOAuthCallbackParams,
-  sanitizeInternalRedirectPath,
+  readPostAuthRedirect,
+  resolvePostAuthDestination,
   supabase,
 } from '../../lib/supabase';
 import { consumeAndExecutePendingAction, getPendingAction } from '../../utils/pendingActionHelper';
 import { useWaveTransition } from '../common/WaveTransition';
 
-const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
 const callbackExchangeCache = new Map<string, Promise<boolean>>();
 
 async function resolveCallbackSession(params: ReturnType<typeof parseOAuthCallbackParams>): Promise<boolean> {
@@ -95,26 +96,22 @@ export const AuthCallback: React.FC = () => {
       setMessage('身份验证成功，正在进入万物阁...');
       window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
 
-      let savedRedirect: string | null = null;
-      try {
-        savedRedirect = sessionStorage.getItem(POST_AUTH_REDIRECT_KEY);
-        sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
-      } catch {
-        // ignore
-      }
+      const savedRedirect = readPostAuthRedirect();
+      clearPostAuthRedirect();
 
       const pending = getPendingAction();
-      const targetPath = sanitizeInternalRedirectPath(
-        pending?.redirectUrl || savedRedirect,
-        '/chat'
-      );
+      const targetPath = resolvePostAuthDestination({
+        pendingRedirect: pending?.redirectUrl,
+        storedRedirect: savedRedirect,
+        fallback: '/chat',
+      });
 
       navTimer = window.setTimeout(() => {
         if (!active) return;
         triggerWave(
           () => {
             if (pending && pending.redirectUrl) {
-              consumeAndExecutePendingAction(navigate);
+              consumeAndExecutePendingAction((p) => navigate(p, { replace: true }));
             } else {
               navigate(targetPath, { replace: true });
             }
@@ -193,16 +190,19 @@ export const AuthCallback: React.FC = () => {
   }, [location.hash, location.search, navigate, triggerWave]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 flex items-center justify-center p-4 relative overflow-hidden">
+    <div
+      data-unified-ui="true"
+      className="min-h-[100dvh] bg-gradient-to-tr from-pink-200/80 via-purple-100/70 to-sky-200/80 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center p-4 relative overflow-hidden"
+    >
       <motion.div
         initial={{ opacity: 0, y: 16, scale: 0.96 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.35 }}
-        className="bg-white/85 backdrop-blur-2xl rounded-3xl shadow-2xl w-full max-w-sm border border-white/90 overflow-hidden text-slate-800"
+        className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-2xl rounded-3xl shadow-2xl w-full max-w-sm border border-white/90 dark:border-slate-700/80 overflow-hidden text-slate-800 dark:text-slate-100"
       >
         <div className="h-2 bg-gradient-to-r from-sky-400 via-blue-400 to-indigo-400" />
         <div className="p-8 text-center">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-sky-50 border border-sky-100 mb-5 shadow-sm">
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-sky-50 dark:bg-slate-800 border border-sky-100 dark:border-slate-700 mb-5 shadow-sm">
             {status === 'processing' && (
               <Loader2 className="w-8 h-8 text-sky-500 animate-spin" />
             )}
@@ -215,8 +215,8 @@ export const AuthCallback: React.FC = () => {
           </div>
 
           <h1
-            className="text-2xl font-bold text-slate-800 mb-2"
-            style={{ fontFamily: "'MaokenZhuyuanTi', sans-serif" }}
+            className="text-2xl font-bold text-slate-800 dark:text-slate-100 mb-2"
+            style={{ fontFamily: 'var(--font-family-base)' }}
           >
             {status === 'processing'
               ? '正在同步登录态'
@@ -225,7 +225,7 @@ export const AuthCallback: React.FC = () => {
               : '授权未能完成'}
           </h1>
 
-          <p className="text-xs text-slate-500 leading-relaxed mb-6">{message}</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-6">{message}</p>
 
           {status === 'error' && (
             <button

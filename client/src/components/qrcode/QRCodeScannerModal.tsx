@@ -18,6 +18,8 @@ import {
 import { parseQRCode, type QRParseResult } from '../../utils/qrProtocol';
 import { savePendingAction } from '../../utils/pendingActionHelper';
 import { openSmartLink } from '../../utils/openSmartLink';
+import { ensurePermission } from '../../services/permissionService';
+import { copyTextWithPermission } from '../../utils/clipboard';
 import toast from 'react-hot-toast';
 
 interface Props {
@@ -160,9 +162,43 @@ export const QRCodeScannerModal: React.FC<Props> = ({
     [currentUser, onClose, onRequireAuth, onScanSuccess, resolveCustomCodeOrQR, stopCamera]
   );
 
+  const startCameraRef = useRef<(() => Promise<void>) | null>(null);
+
   const startCamera = useCallback(async () => {
     setCameraError(null);
     setPlainResultText(null);
+
+    // 1. 硬件预检：无物理摄像头设备（如部分 Android 子系统 / 台式机）直接友好降级，避免触发 WebView device 0 异常
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const hasVideoInput = devices.some((d) => d.kind === 'videoinput');
+        if (!hasVideoInput) {
+          setIsScanning(false);
+          setCameraError('当前设备未检测到可用物理摄像头，可直接切换「相册识别」或「口令输入」。');
+          return;
+        }
+      } catch {
+        // 枚举失败时继续走统一权限守卫与真实调用
+      }
+    }
+
+    const perm = await ensurePermission('camera', {
+      showGuideOnDenied: true,
+      onRetry: () => {
+        void startCameraRef.current?.();
+      },
+    });
+    if (!perm.granted) {
+      setIsScanning(false);
+      setCameraError(
+        perm.result.state === 'unsupported'
+          ? '当前设备暂未检测到可用摄像头，可直接切换「相册识别」或「口令输入」。'
+          : '未获得相机权限，请在系统或浏览器设置中允许访问摄像头，或切换「相册识别」/「口令输入」。'
+      );
+      return;
+    }
+
     setIsScanning(true);
 
     try {
@@ -173,7 +209,12 @@ export const QRCodeScannerModal: React.FC<Props> = ({
         return;
       }
 
-      const qr = new Html5Qrcode(scannerRegionId, { verbose: false });
+      // 关键修复：显式关闭 Chromium 原生 BarcodeDetector，统一使用纯 JS 解码器，
+      // 避免旧版/异构 GMS 环境在 bindBarcodeDetectionProvider 触发进程级崩溃。
+      const qr = new Html5Qrcode(scannerRegionId, {
+        verbose: false,
+        useBarCodeDetectorIfSupported: false,
+      });
       html5QrcodeRef.current = qr;
 
       await qr.start(
@@ -201,15 +242,32 @@ export const QRCodeScannerModal: React.FC<Props> = ({
       } catch {
         setTorchSupported(false);
       }
-    } catch (err: any) {
-      const msg = String(err?.message || err || '');
-      const friendly = msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('notallowed')
+    } catch (err: unknown) {
+      const msg = String(err instanceof Error ? `${err.name} ${err.message}` : err || '').toLowerCase();
+      const isPermErr = msg.includes('permission') || msg.includes('notallowed') || msg.includes('security');
+      const isMissingDevice =
+        msg.includes('notfound') ||
+        msg.includes('devicesnotfound') ||
+        msg.includes('unknown device') ||
+        msg.includes('no camera') ||
+        msg.includes('overconstrained');
+      const isEngineErr = msg.includes('googleplayservices') || msg.includes('barcode');
+
+      const friendly = isPermErr
         ? '未获得相机权限，请在系统或浏览器设置中允许访问摄像头，或切换「相册识别」/「口令输入」。'
-        : '当前设备暂未检测到可用摄像头，可直接切换「相册识别」或「口令输入」。';
+        : isEngineErr
+        ? '当前设备系统扫码组件异常，已安全停止实时取景，请切换「相册识别」或「口令输入」。'
+        : isMissingDevice
+        ? '当前设备未检测到可用物理摄像头，可直接切换「相册识别」或「口令输入」。'
+        : '实时摄像头暂时无法启动，可直接切换「相册识别」或「口令输入」。';
       setCameraError(friendly);
       setIsScanning(false);
     }
   }, [facingMode, handleDecodedText, stopCamera]);
+
+  useEffect(() => {
+    startCameraRef.current = startCamera;
+  }, [startCamera]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -253,7 +311,10 @@ export const QRCodeScannerModal: React.FC<Props> = ({
 
     try {
       if (!fileDecoderRef.current) {
-        fileDecoderRef.current = new Html5Qrcode(fileRegionId, { verbose: false });
+        fileDecoderRef.current = new Html5Qrcode(fileRegionId, {
+          verbose: false,
+          useBarCodeDetectorIfSupported: false,
+        });
       }
       const decoded = await fileDecoderRef.current.scanFile(file, false);
       if (decoded) {
@@ -280,13 +341,13 @@ export const QRCodeScannerModal: React.FC<Props> = ({
 
   const handleCopyPlain = async () => {
     if (!plainResultText) return;
-    try {
-      await navigator.clipboard.writeText(plainResultText);
+    const ok = await copyTextWithPermission(plainResultText);
+    if (ok) {
       setCopiedPlain(true);
       toast.success('已复制识别内容');
       setTimeout(() => setCopiedPlain(false), 1800);
-    } catch {
-      toast.error('复制失败');
+    } else {
+      toast.error('复制失败，请手动选中文本复制');
     }
   };
 
@@ -508,7 +569,16 @@ export const QRCodeScannerModal: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  void ensurePermission('storage', {
+                    showGuideOnDenied: true,
+                    onRetry: () => fileInputRef.current?.click(),
+                  }).then((perm) => {
+                    if (perm.granted) {
+                      fileInputRef.current?.click();
+                    }
+                  });
+                }}
                 disabled={isProcessingFile}
                 className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:brightness-105 text-white text-xs font-semibold shadow-md shadow-sky-500/20 flex items-center justify-center gap-2 transition disabled:opacity-60"
               >

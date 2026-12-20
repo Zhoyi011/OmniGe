@@ -1,6 +1,6 @@
 // client/src/App.tsx
 import React, { useEffect, lazy, Suspense } from 'react';
-import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AFKProvider, useAFK } from './contexts/AFKContext';
@@ -16,17 +16,37 @@ import { AppDataProvider, useAppData } from './contexts/AppDataContext';
 import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
+import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import MailboxModal from './components/common/MailboxModal';
 import { notificationService } from './services/Notification';
-import { isCapacitorNative } from './lib/supabase';
-import { resolveCapacitorPlugin } from './utils/capacitorBridge';
+import { attachCrossPlatformDeepLinkListeners } from './utils/deepLinkDispatcher';
+import { sanitizeRouteSegment } from './utils/qrProtocol';
+import { savePostAuthRedirect } from './lib/authRedirect';
 import { isTauriDesktop } from './utils/platform';
 import { useI18n } from './i18n/I18nContext';
 import CropStudioPage from './pages/CropStudioPage';
 import { P2PIncomingFeedOverlay } from './components/chat/P2PHistorySyncModal';
 
 const Router = isTauriDesktop() ? HashRouter : BrowserRouter;
+
+const LegacyPersonaRedirect: React.FC = () => {
+  const { personaId } = useParams();
+  const safeId = sanitizeRouteSegment(personaId);
+  return <Navigate to={safeId ? `/persona/${safeId}` : '/persona'} replace />;
+};
+
+const LegacyPostRedirect: React.FC = () => {
+  const { postId } = useParams();
+  const safeId = sanitizeRouteSegment(postId);
+  return <Navigate to={safeId ? `/feed?post=${safeId}` : '/feed'} replace />;
+};
+
+const LegacyRoomRedirect: React.FC = () => {
+  const { roomId } = useParams();
+  const safeId = sanitizeRouteSegment(roomId);
+  return <Navigate to={safeId ? `/chat/${safeId}` : '/chat'} replace />;
+};
 
 // ============================================================
 // ✅ 公开页面（直接导入）
@@ -98,7 +118,8 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   }
 
   if (!isAuthenticated) {
-    const redirectTarget = `${location.pathname}${location.search}`;
+    const redirectTarget = `${location.pathname}${location.search}${location.hash}`;
+    savePostAuthRedirect(redirectTarget);
     return <Navigate to={`/login?redirect=${encodeURIComponent(redirectTarget)}`} replace />;
   }
 
@@ -149,6 +170,7 @@ function AppContent() {
   const { isInitialized, isAuthenticated } = useAppData();
   const { isPipMode } = useMusicPlayer();
   const { setAFKEligible, setPipSuppressed } = useAFK();
+  const { triggerStartupNotificationCheck } = usePermissionContext();
   const isAppReadyForAFK = Boolean(isInitialized && isAuthenticated);
 
   useEffect(() => {
@@ -160,8 +182,12 @@ function AppContent() {
   }, [isPipMode, setPipSuppressed]);
 
   const [theme] = React.useState(() => {
-    const saved = localStorage.getItem('theme');
-    return saved || 'light';
+    try {
+      const saved = localStorage.getItem('theme');
+      return saved || 'light';
+    } catch {
+      return 'light';
+    }
   });
 
   useEffect(() => {
@@ -170,7 +196,11 @@ function AppContent() {
     } else {
       document.documentElement.classList.remove('dark');
     }
-    localStorage.setItem('theme', theme);
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {
+      // ignore restricted storage errors
+    }
   }, [theme]);
 
   const [globalMailboxOpen, setGlobalMailboxOpen] = React.useState(false);
@@ -181,8 +211,8 @@ function AppContent() {
 
   useEffect(() => {
     if (!isAppReadyForAFK) return;
-    void notificationService.ensureForegroundPermissionPrompt();
-  }, [isAppReadyForAFK]);
+    void triggerStartupNotificationCheck();
+  }, [isAppReadyForAFK, triggerStartupNotificationCheck]);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -203,7 +233,10 @@ function AppContent() {
       }
     };
     const handleGlobalNavigate = (e: Event) => {
-      const detail = (e as CustomEvent<{ to?: string; replace?: boolean }>).detail;
+      const detail = (e as CustomEvent<{ to?: string; replace?: boolean; fromNotification?: boolean }>).detail;
+      if (detail?.fromNotification) {
+        notificationService.consumePendingNavigation();
+      }
       if (detail?.to) {
         navigate(detail.to, { replace: Boolean(detail.replace) });
       }
@@ -230,57 +263,12 @@ function AppContent() {
     };
   }, [navigate]);
 
-  // 监听 Capacitor 原生深度链接回跳（如 com.omnige.app://auth/callback?code=...）
+  // 监听跨平台深度链接与冷启动参数（Capacitor Android / Tauri V2 Desktop）
+  // 兼容 omnige://、wanwuge:// 以及既有 com.omnige.app://auth/callback 登录回跳
   useEffect(() => {
-    if (!isCapacitorNative()) return;
-
-    let disposed = false;
-    let removeListener: (() => Promise<void>) | undefined;
-
-    void resolveCapacitorPlugin<{
-      addListener: (
-        event: 'appUrlOpen',
-        cb: (data: { url?: string }) => void
-      ) => Promise<{ remove: () => Promise<void> }>;
-    }>({
-      pluginName: 'App',
-      scope: '@capacitor',
-      packageName: 'app',
-      exportKey: 'App',
-    }).then(async (CapacitorApp) => {
-      if (!CapacitorApp || disposed) return;
-      try {
-        const handle = await CapacitorApp.addListener('appUrlOpen', async ({ url }) => {
-          if (!url || !url.includes('auth/callback')) return;
-          try {
-            const Browser = await resolveCapacitorPlugin<{ close: () => Promise<void> }>({
-              pluginName: 'Browser',
-              scope: '@capacitor',
-              packageName: 'browser',
-              exportKey: 'Browser',
-            });
-            await Browser?.close();
-          } catch {
-            // ignore browser close errors
-          }
-          const idx = url.indexOf('auth/callback');
-          const suffix = url.slice(idx + 'auth/callback'.length);
-          navigate(`/auth/callback${suffix}`, { replace: true });
-        });
-        if (disposed) {
-          void handle.remove().catch(() => {});
-        } else {
-          removeListener = () => handle.remove();
-        }
-      } catch {
-        // non-Capacitor environment fallback
-      }
+    return attachCrossPlatformDeepLinkListeners((to, options) => {
+      navigate(to, options);
     });
-
-    return () => {
-      disposed = true;
-      if (removeListener) void removeListener();
-    };
   }, [navigate]);
 
   return (
@@ -348,6 +336,13 @@ function AppContent() {
             <Route path="/room/:roomId/pending" element={<ProtectedRoute><PendingRequests /></ProtectedRoute>} />
             <Route path="/join/:roomId" element={<ProtectedRoute><JoinRoom /></ProtectedRoute>} />
             <Route path="/crop" element={<ProtectedRoute><CropStudioPage /></ProtectedRoute>} />
+
+            {/* 深链兼容别名路由（避免 /download、/room/:id、/user/:id、/post/:id 误落入首页） */}
+            <Route path="/download" element={<Navigate to="/#download" replace />} />
+            <Route path="/app/download" element={<Navigate to="/#download" replace />} />
+            <Route path="/room/:roomId" element={<LegacyRoomRedirect />} />
+            <Route path="/user/:personaId" element={<LegacyPersonaRedirect />} />
+            <Route path="/post/:postId" element={<LegacyPostRedirect />} />
 
             {/* 404 重定向 */}
             <Route path="*" element={<Navigate to="/" replace />} />
@@ -419,7 +414,9 @@ function App() {
                     <WaveTransitionProvider>
                       <LogoutProvider>
                         <MusicPlayerProvider>
-                          <AppContent />
+                          <PermissionProvider>
+                            <AppContent />
+                          </PermissionProvider>
                         </MusicPlayerProvider>
                       </LogoutProvider>
                     </WaveTransitionProvider>

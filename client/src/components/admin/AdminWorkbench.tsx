@@ -1,6 +1,7 @@
 // client/src/components/admin/AdminWorkbench.tsx
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { copyTextWithPermission } from '../../utils/clipboard';
 import {
   BarChart3,
   Users,
@@ -53,6 +54,7 @@ import { useAppData } from '../../contexts/AppDataContext';
 import PendingPersonaReviewPanel from '../persona/PendingPersonaReviewPanel';
 import MaintenanceControl from './MaintenanceControl';
 import MaintenanceScheduler from './MaintenanceScheduler';
+import ClientLogsPanel from './ClientLogsPanel';
 
 export type AdminModuleTab =
   | 'overview'
@@ -158,6 +160,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const [reportFilter, setReportFilter] = useState<'pending' | 'resolved' | 'dismissed' | 'all'>('pending');
   const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
   const [reviewingReportId, setReviewingReportId] = useState<string | null>(null);
+  const [reportsSubTab, setReportsSubTab] = useState<'community' | 'client_logs'>('community');
 
   // Landing Page config
   const [landingConfig, setLandingConfig] = useState<LandingConfig>(() => getLandingConfig());
@@ -632,12 +635,12 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   };
 
   const handleCopyInvite = async (codeId: string, code: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
+    const ok = await copyTextWithPermission(code);
+    if (ok) {
       setCopiedId(codeId);
       toast.success('已复制邀请码');
       setTimeout(() => setCopiedId((curr) => (curr === codeId ? null : curr)), 1800);
-    } catch {
+    } else {
       toast.error('复制失败，请手动复制');
     }
   };
@@ -1297,6 +1300,36 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
           {/* ==================== 2.6 举报审核 ==================== */}
           {activeTab === 'reports' && (
             <div className="space-y-4">
+              {/* 顶部数据源切换：社区举报 vs 客户端日志 / 错误日志 */}
+              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2">
+                <button
+                  type="button"
+                  onClick={() => setReportsSubTab('community')}
+                  className={`min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    reportsSubTab === 'community'
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  社区举报
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportsSubTab('client_logs')}
+                  className={`min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    reportsSubTab === 'client_logs'
+                      ? 'bg-rose-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  客户端日志 / 错误日志
+                </button>
+              </div>
+
+              {reportsSubTab === 'client_logs' ? (
+                <ClientLogsPanel />
+              ) : (
+                <>
               <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
@@ -1437,6 +1470,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                     );
                   })}
                 </div>
+              )}
+                </>
               )}
             </div>
           )}

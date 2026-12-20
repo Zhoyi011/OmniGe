@@ -3,6 +3,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  normalizeGmsVersionMetaData,
+  parseExistingVersionCode,
+  resolveNextAndroidVersionCode,
+} from './androidVersionHelper.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,17 +21,24 @@ if (!fs.existsSync(androidDir)) {
 
 const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, 'package.json'), 'utf-8'));
 const rawVersion = (process.env.APP_VERSION || pkg.version || '1.0.0').replace(/^v/, '');
-const cleanSemver = rawVersion.split('-')[0];
-const parts = cleanSemver.split('.').map((n) => parseInt(n, 10) || 0);
-const [major = 1, minor = 0, patch = 0] = parts;
-const versionCode = Number(process.env.ANDROID_VERSION_CODE || major * 10000 + minor * 100 + patch);
 
-// 1. Patch android/app/build.gradle
+// 1. Patch android/app/build.gradle (preserve higher existing versionCode unless overridden/bumped)
 const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
+let versionCode = 10000;
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf-8');
+  const existingVersionCode = parseExistingVersionCode(gradle);
+  const resolved = resolveNextAndroidVersionCode({
+    rawVersion,
+    existingVersionCode,
+    envVersionCode: process.env.ANDROID_VERSION_CODE,
+    shouldBump: process.env.ANDROID_VERSION_CODE_BUMP,
+  });
+  versionCode = resolved.versionCode;
 
-  gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+  if (/\bversionCode\s+\d+/.test(gradle)) {
+    gradle = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${versionCode}`);
+  }
   gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${rawVersion}"`);
 
   const signingMarker = '// OMNIGE_SIGNING_CONFIG';
@@ -59,7 +71,21 @@ if (fs.existsSync(appGradlePath)) {
   }
 
   fs.writeFileSync(appGradlePath, gradle, 'utf-8');
-  console.log(`✅ [configure-android] Updated build.gradle (versionName=${rawVersion}, versionCode=${versionCode})`);
+  if (resolved.reason === 'preserved') {
+    console.log(
+      `ℹ️ [configure-android] Preserved existing build.gradle versionCode=${versionCode} (semver base=${resolved.semverBase}) to avoid INSTALL_FAILED_VERSION_DOWNGRADE`
+    );
+  } else if (resolved.reason === 'bump') {
+    console.log(
+      `✅ [configure-android] Bumped build.gradle versionCode ${existingVersionCode ?? resolved.semverBase} -> ${versionCode} (versionName=${rawVersion})`
+    );
+  } else if (resolved.reason === 'env') {
+    console.log(
+      `✅ [configure-android] Applied ANDROID_VERSION_CODE=${versionCode} (versionName=${rawVersion})`
+    );
+  } else {
+    console.log(`✅ [configure-android] Updated build.gradle (versionName=${rawVersion}, versionCode=${versionCode})`);
+  }
 }
 
 // 2. Patch AndroidManifest.xml with com.omnige.app://auth/callback deep link & audio permissions
@@ -69,21 +95,40 @@ if (fs.existsSync(manifestPath)) {
   let manifestChanged = false;
 
   if (!manifest.includes('android:scheme="com.omnige.app"')) {
-    const deepLinkFilter = `
+    const authLinkFilter = `
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="com.omnige.app" android:host="auth" />
             </intent-filter>`;
-    manifest = manifest.replace(/(<\/activity>)/, `${deepLinkFilter}\n        $1`);
+    manifest = manifest.replace(/(<\/activity>)/, `${authLinkFilter}\n        $1`);
     manifestChanged = true;
     console.log('✅ [configure-android] Added com.omnige.app deep-link intent filter to AndroidManifest.xml');
   }
 
+  const appDeepLinkSchemes = ['omnige', 'wanwuge'];
+  for (const scheme of appDeepLinkSchemes) {
+    if (!manifest.includes(`android:scheme="${scheme}"`)) {
+      const schemeFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${scheme}" />
+            </intent-filter>`;
+      manifest = manifest.replace(/(<\/activity>)/, `${schemeFilter}\n        $1`);
+      manifestChanged = true;
+      console.log(`✅ [configure-android] Added ${scheme}:// deep-link intent filter to AndroidManifest.xml`);
+    }
+  }
+
   const requiredPermissions = [
+    '<uses-permission android:name="android.permission.CAMERA" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+    '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
@@ -91,6 +136,7 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
+    '<uses-feature android:name="android.hardware.camera" android:required="false" />',
     '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
   ];
   const missingPermissions = requiredPermissions.filter((perm) => {
@@ -137,12 +183,29 @@ if (fs.existsSync(manifestPath)) {
     }
   }
 
+  // Guard against hardcoded numeric com.google.android.gms.version values (e.g. 12451000) causing GMS mismatch crashes
+  const gmsNormalized = normalizeGmsVersionMetaData(manifest);
+  if (gmsNormalized.changed) {
+    manifest = gmsNormalized.manifest;
+    manifestChanged = true;
+    console.log('✅ [configure-android] Normalized com.google.android.gms.version to @integer/google_play_services_version');
+  }
+
   // Ensure MainActivity supports Picture-in-Picture and comprehensive configChanges so entering/exiting PiP never destroys WebView/playback
   const activityRegex = /<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>/;
   const activityMatch = manifest.match(activityRegex);
   if (activityMatch) {
     let activityTag = activityMatch[0];
     const originalActivityTag = activityTag;
+
+    if (!/android:launchMode\s*=/.test(activityTag)) {
+      activityTag = activityTag.replace(/>$/, '\n            android:launchMode="singleTask">');
+    } else {
+      activityTag = activityTag.replace(
+        /android:launchMode="[^"]*"/,
+        'android:launchMode="singleTask"'
+      );
+    }
 
     if (!/android:supportsPictureInPicture\s*=/.test(activityTag)) {
       activityTag = activityTag.replace(/>$/, '\n            android:supportsPictureInPicture="true">');
@@ -159,6 +222,18 @@ if (fs.existsSync(manifestPath)) {
       activityTag = activityTag.replace(
         /android:resizeableActivity="[^"]*"/,
         'android:resizeableActivity="true"'
+      );
+    }
+
+    if (!/android:windowSoftInputMode\s*=/.test(activityTag)) {
+      activityTag = activityTag.replace(
+        />$/,
+        '\n            android:windowSoftInputMode="adjustResize">'
+      );
+    } else {
+      activityTag = activityTag.replace(
+        /android:windowSoftInputMode="[^"]*"/,
+        'android:windowSoftInputMode="adjustResize"'
       );
     }
 
@@ -195,7 +270,7 @@ if (fs.existsSync(manifestPath)) {
     if (activityTag !== originalActivityTag) {
       manifest = manifest.replace(originalActivityTag, activityTag);
       manifestChanged = true;
-      console.log('✅ [configure-android] Enabled Picture-in-Picture & PiP-safe configChanges on MainActivity in AndroidManifest.xml');
+      console.log('✅ [configure-android] Enabled adjustResize, Picture-in-Picture & PiP-safe configChanges on MainActivity in AndroidManifest.xml');
     }
   }
 
@@ -1702,9 +1777,12 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.hardware.camera2.CameraManager;
 import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -1730,10 +1808,17 @@ public class MediaPlaybackPlugin extends Plugin {
     public static final String EXTRA_NOTIF_URL = "omnigeNotifUrl";
     public static final String EXTRA_NOTIF_OPEN_MAILBOX = "omnigeNotifOpenMailbox";
     public static final int REQ_POST_NOTIFICATIONS = 9033;
+    public static final int REQ_CAMERA_PERMISSION = 9034;
+    public static final int REQ_MICROPHONE_PERMISSION = 9035;
+    public static final int REQ_STORAGE_PERMISSION = 9036;
+    private static final String PREFS_PERMISSIONS = "omnige_perm_prefs";
     private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean playbackActive = false;
     private static volatile long activeSessionSeq = 0L;
     private static volatile PluginCall pendingNotificationPermissionCall = null;
+    private static volatile PluginCall pendingAppPermissionCall = null;
+    private static volatile String pendingAppPermissionKey = null;
+    private static volatile int pendingAppPermissionReqCode = -1;
     private static volatile String pendingNotificationTapUrl = null;
     private static volatile boolean pendingNotificationTapMailbox = false;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -1902,6 +1987,134 @@ public class MediaPlaybackPlugin extends Plugin {
         return appEnabled ? "granted" : "denied";
     }
 
+    private static String resolveAndroidManifestPermission(String key) {
+        if (key == null) return null;
+        switch (key) {
+            case "camera":
+                return Manifest.permission.CAMERA;
+            case "microphone":
+                return Manifest.permission.RECORD_AUDIO;
+            case "notifications":
+                return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.POST_NOTIFICATIONS : null;
+            case "storage":
+                return Build.VERSION.SDK_INT >= 33
+                    ? Manifest.permission.READ_MEDIA_IMAGES
+                    : Manifest.permission.READ_EXTERNAL_STORAGE;
+            default:
+                return null;
+        }
+    }
+
+    private static int resolveRequestCodeForPermission(String key) {
+        if ("camera".equals(key)) return REQ_CAMERA_PERMISSION;
+        if ("microphone".equals(key)) return REQ_MICROPHONE_PERMISSION;
+        if ("storage".equals(key)) return REQ_STORAGE_PERMISSION;
+        return REQ_POST_NOTIFICATIONS;
+    }
+
+    private static boolean wasPermissionRequestedBefore(Context ctx, String key) {
+        if (ctx == null || key == null) return false;
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_PERMISSIONS, Context.MODE_PRIVATE);
+        return prefs.getBoolean("req_" + key, false);
+    }
+
+    private static void markPermissionRequested(Context ctx, String key) {
+        if (ctx == null || key == null) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_PERMISSIONS, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean("req_" + key, true).apply();
+    }
+
+    private static boolean hasAvailableCameraHardware(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm != null && !pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                return false;
+            }
+        } catch (RuntimeException ignored) {
+            // fallback to CameraManager probe below
+        }
+        try {
+            CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+            if (cm != null) {
+                String[] ids = cm.getCameraIdList();
+                return ids != null && ids.length > 0;
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "hasAvailableCameraHardware probe failed: " + err.getMessage());
+            return false;
+        }
+        return false;
+    }
+
+    private static JSObject buildPermissionStatusPayload(Context ctx, Activity act, String key) {
+        JSObject ret = new JSObject();
+        ret.put("permission", key);
+        ret.put("canOpenSettings", true);
+        if (ctx == null) {
+            ret.put("state", "unsupported");
+            ret.put("permanentlyDenied", false);
+            return ret;
+        }
+        if ("camera".equals(key) && !hasAvailableCameraHardware(ctx)) {
+            ret.put("state", "unsupported");
+            ret.put("permanentlyDenied", false);
+            ret.put("canOpenSettings", false);
+            ret.put("reason", "no_camera");
+            return ret;
+        }
+        if ("clipboard".equals(key)) {
+            ret.put("state", "granted");
+            ret.put("permanentlyDenied", false);
+            return ret;
+        }
+        if ("notifications".equals(key)) {
+            boolean enabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+            if (Build.VERSION.SDK_INT < 33) {
+                ret.put("state", enabled ? "granted" : "denied");
+                ret.put("permanentlyDenied", !enabled);
+                return ret;
+            }
+            boolean granted =
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                ret.put("state", enabled ? "granted" : "denied");
+                ret.put("permanentlyDenied", !enabled);
+                return ret;
+            }
+            boolean requestedBefore = wasPermissionRequestedBefore(ctx, "notifications");
+            boolean canShowRationale =
+                act != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.POST_NOTIFICATIONS);
+            boolean permanentlyDenied = requestedBefore && !canShowRationale;
+            ret.put("state", permanentlyDenied ? "denied" : "prompt");
+            ret.put("permanentlyDenied", permanentlyDenied);
+            return ret;
+        }
+
+        String manifestPerm = resolveAndroidManifestPermission(key);
+        if (manifestPerm == null) {
+            ret.put("state", "unsupported");
+            ret.put("permanentlyDenied", false);
+            return ret;
+        }
+        boolean granted =
+            ContextCompat.checkSelfPermission(ctx, manifestPerm) == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            ret.put("state", "granted");
+            ret.put("permanentlyDenied", false);
+            return ret;
+        }
+        boolean requestedBefore = wasPermissionRequestedBefore(ctx, key);
+        boolean canShowRationale =
+            act != null && ActivityCompat.shouldShowRequestPermissionRationale(act, manifestPerm);
+        boolean permanentlyDenied = requestedBefore && !canShowRationale;
+        ret.put("state", permanentlyDenied ? "denied" : "prompt");
+        ret.put("permanentlyDenied", permanentlyDenied);
+        return ret;
+    }
+
     public static void handleNotificationPermissionResult(int requestCode, int[] grantResults) {
         if (requestCode != REQ_POST_NOTIFICATIONS) return;
         PluginCall call = pendingNotificationPermissionCall;
@@ -1919,6 +2132,50 @@ public class MediaPlaybackPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    public static void handleAppPermissionResult(int requestCode, String[] permissions, int[] grantResults) {
+        handleNotificationPermissionResult(requestCode, grantResults);
+        if (pendingAppPermissionCall == null || requestCode != pendingAppPermissionReqCode) return;
+        PluginCall call = pendingAppPermissionCall;
+        String key = pendingAppPermissionKey;
+        pendingAppPermissionCall = null;
+        pendingAppPermissionKey = null;
+        pendingAppPermissionReqCode = -1;
+
+        MediaPlaybackPlugin plugin = activeInstance.get();
+        Context ctx = plugin != null ? plugin.getContext() : null;
+        Activity act = plugin != null ? plugin.getActivity() : null;
+        boolean granted =
+            grantResults != null &&
+            grantResults.length > 0 &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        String manifestPerm =
+            permissions != null && permissions.length > 0
+                ? permissions[0]
+                : resolveAndroidManifestPermission(key);
+        boolean canShowRationale =
+            !granted &&
+            act != null &&
+            manifestPerm != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(act, manifestPerm);
+        boolean permanentlyDenied = !granted && !canShowRationale;
+        if (granted && "notifications".equals(key) && ctx != null) {
+            boolean enabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+            JSObject ret = new JSObject();
+            ret.put("permission", key);
+            ret.put("state", enabled ? "granted" : "denied");
+            ret.put("permanentlyDenied", !enabled);
+            ret.put("canOpenSettings", true);
+            call.resolve(ret);
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("permission", key);
+        ret.put("state", granted ? "granted" : (permanentlyDenied ? "denied" : "prompt"));
+        ret.put("permanentlyDenied", permanentlyDenied);
+        ret.put("canOpenSettings", true);
+        call.resolve(ret);
+    }
+
     public static void captureNotificationIntent(Intent intent) {
         if (intent == null) return;
         String url = intent.getStringExtra(EXTRA_NOTIF_URL);
@@ -1928,7 +2185,7 @@ public class MediaPlaybackPlugin extends Plugin {
         intent.removeExtra(EXTRA_NOTIF_OPEN_MAILBOX);
 
         MediaPlaybackPlugin plugin = activeInstance.get();
-        if (plugin != null) {
+        if (plugin != null && plugin.hasListeners("chatNotificationTapped")) {
             mainHandler.post(() -> {
                 JSObject payload = new JSObject();
                 payload.put("url", url);
@@ -2284,6 +2541,110 @@ public class MediaPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void checkAppPermission(PluginCall call) {
+        String key = call.getString("permission", "");
+        call.resolve(buildPermissionStatusPayload(getContext(), getActivity(), key));
+    }
+
+    @PluginMethod
+    public void requestAppPermission(PluginCall call) {
+        String key = call.getString("permission", "");
+        Context ctx = getContext();
+        Activity act = getActivity();
+        if ("notifications".equals(key)) {
+            ensureChatNotificationChannel(ctx);
+        }
+        JSObject current = buildPermissionStatusPayload(ctx, act, key);
+        String currentState = current.getString("state", "prompt");
+        if ("granted".equals(currentState) || "unsupported".equals(currentState)) {
+            call.resolve(current);
+            return;
+        }
+        if (Boolean.TRUE.equals(current.getBoolean("permanentlyDenied", false))) {
+            call.resolve(current);
+            return;
+        }
+        String manifestPerm = resolveAndroidManifestPermission(key);
+        if (manifestPerm == null || act == null || ctx == null) {
+            JSObject fallbackRet = new JSObject();
+            fallbackRet.put("permission", key);
+            fallbackRet.put("state", "denied");
+            fallbackRet.put("permanentlyDenied", true);
+            fallbackRet.put("canOpenSettings", true);
+            call.resolve(fallbackRet);
+            return;
+        }
+        if (pendingAppPermissionCall != null) {
+            pendingAppPermissionCall.resolve(buildPermissionStatusPayload(ctx, act, pendingAppPermissionKey));
+            pendingAppPermissionCall = null;
+        }
+        int reqCode = resolveRequestCodeForPermission(key);
+        pendingAppPermissionCall = call;
+        pendingAppPermissionKey = key;
+        pendingAppPermissionReqCode = reqCode;
+        markPermissionRequested(ctx, key);
+        mainHandler.post(() -> {
+            try {
+                ActivityCompat.requestPermissions(act, new String[] { manifestPerm }, reqCode);
+            } catch (RuntimeException err) {
+                pendingAppPermissionCall = null;
+                pendingAppPermissionKey = null;
+                pendingAppPermissionReqCode = -1;
+                JSObject errRet = new JSObject();
+                errRet.put("permission", key);
+                errRet.put("state", "denied");
+                errRet.put("permanentlyDenied", true);
+                errRet.put("canOpenSettings", true);
+                errRet.put("error", err.getMessage());
+                call.resolve(errRet);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        Context ctx = getContext();
+        Activity act = getActivity();
+        String section = call.getString("section", "app");
+        if (ctx == null) {
+            call.resolve(new JSObject().put("opened", false));
+            return;
+        }
+        try {
+            Intent intent;
+            if ("notifications".equals(section) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.fromParts("package", ctx.getPackageName(), null));
+            }
+            if (act == null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            } else {
+                act.startActivity(intent);
+            }
+            call.resolve(new JSObject().put("opened", true));
+        } catch (RuntimeException firstErr) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.fromParts("package", ctx.getPackageName(), null));
+                if (act == null) {
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(fallback);
+                } else {
+                    act.startActivity(fallback);
+                }
+                call.resolve(new JSObject().put("opened", true));
+            } catch (RuntimeException secondErr) {
+                Log.w(TAG, "openAppSettings failed: " + secondErr.getMessage());
+                call.resolve(new JSObject().put("opened", false));
+            }
+        }
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         Activity act = getActivity();
         boolean pipSupported = act instanceof MainActivity && ((MainActivity) act).isPipSupported();
@@ -2561,28 +2922,34 @@ public class MainActivity extends BridgeActivity {
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
                 @Override
                 public void onPermissionRequest(final PermissionRequest request) {
-                    boolean wantsAudioOnly = request != null && request.getResources() != null;
-                    if (wantsAudioOnly) {
+                    if (request != null && request.getResources() != null) {
+                        java.util.List<String> grantedResources = new java.util.ArrayList<>();
                         for (String res : request.getResources()) {
-                            if (!PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
-                                wantsAudioOnly = false;
-                                break;
+                            if (
+                                PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) &&
+                                ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                                    == PackageManager.PERMISSION_GRANTED
+                            ) {
+                                grantedResources.add(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+                            } else if (
+                                PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) &&
+                                ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                                    == PackageManager.PERMISSION_GRANTED
+                            ) {
+                                grantedResources.add(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
                             }
                         }
-                    }
-                    if (
-                        wantsAudioOnly &&
-                        ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
-                            == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        MainActivity.this.runOnUiThread(() -> {
-                            try {
-                                request.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
-                            } catch (IllegalStateException ignored) {
-                                // Request already handled
-                            }
-                        });
-                        return;
+                        if (!grantedResources.isEmpty() && grantedResources.size() == request.getResources().length) {
+                            final String[] toGrant = grantedResources.toArray(new String[0]);
+                            MainActivity.this.runOnUiThread(() -> {
+                                try {
+                                    request.grant(toGrant);
+                                } catch (IllegalStateException ignored) {
+                                    // Request already handled
+                                }
+                            });
+                            return;
+                        }
                     }
                     super.onPermissionRequest(request);
                 }
@@ -2600,7 +2967,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        MediaPlaybackPlugin.handleNotificationPermissionResult(requestCode, grantResults);
+        MediaPlaybackPlugin.handleAppPermissionResult(requestCode, permissions, grantResults);
     }
 
     @Override

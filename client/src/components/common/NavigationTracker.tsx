@@ -9,6 +9,7 @@ import {
   recordNavigation,
   resolveSmartBackTarget,
 } from '../../utils/navigationHistory';
+import { recordClientLog } from '../../services/clientLogService';
 
 const ROOT_EXIT_PATHS = new Set(['/chat', '/', '/login', '/home']);
 
@@ -18,10 +19,20 @@ export const NavigationTracker: React.FC = () => {
   const navigate = useNavigate();
   const { isAuthenticated } = useAppData();
 
-  // 记录每一次路由变化到智能回退栈
+  // 记录每一次路由变化到智能回退栈与诊断日志
   useEffect(() => {
     recordNavigation(location.pathname, location.search, navigationType);
-  }, [location.pathname, location.search, navigationType]);
+    recordClientLog({
+      level: 'info',
+      module: 'router',
+      message: `${navigationType} -> ${location.pathname}${location.search}`,
+      route: {
+        pathname: location.pathname,
+        search: location.search,
+        hash: location.hash,
+      },
+    });
+  }, [location.pathname, location.search, location.hash, navigationType]);
 
   // Capacitor Android 物理返回键智能接入
   useEffect(() => {

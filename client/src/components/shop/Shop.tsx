@@ -147,7 +147,7 @@ export const Shop: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-12">
+    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 pb-12">
       {/* 顶部 Header */}
       <div className="bg-slate-900/90 border-b border-slate-800 backdrop-blur-md sticky top-0 z-20 shadow-lg">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">

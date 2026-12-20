@@ -19,6 +19,7 @@ import { RoleIdentityBadges } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/I18nContext';
 import { prependMentionWithoutDuplicate } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
+import { ensurePermission } from '../../services/permissionService';
 
 interface ChatInputProps {
   onSendMessage: (
@@ -480,6 +481,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     
+    const perm = await ensurePermission('microphone', {
+      showGuideOnDenied: true,
+    });
+    if (!perm.granted) {
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mediaRecorder = new MediaRecorder(stream);
@@ -1185,17 +1193,30 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
             {/* 手机端下的 Emoji 弹出框 */}
             {isMobile && showTextEmojiPicker && (
-              <div className="fixed inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-1rem)] z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
-                <div className="p-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-500">
+              <div className="fixed inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-1rem)] max-h-[min(380px,calc(100dvh-5.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                <div className="shrink-0 px-3 py-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-500">
                   <span>表情符号</span>
-                  <button onClick={() => setShowTextEmojiPicker(false)}><X className="w-4 h-4" /></button>
+                  <button
+                    type="button"
+                    aria-label="关闭表情面板"
+                    onClick={() => setShowTextEmojiPicker(false)}
+                    className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <EmojiPickerReact 
-                  onEmojiClick={handleSelectTextEmoji}
-                  width="100%"
-                  height={320}
-                  theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
-                />
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  <EmojiPickerReact
+                    onEmojiClick={handleSelectTextEmoji}
+                    width="100%"
+                    height={
+                      typeof window !== 'undefined'
+                        ? Math.min(320, Math.max(180, window.innerHeight - 170))
+                        : 300
+                    }
+                    theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+                  />
+                </div>
               </div>
             )}
             

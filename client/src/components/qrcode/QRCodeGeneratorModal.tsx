@@ -13,6 +13,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { generateQRUrl, type QRType } from '../../utils/qrProtocol';
+import { copyTextWithPermission } from '../../utils/clipboard';
 import toast from 'react-hot-toast';
 
 interface Props {
@@ -45,12 +46,12 @@ export const QRCodeGeneratorModal: React.FC<Props> = ({
   const qrUrl = generateQRUrl(activeType, targetId);
 
   const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(qrUrl);
+    const ok = await copyTextWithPermission(qrUrl);
+    if (ok) {
       setCopied(true);
       toast.success('已复制专属二维码链接到剪贴板');
       setTimeout(() => setCopied(false), 2000);
-    } catch {
+    } else {
       toast.error('复制失败，请手动复制');
     }
   };

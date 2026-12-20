@@ -24,6 +24,18 @@ export const PUBLIC_PATHS = new Set([
   '/tianyige',
 ]);
 
+export const ERROR_ISOLATION_PATHS = new Set([
+  '/error',
+  '/crash',
+  '/404',
+]);
+
+export interface CrashRecoveryResolution {
+  target: string;
+  strategy: 'predecessor' | 'home';
+  isPredecessor: boolean;
+}
+
 export interface NavEntry {
   fullPath: string;
   pathname: string;
@@ -101,6 +113,11 @@ export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.has(clean);
 }
 
+export function isErrorIsolationPath(pathname: string): boolean {
+  const clean = normalizePathname(pathname);
+  return ERROR_ISOLATION_PATHS.has(clean);
+}
+
 export function recordNavigation(
   pathname: string,
   search: string,
@@ -108,6 +125,10 @@ export function recordNavigation(
 ): NavEntry[] {
   const stack = [...loadStack()];
   const cleanPath = normalizePathname(pathname);
+  // 错误隔离页不写入历史栈，防止崩溃后回退再次命中异常页
+  if (isErrorIsolationPath(cleanPath)) {
+    return stack;
+  }
   const fullPath = normalizeFullPath(cleanPath, search);
   const entry: NavEntry = {
     fullPath,
@@ -323,3 +344,79 @@ export function getSmartBackInfo(
     strategy: res.strategy,
   };
 }
+
+/**
+ * 防崩溃隔离页专用的安全前驱路由解析：
+ * - 优先回退到最近一次有效的内部非异常、非瞬态鉴权前驱路由
+ * - 自动排除当前崩溃路由本身、/error、/crash、/404 以及登录/回调循环路由
+ * - 未登录时跳过受保护路由，避免回退后再次被守卫拦截循环
+ * - 若无有效前驱路由，则安全降级至首页（已登录 /chat，未登录 /）
+ */
+export function resolveCrashRecoveryTarget(
+  currentPathname: string,
+  currentSearch: string,
+  isAuthenticated: boolean,
+  stackOverride?: readonly NavEntry[]
+): CrashRecoveryResolution {
+  const stack = stackOverride ? [...stackOverride] : loadStack();
+  const cleanCurrentPath = normalizePathname(currentPathname);
+  const currentFullPath = normalizeFullPath(cleanCurrentPath, currentSearch);
+  const safeHome = isAuthenticated ? '/chat' : '/';
+
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    const candidate = stack[i];
+    if (!candidate || typeof candidate.pathname !== 'string') continue;
+
+    const cleanCandidatePath = normalizePathname(candidate.pathname);
+    const candidateFullPath = normalizeFullPath(cleanCandidatePath, candidate.search || '');
+
+    // 跳过崩溃路由自身
+    if (candidateFullPath === currentFullPath || cleanCandidatePath === cleanCurrentPath) {
+      continue;
+    }
+
+    // 跳过错误隔离页
+    if (isErrorIsolationPath(cleanCandidatePath)) {
+      continue;
+    }
+
+    // 跳过瞬态鉴权 / 回调 / 引导循环路由
+    if (isTransientAuthPath(cleanCandidatePath)) {
+      continue;
+    }
+
+    // 未登录状态下跳过受保护路由
+    if (!isAuthenticated && !isPublicPath(cleanCandidatePath)) {
+      continue;
+    }
+
+    // 若前驱是有效站内页面，直接采用
+    return {
+      target: candidateFullPath,
+      strategy: 'predecessor',
+      isPredecessor: true,
+    };
+  }
+
+  // 无有效前驱栈记录时，检查当前路径对应的安全上级，仍避开当前路径本身
+  const semanticFallback = resolveFallbackRoute(cleanCurrentPath, isAuthenticated);
+  const cleanSemantic = normalizePathname(semanticFallback);
+  if (
+    cleanSemantic !== cleanCurrentPath &&
+    !isErrorIsolationPath(cleanSemantic) &&
+    !isTransientAuthPath(cleanSemantic)
+  ) {
+    return {
+      target: semanticFallback,
+      strategy: 'home',
+      isPredecessor: false,
+    };
+  }
+
+  return {
+    target: safeHome,
+    strategy: 'home',
+    isPredecessor: false,
+  };
+}
+

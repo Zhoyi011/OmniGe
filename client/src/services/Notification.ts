@@ -302,7 +302,11 @@ class NotificationService {
     } catch {
       // ignore focus error
     }
-    window.dispatchEvent(new CustomEvent('omnige:navigate', { detail: { to: target.url } }));
+    window.dispatchEvent(
+      new CustomEvent('omnige:navigate', {
+        detail: { to: target.url, fromNotification: true },
+      })
+    );
     if (target.openMailbox) {
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('omnige:open-mailbox'));

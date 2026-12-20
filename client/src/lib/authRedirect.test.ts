@@ -5,6 +5,7 @@ import {
   getPasswordResetRedirectUrl,
   isEmbeddedIframe,
   parseOAuthCallbackParams,
+  resolvePostAuthDestination,
   sanitizeInternalRedirectPath,
 } from './authRedirect.ts';
 
@@ -64,4 +65,32 @@ test('parseOAuthCallbackParams parses PKCE code, token_hash, and hash tokens', (
   assert.equal(nativeDeepLink.code, 'dl_456');
   assert.equal(nativeDeepLink.accessToken, 'tok_1');
   assert.equal(nativeDeepLink.refreshToken, 'ref_1');
+});
+
+test('resolvePostAuthDestination respects priority and blocks auth-loop/external URLs', () => {
+  assert.equal(
+    resolvePostAuthDestination({
+      pendingRedirect: '/join/r-9',
+      queryRedirect: '/chat/r-1',
+      storedRedirect: '/feed',
+    }),
+    '/join/r-9'
+  );
+  assert.equal(
+    resolvePostAuthDestination({
+      pendingRedirect: '/login?redirect=%2Fchat',
+      queryRedirect: 'https://evil.example',
+      storedRedirect: '/chat/room-7?mailbox=1',
+    }),
+    '/chat/room-7?mailbox=1'
+  );
+  assert.equal(
+    resolvePostAuthDestination({
+      pendingRedirect: '/auth/callback?code=1',
+      queryRedirect: null,
+      storedRedirect: null,
+      fallback: '/chat',
+    }),
+    '/chat'
+  );
 });

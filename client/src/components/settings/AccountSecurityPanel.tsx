@@ -34,6 +34,7 @@ import {
   validatePasswordPair,
 } from '../../utils/authSecurity';
 import { useAppData } from '../../contexts/AppDataContext';
+import { openSmartLink } from '../../utils/openSmartLink';
 
 const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
 
@@ -326,7 +327,9 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({ curr
             {pendingPopupLink.url && (
               <button
                 type="button"
-                onClick={() => window.open(pendingPopupLink.url, '_blank', 'noopener,noreferrer')}
+                onClick={() => {
+                  void openSmartLink(pendingPopupLink.url);
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500 text-white font-medium hover:bg-sky-600 transition"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

@@ -89,7 +89,7 @@ export const GuardianRanking: React.FC<GuardianRankingProps> = ({ personaId, onC
   // 如果是特定角色的守护者页面
   if (personaId) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="min-h-[100dvh] bg-gray-50 dark:bg-gray-900">
         {/* 头部 */}
         <div className="sticky top-0 z-20 bg-gradient-to-r from-pink-500 to-purple-600 text-white">
           <div className="px-4 py-3 flex items-center">
@@ -185,7 +185,7 @@ export const GuardianRanking: React.FC<GuardianRankingProps> = ({ personaId, onC
 
   // 全局守护榜页面
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-[100dvh] bg-gray-50 dark:bg-gray-900">
       {/* 头部 */}
       <div className="sticky top-0 z-20 bg-gradient-to-r from-pink-500 to-purple-600 text-white">
         <div className="px-4 py-3 flex items-center">

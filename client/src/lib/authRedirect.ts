@@ -177,3 +177,84 @@ export function parseOAuthCallbackParams(urlOrSearch: string, hash = ''): Parsed
     type: searchParams.get('type') || hashParams.get('type'),
   };
 }
+
+export const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
+
+function isAuthOnlyPath(path: string): boolean {
+  return (
+    path === '/login' ||
+    path.startsWith('/login?') ||
+    path === '/register' ||
+    path.startsWith('/register?') ||
+    path.startsWith('/auth/callback') ||
+    path.startsWith('/auth/reset-password')
+  );
+}
+
+/**
+ * 持久化登录后的安全站内回跳路径（供 ProtectedRoute、AuthPage、AuthCallback 统一衔接）
+ */
+export function savePostAuthRedirect(rawRedirect: string | null | undefined): string | null {
+  const safePath = sanitizeInternalRedirectPath(rawRedirect, '');
+  if (!safePath || isAuthOnlyPath(safePath)) {
+    return null;
+  }
+  try {
+    sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, safePath);
+    localStorage.setItem(POST_AUTH_REDIRECT_KEY, safePath);
+  } catch {
+    // ignore storage errors
+  }
+  return safePath;
+}
+
+/**
+ * 读取已暂存的登录后回跳路径（优先 sessionStorage，其次 localStorage）
+ */
+export function readPostAuthRedirect(): string | null {
+  try {
+    const raw =
+      sessionStorage.getItem(POST_AUTH_REDIRECT_KEY) ||
+      localStorage.getItem(POST_AUTH_REDIRECT_KEY);
+    const safePath = sanitizeInternalRedirectPath(raw, '');
+    return safePath && !isAuthOnlyPath(safePath) ? safePath : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 清理已消费的登录后回跳路径
+ */
+export function clearPostAuthRedirect(): void {
+  try {
+    sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
+    localStorage.removeItem(POST_AUTH_REDIRECT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * 统一解析登录完成后的最终目标路由（优先级：pendingAction > ?redirect= > storage > fallback）
+ */
+export function resolvePostAuthDestination(params: {
+  pendingRedirect?: string | null;
+  queryRedirect?: string | null;
+  storedRedirect?: string | null;
+  fallback?: string;
+}): string {
+  const fallback = params.fallback || '/chat';
+  for (const candidate of [
+    params.pendingRedirect,
+    params.queryRedirect,
+    params.storedRedirect,
+  ]) {
+    const safe = sanitizeInternalRedirectPath(candidate, '');
+    if (safe && !isAuthOnlyPath(safe)) {
+      return safe;
+    }
+  }
+  return fallback;
+}
+

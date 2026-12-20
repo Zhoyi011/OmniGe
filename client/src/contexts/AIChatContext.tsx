@@ -138,8 +138,11 @@ function buildSystemInstruction(
 function formatConversationMessages(history: AIMessage[], instructionSuffix: string) {
   const recent = history.slice(-18);
   const candidates = recent.map((m, idx) => ({
-    id: `ctx-${idx}`,
+    id: m.id || `ctx-${idx}`,
     content: m.content,
+    moderationStatus: m.moderationStatus,
+    moderationMeta: m.moderationMeta || null,
+    metadata: m.metadata || null,
     speakerLabel: m.role === 'user' ? '用户' : '你',
   }));
   const { visionImages, messageDescriptions } = extractVisionContextFromMessages(candidates, {
@@ -152,7 +155,7 @@ function formatConversationMessages(history: AIMessage[], instructionSuffix: str
     images?: typeof visionImages;
   }> = recent.map((m, idx) => ({
     role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
-    content: messageDescriptions.get(`ctx-${idx}`) ?? m.content,
+    content: messageDescriptions.get(m.id || `ctx-${idx}`) ?? m.content,
   }));
 
   if (instructionSuffix) {
@@ -194,24 +197,56 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [cooldownTime, setCooldownTime] = useState<number>(0);
 
   const loadHistoryForAI = useCallback(async (userId: string, ai: AIPersona) => {
-    const { data, error } = await supabase
+    let rows: Array<Record<string, unknown>> | null = null;
+    const richRes = await supabase
       .from('ai_messages')
-      .select('role, content, created_at')
+      .select('id, role, content, created_at, moderation_status, moderation_meta, metadata')
       .eq('user_id', userId)
       .eq('ai_persona_id', ai._id)
       .order('created_at', { ascending: true })
       .limit(120);
 
-    if (error || !data || data.length === 0) {
+    if (!richRes.error) {
+      rows = (richRes.data || []) as Array<Record<string, unknown>>;
+    } else {
+      const basicRes = await supabase
+        .from('ai_messages')
+        .select('role, content, created_at')
+        .eq('user_id', userId)
+        .eq('ai_persona_id', ai._id)
+        .order('created_at', { ascending: true })
+        .limit(120);
+      if (!basicRes.error && basicRes.data) {
+        rows = basicRes.data as Array<Record<string, unknown>>;
+      }
+    }
+
+    if (!rows || rows.length === 0) {
       setMessages([]);
       return;
     }
 
     setMessages(
-      data.map((row: any) => ({
+      rows.map((row) => ({
+        id: typeof row.id === 'string' ? row.id : undefined,
         role: row.role === 'user' ? 'user' : 'ai',
         content: String(row.content || ''),
-        timestamp: new Date(row.created_at),
+        timestamp: new Date(String(row.created_at || Date.now())),
+        moderationStatus:
+          row.moderation_status === 'safe' ||
+          row.moderation_status === 'pending' ||
+          row.moderation_status === 'warning' ||
+          row.moderation_status === 'blocked'
+            ? row.moderation_status
+            : undefined,
+        moderationMeta:
+          row.moderation_meta && typeof row.moderation_meta === 'object'
+            ? (row.moderation_meta as Record<string, unknown>)
+            : null,
+        metadata:
+          row.metadata && typeof row.metadata === 'object'
+            ? (row.metadata as Record<string, unknown>)
+            : null,
       }))
     );
   }, []);

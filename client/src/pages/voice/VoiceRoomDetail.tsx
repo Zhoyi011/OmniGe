@@ -28,6 +28,7 @@ import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/AppDataContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
+import { ensurePermission } from '../../services/permissionService';
 import { voiceApi, type Persona, type VoiceRoom } from '../../services/api';
 import { agoraService } from '../../services/agoraService';
 import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
@@ -558,10 +559,23 @@ export const VoiceRoomDetail: React.FC = () => {
 
     if (mySeats.length > 0) {
       const hasAnyUnmuted = mySeats.some((s) => !s.muted);
-      void agoraService.publishMicrophone().then((ok) => {
-        if (ok && !isExitingRef.current) {
-          void agoraService.setMute(!hasAnyUnmuted);
-        }
+      void ensurePermission('microphone', {
+        showGuideOnDenied: true,
+        onRetry: () => {
+          if (isExitingRef.current) return;
+          void agoraService.publishMicrophone().then((ok) => {
+            if (ok && !isExitingRef.current) {
+              void agoraService.setMute(!hasAnyUnmuted);
+            }
+          });
+        },
+      }).then((perm) => {
+        if (!perm.granted || isExitingRef.current) return;
+        void agoraService.publishMicrophone().then((ok) => {
+          if (ok && !isExitingRef.current) {
+            void agoraService.setMute(!hasAnyUnmuted);
+          }
+        });
       });
     } else {
       void agoraService.unpublishMicrophone();
@@ -1226,7 +1240,7 @@ export const VoiceRoomDetail: React.FC = () => {
       )}
 
       {/* 顶部栏 */}
-      <header className="shrink-0 safe-top z-20 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-sky-100 dark:border-slate-800 px-3 sm:px-6 py-2.5">
+      <header className="shrink-0 z-20 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-sky-100 dark:border-slate-800 px-3 sm:px-6 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <SmartBackButton
@@ -1735,7 +1749,7 @@ export const VoiceRoomDetail: React.FC = () => {
       </div>
 
       {/* 底部交互控制 Dock（手机 >= 44px 触控） */}
-      <footer className="shrink-0 safe-bottom z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-sky-100 dark:border-slate-800 px-3 sm:px-6 py-2">
+      <footer className="shrink-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-sky-100 dark:border-slate-800 px-3 sm:px-6 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
           {/* 角色切换按钮 */}
           <button

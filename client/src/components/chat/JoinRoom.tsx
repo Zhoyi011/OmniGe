@@ -222,7 +222,7 @@ const JoinRoom = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 flex items-center justify-center">
+      <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 flex items-center justify-center">
         <div className="text-slate-400 dark:text-slate-500">加载中...</div>
       </div>
     );
@@ -230,7 +230,7 @@ const JoinRoom = () => {
 
   if (!room) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 p-4 flex flex-col items-center justify-center">
+      <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 p-4 flex flex-col items-center justify-center">
         <p className="text-slate-500 dark:text-slate-400 mb-4">该群组不存在或已被设为私密</p>
         <button
           type="button"
@@ -246,7 +246,7 @@ const JoinRoom = () => {
   const selected = getSelectedPersona();
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 p-4">
+    <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 to-sky-50 dark:from-slate-950 dark:to-slate-900 p-4">
       <div className="max-w-md mx-auto">
         <SmartBackButton
           fallback={isAlreadyRoomMember ? `/chat/${roomId}` : '/search?tab=room'}

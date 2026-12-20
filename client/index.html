@@ -24,9 +24,17 @@
   <div id="root"></div>
   <script type="module" src="/src/main.tsx"></script>
   
-  <!-- 只禁用右键菜单，保留开发者工具快捷键 -->
+  <!-- 仅在非编辑区域禁用默认右键菜单，保留输入框长按粘贴/复制与文本选择菜单 -->
   <script>
     document.addEventListener('contextmenu', function(e) {
+      var target = e.target;
+      if (target && target.closest && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) {
+        return true;
+      }
+      var sel = window.getSelection ? String(window.getSelection()).trim() : '';
+      if (sel.length > 0) {
+        return true;
+      }
       e.preventDefault();
       return false;
     });

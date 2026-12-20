@@ -26,7 +26,7 @@ import { useByokPrompt } from './ByokPromptContext';
 import toast from 'react-hot-toast';
 import type { PlaybackOrigin } from './ChatOriginContext';
 import { isCapacitorNative } from '../lib/supabase';
-import { notificationService } from '../services/Notification';
+import { ensurePermission } from '../services/permissionService';
 import {
   buildNativeMediaSyncSignature,
   clampMediaPositionState,
@@ -289,8 +289,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       void nativeMediaService.syncForegroundPlayback(payload).then(async (res) => {
         if (res?.notificationsEnabled === false && !hasPromptedMediaNotifPermRef.current) {
           hasPromptedMediaNotifPermRef.current = true;
-          const granted = await notificationService.requestPermission();
-          if (!granted) {
+          const ensured = await ensurePermission('notifications', { showGuideOnDenied: true });
+          if (!ensured.granted) {
             toast('请开启系统通知权限，以便控制中心与锁屏显示音乐控制卡片', {
               icon: '🔔',
               duration: 4500,
