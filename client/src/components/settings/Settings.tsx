@@ -26,7 +26,11 @@ import { PWAInstallButton } from '../common/PWAStatusPrompt';
 import {
   checkForAppUpdate,
   checkPWAUpdate,
+  clearSkippedUpdateVersions,
+  dispatchAppUpdatePrompt,
   getCurrentAppVersion,
+  getRuntimeAppVersionInfo,
+  getSkippedUpdateVersions,
   pickRecommendedDownload,
   type UpdateCheckResult,
 } from '../../services/appUpdateService';
@@ -150,7 +154,9 @@ const Settings: React.FC = () => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [showAppLogs, setShowAppLogs] = useState(false);
-  const currentVersion = getCurrentAppVersion();
+  const [currentVersion, setCurrentVersion] = useState(() => getCurrentAppVersion());
+  const [currentVersionCode, setCurrentVersionCode] = useState<number | undefined>(undefined);
+  const [skippedVersions, setSkippedVersions] = useState<string[]>(() => getSkippedUpdateVersions());
   const runtimePlatform = getRuntimePlatform();
   const currentOS = getOS();
   const runtimeLabel =
@@ -190,6 +196,18 @@ const Settings: React.FC = () => {
     };
   }, [runtimePlatform]);
 
+  useEffect(() => {
+    let active = true;
+    void getRuntimeAppVersionInfo().then((info) => {
+      if (!active) return;
+      setCurrentVersion(info.version);
+      setCurrentVersionCode(info.versionCode);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleCheckAppUpdate = async () => {
     setCheckingUpdate(true);
     try {
@@ -198,20 +216,30 @@ const Settings: React.FC = () => {
         checkForAppUpdate(),
       ]);
       setUpdateResult(releaseRes);
-      if (hasPwaUpdate) {
-        toast.success('发现新版网页离线资源，可点击右下角提示立即刷新！');
-      } else if (releaseRes.status === 'update-available') {
+      setCurrentVersion(releaseRes.currentVersion);
+      setCurrentVersionCode(releaseRes.currentVersionCode);
+      setSkippedVersions(getSkippedUpdateVersions());
+      if (releaseRes.status === 'update-available') {
+        dispatchAppUpdatePrompt(releaseRes, { isManual: true });
         toast.success(`发现新版本 v${releaseRes.latestVersion}`);
+      } else if (hasPwaUpdate) {
+        toast.success('发现新版网页离线资源，可点击右下角提示立即刷新！');
       } else if (releaseRes.status === 'up-to-date') {
         toast.success(`当前已是最新版本 v${releaseRes.currentVersion}`);
       } else if (releaseRes.status === 'unconfigured') {
-        toast('已完成本地 PWA 缓存核验；绑定 GitHub 仓库后可启用云端安装包检测', { icon: 'ℹ️' });
+        toast('已完成本地 PWA 缓存核验；绑定 GitHub 仓库或 version.json 后可启用云端更新检测', { icon: 'ℹ️' });
       } else if (releaseRes.status === 'error') {
         toast.error(releaseRes.errorMessage || '检查更新失败');
       }
     } finally {
       setCheckingUpdate(false);
     }
+  };
+
+  const handleResetSkippedVersions = () => {
+    clearSkippedUpdateVersions();
+    setSkippedVersions([]);
+    toast.success('已恢复已跳过版本的更新提醒');
   };
 
   useEffect(() => {
@@ -1266,15 +1294,16 @@ const Settings: React.FC = () => {
                     </div>
                   )}
 
-                  {/* 🔄 真实版本检查（直连 GitHub Release 与 PWA Service Worker） */}
+                  {/* 🔄 真实版本检查（直连 GitHub Release 最新 version.json 与 PWA Service Worker） */}
                   <div className="pt-3 border-t border-gray-100 dark:border-gray-700 space-y-3">
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <h3 className="text-sm font-medium text-gray-800 dark:text-gray-200">
                           🔄 版本更新检测
                         </h3>
-                        <p className="text-xs text-gray-400 mt-0.5">
-                          检查 GitHub Release 最新客户端或 PWA 离线缓存版本
+                        <p className="text-xs text-gray-400 mt-0.5 tabular-nums">
+                          当前版本 v{currentVersion}
+                          {currentVersionCode ? ` (build ${currentVersionCode})` : ''} · 检查 GitHub Release 最新 version.json
                         </p>
                       </div>
                       <button
@@ -1287,11 +1316,26 @@ const Settings: React.FC = () => {
                       </button>
                     </div>
 
+                    {skippedVersions.length > 0 && (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="truncate">
+                          已跳过提醒：{skippedVersions.map((v) => `v${v}`).join('、')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleResetSkippedVersions}
+                          className="text-sky-600 dark:text-sky-400 hover:underline font-medium shrink-0 whitespace-nowrap"
+                        >
+                          恢复提醒
+                        </button>
+                      </div>
+                    )}
+
                     {updateResult && (
                       <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 text-xs space-y-2">
                         {updateResult.status === 'unconfigured' && (
                           <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                            ℹ️ 当前构建尚未绑定 GitHub 发布仓库（`VITE_GITHUB_REPO`），已完成本地 PWA 缓存核验；绑定仓库后可自动拉取 APK / 桌面端更新。
+                            ℹ️ 当前构建尚未绑定 GitHub 发布仓库（`VITE_GITHUB_REPO`），已完成本地 PWA 缓存核验；绑定仓库或 `VITE_VERSION_JSON_URL` 后可自动拉取多端更新。
                           </p>
                         )}
                         {updateResult.status === 'up-to-date' && (
@@ -1308,6 +1352,7 @@ const Settings: React.FC = () => {
                           <div className="space-y-2">
                             <p className="text-sky-600 dark:text-sky-400 font-bold">
                               🚀 发现新版本：v{updateResult.latestVersion}（当前 v{updateResult.currentVersion}）
+                              {updateResult.forceUpdate ? ' · 重要更新' : ''}
                             </p>
                             {updateResult.releaseNotes && (
                               <p className="text-slate-500 dark:text-slate-400 line-clamp-3 whitespace-pre-line">
@@ -1315,6 +1360,13 @@ const Settings: React.FC = () => {
                               </p>
                             )}
                             <div className="flex flex-wrap gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => dispatchAppUpdatePrompt(updateResult, { isManual: true })}
+                                className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-600 text-white font-semibold transition"
+                              >
+                                查看更新弹窗
+                              </button>
                               {(() => {
                                 const rec = pickRecommendedDownload(updateResult.assets, updateResult.os);
                                 const targetUrl = rec.url || updateResult.releaseUrl;
@@ -1322,7 +1374,7 @@ const Settings: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => openLink(targetUrl)}
-                                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-600 text-white font-semibold transition"
+                                    className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium transition"
                                   >
                                     {rec.url ? rec.label : '前往 Release 下载'}
                                   </button>

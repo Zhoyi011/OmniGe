@@ -11,6 +11,7 @@ import { WaveTransitionProvider } from './components/common/WaveTransition';
 import { AFKScreen } from './components/common/AFKScreen';
 import NavigationTracker from './components/common/NavigationTracker';
 import { PWAStatusPrompt } from './components/common/PWAStatusPrompt';
+import { AppUpdateManager } from './components/common/AppUpdateModal';
 import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider, useAppData } from './contexts/AppDataContext';
 import { CropDraftProvider } from './contexts/CropDraftContext';
@@ -275,6 +276,7 @@ function AppContent() {
     <AFKScreen enabled={isAppReadyForAFK && !isPipMode}>
       <NavigationTracker />
       <PWAStatusPrompt />
+      <AppUpdateManager />
       <GlobalMusicPlayerBar />
       <MailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
       {isAppReadyForAFK && <P2PIncomingFeedOverlay />}

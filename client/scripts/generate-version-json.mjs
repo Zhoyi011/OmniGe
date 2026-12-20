@@ -3,13 +3,21 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeSemverVersionCode } from './androidVersionHelper.mjs';
 
 const assetsDir = process.argv[2] || 'release-assets';
 const version = (process.env.RELEASE_VERSION || '1.0.0').replace(/^v/i, '').trim();
 const tag = process.env.RELEASE_TAG || `v${version}`;
-const repo = process.env.GITHUB_REPOSITORY || '';
-const notes = process.env.RELEASE_NOTES || '';
+const repo = (process.env.GITHUB_REPOSITORY || '').trim();
+const notes = (process.env.RELEASE_NOTES || '').trim();
 const webUrl = process.env.PUBLIC_WEB_ORIGIN || 'https://omnige.ai.studio';
+const forceUpdate = ['1', 'true', 'yes'].includes(
+  String(process.env.RELEASE_FORCE_UPDATE || '').trim().toLowerCase()
+);
+
+const rawAndroidCode = String(process.env.ANDROID_VERSION_CODE || '').trim();
+const parsedAndroidCode = /^\d+$/.test(rawAndroidCode) ? Number.parseInt(rawAndroidCode, 10) : 0;
+const versionCode = parsedAndroidCode > 0 ? parsedAndroidCode : computeSemverVersionCode(version);
 
 if (!fs.existsSync(assetsDir)) {
   console.error(`❌ [generate-version-json] Directory not found: ${assetsDir}`);
@@ -46,20 +54,42 @@ for (const file of files) {
   else if (lower.endsWith('.exe')) downloads.windows = url;
   else if (lower.endsWith('.appimage')) downloads.linuxAppImage = url;
   else if (lower.endsWith('.deb')) downloads.linuxDeb = url;
-  else if (lower.endsWith('-web-dist.zip')) downloads.webDist = url;
+  else if (lower.endsWith('.dmg')) downloads.macos = url;
+  else if ((lower.includes('macos') || lower.includes('darwin')) && (lower.endsWith('.tar.gz') || lower.endsWith('.zip')) && !downloads.macos) {
+    downloads.macos = url;
+  } else if (lower.endsWith('-web-dist.zip')) {
+    downloads.webDist = url;
+  }
 }
+
+const releasePageUrl = repo ? `https://github.com/${repo}/releases/tag/${tag}` : '';
+const urls = {
+  web: webUrl,
+  ...(downloads.android ? { android: downloads.android } : {}),
+  ...(downloads.windows ? { windows: downloads.windows } : {}),
+  ...(downloads.linuxAppImage || downloads.linuxDeb
+    ? { linux: downloads.linuxAppImage || downloads.linuxDeb }
+    : {}),
+  ...(downloads.linuxAppImage ? { linuxAppImage: downloads.linuxAppImage } : {}),
+  ...(downloads.linuxDeb ? { linuxDeb: downloads.linuxDeb } : {}),
+  ...(downloads.macos ? { macos: downloads.macos } : {}),
+};
 
 const payload = {
   version,
+  versionCode,
   tag,
   publishedAt: new Date().toISOString(),
   notes,
+  releaseNotes: notes,
+  forceUpdate,
   webUrl,
-  releasePageUrl: repo ? `https://github.com/${repo}/releases/tag/${tag}` : '',
+  releasePageUrl,
+  urls,
   downloads,
   artifacts,
 };
 
 const outPath = path.join(assetsDir, 'version.json');
 fs.writeFileSync(outPath, JSON.stringify(payload, null, 2) + '\n', 'utf-8');
-console.log(`✅ [generate-version-json] Generated ${outPath} with ${files.length} artifacts`);
+console.log(`✅ [generate-version-json] Generated ${outPath} (v${version}, code ${versionCode}, forceUpdate=${forceUpdate}) with ${files.length} artifacts`);

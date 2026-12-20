@@ -32,6 +32,11 @@ on:
         required: true
         default: false
         type: boolean
+      force_update:
+        description: '标记为强制更新 (写入 version.json forceUpdate)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -378,6 +383,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           PUBLIC_WEB_ORIGIN: 'https://omnige.ai.studio'
         run: |
           node client/scripts/generate-version-json.mjs release-assets
