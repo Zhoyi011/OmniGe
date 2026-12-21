@@ -147,7 +147,7 @@ const PersonaSwitchPanel: React.FC<Props> = ({
       exit={{ opacity: 0, y: -10, scale: 0.95 }}
       transition={{ duration: 0.15 }}
       className={`fixed z-[9999] backdrop-blur-2xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-sky-100 dark:border-slate-700 rounded-3xl shadow-2xl shadow-sky-900/10 p-4 w-80 max-w-[calc(100vw-2rem)] flex flex-col gap-3 ${
-        position === 'top-right' ? 'top-16 right-4' : 'top-16 left-4'
+        align === 'right' ? 'top-16 right-4' : 'top-16 left-4'
       }`}
     >
       {/* 头部 */}

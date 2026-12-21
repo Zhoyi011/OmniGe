@@ -22,11 +22,14 @@ import {
   PictureInPicture2,
   Maximize2,
   SlidersHorizontal,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { isCapacitorNative } from '../../lib/supabase';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
+import { getOriginBackLabel } from '../../utils/voiceRoomHelpers';
 import {
   PIP_PREVIEW_DIMENSIONS,
   getPipTierLabel,
@@ -191,12 +194,16 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     iframeReloadNonce,
     canPlayNext,
     canPlayPrevious,
+    volume,
+    isMuted,
     clearPlaybackError,
     iframeRef,
     playNext,
     playPrevious,
     togglePlayPause,
     seekTo,
+    setVolume,
+    toggleMute,
     stopAndClose,
     setLyricsOpen,
     toggleLyricsOpen,
@@ -1115,6 +1122,34 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               )}
               <span>{duration > 0 ? formatClock(duration) : '--:--'}</span>
             </div>
+            <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
+                title={isMuted || volume <= 0 ? '取消静音' : '静音'}
+                aria-label={isMuted || volume <= 0 ? '取消静音' : '静音'}
+              >
+                {isMuted || volume <= 0 ? (
+                  <VolumeX className="w-3.5 h-3.5 text-rose-500" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={isMuted ? 0 : volume}
+                onChange={(e) => setVolume(parseFloat(e.target.value))}
+                aria-label="统一媒体音量"
+                className="flex-1 h-1.5 accent-sky-500 cursor-pointer"
+              />
+              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums w-8 text-right shrink-0">
+                {Math.round((isMuted ? 0 : volume) * 100)}%
+              </span>
+            </div>
           </div>
 
           {/* Adaptive Picture-in-Picture Body & Controls (minimal / compact / full) */}
@@ -1478,10 +1513,10 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                     data-no-drag="true"
                     onClick={returnToOrigin}
                     className="min-h-[40px] px-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/70 text-sky-600 dark:text-sky-400 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-                    title={`回到${origin?.label || '原对话'}`}
+                    title={`回到${origin?.label || '原页面'}`}
                   >
                     <MessageSquareReply className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden xs:inline sm:inline">回群</span>
+                    <span className="hidden xs:inline sm:inline">{getOriginBackLabel(origin)}</span>
                   </button>
                 )}
 

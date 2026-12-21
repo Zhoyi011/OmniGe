@@ -73,8 +73,8 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
   const aiContacts = filteredFriends.filter((f) => f.friend?.category === 'ai');
   const humanContacts = filteredFriends.filter((f) => f.friend?.category !== 'ai');
 
-  const handleConfirmRemove = async (friendPersonaId: string, myPersonaId?: string) => {
-    setRemovingId(friendPersonaId);
+  const handleConfirmRemove = async (rowKey: string, friendPersonaId: string, myPersonaId?: string) => {
+    setRemovingId(rowKey);
     await removeFriend(friendPersonaId, myPersonaId);
     setRemovingId(null);
     setConfirmRemoveId(null);
@@ -83,7 +83,8 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
   const renderContactRow = (friend: (typeof filteredFriends)[number]) => {
     const displayName = friend.friend.displayName || friend.friend.name;
     const fid = friend.friend.id || friend.friend._id;
-    const isConfirming = confirmRemoveId === fid;
+    const rowKey = String(friend.id || fid);
+    const isConfirming = confirmRemoveId === rowKey;
     const unreadDm = dmUnreadByPersona[fid] || 0;
     const lastDm = lastDmByPersona[fid];
     const isDefaultOrSelfAi =
@@ -102,7 +103,7 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
 
     return (
       <div
-        key={friend.id || fid}
+        key={rowKey}
         className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-sky-50/50 dark:hover:bg-slate-800/60 transition"
       >
         <div
@@ -169,11 +170,11 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <button
               type="button"
-              onClick={() => void handleConfirmRemove(fid, friend.myPersonaId)}
-              disabled={removingId === fid}
+              onClick={() => void handleConfirmRemove(rowKey, fid, friend.myPersonaId)}
+              disabled={removingId === rowKey}
               className="min-h-[40px] px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-50"
             >
-              {removingId === fid ? t('friends.removing') : t('friends.confirmRemove')}
+              {removingId === rowKey ? t('friends.removing') : t('friends.confirmRemove')}
             </button>
             <button
               type="button"
@@ -204,7 +205,7 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
             {!isDefaultOrSelfAi && (
               <button
                 type="button"
-                onClick={() => setConfirmRemoveId(fid)}
+                onClick={() => setConfirmRemoveId(rowKey)}
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-900/30 transition"
                 title={t('friends.removeFriend')}
                 aria-label={t('friends.removeFriend')}

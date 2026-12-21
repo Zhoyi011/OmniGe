@@ -17,10 +17,13 @@ import { AppDataProvider, useAppData } from './contexts/AppDataContext';
 import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
+import { ActiveRoomProvider } from './contexts/ActiveRoomContext';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
+import GlobalMinimizedRoomCard from './components/common/GlobalMinimizedRoomCard';
 import MailboxModal from './components/common/MailboxModal';
 import { notificationService } from './services/Notification';
+import { fcmPushService } from './services/fcmPushService';
 import { attachCrossPlatformDeepLinkListeners } from './utils/deepLinkDispatcher';
 import { sanitizeRouteSegment } from './utils/qrProtocol';
 import { savePostAuthRedirect } from './lib/authRedirect';
@@ -86,10 +89,12 @@ import JoinRoom from './components/chat/JoinRoom';
 import AdminDashboard from './pages/admin/AdminDashboard';
 
 // ============================================================
-// ✅ 语音房功能
+// ✅ 语音房与乐音阁功能
 // ============================================================
 import { VoiceRooms } from './pages/voice/VoiceRooms';
 import { VoiceRoomDetail } from './pages/voice/VoiceRoomDetail';
+import { MusicPavilionRooms } from './pages/music/MusicPavilionRooms';
+import { MusicPavilionDetail } from './pages/music/MusicPavilionDetail';
 
 // ============================================================
 // ✅ 天仪阁 - 懒加载
@@ -168,7 +173,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 function AppContent() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { isInitialized, isAuthenticated } = useAppData();
+  const { isInitialized, isAuthenticated, userInfo } = useAppData();
   const { isPipMode } = useMusicPlayer();
   const { setAFKEligible, setPipSuppressed } = useAFK();
   const { triggerStartupNotificationCheck } = usePermissionContext();
@@ -209,6 +214,11 @@ function AppContent() {
   useEffect(() => {
     notificationService.initNotification();
   }, []);
+
+  useEffect(() => {
+    if (!isInitialized) return;
+    void fcmPushService.syncAuthUser(isAuthenticated ? userInfo?._id ?? null : null);
+  }, [isInitialized, isAuthenticated, userInfo?._id]);
 
   useEffect(() => {
     if (!isAppReadyForAFK) return;
@@ -278,6 +288,7 @@ function AppContent() {
       <PWAStatusPrompt />
       <AppUpdateManager />
       <GlobalMusicPlayerBar />
+      <GlobalMinimizedRoomCard />
       <MailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
       {isAppReadyForAFK && <P2PIncomingFeedOverlay />}
 
@@ -319,6 +330,8 @@ function AppContent() {
             <Route path="/private-chat/:targetPersonaId" element={<ProtectedRoute><ChatHome /></ProtectedRoute>} />
             <Route path="/voice-rooms" element={<ProtectedRoute><VoiceRooms /></ProtectedRoute>} />
             <Route path="/voice-room/:roomId" element={<ProtectedRoute><VoiceRoomDetail /></ProtectedRoute>} />
+            <Route path="/music-pavilion" element={<ProtectedRoute><MusicPavilionRooms /></ProtectedRoute>} />
+            <Route path="/music-pavilion/:roomId" element={<ProtectedRoute><MusicPavilionDetail /></ProtectedRoute>} />
             <Route path="/persona" element={<ProtectedRoute><PersonaManager /></ProtectedRoute>} />
             <Route path="/persona/create" element={<ProtectedRoute><PersonaCreate /></ProtectedRoute>} />
             <Route path="/persona/:personaId" element={<ProtectedRoute><PersonaDetail /></ProtectedRoute>} />
@@ -416,9 +429,11 @@ function App() {
                     <WaveTransitionProvider>
                       <LogoutProvider>
                         <MusicPlayerProvider>
-                          <PermissionProvider>
-                            <AppContent />
-                          </PermissionProvider>
+                          <ActiveRoomProvider>
+                            <PermissionProvider>
+                              <AppContent />
+                            </PermissionProvider>
+                          </ActiveRoomProvider>
                         </MusicPlayerProvider>
                       </LogoutProvider>
                     </WaveTransitionProvider>

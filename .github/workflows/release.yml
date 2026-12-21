@@ -201,6 +201,32 @@ jobs:
           npx cap sync android
           node scripts/configure-android.mjs
 
+      - name: Inject google-services.json for FCM
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          TARGET="client/android/app/google-services.json"
+          if [ -z "${GOOGLE_SERVICES_JSON// }" ]; then
+            echo "::warning::Secret GOOGLE_SERVICES_JSON is empty or not set. Continuing Android build without FCM push notifications."
+            rm -f "$TARGET"
+            exit 0
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > "$TARGET"
+          node -e '
+            const fs = require("fs");
+            const filePath = process.argv[1];
+            const raw = fs.readFileSync(filePath, "utf8");
+            const parsed = JSON.parse(raw);
+            if (!parsed || !parsed.project_info || !Array.isArray(parsed.client)) {
+              throw new Error("google-services.json is missing project_info or client array");
+            }
+            const hasPkg = parsed.client.some((c) => c && c.client_info && c.client_info.android_client_info && c.client_info.android_client_info.package_name === "com.omnige.app");
+            if (!hasPkg) {
+              console.log("::warning::google-services.json does not contain package_name com.omnige.app");
+            }
+            console.log("Verified google-services.json for FCM (project_id=" + parsed.project_info.project_id + ")");
+          ' "$TARGET"
+
       - name: Decode Android signing keystore (.jks)
         run: |
           KEY_B64="${{ secrets.KEYBASE64 }}"

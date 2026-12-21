@@ -26,6 +26,7 @@ import {
   buildYouTubeEmbedUrl,
   resolveWatchPartyUrl,
 } from '../../utils/watchPartyParser';
+import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import type { VoiceWatchPartyState, WatchControlMode } from '../../services/voiceTypes';
 
 interface WatchPartyErrorBoundaryProps {
@@ -121,14 +122,16 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
     return '当前房间仅限房主、房管和麦上成员可控制同步观影';
   }, [watchParty.controlMode]);
 
+  const { volume: unifiedVolume, isMuted: globalMuted, setVolume: setUnifiedVolume, toggleMute: toggleGlobalMute } =
+    useMusicPlayer();
   const [urlInput, setUrlInput] = useState(watchParty.rawUrl || '');
   const [resolving, setResolving] = useState(false);
-  const [localMuted, setLocalMuted] = useState(false);
   const [localTime, setLocalTime] = useState<number>(watchParty.baseTime || 0);
   const [duration, setDuration] = useState<number>(0);
   const [mediaReady, setMediaReady] = useState(false);
   const [bilibiliActive, setBilibiliActive] = useState(true);
   const [safeAlertBanner, setSafeAlertBanner] = useState<string | null>(null);
+  const localMuted = globalMuted || unifiedVolume <= 0;
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const remoteSyncLockUntilRef = useRef<number>(0);
@@ -297,7 +300,12 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
           setLocalTime(targetTime);
         }
         postYouTubeCommand(state.isPlaying ? 'playVideo' : 'pauseVideo');
-        postYouTubeCommand(localMuted ? 'mute' : 'unMute');
+        if (localMuted) {
+          postYouTubeCommand('mute');
+        } else {
+          postYouTubeCommand('unMute');
+          postYouTubeCommand('setVolume', [Math.round(unifiedVolume * 100)]);
+        }
       } else {
         // B站外链播放器不支持跨域任意 JS 进度命令，通过时钟基线与阈值校准提示保持同步
         if (forceSeek || drift > DRIFT_THRESHOLD_SECONDS) {
@@ -305,8 +313,19 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
         }
       }
     },
-    [computeTargetPosition, localMuted, postYouTubeCommand]
+    [computeTargetPosition, localMuted, postYouTubeCommand, unifiedVolume]
   );
+
+  // 实时将统一音量同步至 YouTube 观影播放器
+  useEffect(() => {
+    if (!mediaReady || !watchParty.enabled || watchParty.platform !== 'youtube') return;
+    if (localMuted) {
+      postYouTubeCommand('mute');
+    } else {
+      postYouTubeCommand('unMute');
+      postYouTubeCommand('setVolume', [Math.round(unifiedVolume * 100)]);
+    }
+  }, [localMuted, mediaReady, postYouTubeCommand, unifiedVolume, watchParty.enabled, watchParty.platform]);
 
   // 监听远端 WatchParty 状态变更并套用同步锁
   useEffect(() => {
@@ -546,11 +565,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
   };
 
   const handleToggleLocalMute = () => {
-    const nextMuted = !localMuted;
-    setLocalMuted(nextMuted);
-    if (watchParty.platform === 'youtube') {
-      postYouTubeCommand(nextMuted ? 'mute' : 'unMute');
-    }
+    toggleGlobalMute();
   };
 
   const embedSrc = useMemo(() => {
@@ -797,12 +812,24 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
               <button
                 type="button"
                 onClick={handleToggleLocalMute}
-                className="min-w-[40px] min-h-[40px] sm:min-w-[34px] sm:min-h-[34px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center gap-1 text-xs transition cursor-pointer"
-                title={localMuted ? '恢复视频声音' : '本地静音视频'}
+                className="min-w-[36px] min-h-[36px] sm:min-w-[32px] sm:min-h-[32px] px-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1 text-xs transition cursor-pointer"
+                title={localMuted ? '恢复声音' : '静音'}
               >
                 {localMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-500" /> : <Volume2 className="w-3.5 h-3.5 text-sky-500" />}
-                <span className="hidden md:inline">{localMuted ? '已静音' : '声音'}</span>
               </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={localMuted ? 0 : unifiedVolume}
+                onChange={(e) => setUnifiedVolume(parseFloat(e.target.value))}
+                aria-label="同步观影统一音量"
+                className="w-20 sm:w-24 h-1.5 accent-sky-500 cursor-pointer"
+              />
+              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums w-8 text-right shrink-0">
+                {Math.round((localMuted ? 0 : unifiedVolume) * 100)}%
+              </span>
 
               {!canControl && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">

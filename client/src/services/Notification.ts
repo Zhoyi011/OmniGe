@@ -15,6 +15,7 @@ import {
   type NormalizedNotificationPermission,
   type NotificationNavigationTarget,
 } from './notificationHelpers';
+import { createNotificationDeduplicator } from './fcmPushHelpers';
 
 interface Message {
   _id: string;
@@ -136,6 +137,7 @@ class NotificationService {
   private fallbackListenerBound = false;
   private pendingNavigation: NotificationNavigationTarget | null = null;
   private foregroundPromptPromise: Promise<boolean> | null = null;
+  private shownMessageDeduper = createNotificationDeduplicator(90_000, 300);
   private config: NotificationConfig = {
     soundEnabled: true,
     desktopEnabled: true,
@@ -313,6 +315,10 @@ class NotificationService {
         window.dispatchEvent(new CustomEvent('omnige:open-mailbox'));
       }, 60);
     }
+  }
+
+  stageExternalNavigation(url?: string, openMailbox?: boolean) {
+    this.handleNotificationAction(url, openMailbox);
   }
 
   consumePendingNavigation(): NotificationNavigationTarget | null {
@@ -750,6 +756,9 @@ class NotificationService {
     avatar?: string;
     messageId?: string;
   }): Promise<boolean> {
+    if (params.messageId && !this.shownMessageDeduper.shouldProcess(`room:${params.messageId}`)) {
+      return false;
+    }
     const payload = buildRoomNotificationPayload(params);
     return this.showSystemNotification(payload.title, {
       body: payload.body,
@@ -772,6 +781,9 @@ class NotificationService {
     avatar?: string;
     messageId?: string;
   }): Promise<boolean> {
+    if (params.messageId && !this.shownMessageDeduper.shouldProcess(`dm:${params.messageId}`)) {
+      return false;
+    }
     const payload = buildDirectMessageNotificationPayload(params);
     return this.showSystemNotification(payload.title, {
       body: payload.body,
@@ -792,6 +804,9 @@ class NotificationService {
     title?: string;
     message: string;
   }) {
+    if (params.id && !this.shownMessageDeduper.shouldProcess(`sys:${params.id}`)) {
+      return;
+    }
     const typeLabelMap: Record<string, string> = {
       persona_review: '角色审核通知',
       persona_approved: '角色审核通过',

@@ -1,0 +1,253 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MAX_ROOM_PERSONAS_PER_ACCOUNT,
+  DEFAULT_UNIFIED_VOLUME,
+  resolveEffectiveVolume,
+  applyPersonalVolumeChange,
+  resetToUnifiedVolume,
+  canPerformRoomAction,
+  getNextQueueTrackIndex,
+  reorderQueueItems,
+  checkSingleRoomConflict,
+  addOrKeepPersonaInRoom,
+  removeSinglePersonaFromRoom,
+  resolveVoicePersonaSwitch,
+  canExitSingleVoicePersona,
+  sanitizePlaylistForUi,
+  buildMusicCardMetadata,
+  type ActivePersonaEntry,
+  type VoiceSeatLayoutSnapshot,
+} from './musicPavilionHelpers.ts';
+
+function makePersona(userId: string, personaId: string, name = personaId): ActivePersonaEntry {
+  return {
+    userId,
+    personaId,
+    name,
+    displayName: name,
+    avatar: '',
+  };
+}
+
+describe('unified vs personal volume', () => {
+  it('follows unified volume by default and uses moderate default', () => {
+    assert.equal(DEFAULT_UNIFIED_VOLUME, 0.45);
+    assert.equal(
+      resolveEffectiveVolume({
+        unifiedVolume: 0.55,
+        personalVolume: 0.2,
+        isPersonalOverride: false,
+      }),
+      0.55
+    );
+  });
+
+  it('prevents unified volume from overriding once user adjusts personal volume', () => {
+    const pref = applyPersonalVolumeChange(0.28);
+    assert.equal(pref.isPersonalOverride, true);
+    assert.equal(pref.personalVolume, 0.28);
+
+    const effAfterHostChange = resolveEffectiveVolume({
+      unifiedVolume: 0.9,
+      personalVolume: pref.personalVolume,
+      isPersonalOverride: pref.isPersonalOverride,
+    });
+    assert.equal(effAfterHostChange, 0.28);
+
+    const reset = resetToUnifiedVolume(0.6);
+    assert.equal(reset.isPersonalOverride, false);
+    assert.equal(
+      resolveEffectiveVolume({
+        unifiedVolume: 0.6,
+        personalVolume: reset.personalVolume,
+        isPersonalOverride: reset.isPersonalOverride,
+      }),
+      0.6
+    );
+  });
+
+  it('returns 0 when muted regardless of override', () => {
+    assert.equal(
+      resolveEffectiveVolume({
+        unifiedVolume: 0.8,
+        personalVolume: 0.7,
+        isPersonalOverride: true,
+        isMuted: true,
+      }),
+      0
+    );
+  });
+});
+
+describe('room permissions and queue loops', () => {
+  it('enforces host_only, host_and_admin, and everyone modes', () => {
+    assert.equal(canPerformRoomAction({ isCreator: true, isAdmin: false, mode: 'host_only' }), true);
+    assert.equal(canPerformRoomAction({ isCreator: false, isAdmin: true, mode: 'host_only' }), false);
+    assert.equal(canPerformRoomAction({ isCreator: false, isAdmin: true, mode: 'host_and_admin' }), true);
+    assert.equal(canPerformRoomAction({ isCreator: false, isAdmin: false, mode: 'host_and_admin' }), false);
+    assert.equal(canPerformRoomAction({ isCreator: false, isAdmin: false, mode: 'everyone' }), true);
+  });
+
+  it('handles list and single loop modes cleanly', () => {
+    assert.equal(
+      getNextQueueTrackIndex({ currentIndex: 1, queueLength: 3, loopMode: 'single', direction: 'auto' }),
+      1
+    );
+    assert.equal(
+      getNextQueueTrackIndex({ currentIndex: 1, queueLength: 3, loopMode: 'single', direction: 'next' }),
+      2
+    );
+    assert.equal(
+      getNextQueueTrackIndex({ currentIndex: 2, queueLength: 3, loopMode: 'list', direction: 'auto' }),
+      0
+    );
+    assert.equal(
+      getNextQueueTrackIndex({ currentIndex: 0, queueLength: 3, loopMode: 'list', direction: 'prev' }),
+      2
+    );
+  });
+
+  it('reorders queue items without losing entries', () => {
+    assert.deepEqual(reorderQueueItems(['a', 'b', 'c', 'd'], 0, 2), ['b', 'c', 'a', 'd']);
+    assert.deepEqual(reorderQueueItems(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
+  });
+});
+
+describe('single-room conflict and 4-persona limit', () => {
+  it('detects conflicts across voice room and music pavilion', () => {
+    const voice = { type: 'voice_room' as const, roomId: 'v1', roomName: '星海房' };
+    const pavilion = { type: 'music_pavilion' as const, roomId: 'm1', roomName: '乐音阁' };
+    assert.equal(checkSingleRoomConflict(null, pavilion).hasConflict, false);
+    assert.equal(checkSingleRoomConflict(voice, voice).hasConflict, false);
+    assert.equal(checkSingleRoomConflict(voice, pavilion).hasConflict, true);
+  });
+
+  it('keeps previous personas and caps each account at 4 personas per room', () => {
+    let list: ActivePersonaEntry[] = [];
+    for (let i = 1; i <= MAX_ROOM_PERSONAS_PER_ACCOUNT; i++) {
+      const res = addOrKeepPersonaInRoom(list, makePersona('u1', `p${i}`));
+      assert.equal(res.ok, true);
+      list = res.next;
+    }
+    assert.equal(list.length, 4);
+
+    // 5th distinct persona blocked
+    const blocked = addOrKeepPersonaInRoom(list, makePersona('u1', 'p5'));
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.next.length, 4);
+
+    // Another account can still join
+    const other = addOrKeepPersonaInRoom(list, makePersona('u2', 'q1'));
+    assert.equal(other.ok, true);
+    assert.equal(other.next.length, 5);
+
+    // Switching to an already-joined persona keeps all 4
+    const switchExisting = addOrKeepPersonaInRoom(other.next, makePersona('u1', 'p2', '新名字'));
+    assert.equal(switchExisting.ok, true);
+    assert.equal(switchExisting.next.filter((p) => p.userId === 'u1').length, 4);
+  });
+
+  it('removes only the long-pressed persona and preserves others', () => {
+    const list = [
+      makePersona('u1', 'p1'),
+      makePersona('u1', 'p2'),
+      makePersona('u1', 'p3'),
+      makePersona('u2', 'q1'),
+    ];
+    const next = removeSinglePersonaFromRoom(list, 'u1', 'p2');
+    assert.deepEqual(
+      next.map((p) => p.personaId),
+      ['p1', 'p3', 'q1']
+    );
+  });
+});
+
+describe('starlight voice room seat protection', () => {
+  const baseLayout: VoiceSeatLayoutSnapshot = {
+    hostSeat: { personaId: 'host-p1', userId: 'host-u1', muted: false },
+    intimacySeat: null,
+    seats: [
+      { index: 0, personaId: 'guest-p1', userId: 'guest-u1', muted: false },
+      { index: 1, personaId: null, userId: null, muted: true },
+    ],
+  };
+
+  it('keeps existing seat and unmuted state when guest adds or switches persona', () => {
+    const res = resolveVoicePersonaSwitch({
+      layout: baseLayout,
+      userId: 'guest-u1',
+      isCreator: false,
+      nextPersonaId: 'guest-p2',
+    });
+    assert.equal(res.action, 'keep_existing_seat');
+    assert.equal(res.shouldMuteExistingSeat, false);
+    assert.equal(res.occupiedSeatIndex, 0);
+  });
+
+  it('swaps host persona in place without leaving the host seat', () => {
+    const res = resolveVoicePersonaSwitch({
+      layout: baseLayout,
+      userId: 'host-u1',
+      isCreator: true,
+      nextPersonaId: 'host-p2',
+    });
+    assert.equal(res.action, 'swap_host_seat');
+    assert.equal(res.shouldLeaveHostSeat, false);
+    assert.equal(res.shouldMuteExistingSeat, false);
+    assert.equal(res.occupiedSeatIndex, -1);
+  });
+
+  it('blocks creator from exiting the persona occupying host seat directly', () => {
+    const blocked = canExitSingleVoicePersona({
+      layout: baseLayout,
+      userId: 'host-u1',
+      personaId: 'host-p1',
+      isCreator: true,
+    });
+    assert.equal(blocked.allowed, false);
+
+    const allowedOther = canExitSingleVoicePersona({
+      layout: baseLayout,
+      userId: 'host-u1',
+      personaId: 'host-p2',
+      isCreator: true,
+    });
+    assert.equal(allowedOther.allowed, true);
+    assert.equal(allowedOther.releaseSeatIndex, null);
+  });
+});
+
+describe('private playlist and music card de-identification', () => {
+  it('strips all account identity fields from playlist projections', () => {
+    const sanitized = sanitizePlaylistForUi({
+      id: 'pl-1',
+      title: '深夜雨声',
+      user_id: 'secret-uuid',
+      username: 'secret-user',
+      displayName: '真实昵称',
+      email: 'secret@example.com',
+      tracks: [
+        {
+          id: 't1',
+          title: 'Song A',
+          artist: 'Artist A',
+          coverUrl: '',
+          videoUrl: 'https://www.youtube.com/watch?v=abc123',
+          platform: 'youtube',
+          ownerEmail: 'leak@example.com',
+        },
+      ],
+      updated_at: '2026-12-20T00:00:00Z',
+    });
+    assert.deepEqual(Object.keys(sanitized).sort(), ['id', 'title', 'tracks', 'updatedAt']);
+    assert.equal('user_id' in sanitized, false);
+    assert.equal('email' in sanitized, false);
+    assert.equal('username' in sanitized, false);
+    assert.equal('displayName' in sanitized, false);
+    assert.equal('ownerEmail' in sanitized.tracks[0], false);
+
+    const card = buildMusicCardMetadata(sanitized.tracks[0]);
+    assert.deepEqual(Object.keys(card), ['track']);
+  });
+});

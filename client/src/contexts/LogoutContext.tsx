@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useWaveTransition } from '../components/common/WaveTransition';
 import { signOutSupabase } from '../lib/supabase';
 import { clearIdentitySnapshot } from '../services/identitySnapshot';
+import { fcmPushService } from '../services/fcmPushService';
 
 interface LogoutContextType {
   isLoggingOut: boolean;
@@ -32,6 +33,12 @@ export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     triggerWave(
       async () => {
+        try {
+          await fcmPushService.unregisterCurrentDeviceToken();
+        } catch {
+          // 登出解绑推送 Token 兜底（不阻断退出流程）
+        }
+
         try {
           await signOutSupabase();
         } catch {

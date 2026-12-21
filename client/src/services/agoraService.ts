@@ -15,6 +15,7 @@ class AgoraService {
   private remoteUsers: Map<number | string, IRemoteAudioTrack> = new Map();
   private isJoined = false;
   private isAudioPublished = false;
+  private desiredMuted = true;
   private preferredDeviceId: string = '';
   private lifecycleEpoch = 0;
 
@@ -66,6 +67,9 @@ class AgoraService {
     this.client.on(
       'connection-state-change',
       (curState: string, revState: string, reason?: string) => {
+        if (curState === 'CONNECTED' && this.localAudioTrack) {
+          void this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
+        }
         this.onConnectionStateChangeCallback?.(curState, revState, reason || '');
       }
     );
@@ -246,13 +250,17 @@ class AgoraService {
     return true;
   }
 
-  async publishMicrophone(): Promise<boolean> {
+  async publishMicrophone(initialMuted?: boolean): Promise<boolean> {
+    if (typeof initialMuted === 'boolean') {
+      this.desiredMuted = initialMuted;
+    }
     const publishEpoch = this.lifecycleEpoch;
     if (!this.client || !this.isJoined || this.client.connectionState !== 'CONNECTED') {
       return false;
     }
 
     if (this.isAudioPublished && this.localAudioTrack) {
+      await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
       return true;
     }
 
@@ -295,6 +303,9 @@ class AgoraService {
         return false;
       }
 
+      // 关键修复：必须在 publish 之前应用静音状态，避免上麦瞬间泄露麦克风声音或造成“假静音”
+      await createdTrack.setMuted(this.desiredMuted).catch(() => {});
+
       this.localAudioTrack = createdTrack;
       await this.client.publish(this.localAudioTrack);
 
@@ -306,6 +317,9 @@ class AgoraService {
         }
         return false;
       }
+
+      // 再次确认发布后的静音态与期望值一致
+      await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
 
       this.isAudioPublished = true;
       void this.emitMicrophoneList();
@@ -360,6 +374,7 @@ class AgoraService {
     }
 
     this.isAudioPublished = false;
+    this.desiredMuted = true;
   }
 
   async leaveChannel(): Promise<void> {
@@ -376,6 +391,7 @@ class AgoraService {
 
     this.isJoined = false;
     this.isAudioPublished = false;
+    this.desiredMuted = true;
     this.remoteUsers.forEach((track) => {
       try {
         track.stop();
@@ -387,10 +403,13 @@ class AgoraService {
   }
 
   async setMute(muted: boolean): Promise<boolean> {
-    if (!this.localAudioTrack) return false;
+    this.desiredMuted = muted;
+    if (!this.localAudioTrack) {
+      return muted;
+    }
     try {
       await this.localAudioTrack.setMuted(muted);
-      return true;
+      return Boolean(this.localAudioTrack.muted) === muted;
     } catch (err) {
       console.error('[Agora] 设置静音状态出错:', err);
       return false;

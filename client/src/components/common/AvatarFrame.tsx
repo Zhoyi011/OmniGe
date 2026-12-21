@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { normalizeCloudinaryOriginalUrl } from '../../utils/cloudinaryMedia';
 
+export type FrameNameInput = string | { image?: string; name?: string } | null | undefined;
+
 interface Props {
   avatarUrl: string;
-  frameName?: string | null;
+  frameName?: FrameNameInput;
   size?: 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
   onClick?: (e: React.MouseEvent) => void;
@@ -91,7 +93,7 @@ const AvatarFrame: React.FC<Props> = ({
   }, []);
   
   // 智能提取精简头像框标识符，用于匹配自定义调整样式
-  const getCleanFrameKey = (nameOrUrl: any): string => {
+  const getCleanFrameKey = (nameOrUrl: FrameNameInput): string => {
     if (!nameOrUrl) return 'default';
     let str = '';
     if (typeof nameOrUrl === 'string') {
@@ -179,7 +181,7 @@ const AvatarFrame: React.FC<Props> = ({
     return (
       <div 
         ref={containerRef}
-        className={`rounded-full bg-zinc-800/40 border border-zinc-800 animate-pulse ${className}`}
+        className={`rounded-full shrink-0 aspect-square bg-zinc-800/40 border border-zinc-800 animate-pulse ${className}`}
         style={{ width: containerSize, height: containerSize }}
       />
     );
@@ -189,12 +191,12 @@ const AvatarFrame: React.FC<Props> = ({
     return (
       <div 
         ref={containerRef}
-        className={`rounded-full overflow-hidden ${className}`}
+        className={`rounded-full shrink-0 aspect-square overflow-hidden ${className}`}
         style={{ width: containerSize, height: containerSize }}
         onClick={onClick}
         onDoubleClick={onDoubleClick}
       >
-        <img src={normalizedAvatarUrl || defaultAvatar} alt="头像" className="w-full h-full object-cover" />
+        <img src={normalizedAvatarUrl || defaultAvatar} alt="头像" className="w-full h-full object-cover rounded-full" />
       </div>
     );
   }
@@ -202,7 +204,7 @@ const AvatarFrame: React.FC<Props> = ({
   return (
     <div 
       ref={containerRef}
-      className={`relative avatar-frame-container ${className}`}
+      className={`relative shrink-0 aspect-square avatar-frame-container ${className}`}
       style={{ 
         width: containerSize, 
         height: containerSize, 
@@ -225,7 +227,9 @@ const AvatarFrame: React.FC<Props> = ({
         .avatar-frame-avatar {
           width: var(--avatar-size) !important;
           height: var(--avatar-size) !important;
+          aspect-ratio: 1 / 1 !important;
           border-radius: 50% !important;
+          object-fit: cover !important;
           border: none !important;
           padding: 0 !important;
         }

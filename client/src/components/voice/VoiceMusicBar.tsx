@@ -1,22 +1,30 @@
 // client/src/components/voice/VoiceMusicBar.tsx
-// 万物阁语音房共享音乐条：与全站 MusicPlayerContext 双向联动 + 说话时温和音频闪避 + 支持本地伴奏静音
+// 万物阁语音房共享音乐条：观影互斥锁定、点歌权限提示、统一音量与人声闪避
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Disc3, Music2, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { Disc3, Film, Lock, Music2, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import MusicSearchModal, { type MusicResult } from '../chat/MusicSearchModal';
-import type { VoiceSharedMusicState } from '../../services/voiceTypes';
+import type { MusicControlMode, VoiceSharedMusicState } from '../../services/voiceTypes';
+import {
+  MUSIC_CONTROL_MODE_DESCRIPTIONS,
+  computeDuckedVolume,
+  shouldCleanupGlobalMusicForRoom,
+} from '../../utils/voiceRoomHelpers';
 
 interface VoiceMusicBarProps {
   roomId: string;
   roomName: string;
   sharedMusic: VoiceSharedMusicState | null;
   canControlMusic: boolean;
+  musicControlMode: MusicControlMode;
+  isWatchPartyActive: boolean;
   isAnyoneSpeaking: boolean;
   currentUserId: string;
   currentPersonaName: string;
   onUpdateSharedMusic: (next: VoiceSharedMusicState | null) => Promise<void>;
+  onRequestStopWatchParty?: () => Promise<void>;
 }
 
 export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
@@ -24,18 +32,26 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   roomName,
   sharedMusic,
   canControlMusic,
+  musicControlMode,
+  isWatchPartyActive,
   isAnyoneSpeaking,
   currentUserId,
   currentPersonaName,
   onUpdateSharedMusic,
+  onRequestStopWatchParty,
 }) => {
   const {
     currentTrack,
+    origin,
     isPlaying: localIsPlaying,
+    volume,
+    isMuted: globalMuted,
     audioRef,
     playTrack,
     togglePlayPause,
     seekTo,
+    setVolume,
+    toggleMute,
     stopAndClose,
     getTrackKey,
   } = useMusicPlayer();
@@ -43,10 +59,20 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
   const lastSyncSigRef = useRef<string>('');
+  const permissionDeniedMsg = MUSIC_CONTROL_MODE_DESCRIPTIONS[musicControlMode];
+  const effectiveMuted = localMuted || globalMuted;
 
-  // 将房间权威共享音乐同步至全站全局播放器（避免循环）
+  // 当同步观影开启时，自动暂停本机来自该语音房的音乐播放，防止双音轨混响
   useEffect(() => {
-    if (!sharedMusic || !sharedMusic.track || localMuted) {
+    if (!isWatchPartyActive) return;
+    if (localIsPlaying && shouldCleanupGlobalMusicForRoom(origin?.route, roomId)) {
+      togglePlayPause();
+    }
+  }, [isWatchPartyActive, localIsPlaying, origin?.route, roomId, togglePlayPause]);
+
+  // 将房间权威共享音乐同步至全站全局播放器（观影活跃时不自动抢播）
+  useEffect(() => {
+    if (!sharedMusic || !sharedMusic.track || localMuted || isWatchPartyActive) {
       return;
     }
 
@@ -92,6 +118,7 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   }, [
     currentTrack,
     getTrackKey,
+    isWatchPartyActive,
     localIsPlaying,
     localMuted,
     playTrack,
@@ -102,19 +129,26 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
     togglePlayPause,
   ]);
 
-  // 人声闪避（Ducking）：有人说话时柔和降低直链音频伴奏音量
+  // 统一音量 + 人声闪避（Ducking）：基于用户统一音量进行温和衰减，不再硬编码覆盖
   useEffect(() => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    if (localMuted) {
-      audioEl.volume = 0;
-    } else {
-      audioEl.volume = isAnyoneSpeaking ? 0.22 : 0.72;
+    audioEl.volume = computeDuckedVolume(volume, isAnyoneSpeaking, effectiveMuted);
+  }, [audioRef, effectiveMuted, isAnyoneSpeaking, volume]);
+
+  // 若房间共享音乐被清空且全局播放器正在播放本房来源歌曲，同步关闭清理
+  useEffect(() => {
+    if (!sharedMusic && shouldCleanupGlobalMusicForRoom(origin?.route, roomId)) {
+      lastSyncSigRef.current = '';
+      stopAndClose();
     }
-  }, [audioRef, isAnyoneSpeaking, localMuted]);
+  }, [origin?.route, roomId, sharedMusic, stopAndClose]);
 
   const handleSelectTrack = async (item: MusicResult) => {
     try {
+      if (isWatchPartyActive && onRequestStopWatchParty) {
+        await onRequestStopWatchParty();
+      }
       await onUpdateSharedMusic({
         track: {
           id: item.id,
@@ -135,7 +169,11 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
         },
       });
       setLocalMuted(false);
-      toast.success(`已为全房点播「${item.title}」`);
+      toast.success(
+        isWatchPartyActive
+          ? `已切换为共享音乐「${item.title}」，同步观影已退出`
+          : `已为全房点播「${item.title}」`
+      );
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : '点播共享音乐失败');
     }
@@ -144,15 +182,20 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   const handleToggleSharedPlay = async () => {
     if (!sharedMusic) return;
     if (!canControlMusic) {
-      toast('仅房主、房管或麦上成员可切歌或暂停全房音乐（您可点击右侧静音）', { icon: '🎵' });
+      toast(`${permissionDeniedMsg}（您可调节本地音量或静音）`, { icon: '🎵' });
       return;
+    }
+    const willPlay = !sharedMusic.isPlaying;
+    if (willPlay && isWatchPartyActive && onRequestStopWatchParty) {
+      await onRequestStopWatchParty();
+      toast('已退出同步观影并恢复音乐播放', { icon: '🎵' });
     }
     const elapsed = sharedMusic.isPlaying
       ? Math.max(0, (Date.now() - (sharedMusic.updatedAt || Date.now())) / 1000)
       : 0;
     await onUpdateSharedMusic({
       ...sharedMusic,
-      isPlaying: !sharedMusic.isPlaying,
+      isPlaying: willPlay,
       baseTime: Number(sharedMusic.baseTime || 0) + elapsed,
       updatedAt: Date.now(),
       updatedBy: {
@@ -167,102 +210,169 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   const handleClearMusic = async () => {
     if (!canControlMusic) return;
     await onUpdateSharedMusic(null).catch(() => {});
-    stopAndClose();
+    if (shouldCleanupGlobalMusicForRoom(origin?.route, roomId)) {
+      stopAndClose();
+    }
     toast.success('已关闭房间共享背景音乐');
   };
 
   const handleToggleLocalMute = () => {
+    if (globalMuted) {
+      toggleMute();
+      setLocalMuted(false);
+      return;
+    }
     const nextMuted = !localMuted;
     setLocalMuted(nextMuted);
-    if (nextMuted && localIsPlaying) {
+    if (nextMuted && localIsPlaying && shouldCleanupGlobalMusicForRoom(origin?.route, roomId)) {
       togglePlayPause();
-    } else if (!nextMuted && sharedMusic?.isPlaying && !localIsPlaying) {
+    } else if (
+      !nextMuted &&
+      !isWatchPartyActive &&
+      sharedMusic?.isPlaying &&
+      !localIsPlaying &&
+      shouldCleanupGlobalMusicForRoom(origin?.route, roomId)
+    ) {
       togglePlayPause();
     }
+  };
+
+  const handleOpenSearch = () => {
+    if (!canControlMusic) {
+      toast(permissionDeniedMsg, { icon: '🔒' });
+      return;
+    }
+    if (isWatchPartyActive) {
+      toast('同步观影中，点歌后将自动退出同步观影', { icon: 'ℹ️' });
+    }
+    setIsSearchOpen(true);
   };
 
   return (
     <>
       <div
         data-unified-ui="true"
-        className="rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-700/80 px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2.5"
+        className="rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-700/80 px-3.5 py-2.5 shadow-sm space-y-2"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 text-white flex items-center justify-center shrink-0 shadow-sm">
-            {sharedMusic?.isPlaying && !localMuted ? (
-              <Disc3 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Music2 className="w-4 h-4" />
-            )}
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm ${
+                isWatchPartyActive
+                  ? 'bg-slate-400 dark:bg-slate-700'
+                  : 'bg-gradient-to-br from-sky-500 to-cyan-500'
+              }`}
+            >
+              {isWatchPartyActive ? (
+                <Film className="w-4 h-4" />
+              ) : sharedMusic?.isPlaying && !effectiveMuted ? (
+                <Disc3 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Music2 className="w-4 h-4" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                {sharedMusic?.track?.title || '房间共享音乐（未点播）'}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {isWatchPartyActive
+                  ? '同步观影进行中 · 已自动暂停并锁定点歌播放'
+                  : sharedMusic?.track
+                    ? `${sharedMusic.track.artist} · 点歌：${sharedMusic.updatedBy?.personaName || '嘉宾'}`
+                    : `${permissionDeniedMsg} · 支持统一音量`}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-              {sharedMusic?.track?.title || '房间共享音乐（未点播）'}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {sharedMusic?.track
-                ? `${sharedMusic.track.artist} · 点歌：${sharedMusic.updatedBy?.personaName || '嘉宾'}`
-                : '与全局播放器联动，支持自动人声闪避'}
-            </p>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {sharedMusic && canControlMusic && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleSharedPlay}
+                  className="min-w-[38px] min-h-[38px] sm:min-w-[32px] sm:min-h-[32px] rounded-xl bg-sky-50 dark:bg-sky-900/40 hover:bg-sky-100 text-sky-600 dark:text-sky-300 flex items-center justify-center transition cursor-pointer"
+                  title={
+                    isWatchPartyActive
+                      ? '退出观影并播放音乐'
+                      : sharedMusic.isPlaying
+                        ? '全房暂停音乐'
+                        : '全房继续音乐'
+                  }
+                >
+                  {sharedMusic.isPlaying && !isWatchPartyActive ? (
+                    <Pause className="w-4 h-4" />
+                  ) : (
+                    <Play className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearMusic}
+                  className="min-w-[38px] min-h-[38px] sm:min-w-[32px] sm:min-h-[32px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 text-slate-500 hover:text-rose-500 flex items-center justify-center transition cursor-pointer"
+                  title="停止并关闭房间音乐"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={handleOpenSearch}
+              className={`min-h-[38px] sm:min-h-[32px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1 transition cursor-pointer ${
+                canControlMusic
+                  ? isWatchPartyActive
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-sky-100 dark:hover:bg-slate-700'
+                    : 'bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 text-white shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
+              }`}
+              title={
+                !canControlMusic
+                  ? permissionDeniedMsg
+                  : isWatchPartyActive
+                    ? '点歌将自动退出同步观影'
+                    : undefined
+              }
+            >
+              {!canControlMusic && <Lock className="w-3 h-3" />}
+              <span>{sharedMusic ? '切歌' : '点歌'}</span>
+            </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {sharedMusic && (
-            <>
-              <button
-                type="button"
-                onClick={handleToggleLocalMute}
-                className="min-w-[38px] min-h-[38px] sm:min-w-[32px] sm:min-h-[32px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition cursor-pointer"
-                title={localMuted ? '恢复本地伴奏' : '本地静音伴奏'}
-              >
-                {localMuted ? (
-                  <VolumeX className="w-4 h-4 text-rose-500" />
-                ) : (
-                  <Volume2 className="w-4 h-4 text-sky-500" />
-                )}
-              </button>
-
-              {canControlMusic && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleToggleSharedPlay}
-                    className="min-w-[38px] min-h-[38px] sm:min-w-[32px] sm:min-h-[32px] rounded-xl bg-sky-50 dark:bg-sky-900/40 hover:bg-sky-100 text-sky-600 dark:text-sky-300 flex items-center justify-center transition cursor-pointer"
-                    title={sharedMusic.isPlaying ? '全房暂停音乐' : '全房继续音乐'}
-                  >
-                    {sharedMusic.isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearMusic}
-                    className="min-w-[38px] min-h-[38px] sm:min-w-[32px] sm:min-h-[32px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 text-slate-500 hover:text-rose-500 flex items-center justify-center transition cursor-pointer"
-                    title="停止并关闭房间音乐"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-            </>
-          )}
-
+        {/* 统一媒体音量控制条（联动全局播放器与同步观影） */}
+        <div className="flex items-center gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
           <button
             type="button"
-            onClick={() => {
-              if (!canControlMusic) {
-                toast('仅房主、房管或麦上成员可点播全房共享音乐', { icon: '🎵' });
-                return;
-              }
-              setIsSearchOpen(true);
-            }}
-            className={`min-h-[38px] sm:min-h-[32px] px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
-              canControlMusic
-                ? 'bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 text-white shadow-sm'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
-            }`}
+            onClick={handleToggleLocalMute}
+            className="min-w-[30px] min-h-[28px] rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
+            title={effectiveMuted ? '取消静音' : '静音媒体'}
+            aria-label={effectiveMuted ? '取消静音' : '静音媒体'}
           >
-            {sharedMusic ? '切歌' : '点歌'}
+            {effectiveMuted || volume <= 0 ? (
+              <VolumeX className="w-3.5 h-3.5 text-rose-500" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5 text-sky-500" />
+            )}
           </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={effectiveMuted ? 0 : volume}
+            onChange={(e) => {
+              const next = parseFloat(e.target.value);
+              if (next > 0 && localMuted) setLocalMuted(false);
+              setVolume(next);
+            }}
+            aria-label="房间与全局统一音量"
+            className="flex-1 h-1.5 accent-sky-500 cursor-pointer"
+          />
+          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums w-9 text-right shrink-0">
+            {Math.round((effectiveMuted ? 0 : volume) * 100)}%
+          </span>
         </div>
       </div>
 

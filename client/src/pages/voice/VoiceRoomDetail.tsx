@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   PhoneOff,
   RefreshCw,
   Send,
@@ -26,8 +27,10 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
+import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitcherModal';
 import { ensurePermission } from '../../services/permissionService';
 import { voiceApi, type Persona, type VoiceRoom } from '../../services/api';
 import { agoraService } from '../../services/agoraService';
@@ -38,6 +41,7 @@ import {
 } from '../../services/voiceRealtimeService';
 import {
   stringToAgoraUid,
+  type MusicControlMode,
   type VoiceAudioDevice,
   type VoiceRoomMember,
   type VoiceRoomMessage,
@@ -47,6 +51,23 @@ import {
   type VoiceWatchPartyState,
   type WatchControlMode,
 } from '../../services/voiceTypes';
+import {
+  MUSIC_CONTROL_MODE_LABELS,
+  buildCloseWatchPartyPatch,
+  buildPausedSharedMusic,
+  canUserRequestSong,
+  resolveEffectiveMicMuted,
+} from '../../utils/voiceRoomHelpers';
+import {
+  MAX_ROOM_PERSONAS_PER_ACCOUNT,
+  addOrKeepPersonaInRoom,
+  canExitSingleVoicePersona,
+  getAccountPersonasInRoom,
+  removeSinglePersonaFromRoom,
+  resolveVoicePersonaSwitch,
+  type ActivePersonaEntry,
+  type VoiceSeatLayoutSnapshot,
+} from '../../utils/musicPavilionHelpers';
 import { VoiceWatchParty } from '../../components/voice/VoiceWatchParty';
 import { VoiceMusicBar } from '../../components/voice/VoiceMusicBar';
 import {
@@ -54,6 +75,15 @@ import {
   type VoiceGiftTarget,
 } from '../../components/voice/VoiceGiftModal';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+
+function emitVoiceRoomClosedEvent(roomId: string | undefined) {
+  if (!roomId || typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('omnige:voice-room-closed', { detail: { roomId } }));
+  } catch {
+    // ignore event errors
+  }
+}
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
@@ -95,13 +125,22 @@ export const VoiceRoomDetail: React.FC = () => {
     diamonds,
     refreshWallet,
   } = useAppData();
+  const {
+    registerActiveRoom,
+    updateActiveRoomMeta,
+    registerLeaveHandler,
+    minimizeActiveRoom,
+    notifyRoomClosed,
+  } = useActiveRoom();
 
   const [room, setRoom] = useState<VoiceRoom | null>(null);
   const [roomState, setRoomState] = useState<VoiceRoomState | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [manualPersona, setManualPersona] = useState<Persona | null>(null);
+  const [localJoinedPersonas, setLocalJoinedPersonas] = useState<ActivePersonaEntry[]>([]);
   const selectedPersona = manualPersona || currentPersona;
+  const isMinimizingRef = useRef(false);
 
   const [isSwitchPersonaModalOpen, setIsSwitchPersonaModalOpen] = useState(false);
   const [isHostManualOpen, setIsHostManualOpen] = useState(false);
@@ -412,9 +451,16 @@ export const VoiceRoomDetail: React.FC = () => {
 
       await agoraService.destroy().catch(() => {});
 
-      if (roomId && currentRoom) {
+        if (roomId && currentRoom) {
         roomClosedHandledRef.current = true;
+        emitVoiceRoomClosedEvent(roomId);
+        notifyRoomClosed(roomId, 'voice_room');
         if (amCreator) {
+          await voiceRealtimeService
+            .performAction(roomId, currentRoom.creatorId, 'update_shared_music', {
+              sharedMusic: null,
+            })
+            .catch(() => {});
           await voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
           try {
             await voiceApi.closeRoom(roomId);
@@ -432,24 +478,69 @@ export const VoiceRoomDetail: React.FC = () => {
 
       navigate(targetPath);
     },
-    [navigate, roomId]
+    [navigate, notifyRoomClosed, roomId]
   );
 
-  // 4. 仅在真正退出语音房详情页组件时清理物理麦克风、麦位，并在房主离开时即刻销毁房间（声明在 subscribeRoom 之前，确保清理时 Realtime 通道仍可发送关闭广播）
+  // 注册到全局 ActiveRoomContext，支持跨房切换确认、缩小浮窗与关闭清理
+  useEffect(() => {
+    if (!roomId || !room) return undefined;
+    registerActiveRoom({
+      type: 'voice_room',
+      roomId,
+      roomName: room.name,
+      subtitle: `${roomState?.members.length || 1} 人在房`,
+      isPlaying: Boolean(roomState?.sharedMusic?.isPlaying),
+      isMinimized: false,
+      isCreator: Boolean(userInfo?._id && room.creatorId === userInfo._id),
+      personaCount: localJoinedPersonas.length || 1,
+    });
+    return registerLeaveHandler(roomId, async () => {
+      await handleExitRoom('/voice-rooms');
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId, room?.name]);
+
+  useEffect(() => {
+    if (!roomId || !roomState) return;
+    updateActiveRoomMeta(roomId, {
+      subtitle: roomState.sharedMusic?.isPlaying
+        ? `听歌：${roomState.sharedMusic.track.title}`
+        : `${roomState.members.length} 人在房`,
+      isPlaying: Boolean(roomState.sharedMusic?.isPlaying),
+      personaCount: Math.max(
+        1,
+        getAccountPersonasInRoom(roomState.activePersonas || localJoinedPersonas, userInfo?._id || '').length
+      ),
+    });
+  }, [localJoinedPersonas, roomId, roomState, updateActiveRoomMeta, userInfo?._id]);
+
+  // 4. 仅在真正退出语音房详情页组件时清理物理麦克风、麦位，并在房主离开时即刻销毁房间（缩小时保留连接与浮窗）
   useEffect(() => {
     isExitingRef.current = false;
     roomClosedHandledRef.current = false;
+    isMinimizingRef.current = false;
 
     return () => {
+      if (isMinimizingRef.current) {
+        return;
+      }
       isExitingRef.current = true;
       joinVoiceStartedRef.current = false;
       const currentRoom = roomRef.current;
       const uid = userInfoIdRef.current;
       const amCreator = Boolean(currentRoom && uid && currentRoom.creatorId === uid);
 
+      emitVoiceRoomClosedEvent(roomId);
+      if (roomId) notifyRoomClosed(roomId, 'voice_room');
+
       if (roomId && currentRoom && !roomClosedHandledRef.current) {
         roomClosedHandledRef.current = true;
         if (amCreator) {
+          void voiceRealtimeService
+            .performAction(roomId, currentRoom.creatorId, 'update_shared_music', {
+              sharedMusic: null,
+            })
+            .catch(() => {});
           void voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
           void voiceApi.closeRoom(roomId).catch(() => {
             voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
@@ -465,7 +556,7 @@ export const VoiceRoomDetail: React.FC = () => {
       }
       void agoraService.destroy().catch(() => {});
     };
-  }, [roomId]);
+  }, [notifyRoomClosed, roomId]);
 
   // 4b. 订阅 Supabase Realtime 房间状态、在线成员、房间销毁广播与聊天记录
   useEffect(() => {
@@ -484,6 +575,7 @@ export const VoiceRoomDetail: React.FC = () => {
           if (roomClosedHandledRef.current || isExitingRef.current) return;
           roomClosedHandledRef.current = true;
           isExitingRef.current = true;
+          emitVoiceRoomClosedEvent(roomId);
           toast('房主已离开，语音房已销毁', { icon: '🚪' });
           void agoraService.destroy().catch(() => {});
           voiceRealtimeService.unsubscribeRoom(roomId);
@@ -558,26 +650,26 @@ export const VoiceRoomDetail: React.FC = () => {
     });
 
     if (mySeats.length > 0) {
-      const hasAnyUnmuted = mySeats.some((s) => !s.muted);
-      void ensurePermission('microphone', {
-        showGuideOnDenied: true,
-        onRetry: () => {
-          if (isExitingRef.current) return;
-          void agoraService.publishMicrophone().then((ok) => {
-            if (ok && !isExitingRef.current) {
-              void agoraService.setMute(!hasAnyUnmuted);
-            }
-          });
-        },
-      }).then((perm) => {
-        if (!perm.granted || isExitingRef.current) return;
-        void agoraService.publishMicrophone().then((ok) => {
-          if (ok && !isExitingRef.current) {
-            void agoraService.setMute(!hasAnyUnmuted);
-          }
+      const hasAnyUnmuted = mySeats.some(
+        (s) => !resolveEffectiveMicMuted({ isOnSeat: true, seatMuted: s.muted })
+      );
+      const targetMuted = !hasAnyUnmuted;
+      void agoraService.setMute(targetMuted);
+      // 仅当用户主动尝试开麦，或已拥有麦克风权限时才发布本地轨道；始终以 targetMuted 作为初始静音态防止上麦漏音
+      if (!targetMuted) {
+        void ensurePermission('microphone', {
+          showGuideOnDenied: true,
+          onRetry: () => {
+            if (isExitingRef.current) return;
+            void agoraService.publishMicrophone(false);
+          },
+        }).then((perm) => {
+          if (!perm.granted || isExitingRef.current) return;
+          void agoraService.publishMicrophone(false);
         });
-      });
+      }
     } else {
+      void agoraService.setMute(true);
       void agoraService.unpublishMicrophone();
     }
   }, [roomState, userInfo, voiceConfigured]);
@@ -752,6 +844,26 @@ export const VoiceRoomDetail: React.FC = () => {
     await micManager.enforceSingleMicrophone(allSeats, seatIndex, targetMuted);
 
     try {
+      // 若准备开麦，先确保麦克风权限并发布轨道，再切换远端权威状态，确保 UI 与实际音频流一致
+      if (!targetMuted) {
+        const perm = await ensurePermission('microphone', { showGuideOnDenied: true });
+        if (!perm.granted) {
+          toast.error('请先授予麦克风权限后再开麦');
+          return;
+        }
+        const published = await agoraService.publishMicrophone(false);
+        if (!published) {
+          toast.error('麦克风轨道初始化失败，请检查设备权限后重试');
+          return;
+        }
+      }
+
+      const applied = await agoraService.setMute(targetMuted);
+      if (!applied) {
+        toast.error(targetMuted ? '静音麦克风失败，请重试' : '开启麦克风失败，请重试');
+        return;
+      }
+
       const nextState = await voiceRealtimeService.performAction(
         roomId,
         room.creatorId,
@@ -759,9 +871,9 @@ export const VoiceRoomDetail: React.FC = () => {
         { seatIndex, muted: targetMuted }
       );
       setRoomState(nextState);
-      await agoraService.setMute(targetMuted);
       toast.success(targetMuted ? '已关闭麦克风' : '已开启麦克风');
     } catch (err: unknown) {
+      await agoraService.setMute(true).catch(() => {});
       toast.error(err instanceof Error ? err.message : '切换麦克风状态失败');
     }
   };
@@ -803,15 +915,28 @@ export const VoiceRoomDetail: React.FC = () => {
     }
 
     try {
+      await agoraService.setMute(true);
       const nextState = await voiceRealtimeService.performAction(
         roomId,
         room.creatorId,
         'seat_sit',
-        { seatIndex, personaId: selectedPersona._id }
+        { seatIndex, personaId: selectedPersona._id, muted: true }
       );
-      setRoomState(nextState);
+      // 兼容旧版未执行 SQL 迁移的数据库：若服务端仍返回 muted=false，立即补发一次静音
+      const landedSeat = nextState.seats[seatIndex];
+      if (landedSeat && landedSeat.userId === myUserKey && !landedSeat.muted) {
+        const mutedState = await voiceRealtimeService
+          .performAction(roomId, room.creatorId, 'seat_toggle_mute', {
+            seatIndex,
+            muted: true,
+          })
+          .catch(() => nextState);
+        setRoomState(mutedState);
+      } else {
+        setRoomState(nextState);
+      }
       await sendSystemLog(
-        `角色「${selectedPersona.displayName || selectedPersona.name}」登上了 ${seatIndex + 1} 号麦`
+        `角色「${selectedPersona.displayName || selectedPersona.name}」登上了 ${seatIndex + 1} 号麦（默认静音）`
       );
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : '上麦失败');
@@ -877,39 +1002,83 @@ export const VoiceRoomDetail: React.FC = () => {
     }
   };
 
-  // 9. 切换进房角色（并更新 Presence 与静音原麦位）
+  // 9. 多角色进房、保留原角色与一账号一麦保护（房主换角不下座，原地更新主麦角色）
+  const buildSeatLayoutSnapshot = (state: VoiceRoomState): VoiceSeatLayoutSnapshot => ({
+    hostSeat:
+      state.hostSeat?.persona && state.hostSeat.userId
+        ? {
+            personaId: state.hostSeat.persona._id,
+            userId: state.hostSeat.userId,
+            muted: state.hostSeat.muted,
+          }
+        : null,
+    intimacySeat:
+      state.intimacySeat?.persona && state.intimacySeat.userId
+        ? {
+            personaId: state.intimacySeat.persona._id,
+            userId: state.intimacySeat.userId,
+            muted: state.intimacySeat.muted,
+          }
+        : null,
+    seats: state.seats.map((s) => ({
+      index: s.index,
+      personaId: s.persona?._id || null,
+      userId: s.userId,
+      muted: s.muted,
+    })),
+  });
+
   const handleSwitchPersona = async (persona: Persona) => {
     if (!roomId || !userInfo || !roomState || !room) return;
+    const amCreator = room.creatorId === userInfo._id;
+    const currentJoined = getAccountPersonasInRoom(
+      roomState.activePersonas && roomState.activePersonas.length > 0
+        ? roomState.activePersonas
+        : localJoinedPersonas,
+      userInfo._id
+    );
+    const entry: ActivePersonaEntry = {
+      personaId: persona._id,
+      userId: userInfo._id,
+      name: persona.name,
+      displayName: persona.displayName || persona.name,
+      avatar: persona.avatar || '',
+      avatarFrame: getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame) || undefined,
+      title: persona.title,
+      sameNameNumber: persona.sameNameNumber,
+      joinedAt: new Date().toISOString(),
+    };
 
-    if (selectedPersona && selectedPersona._id !== persona._id) {
-      let activeSeatIdx: number | string | null = null;
-      if (
-        roomState.hostSeat?.persona?._id === selectedPersona._id &&
-        !roomState.hostSeat.muted
-      ) {
-        activeSeatIdx = -1;
-      } else if (
-        roomState.intimacySeat?.persona?._id === selectedPersona._id &&
-        !roomState.intimacySeat.muted
-      ) {
-        activeSeatIdx = 'intimacy';
-      } else {
-        const found = roomState.seats.find(
-          (s) => s.persona?._id === selectedPersona._id && !s.muted
-        );
-        if (found) activeSeatIdx = found.index;
-      }
+    const addCheck = addOrKeepPersonaInRoom(currentJoined, entry, MAX_ROOM_PERSONAS_PER_ACCOUNT);
+    if (!addCheck.ok) {
+      toast.error(addCheck.reason);
+      return;
+    }
 
-      if (activeSeatIdx !== null) {
-        const nextState = await voiceRealtimeService
-          .performAction(roomId, room.creatorId, 'seat_toggle_mute', {
-            seatIndex: activeSeatIdx,
-            muted: true,
-          })
-          .catch(() => null);
-        if (nextState) setRoomState(nextState);
-        await agoraService.setMute(true);
-      }
+    // 服务端记录多角色共在（若未执行最新 SQL 则降级本地维护）
+    const joinedState = await voiceRealtimeService
+      .performMultiPersonaAction(roomId, room.creatorId, 'join_persona', {
+        personaId: persona._id,
+      })
+      .catch(() => null);
+    if (joinedState) setRoomState(joinedState);
+    setLocalJoinedPersonas(addCheck.next);
+
+    // 严格校验麦位保护：一账号一麦、不顶掉/不静音当前已占麦位；房主换角原地更新主麦不下座
+    const resolution = resolveVoicePersonaSwitch({
+      layout: buildSeatLayoutSnapshot(joinedState || roomState),
+      userId: userInfo._id,
+      isCreator: amCreator,
+      nextPersonaId: persona._id,
+    });
+
+    if (resolution.action === 'swap_host_seat') {
+      const swapped = await voiceRealtimeService
+        .performMultiPersonaAction(roomId, room.creatorId, 'swap_host_persona', {
+          personaId: persona._id,
+        })
+        .catch(() => null);
+      if (swapped) setRoomState(swapped);
     }
 
     setManualPersona(persona);
@@ -921,7 +1090,56 @@ export const VoiceRoomDetail: React.FC = () => {
 
     setShowSwitchNotification(persona.displayName || persona.name);
     setTimeout(() => setShowSwitchNotification(null), 3500);
-    toast.success(`已切换角色：${persona.displayName || persona.name}`);
+    toast.success(
+      resolution.action === 'swap_host_seat'
+        ? `已更换房主主麦角色为「${persona.displayName || persona.name}」（未下座）`
+        : resolution.action === 'keep_existing_seat'
+          ? `已切换发言角色为「${persona.displayName || persona.name}」（原麦位与开麦状态保留）`
+          : `已添加并切换角色「${persona.displayName || persona.name}」（原角色保留在房）`
+    );
+  };
+
+  // 9b. 长按单独退出某一个已在房角色（不影响该账号其他角色）
+  const handleExitSinglePersona = async (persona: Persona) => {
+    if (!roomId || !userInfo || !roomState || !room) return;
+    const amCreator = room.creatorId === userInfo._id;
+    const exitCheck = canExitSingleVoicePersona({
+      layout: buildSeatLayoutSnapshot(roomState),
+      userId: userInfo._id,
+      personaId: persona._id,
+      isCreator: amCreator,
+    });
+
+    if (!exitCheck.allowed) {
+      toast.error(exitCheck.reason || '当前角色暂不可退出');
+      return;
+    }
+
+    const nextState = await voiceRealtimeService
+      .performMultiPersonaAction(roomId, room.creatorId, 'leave_persona', {
+        personaId: persona._id,
+      })
+      .catch(() => null);
+
+    if (nextState) {
+      setRoomState(nextState);
+    }
+    setLocalJoinedPersonas((prev) =>
+      removeSinglePersonaFromRoom(prev, userInfo._id, persona._id)
+    );
+
+    if (selectedPersona?._id === persona._id) {
+      const remaining = getAccountPersonasInRoom(
+        nextState?.activePersonas || removeSinglePersonaFromRoom(localJoinedPersonas, userInfo._id, persona._id),
+        userInfo._id
+      );
+      if (remaining.length > 0) {
+        const fallback = allMyPersonas.find((p) => p._id === remaining[0].personaId) || null;
+        if (fallback) setManualPersona(fallback);
+      }
+    }
+
+    toast.success(`已单独退出角色「${persona.displayName || persona.name}」`);
   };
 
   // 10. 房主 / 房管控制动作
@@ -962,8 +1180,35 @@ export const VoiceRoomDetail: React.FC = () => {
     }
   };
 
+  const handleChangeMusicControlMode = async (mode: MusicControlMode) => {
+    if (!roomId || !room) return;
+    try {
+      const nextState = await voiceRealtimeService.performAction(
+        roomId,
+        room.creatorId,
+        'set_music_control_mode',
+        { musicControlMode: mode }
+      );
+      setRoomState(nextState);
+      await sendSystemLog(`房主已将点歌权限调整为「${MUSIC_CONTROL_MODE_LABELS[mode]}」`);
+      toast.success(`点歌权限已调整为：${MUSIC_CONTROL_MODE_LABELS[mode]}`);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '修改点歌权限失败');
+    }
+  };
+
   const handleUpdateWatchParty = async (patch: Partial<VoiceWatchPartyState>) => {
     if (!roomId || !room) return;
+    // 互斥：开启同步观影时自动暂停共享音乐，避免双音轨混响
+    if (patch.enabled && roomState?.sharedMusic?.isPlaying) {
+      const paused = buildPausedSharedMusic(roomState.sharedMusic);
+      await voiceRealtimeService
+        .performAction(roomId, room.creatorId, 'update_shared_music', {
+          sharedMusic: paused,
+        })
+        .catch(() => {});
+      toast('已自动暂停房间共享音乐，避免与同步观影声音冲突', { icon: '🎵' });
+    }
     const nextState = await voiceRealtimeService.performAction(
       roomId,
       room.creatorId,
@@ -975,6 +1220,18 @@ export const VoiceRoomDetail: React.FC = () => {
 
   const handleUpdateSharedMusic = async (next: VoiceSharedMusicState | null) => {
     if (!roomId || !room) return;
+    // 互斥：播放共享音乐时自动退出/暂停同步观影
+    if (next?.isPlaying && roomState?.watchParty?.enabled) {
+      await voiceRealtimeService
+        .performAction(
+          roomId,
+          room.creatorId,
+          'update_watch_party',
+          buildCloseWatchPartyPatch()
+        )
+        .catch(() => {});
+      setIsWatchPanelOpen(false);
+    }
     const nextState = await voiceRealtimeService.performAction(
       roomId,
       room.creatorId,
@@ -1059,12 +1316,16 @@ export const VoiceRoomDetail: React.FC = () => {
       )
   );
 
-  const canControlSharedMusic = isCreator || isAdmin || isUserSpeakerAnySeat;
+  const canControlSharedMusic = canUserRequestSong({
+    isCreator,
+    isAdmin,
+    mode: roomState.musicControlMode,
+  });
 
   // 聊天列表组件片段（桌面右侧栏和手机 Tab 共用）
   const renderChatFeed = () => (
-    <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5">
+    <div className="flex-1 min-h-0 flex flex-col w-full">
+      <div className="flex-1 min-h-0 overflow-y-auto px-2 sm:px-3.5 py-3 space-y-2.5 w-full">
         {chatMessages.length === 0 ? (
           <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500">
             <MessageSquare className="w-6 h-6 mb-1.5 text-sky-400/70" />
@@ -1086,7 +1347,7 @@ export const VoiceRoomDetail: React.FC = () => {
                   <img
                     src={msg.senderAvatar || DEFAULT_AVATAR_URL}
                     alt={msg.sender}
-                    className="w-6 h-6 rounded-full object-cover shrink-0 mt-0.5 border border-sky-100 dark:border-slate-700"
+                    className="w-6 h-6 aspect-square rounded-full object-cover shrink-0 mt-0.5 border border-sky-100 dark:border-slate-700"
                   />
                   <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm bg-slate-50 dark:bg-slate-800/90 border border-slate-100 dark:border-slate-700/70 px-3 py-1.5">
                     <span className="font-semibold text-sky-600 dark:text-sky-400 mr-1.5">
@@ -1225,7 +1486,7 @@ export const VoiceRoomDetail: React.FC = () => {
       {showSwitchNotification && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-sky-600 text-white text-xs font-semibold shadow-xl flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-amber-300" />
-          <span>已切换至「{showSwitchNotification}」，原麦克风已安全静音</span>
+          <span>已切换至「{showSwitchNotification}」，原角色与麦位已保留</span>
         </div>
       )}
 
@@ -1294,6 +1555,20 @@ export const VoiceRoomDetail: React.FC = () => {
                 </span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                isMinimizingRef.current = true;
+                minimizeActiveRoom('/voice-rooms');
+              }}
+              className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-sky-50 dark:bg-slate-800 hover:bg-sky-100 text-sky-600 dark:text-sky-400 border border-sky-200/80 dark:border-slate-700 flex items-center justify-center gap-1 text-xs font-semibold transition cursor-pointer"
+              title="缩小为全局悬浮卡片"
+              aria-label="缩小为全局悬浮卡片"
+            >
+              <Minimize2 className="w-4 h-4" />
+              <span className="hidden md:inline">缩小</span>
+            </button>
 
             <button
               type="button"
@@ -1377,7 +1652,7 @@ export const VoiceRoomDetail: React.FC = () => {
                           .catch((e) => toast.error(e.message));
                       }
                     }}
-                    className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full p-1 transition-all ${
+                    className={`relative w-[72px] h-[72px] aspect-square shrink-0 rounded-full p-1 transition-all ${
                       hostSpeaking
                         ? 'bg-gradient-to-tr from-sky-400 to-cyan-400 ring-4 ring-sky-400/25'
                         : 'bg-gradient-to-tr from-amber-400 to-sky-400'
@@ -1393,7 +1668,7 @@ export const VoiceRoomDetail: React.FC = () => {
                         roomState.hostSeat?.persona?.avatarFrame ||
                           room.creatorAvatarFrame
                       )}
-                      size="lg"
+                      size="md"
                     />
                     <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-white dark:bg-slate-900 border border-amber-300 flex items-center justify-center shadow">
                       <Crown className="w-3.5 h-3.5 text-amber-500" />
@@ -1446,7 +1721,7 @@ export const VoiceRoomDetail: React.FC = () => {
                     )}
                     <div
                       onClick={() => void handleIntimacySeatClick()}
-                      className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full p-1 cursor-pointer transition-all ${
+                      className={`relative w-[72px] h-[72px] aspect-square shrink-0 rounded-full p-1 cursor-pointer transition-all ${
                         intimacySpeaking
                           ? 'bg-gradient-to-tr from-rose-400 to-pink-400 ring-4 ring-rose-400/25'
                           : 'bg-gradient-to-tr from-pink-400 to-rose-400'
@@ -1458,7 +1733,7 @@ export const VoiceRoomDetail: React.FC = () => {
                           frameName={getFrameNameFromUrl(
                             roomState.intimacySeat.persona.avatarFrame
                           )}
-                          size="lg"
+                          size="md"
                         />
                       ) : (
                         <div className="w-full h-full rounded-full bg-rose-50 dark:bg-slate-800 flex flex-col items-center justify-center text-rose-500 dark:text-rose-300 text-[10px] font-semibold">
@@ -1539,7 +1814,7 @@ export const VoiceRoomDetail: React.FC = () => {
                         <span className="absolute -inset-1.5 rounded-full border-2 border-sky-400 animate-ping opacity-60 pointer-events-none" />
                       )}
                       <div
-                        className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center ${
+                        className={`w-11 h-11 aspect-square shrink-0 rounded-full flex items-center justify-center ${
                           isSpeaking
                             ? 'ring-2 ring-sky-400 bg-sky-100 dark:bg-sky-900/40'
                             : isOccupied
@@ -1551,7 +1826,7 @@ export const VoiceRoomDetail: React.FC = () => {
                           <AvatarFrame
                             avatarUrl={seat.persona?.avatar || ''}
                             frameName={getFrameNameFromUrl(seat.persona?.avatarFrame)}
-                            size="md"
+                            size="sm"
                           />
                         ) : seat.isLocked ? (
                           <Lock className="w-4 h-4 text-slate-400" />
@@ -1603,12 +1878,18 @@ export const VoiceRoomDetail: React.FC = () => {
             roomName={room.name}
             sharedMusic={roomState.sharedMusic}
             canControlMusic={canControlSharedMusic}
+            musicControlMode={roomState.musicControlMode}
+            isWatchPartyActive={Boolean(roomState.watchParty.enabled)}
             isAnyoneSpeaking={isAnyoneSpeaking}
             currentUserId={myUserKey}
             currentPersonaName={
               selectedPersona?.displayName || selectedPersona?.name || '旅人'
             }
             onUpdateSharedMusic={handleUpdateSharedMusic}
+            onRequestStopWatchParty={async () => {
+              await handleUpdateWatchParty(buildCloseWatchPartyPatch());
+              setIsWatchPanelOpen(false);
+            }}
           />
 
           {/* 桌面端音频与麦克风设备面板 */}
@@ -1879,71 +2160,41 @@ export const VoiceRoomDetail: React.FC = () => {
         }}
       />
 
-      {/* 弹窗 A：切换进房角色 */}
-      {isSwitchPersonaModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm">
-          <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-sky-50/70 dark:bg-slate-800/70 flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-sky-500" />
-                <span>切换语音房活跃角色</span>
-              </h2>
-              <button
-                type="button"
-                onClick={() => setIsSwitchPersonaModalOpen(false)}
-                className="min-w-[36px] min-h-[36px] rounded-xl text-slate-400 hover:text-slate-600 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 max-h-[60dvh] overflow-y-auto space-y-2">
-              <p className="text-xs text-slate-500 dark:text-slate-400 pb-1">
-                同一账号在房间内同一时刻仅允许一个角色开麦，切换角色会自动静音原麦位。
-              </p>
-
-              {allMyPersonas.map((persona) => {
-                const isCurrent = selectedPersona?._id === persona._id;
-                return (
-                  <button
-                    key={persona._id}
-                    type="button"
-                    onClick={() => void handleSwitchPersona(persona)}
-                    className={`w-full flex items-center justify-between p-3 rounded-xl border text-left transition cursor-pointer ${
-                      isCurrent
-                        ? 'border-sky-400 bg-sky-50 dark:bg-sky-900/30'
-                        : 'border-slate-200 dark:border-slate-700 hover:border-sky-300 bg-white dark:bg-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <AvatarFrame
-                        avatarUrl={persona.avatar || ''}
-                        frameName={getFrameNameFromUrl(
-                          persona.avatarFrame || persona.equipped?.avatarFrame
-                        )}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                          {persona.displayName || persona.name}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {persona.title || '万物阁旅人'}
-                        </p>
-                      </div>
-                    </div>
-                    {isCurrent && (
-                      <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-300 shrink-0">
-                        当前使用
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 弹窗 A：多角色共在切换（单房最多 4 个角色，保留原角色，长按单独退出，一账号一麦保护） */}
+      <RoomPersonaSwitcherModal
+        isOpen={isSwitchPersonaModalOpen}
+        onClose={() => setIsSwitchPersonaModalOpen(false)}
+        personas={allMyPersonas}
+        currentPersonaId={selectedPersona?._id}
+        joinedPersonaIds={Array.from(
+          new Set([
+            ...(selectedPersona ? [selectedPersona._id] : []),
+            ...getAccountPersonasInRoom(
+              roomState?.activePersonas || localJoinedPersonas,
+              userInfo?._id || ''
+            ).map((p) => p.personaId),
+          ])
+        )}
+        seatedPersonaIds={[
+          ...(roomState?.hostSeat?.userId === userInfo?._id && roomState.hostSeat.persona
+            ? [roomState.hostSeat.persona._id]
+            : []),
+          ...(roomState?.intimacySeat?.userId === userInfo?._id && roomState.intimacySeat.persona
+            ? [roomState.intimacySeat.persona._id]
+            : []),
+          ...(roomState?.seats || [])
+            .filter((s) => s.userId === userInfo?._id && s.persona)
+            .map((s) => s.persona!._id),
+        ]}
+        hostSeatPersonaId={
+          roomState?.hostSeat?.userId === userInfo?._id && roomState.hostSeat.persona
+            ? roomState.hostSeat.persona._id
+            : undefined
+        }
+        title="星海语音房 · 多角色切换"
+        onSelectPersona={handleSwitchPersona}
+        onExitSinglePersona={handleExitSinglePersona}
+      />
 
       {/* 弹窗 B：房主 / 房管控制面板 */}
       {isHostManualOpen && (
@@ -1989,6 +2240,41 @@ export const VoiceRoomDetail: React.FC = () => {
                             active
                               ? 'bg-sky-500 text-white border-sky-500 shadow-sm'
                               : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 谁可以点歌权限（仅房主可设置） */}
+              {isCreator && (
+                <div className="p-3.5 rounded-2xl bg-cyan-50/80 dark:bg-cyan-950/30 border border-cyan-200/70 dark:border-cyan-800/50 space-y-2">
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Volume2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                    <span>谁可以点歌</span>
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'host_only', label: '仅房主' },
+                        { id: 'host_and_admin', label: '房主与房管' },
+                        { id: 'everyone', label: '房间内所有人' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = roomState.musicControlMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void handleChangeMusicControlMode(opt.id)}
+                          className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                            active
+                              ? 'bg-cyan-600 text-white border-cyan-600 shadow-sm'
+                              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-cyan-300'
                           }`}
                         >
                           {opt.label}

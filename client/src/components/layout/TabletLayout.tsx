@@ -23,6 +23,7 @@ import {
   Users,
   UserPlus,
   Mail,
+  Disc3,
   LogOut,
   Settings,
   User as UserIcon,
@@ -193,6 +194,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/settings') return t('nav.settingsTitle');
     if (path === '/changelog') return t('nav.changelogTitle');
     if (path === '/voice-rooms' || path.startsWith('/voice-room/')) return t('nav.voiceRoomsTitle');
+    if (path === '/music-pavilion' || path.startsWith('/music-pavilion/')) return t('nav.musicPavilionTitle');
     if (path === '/tianyige') return t('nav.tianyige');
     return t('common.appName');
   }, [location.pathname, t]);
@@ -240,6 +242,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
           { icon: <Newspaper className="w-4 h-4 text-cyan-500" />, label: t('nav.feedTitle'), action: 'feed' },
           { icon: <Home className="w-4 h-4 text-sky-600" />, label: t('nav.homeTitle'), action: 'home' },
           { icon: <Mic className="w-4 h-4 text-violet-500" />, label: t('nav.voiceRoomsTitle'), action: 'voiceRooms' },
+          { icon: <Disc3 className="w-4 h-4 text-indigo-500" />, label: t('nav.musicPavilionTitle'), action: 'musicPavilion' },
           {
             icon: <BookOpen className="w-4 h-4 text-amber-500" />,
             label: t('nav.moxiangge'),
@@ -321,6 +324,9 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
           break;
         case 'voiceRooms':
           navigate('/voice-rooms');
+          break;
+        case 'musicPavilion':
+          navigate('/music-pavilion');
           break;
         case 'novel':
           openMoXiangGe();

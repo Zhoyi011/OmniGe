@@ -68,6 +68,8 @@ interface MediaPlaybackPluginBridge {
   updatePosition?: (payload: { currentTime: number; duration?: number; sessionId?: number }) => Promise<void>;
   setPlaying?: (payload: { isPlaying: boolean }) => Promise<void>;
   seekTo?: (payload: { seconds: number }) => Promise<void>;
+  setVolume?: (payload: { volume: number }) => Promise<void>;
+  setPipSuppressed?: (payload: { suppressed: boolean }) => Promise<void>;
   enterPictureInPicture?: () => Promise<{ supported?: boolean; entered?: boolean } | void>;
   getStatus?: () => Promise<NativeMediaStatusResult | void>;
   stop: () => Promise<void>;
@@ -404,6 +406,29 @@ class NativeMediaService {
           seconds: Number.isFinite(seconds) && seconds >= 0 ? seconds : 0,
         });
       }
+    } catch {
+      // ignore unavailable native method
+    }
+  }
+
+  async setNativeVolume(volume: number): Promise<void> {
+    if (!isCapacitorNative()) return;
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin || typeof plugin.setVolume !== 'function') return;
+      const clamped = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.45;
+      await plugin.setVolume({ volume: clamped });
+    } catch {
+      // ignore unavailable native method
+    }
+  }
+
+  async setPipSuppressed(suppressed: boolean): Promise<void> {
+    if (!isCapacitorNative()) return;
+    try {
+      const plugin = await this.resolveMediaPlugin();
+      if (!plugin || typeof plugin.setPipSuppressed !== 'function') return;
+      await plugin.setPipSuppressed({ suppressed: Boolean(suppressed) });
     } catch {
       // ignore unavailable native method
     }

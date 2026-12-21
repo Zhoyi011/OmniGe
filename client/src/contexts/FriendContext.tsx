@@ -26,6 +26,11 @@ import {
   shouldTriggerIncomingMessageAlert,
 } from '../services/notificationHelpers';
 import { getEffectiveIdentityFallback } from '../services/identitySnapshot';
+import { recordClientLog } from '../services/clientLogService';
+import {
+  classifyFriendErrorMessage,
+  filterIncomingFriendRequests,
+} from '../utils/friendRelationshipHelpers';
 import toast from 'react-hot-toast';
 
 export const getCompositeKey = (
@@ -55,7 +60,10 @@ interface FriendContextType {
   cancelRequest: (requestId: string) => Promise<boolean>;
   removeFriend: (friendPersonaId: string, myPersonaId?: string) => Promise<boolean>;
   searchPersonas: (q: string) => Promise<SearchPersonaResult[]>;
-  getRelationshipWithPersona: (targetPersonaId: string) => Promise<RelationshipDetails>;
+  getRelationshipWithPersona: (
+    targetPersonaId: string,
+    activePersonaIdOverride?: string | null
+  ) => Promise<RelationshipDetails>;
   friendsMap: Record<string, any>;
   checkFriendship: (userId: string, personaId: string) => boolean;
   getCompositeKey: (
@@ -124,6 +132,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const myPersonaIdsRef = useRef<Set<string>>(new Set());
   const currentUserIdRef = useRef<string | null>(null);
+  const activePersonaIdRef = useRef<string | null>(null);
   const seenDmMsgIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     myPersonaIdsRef.current = myPersonaIdSet;
@@ -131,6 +140,9 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   useEffect(() => {
     currentUserIdRef.current = userInfo?._id ? String(userInfo._id) : null;
   }, [userInfo?._id]);
+  useEffect(() => {
+    activePersonaIdRef.current = currentPersona?._id ? String(currentPersona._id) : null;
+  }, [currentPersona?._id]);
 
   const fetchOutgoingRequests = useCallback(async () => {
     if (!userInfo?._id) {
@@ -180,7 +192,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     [refreshDmSummaries]
   );
 
-  // 初始化或账号/角色变化时同步发出申请与私聊摘要
+  // 初始化或账号/当前使用角色变化时同步好友视角、发出申请与私聊摘要
   useEffect(() => {
     if (!userInfo?._id) {
       setOutgoingRequests([]);
@@ -189,24 +201,36 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       setTotalDmUnread(0);
       return;
     }
+    void refreshFriends();
     void fetchOutgoingRequests();
     void refreshDmSummaries();
-  }, [userInfo?._id, myPersonaIdSet.size, fetchOutgoingRequests, refreshDmSummaries]);
+  }, [
+    userInfo?._id,
+    currentPersona?._id,
+    myPersonaIdSet.size,
+    refreshFriends,
+    fetchOutgoingRequests,
+    refreshDmSummaries,
+  ]);
 
   // 监听 Supabase Realtime 好友表与私聊收件箱变更事件
   useEffect(() => {
     const resolveIdentity = () =>
       getEffectiveIdentityFallback({
         currentUserId: currentUserIdRef.current,
-        activePersonaId: currentPersona?._id || null,
+        activePersonaId: activePersonaIdRef.current,
         myPersonaIds: myPersonaIdsRef.current,
       });
 
     const handleIncomingRequest = (row: any) => {
       const { myPersonaIds } = resolveIdentity();
       if (row?.friend_persona_id && myPersonaIds.has(String(row.friend_persona_id))) {
-        void refreshFriends();
-        toast('收到一条新的角色好友申请 ✨', { icon: '💌', duration: 3000 });
+        void Promise.all([refreshFriends(), fetchOutgoingRequests()]);
+        const fromPid = row?.persona_id ? String(row.persona_id) : '';
+        // 同账号内部跨角色互发申请时静默刷新列表，避免自弹通知打扰
+        if (!fromPid || !myPersonaIds.has(fromPid)) {
+          toast('收到一条新的角色好友申请 ✨', { icon: '💌', duration: 3000 });
+        }
       }
     };
 
@@ -351,19 +375,19 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   );
 
   const requests = useMemo(() => {
-    return (friendRequests || []).filter(
-      (r) =>
-        r &&
-        r.fromPersona &&
-        !myPersonaIdSet.has(String(r.fromPersona.id || r.fromPersona._id || ''))
-    );
-  }, [friendRequests, myPersonaIdSet]);
+    return filterIncomingFriendRequests(friendRequests);
+  }, [friendRequests]);
 
   const fetchFriends = useCallback(async () => {
     setLoading(true);
     try {
       await Promise.all([refreshFriends(), fetchOutgoingRequests(), refreshDmSummaries()]);
     } catch (err) {
+      recordClientLog({
+        level: 'error',
+        module: 'friendContext.fetchFriends',
+        message: classifyFriendErrorMessage(err, '刷新好友列表失败'),
+      });
       console.error('刷新好友列表失败:', err);
     } finally {
       setLoading(false);
@@ -375,6 +399,11 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     try {
       await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
     } catch (err) {
+      recordClientLog({
+        level: 'error',
+        module: 'friendContext.fetchRequests',
+        message: classifyFriendErrorMessage(err, '刷新好友申请失败'),
+      });
       console.error('刷新好友申请失败:', err);
     } finally {
       setLoading(false);
@@ -386,26 +415,40 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       try {
         const res = await friendApi.sendRequest(toPersonaId, message, fromPersonaId);
         toast.success(res.message || '好友申请已发送 ✨');
-        void Promise.all([refreshFriends(), fetchOutgoingRequests()]);
+        await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         return true;
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : '发送好友申请失败');
+        const msg = classifyFriendErrorMessage(err, '发送好友申请失败');
+        recordClientLog({
+          level: 'error',
+          module: 'friendContext.sendRequest',
+          message: msg,
+          meta: { toPersonaId, fromPersonaId: fromPersonaId || currentPersona?._id || null },
+        });
+        toast.error(msg);
         return false;
       }
     },
-    [fetchOutgoingRequests, refreshFriends]
+    [currentPersona?._id, fetchOutgoingRequests, refreshFriends]
   );
 
   const acceptRequest = useCallback(
     async (requestId: string) => {
       try {
-        await friendApi.handleRequest(requestId, 'accept');
+        const res = await friendApi.handleRequest(requestId, 'accept');
         setFriendRequests((prev) => prev.filter((r: any) => (r.id || r._id) !== requestId));
         await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
-        toast.success('已同意好友申请 ✨');
+        toast.success(res.message || '已同意好友申请 ✨');
         return true;
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : '操作失败');
+        const msg = classifyFriendErrorMessage(err, '同意好友申请失败');
+        recordClientLog({
+          level: 'error',
+          module: 'friendContext.acceptRequest',
+          message: msg,
+          meta: { requestId },
+        });
+        toast.error(msg);
         return false;
       }
     },
@@ -417,14 +460,22 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       try {
         await friendApi.handleRequest(requestId, 'reject');
         setFriendRequests((prev) => prev.filter((r: any) => (r.id || r._id) !== requestId));
+        await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         toast.success('已忽略好友申请');
         return true;
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : '操作失败');
+        const msg = classifyFriendErrorMessage(err, '忽略好友申请失败');
+        recordClientLog({
+          level: 'error',
+          module: 'friendContext.rejectRequest',
+          message: msg,
+          meta: { requestId },
+        });
+        toast.error(msg);
         return false;
       }
     },
-    [setFriendRequests]
+    [fetchOutgoingRequests, refreshFriends, setFriendRequests]
   );
 
   const cancelRequest = useCallback(
@@ -432,29 +483,44 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       try {
         await friendApi.handleRequest(requestId, 'cancel');
         setOutgoingRequests((prev) => prev.filter((r) => r.id !== requestId));
+        await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         toast.success('已撤回好友申请');
         return true;
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : '撤回失败');
+        const msg = classifyFriendErrorMessage(err, '撤回好友申请失败');
+        recordClientLog({
+          level: 'error',
+          module: 'friendContext.cancelRequest',
+          message: msg,
+          meta: { requestId },
+        });
+        toast.error(msg);
         return false;
       }
     },
-    []
+    [fetchOutgoingRequests, refreshFriends]
   );
 
   const removeFriend = useCallback(
     async (friendPersonaId: string, myPersonaId?: string) => {
       try {
         await friendApi.deleteFriend(friendPersonaId, myPersonaId);
-        await refreshFriends();
+        await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         toast.success('已解除好友关系');
         return true;
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : '解除好友失败');
+        const msg = classifyFriendErrorMessage(err, '解除好友失败');
+        recordClientLog({
+          level: 'error',
+          module: 'friendContext.removeFriend',
+          message: msg,
+          meta: { friendPersonaId, myPersonaId: myPersonaId || currentPersona?._id || null },
+        });
+        toast.error(msg);
         return false;
       }
     },
-    [refreshFriends]
+    [currentPersona?._id, fetchOutgoingRequests, refreshFriends]
   );
 
   const searchPersonas = useCallback(async (q: string) => {
@@ -464,10 +530,17 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, []);
 
   const getRelationshipWithPersona = useCallback(
-    async (targetPersonaId: string): Promise<RelationshipDetails> => {
-      return friendApi.getRelationshipDetails(targetPersonaId, Array.from(myPersonaIdSet));
+    async (
+      targetPersonaId: string,
+      activePersonaIdOverride?: string | null
+    ): Promise<RelationshipDetails> => {
+      const effectiveActiveId =
+        activePersonaIdOverride !== undefined
+          ? activePersonaIdOverride
+          : currentPersona?._id || null;
+      return friendApi.getRelationshipDetails(targetPersonaId, effectiveActiveId);
     },
-    [myPersonaIdSet]
+    [currentPersona?._id]
   );
 
   return (

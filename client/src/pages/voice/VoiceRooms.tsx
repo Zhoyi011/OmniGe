@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/AppDataContext';
+import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import { voiceApi, type VoiceRoom } from '../../services/api';
@@ -57,6 +58,7 @@ const CATEGORIES = [
 export const VoiceRooms: React.FC = () => {
   const navigate = useNavigate();
   const { currentPersona } = useAppData();
+  const { requestEnterRoom } = useActiveRoom();
 
   const [rooms, setRooms] = useState<VoiceRoom[]>([]);
   const [loading, setLoading] = useState(true);
@@ -192,7 +194,10 @@ export const VoiceRooms: React.FC = () => {
       setCategory('chat');
       setIsPublic(true);
       setWatchControlMode('host_only');
-      navigate(`/voice-room/${newRoom._id}`);
+      requestEnterRoom(
+        { type: 'voice_room', roomId: newRoom._id, roomName: newRoom.name },
+        () => navigate(`/voice-room/${newRoom._id}`)
+      );
     } catch (err: unknown) {
       console.error('创建语音房出错:', err);
       toast.error(err instanceof Error ? err.message : '创建语音房失败');
@@ -372,7 +377,12 @@ export const VoiceRooms: React.FC = () => {
               return (
                 <div
                   key={room._id}
-                  onClick={() => navigate(`/voice-room/${room._id}`)}
+                  onClick={() =>
+                    requestEnterRoom(
+                      { type: 'voice_room', roomId: room._id, roomName: room.name },
+                      () => navigate(`/voice-room/${room._id}`)
+                    )
+                  }
                   className="group rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-600 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:shadow-md transition cursor-pointer active:scale-[0.99]"
                 >
                   {/* 顶行：零胶囊分隔式纯文本元信息 */}

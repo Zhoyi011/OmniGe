@@ -12,13 +12,15 @@ import {
   type VoiceSeat,
   type WatchControlMode,
 } from './voiceTypes';
+import { normalizeMusicControlMode } from '../utils/voiceRoomHelpers';
+import type { ActivePersonaEntry } from '../utils/musicPavilionHelpers';
 
 function buildEmptySeats(): VoiceSeat[] {
   return Array.from({ length: 8 }, (_, index) => ({
     index,
     persona: null,
     userId: null,
-    muted: false,
+    muted: true,
     isLocked: false,
     isMutedByHost: false,
   }));
@@ -71,6 +73,7 @@ export function normalizeVoiceRoomState(
       ? (s.intimacySeatApplicants as VoiceRoomState['intimacySeatApplicants'])
       : [],
     admins: Array.isArray(s.admins) ? s.admins.map(String) : [],
+    musicControlMode: normalizeMusicControlMode(s.musicControlMode),
     sharedMusic: (s.sharedMusic as VoiceRoomState['sharedMusic']) || null,
     watchParty: {
       ...defaults,
@@ -90,6 +93,18 @@ export function normalizeVoiceRoomState(
       updatedAt: Number(rawWatch.updatedAt || Date.now()),
       updatedBy: (rawWatch.updatedBy as VoiceRoomState['watchParty']['updatedBy']) || null,
     },
+    activePersonas: Array.isArray(s.activePersonas)
+      ? (s.activePersonas as ActivePersonaEntry[])
+          .filter((p) => p && p.userId && p.personaId)
+          .map((p) => ({
+            ...p,
+            userId: String(p.userId),
+            personaId: String(p.personaId),
+            displayName: String(p.displayName || p.name || '旅人'),
+            name: String(p.name || p.displayName || '旅人'),
+            avatar: p.avatar || DEFAULT_AVATAR_URL,
+          }))
+      : [],
   };
 }
 
@@ -158,6 +173,27 @@ class VoiceRealtimeService {
       p_payload: payload,
     });
     if (error) throw new Error(error.message || '语音房操作失败');
+    this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    return normalizeVoiceRoomState(
+      roomId,
+      creatorId,
+      data,
+      this.memberSnapshots.get(roomId) || []
+    );
+  }
+
+  async performMultiPersonaAction(
+    roomId: string,
+    creatorId: string,
+    action: 'join_persona' | 'leave_persona' | 'swap_host_persona',
+    payload: Record<string, unknown> = {}
+  ): Promise<VoiceRoomState> {
+    const { data, error } = await supabase.rpc('rpc_voice_room_multi_persona', {
+      p_room_id: roomId,
+      p_action: action,
+      p_payload: payload,
+    });
+    if (error) throw new Error(error.message || '语音房角色操作失败');
     this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
     return normalizeVoiceRoomState(
       roomId,
@@ -241,7 +277,7 @@ class VoiceRealtimeService {
 
     const channel = supabase.channel(`voice-room:${roomId}`, {
       config: {
-        presence: { key: initialMember.userId },
+        presence: { key: `${initialMember.userId}:${initialMember._id}` },
       },
     });
 
@@ -320,21 +356,24 @@ class VoiceRealtimeService {
       .on('presence', { event: 'sync' }, () => {
         const presenceState = channel.presenceState<VoiceRoomMember>();
         const list: VoiceRoomMember[] = [];
-        const seenUsers = new Set<string>();
+        const seenKeys = new Set<string>();
         Object.entries(presenceState).forEach(([, entries]) => {
-          const latest = entries[entries.length - 1];
-          if (!latest || !latest.userId || seenUsers.has(latest.userId)) return;
-          seenUsers.add(latest.userId);
-          list.push({
-            _id: String(latest._id || ''),
-            userId: String(latest.userId),
-            name: String(latest.name || '旅人'),
-            displayName: String(latest.displayName || latest.name || '旅人'),
-            avatar: latest.avatar || DEFAULT_AVATAR_URL,
-            avatarFrame: latest.avatarFrame,
-            sameNameNumber: latest.sameNameNumber,
-            title: latest.title,
-            joinedAt: latest.joinedAt,
+          entries.forEach((item) => {
+            if (!item || !item.userId) return;
+            const k = `${item.userId}:${item._id || ''}`;
+            if (seenKeys.has(k)) return;
+            seenKeys.add(k);
+            list.push({
+              _id: String(item._id || ''),
+              userId: String(item.userId),
+              name: String(item.name || '旅人'),
+              displayName: String(item.displayName || item.name || '旅人'),
+              avatar: item.avatar || DEFAULT_AVATAR_URL,
+              avatarFrame: item.avatarFrame,
+              sameNameNumber: item.sameNameNumber,
+              title: item.title,
+              joinedAt: item.joinedAt,
+            });
           });
         });
         this.memberSnapshots.set(roomId, list);

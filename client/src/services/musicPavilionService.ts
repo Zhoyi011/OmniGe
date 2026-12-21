@@ -1,0 +1,499 @@
+// client/src/services/musicPavilionService.ts
+// 乐音阁纯听歌聊天房间服务（Supabase Realtime + RPC，零 Agora 依赖，私有待播列表严格去标识化）
+
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import {
+  DEFAULT_UNIFIED_VOLUME,
+  clampUnitVolume,
+  normalizeLoopMode,
+  normalizePavilionTrack,
+  normalizePermissionMode,
+  sanitizePlaylistForUi,
+  type ActivePersonaEntry,
+  type PavilionLoopMode,
+  type PavilionTrack,
+  type RoomPermissionMode,
+  type SanitizedPrivatePlaylist,
+} from '../utils/musicPavilionHelpers';
+
+export interface MusicPavilionRoom {
+  _id: string;
+  name: string;
+  description: string;
+  creatorId: string;
+  creatorPersonaId?: string;
+  creatorName: string;
+  creatorAvatar: string;
+  creatorAvatarFrame?: string;
+  isPublic: boolean;
+  isActive: boolean;
+  state: MusicPavilionState;
+  createdAt: string;
+}
+
+export interface MusicPavilionState {
+  roomId: string;
+  creatorId: string;
+  admins: string[];
+  musicControlMode: RoomPermissionMode;
+  volumeControlMode: RoomPermissionMode;
+  unifiedVolume: number;
+  loopMode: PavilionLoopMode;
+  currentIndex: number;
+  isPlaying: boolean;
+  baseTime: number;
+  updatedAt: number;
+  queue: PavilionTrack[];
+  activePersonas: ActivePersonaEntry[];
+}
+
+export interface MusicPavilionMessage {
+  id: string;
+  roomId: string;
+  personaId?: string | null;
+  sender: string;
+  senderAvatar?: string;
+  content: string;
+  msgType: 'text' | 'system' | 'music_card';
+  metadata?: { track?: PavilionTrack };
+  createdAt: string;
+}
+
+export function normalizeMusicPavilionState(
+  roomId: string,
+  creatorId: string,
+  rawState: unknown
+): MusicPavilionState {
+  const s = (rawState && typeof rawState === 'object' ? rawState : {}) as Record<string, unknown>;
+  const rawQueue = Array.isArray(s.queue) ? s.queue : [];
+  const queue = rawQueue
+    .map((item) => normalizePavilionTrack(item))
+    .filter((t): t is PavilionTrack => t !== null);
+
+  const rawPersonas = Array.isArray(s.activePersonas) ? s.activePersonas : [];
+  const activePersonas: ActivePersonaEntry[] = rawPersonas
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      personaId: String(item.personaId || item._id || ''),
+      userId: String(item.userId || ''),
+      name: String(item.name || '旅人'),
+      displayName: String(item.displayName || item.name || '旅人'),
+      avatar: typeof item.avatar === 'string' && item.avatar ? item.avatar : DEFAULT_AVATAR_URL,
+      avatarFrame: typeof item.avatarFrame === 'string' ? item.avatarFrame : undefined,
+      title: typeof item.title === 'string' ? item.title : undefined,
+      sameNameNumber:
+        typeof item.sameNameNumber === 'number' ? item.sameNameNumber : undefined,
+      joinedAt: typeof item.joinedAt === 'string' ? item.joinedAt : undefined,
+    }))
+    .filter((p) => Boolean(p.personaId && p.userId));
+
+  const rawIdx = typeof s.currentIndex === 'number' ? s.currentIndex : -1;
+  const currentIndex = rawIdx >= 0 && rawIdx < queue.length ? rawIdx : queue.length > 0 ? 0 : -1;
+
+  return {
+    roomId: String(s.roomId || roomId),
+    creatorId: String(s.creatorId || creatorId || ''),
+    admins: Array.isArray(s.admins) ? s.admins.map(String) : [],
+    musicControlMode: normalizePermissionMode(s.musicControlMode, 'host_and_admin'),
+    volumeControlMode: normalizePermissionMode(s.volumeControlMode, 'host_and_admin'),
+    unifiedVolume: clampUnitVolume(
+      typeof s.unifiedVolume === 'number' ? s.unifiedVolume : DEFAULT_UNIFIED_VOLUME,
+      DEFAULT_UNIFIED_VOLUME
+    ),
+    loopMode: normalizeLoopMode(s.loopMode),
+    currentIndex,
+    isPlaying: Boolean(s.isPlaying),
+    baseTime: typeof s.baseTime === 'number' && Number.isFinite(s.baseTime) ? Math.max(0, s.baseTime) : 0,
+    updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
+    queue,
+    activePersonas,
+  };
+}
+
+function mapDbRoom(row: Record<string, unknown>): MusicPavilionRoom {
+  const persona = (row.personas && typeof row.personas === 'object'
+    ? row.personas
+    : null) as Record<string, unknown> | null;
+  const equipped = (persona?.equipped && typeof persona.equipped === 'object'
+    ? persona.equipped
+    : null) as Record<string, unknown> | null;
+  const id = String(row.id);
+  const creatorId = String(row.creator_user_id || '');
+  return {
+    _id: id,
+    name: String(row.name || '乐音阁'),
+    description: String(row.description || ''),
+    creatorId,
+    creatorPersonaId: row.creator_persona_id ? String(row.creator_persona_id) : undefined,
+    creatorName: String(persona?.display_name || persona?.name || '房主'),
+    creatorAvatar: String(persona?.avatar_url || ''),
+    creatorAvatarFrame: typeof equipped?.avatarFrame === 'string' ? equipped.avatarFrame : undefined,
+    isPublic: row.is_public !== false,
+    isActive: row.is_active !== false,
+    state: normalizeMusicPavilionState(id, creatorId, row.state),
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapDbMessage(row: Record<string, unknown>): MusicPavilionMessage {
+  const rawMeta =
+    row.metadata && typeof row.metadata === 'object'
+      ? (row.metadata as Record<string, unknown>)
+      : {};
+  const track = rawMeta.track ? normalizePavilionTrack(rawMeta.track) : null;
+  const rawType = String(row.msg_type || 'text');
+  return {
+    id: String(row.id),
+    roomId: String(row.room_id),
+    personaId: row.persona_id ? String(row.persona_id) : null,
+    sender: String(row.sender_name || '旅人'),
+    senderAvatar: row.sender_avatar ? String(row.sender_avatar) : '',
+    content: String(row.content || ''),
+    msgType:
+      rawType === 'music_card' || rawType === 'system' ? rawType : 'text',
+    metadata: track ? { track } : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+class MusicPavilionService {
+  private channels = new Map<string, RealtimeChannel>();
+  private presencePersonas = new Map<string, ActivePersonaEntry[]>();
+  private stateSnapshots = new Map<string, { creatorId: string; rawState: unknown }>();
+
+  async listRooms(): Promise<MusicPavilionRoom[]> {
+    const { data, error } = await supabase
+      .from('music_pavilion_rooms')
+      .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
+      .eq('is_active', true)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message || '获取乐音阁房间列表失败');
+    return (data || []).map((row) => mapDbRoom(row as Record<string, unknown>));
+  }
+
+  async getRoomDetails(roomId: string): Promise<MusicPavilionRoom | null> {
+    const { data, error } = await supabase
+      .from('music_pavilion_rooms')
+      .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
+      .eq('id', roomId)
+      .maybeSingle();
+    if (error) throw new Error(error.message || '获取乐音阁房间详情失败');
+    if (!data) return null;
+    return mapDbRoom(data as Record<string, unknown>);
+  }
+
+  async createRoom(params: {
+    name: string;
+    description?: string;
+    isPublic?: boolean;
+    personaId?: string;
+    musicControlMode?: RoomPermissionMode;
+    volumeControlMode?: RoomPermissionMode;
+  }): Promise<MusicPavilionRoom> {
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabase.auth.getUser();
+    if (authErr || !user) throw new Error('请先登录后再创建乐音阁房间');
+
+    const initialState = {
+      creatorId: user.id,
+      admins: [],
+      musicControlMode: params.musicControlMode || 'host_and_admin',
+      volumeControlMode: params.volumeControlMode || 'host_and_admin',
+      unifiedVolume: DEFAULT_UNIFIED_VOLUME,
+      loopMode: 'list',
+      currentIndex: -1,
+      isPlaying: false,
+      baseTime: 0,
+      updatedAt: Date.now(),
+      queue: [],
+      activePersonas: [],
+    };
+
+    const { data, error } = await supabase
+      .from('music_pavilion_rooms')
+      .insert({
+        name: params.name.trim(),
+        description: (params.description || '').trim(),
+        creator_user_id: user.id,
+        creator_persona_id: params.personaId || null,
+        is_public: params.isPublic !== false,
+        is_active: true,
+        state: initialState,
+      })
+      .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
+      .single();
+
+    if (error) throw new Error(error.message || '创建乐音阁房间失败');
+    return mapDbRoom(data as Record<string, unknown>);
+  }
+
+  async performAction(
+    roomId: string,
+    creatorId: string,
+    action: string,
+    payload: Record<string, unknown> = {}
+  ): Promise<MusicPavilionState> {
+    const { data, error } = await supabase.rpc('rpc_music_pavilion_action', {
+      p_room_id: roomId,
+      p_action: action,
+      p_payload: payload,
+    });
+    if (error) throw new Error(error.message || '乐音阁操作失败');
+    this.stateSnapshots.set(roomId, { creatorId, rawState: data });
+    return this.mergeWithPresence(roomId, creatorId, data);
+  }
+
+  async fetchMessages(roomId: string, limit = 80): Promise<MusicPavilionMessage[]> {
+    const { data, error } = await supabase
+      .from('music_pavilion_messages')
+      .select('id, room_id, persona_id, sender_name, sender_avatar, content, msg_type, metadata, created_at')
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) throw new Error(error.message || '获取乐音阁消息失败');
+    return (data || []).reverse().map((r) => mapDbMessage(r as Record<string, unknown>));
+  }
+
+  async sendMessage(params: {
+    roomId: string;
+    userId: string;
+    personaId?: string | null;
+    senderName: string;
+    senderAvatar?: string;
+    content: string;
+    msgType?: 'text' | 'system' | 'music_card';
+    metadata?: { track?: PavilionTrack };
+  }): Promise<void> {
+    const { error } = await supabase.from('music_pavilion_messages').insert({
+      room_id: params.roomId,
+      user_id: params.userId,
+      persona_id: params.personaId || null,
+      sender_name: params.senderName,
+      sender_avatar: params.senderAvatar || '',
+      content: params.content,
+      msg_type: params.msgType || 'text',
+      metadata: params.metadata || {},
+    });
+    if (error) throw new Error(error.message || '发送消息失败');
+  }
+
+  // ===== 账号级私有待播列表（严格去标识化，绝不返回 user_id/email/username/displayName） =====
+  async listPrivatePlaylists(): Promise<SanitizedPrivatePlaylist[]> {
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabase.auth.getUser();
+    if (authErr || !user) throw new Error('请先登录后再管理私有待播列表');
+
+    const { data, error } = await supabase
+      .from('music_pavilion_playlists')
+      .select('id, title, tracks, updated_at')
+      .eq('user_id', user.id)
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(error.message || '读取私有待播列表失败');
+    return (data || []).map((row) => sanitizePlaylistForUi(row as Record<string, unknown>));
+  }
+
+  async createPrivatePlaylist(
+    title: string,
+    tracks: PavilionTrack[]
+  ): Promise<SanitizedPrivatePlaylist> {
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabase.auth.getUser();
+    if (authErr || !user) throw new Error('请先登录后再保存待播列表');
+    const cleanTitle = title.trim();
+    if (!cleanTitle) throw new Error('请输入待播列表名称');
+
+    const { data, error } = await supabase
+      .from('music_pavilion_playlists')
+      .insert({
+        user_id: user.id,
+        title: cleanTitle.slice(0, 60),
+        tracks,
+        updated_at: new Date().toISOString(),
+      })
+      .select('id, title, tracks, updated_at')
+      .single();
+    if (error) throw new Error(error.message || '保存待播列表失败');
+    return sanitizePlaylistForUi(data as Record<string, unknown>);
+  }
+
+  async updatePrivatePlaylist(
+    id: string,
+    patch: { title?: string; tracks?: PavilionTrack[] }
+  ): Promise<SanitizedPrivatePlaylist> {
+    const updateBody: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (patch.title !== undefined) {
+      const clean = patch.title.trim();
+      if (!clean) throw new Error('待播列表名称不能为空');
+      updateBody.title = clean.slice(0, 60);
+    }
+    if (patch.tracks !== undefined) {
+      updateBody.tracks = patch.tracks;
+    }
+
+    const { data, error } = await supabase
+      .from('music_pavilion_playlists')
+      .update(updateBody)
+      .eq('id', id)
+      .select('id, title, tracks, updated_at')
+      .single();
+    if (error) throw new Error(error.message || '更新待播列表失败');
+    return sanitizePlaylistForUi(data as Record<string, unknown>);
+  }
+
+  async deletePrivatePlaylist(id: string): Promise<void> {
+    const { error } = await supabase
+      .from('music_pavilion_playlists')
+      .delete()
+      .eq('id', id);
+    if (error) throw new Error(error.message || '删除待播列表失败');
+  }
+
+  private mergeWithPresence(
+    roomId: string,
+    creatorId: string,
+    rawState: unknown
+  ): MusicPavilionState {
+    const normalized = normalizeMusicPavilionState(roomId, creatorId, rawState);
+    const presence = this.presencePersonas.get(roomId) || [];
+    if (normalized.activePersonas.length === 0 && presence.length > 0) {
+      return { ...normalized, activePersonas: presence };
+    }
+    return normalized;
+  }
+
+  async broadcastRoomClosed(roomId: string): Promise<void> {
+    const ch = this.channels.get(roomId);
+    if (!ch) return;
+    try {
+      await ch.send({
+        type: 'broadcast',
+        event: 'room-closed',
+        payload: { roomId, closedAt: Date.now() },
+      });
+    } catch {
+      // ignore teardown broadcast errors
+    }
+  }
+
+  subscribeRoom(
+    roomId: string,
+    creatorId: string,
+    initialPersona: ActivePersonaEntry,
+    handlers: {
+      onStateChange: (state: MusicPavilionState) => void;
+      onRoomClosed: () => void;
+      onMessage: (msg: MusicPavilionMessage) => void;
+    }
+  ): () => void {
+    if (!isSupabaseConfigured || !roomId) return () => {};
+    this.unsubscribeRoom(roomId);
+
+    const presenceKey = `${initialPersona.userId}:${initialPersona.personaId}`;
+    const channel = supabase.channel(`music-pavilion:${roomId}`, {
+      config: { presence: { key: presenceKey } },
+    });
+
+    const emitState = () => {
+      const snap = this.stateSnapshots.get(roomId);
+      if (!snap) return;
+      handlers.onStateChange(this.mergeWithPresence(roomId, snap.creatorId, snap.rawState));
+    };
+
+    channel
+      .on('broadcast', { event: 'room-closed' }, () => {
+        handlers.onRoomClosed();
+      })
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'music_pavilion_rooms',
+          filter: `id=eq.${roomId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Record<string, unknown>;
+          if (updated.is_active === false) {
+            handlers.onRoomClosed();
+            return;
+          }
+          this.stateSnapshots.set(roomId, {
+            creatorId: String(updated.creator_user_id || creatorId),
+            rawState: updated.state,
+          });
+          emitState();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'music_pavilion_rooms',
+          filter: `id=eq.${roomId}`,
+        },
+        () => handlers.onRoomClosed()
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'music_pavilion_messages',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          handlers.onMessage(mapDbMessage(payload.new as Record<string, unknown>));
+        }
+      )
+      .on('presence', { event: 'sync' }, () => {
+        const presenceState = channel.presenceState<ActivePersonaEntry>();
+        const list: ActivePersonaEntry[] = [];
+        const seen = new Set<string>();
+        Object.values(presenceState).forEach((entries) => {
+          entries.forEach((item) => {
+            if (!item?.userId || !item?.personaId) return;
+            const k = `${item.userId}:${item.personaId}`;
+            if (seen.has(k)) return;
+            seen.add(k);
+            list.push(item);
+          });
+        });
+        this.presencePersonas.set(roomId, list);
+        emitState();
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({ ...initialPersona, joinedAt: new Date().toISOString() });
+        }
+      });
+
+    this.channels.set(roomId, channel);
+    return () => this.unsubscribeRoom(roomId);
+  }
+
+  unsubscribeRoom(roomId: string) {
+    const ch = this.channels.get(roomId);
+    if (ch) {
+      try {
+        void ch.untrack();
+      } catch {
+        // ignore
+      }
+      void supabase.removeChannel(ch);
+      this.channels.delete(roomId);
+    }
+    this.presencePersonas.delete(roomId);
+    this.stateSnapshots.delete(roomId);
+  }
+}
+
+export const musicPavilionService = new MusicPavilionService();

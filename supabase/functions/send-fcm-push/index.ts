@@ -1,0 +1,522 @@
+// supabase/functions/send-fcm-push/index.ts
+// Supabase Edge Function：使用 FCM HTTP v1 API 向目标用户的 Android 设备发送系统推送
+// 部署命令：supabase functions deploy send-fcm-push --no-verify-jwt=false
+// 必需 Secrets：
+//   FIREBASE_SERVICE_ACCOUNT_JSON（完整 Firebase Admin 服务账号 JSON）
+//   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY（Supabase 平台自动注入）
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+interface ServiceAccount {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+}
+
+interface PushPayloadRequest {
+  targetUserIds?: string[];
+  targetUserId?: string;
+  title?: string;
+  body?: string;
+  data?: Record<string, unknown>;
+  roomId?: string;
+  voiceRoomId?: string;
+  musicPavilionRoomId?: string;
+  senderPersonaId?: string;
+  targetPersonaId?: string;
+  messageId?: string;
+  tag?: string;
+  url?: string;
+  type?: string;
+  openMailbox?: boolean;
+}
+
+interface CachedAccessToken {
+  accessToken: string;
+  expiresAtMs: number;
+  projectId: string;
+}
+
+let cachedOAuth: CachedAccessToken | null = null;
+
+function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  const allowlistRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
+  if (allowlistRaw) {
+    const allowed = allowlistRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return allowed.includes(origin);
+  }
+  return (
+    origin.startsWith('https://') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('http://127.0.0.1') ||
+    origin === 'capacitor://localhost' ||
+    origin === 'ionic://localhost' ||
+    origin === 'tauri://localhost'
+  );
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin');
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+  if (origin && isAllowedOrigin(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
+
+function jsonRes(req: Request, payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      ...buildCorsHeaders(req),
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  });
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+function base64UrlEncode(input: Uint8Array | string): string {
+  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function pemToArrayBuffer(pem: string): ArrayBuffer {
+  // 关键兼容：防止环境变量中的字面量 "\\n" 转义导致 RSA 私钥导入失败
+  const normalized = pem.replace(/\\n/g, '\n');
+  const stripped = normalized
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const binary = atob(stripped);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function parseServiceAccount(): ServiceAccount {
+  const raw = (Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON') ?? '').trim();
+  if (!raw) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON secret is not configured');
+  }
+  const parsed = JSON.parse(raw) as Partial<ServiceAccount>;
+  if (!parsed.project_id || !parsed.client_email || !parsed.private_key) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing project_id, client_email, or private_key');
+  }
+  return {
+    project_id: parsed.project_id.trim(),
+    client_email: parsed.client_email.trim(),
+    private_key: parsed.private_key.replace(/\\n/g, '\n'),
+    token_uri: (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim(),
+  };
+}
+
+async function getGoogleAccessToken(sa: ServiceAccount): Promise<string> {
+  const nowMs = Date.now();
+  if (
+    cachedOAuth &&
+    cachedOAuth.projectId === sa.project_id &&
+    nowMs < cachedOAuth.expiresAtMs - 5 * 60_000
+  ) {
+    return cachedOAuth.accessToken;
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claimSet = base64UrlEncode(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })
+  );
+  const unsignedJwt = `${header}.${claimSet}`;
+
+  const cryptoKey = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(sa.private_key),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    new TextEncoder().encode(unsignedJwt)
+  );
+  const assertion = `${unsignedJwt}.${base64UrlEncode(new Uint8Array(signature))}`;
+
+  const tokenResp = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+
+  if (!tokenResp.ok) {
+    const errText = await tokenResp.text().catch(() => '');
+    throw new Error(`OAuth2 token exchange failed (${tokenResp.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const tokenJson = (await tokenResp.json()) as { access_token?: string; expires_in?: number };
+  if (!tokenJson.access_token) {
+    throw new Error('OAuth2 token response missing access_token');
+  }
+
+  const expiresInSec =
+    typeof tokenJson.expires_in === 'number' && Number.isFinite(tokenJson.expires_in)
+      ? tokenJson.expires_in
+      : 3600;
+
+  cachedOAuth = {
+    accessToken: tokenJson.access_token,
+    expiresAtMs: nowMs + expiresInSec * 1000,
+    projectId: sa.project_id,
+  };
+  return tokenJson.access_token;
+}
+
+function sanitizeInternalUrl(raw: unknown, fallback = '/chat'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return fallback;
+  }
+  if (/[\r\n\0]/.test(trimmed)) return fallback;
+  return trimmed.slice(0, 300);
+}
+
+function isInvalidTokenError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 404) return false;
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?: {
+        status?: string;
+        message?: string;
+        details?: Array<{ errorCode?: string }>;
+      };
+    };
+    const details = parsed?.error?.details || [];
+    for (const d of details) {
+      if (d?.errorCode === 'UNREGISTERED' || d?.errorCode === 'INVALID_ARGUMENT') {
+        return true;
+      }
+    }
+    const statusStr = String(parsed?.error?.status || '');
+    const msg = String(parsed?.error?.message || '').toLowerCase();
+    if (
+      statusStr === 'UNREGISTERED' ||
+      statusStr === 'NOT_FOUND' ||
+      msg.includes('not registered') ||
+      msg.includes('invalid registration token') ||
+      msg.includes('registration token is not a valid fcm')
+    ) {
+      return true;
+    }
+  } catch {
+    const lower = bodyText.toLowerCase();
+    return lower.includes('unregistered') || lower.includes('invalid registration token');
+  }
+  return false;
+}
+
+function toStringDataMap(raw: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string') {
+      out[k] = v.slice(0, 512);
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: buildCorsHeaders(req) });
+  }
+  if (req.method !== 'POST') {
+    return jsonRes(req, { error: 'Method not allowed' }, 405);
+  }
+
+  try {
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim();
+    const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+    const publishableKey =
+      (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim() ||
+      (Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '').trim();
+
+    if (!supabaseUrl || !serviceRoleKey) {
+      return jsonRes(req, { error: 'Server Supabase configuration missing' }, 500);
+    }
+
+    const authHeader = (req.headers.get('Authorization') ?? '').trim();
+    if (!authHeader.startsWith('Bearer ')) {
+      return jsonRes(req, { error: 'Missing Authorization Bearer header' }, 401);
+    }
+    const bearerToken = authHeader.slice(7).trim();
+    if (!bearerToken) {
+      return jsonRes(req, { error: 'Empty bearer token' }, 401);
+    }
+
+    const isServiceCaller = timingSafeEqualStr(bearerToken, serviceRoleKey);
+    const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    let callerUserId: string | null = null;
+    if (!isServiceCaller) {
+      if (!publishableKey) {
+        return jsonRes(req, { error: 'Server auth verification unavailable' }, 500);
+      }
+      const userClient = createClient(supabaseUrl, publishableKey, {
+        global: { headers: { Authorization: authHeader } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const {
+        data: { user },
+        error: authError,
+      } = await userClient.auth.getUser();
+      if (authError || !user) {
+        return jsonRes(req, { error: 'Unauthorized' }, 401);
+      }
+      callerUserId = user.id;
+    }
+
+    const body = (await req.json().catch(() => null)) as PushPayloadRequest | null;
+    if (!body || typeof body !== 'object') {
+      return jsonRes(req, { error: 'Invalid JSON body' }, 400);
+    }
+
+    const rawTargets = Array.isArray(body.targetUserIds)
+      ? body.targetUserIds
+      : body.targetUserId
+        ? [body.targetUserId]
+        : [];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const targetUserIds = Array.from(
+      new Set(
+        rawTargets
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => uuidRegex.test(id))
+      )
+    );
+
+    if (targetUserIds.length === 0) {
+      return jsonRes(req, { error: 'targetUserIds must contain at least one valid UUID' }, 400);
+    }
+
+    const maxTargets = isServiceCaller ? 200 : 20;
+    if (targetUserIds.length > maxTargets) {
+      return jsonRes(req, { error: `Too many targets (max ${maxTargets})` }, 400);
+    }
+
+    const title = (typeof body.title === 'string' ? body.title.trim() : '').slice(0, 120) || '万物阁新消息';
+    const messageBody = (typeof body.body === 'string' ? body.body.trim() : '').slice(0, 400) || '点击查看详情';
+    const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
+    const voiceRoomId = typeof body.voiceRoomId === 'string' ? body.voiceRoomId.trim() : '';
+    const musicPavilionRoomId =
+      typeof body.musicPavilionRoomId === 'string' ? body.musicPavilionRoomId.trim() : '';
+    const senderPersonaId = typeof body.senderPersonaId === 'string' ? body.senderPersonaId.trim() : '';
+    const targetPersonaId = typeof body.targetPersonaId === 'string' ? body.targetPersonaId.trim() : '';
+    const messageId = typeof body.messageId === 'string' ? body.messageId.trim() : '';
+    const msgType = typeof body.type === 'string' ? body.type.trim().slice(0, 40) : 'chat';
+    const openMailbox = Boolean(body.openMailbox);
+    const defaultUrl = musicPavilionRoomId
+      ? `/music-pavilion/${encodeURIComponent(musicPavilionRoomId)}`
+      : voiceRoomId
+        ? `/voice-room/${encodeURIComponent(voiceRoomId)}`
+        : senderPersonaId && (msgType === 'dm' || msgType === 'private')
+          ? `/private-chat/${encodeURIComponent(senderPersonaId)}`
+          : roomId
+            ? `/chat/${encodeURIComponent(roomId)}`
+            : '/chat';
+    const safeUrl = sanitizeInternalUrl(body.url, defaultUrl);
+    const tag =
+      (typeof body.tag === 'string' ? body.tag.trim().slice(0, 120) : '') ||
+      (roomId ? `room-${roomId}` : senderPersonaId ? `dm-${senderPersonaId}` : 'omnige-push');
+
+    // 对普通已登录用户调用方做基本授权边界校验，避免任意向无关账号滥刷推送
+    if (!isServiceCaller && callerUserId) {
+      const isSelfOnly = targetUserIds.length === 1 && targetUserIds[0] === callerUserId;
+      if (!isSelfOnly) {
+        let authorized = false;
+
+        if (roomId && uuidRegex.test(roomId)) {
+          const { data: membership } = await adminClient
+            .from('room_members')
+            .select('user_id')
+            .eq('room_id', roomId)
+            .eq('user_id', callerUserId)
+            .limit(1)
+            .maybeSingle();
+          if (membership) {
+            authorized = true;
+          }
+        }
+
+        if (!authorized && senderPersonaId && uuidRegex.test(senderPersonaId)) {
+          const { data: ownPersona } = await adminClient
+            .from('personas')
+            .select('id, user_id')
+            .eq('id', senderPersonaId)
+            .eq('user_id', callerUserId)
+            .maybeSingle();
+          if (ownPersona) {
+            authorized = true;
+          }
+        }
+
+        if (!authorized) {
+          return jsonRes(
+            req,
+            { error: 'Caller is not authorized to push to specified targets' },
+            403
+          );
+        }
+      }
+    }
+
+    // 查询目标用户有效的 Android 推送 Token
+    const { data: tokenRows, error: tokenErr } = await adminClient
+      .from('push_tokens')
+      .select('id, user_id, token')
+      .in('user_id', targetUserIds)
+      .eq('platform', 'android')
+      .eq('is_active', true);
+
+    if (tokenErr) {
+      return jsonRes(req, { error: `Failed to query push tokens: ${tokenErr.message}` }, 500);
+    }
+
+    if (!tokenRows || tokenRows.length === 0) {
+      return jsonRes(req, { success: true, sent: 0, failed: 0, removedInvalid: 0, reason: 'no_tokens' });
+    }
+
+    const sa = parseServiceAccount();
+    const accessToken = await getGoogleAccessToken(sa);
+    const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+
+    const extraData =
+      body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : {};
+    const dataMap = toStringDataMap({
+      ...extraData,
+      url: safeUrl,
+      type: msgType,
+      tag,
+      openMailbox: openMailbox ? '1' : '0',
+      ...(roomId ? { roomId } : {}),
+      ...(voiceRoomId ? { voiceRoomId } : {}),
+      ...(musicPavilionRoomId ? { musicPavilionRoomId } : {}),
+      ...(senderPersonaId ? { senderPersonaId } : {}),
+      ...(targetPersonaId ? { targetPersonaId } : {}),
+      ...(messageId ? { messageId } : {}),
+    });
+
+    let sent = 0;
+    let failed = 0;
+    const staleTokenIds: string[] = [];
+
+    for (const row of tokenRows) {
+      const fcmBody = {
+        message: {
+          token: row.token,
+          notification: {
+            title,
+            body: messageBody,
+          },
+          data: dataMap,
+          android: {
+            priority: 'HIGH',
+            notification: {
+              channel_id: 'omnige_chat_channel_v2',
+              icon: 'ic_stat_omnige',
+              color: '#0EA5E9',
+              tag,
+              default_sound: true,
+              visibility: 'PUBLIC',
+            },
+          },
+        },
+      };
+
+      try {
+        const resp = await fetch(fcmEndpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+          body: JSON.stringify(fcmBody),
+        });
+
+        if (resp.ok) {
+          sent += 1;
+        } else {
+          failed += 1;
+          const errText = await resp.text().catch(() => '');
+          if (isInvalidTokenError(resp.status, errText)) {
+            staleTokenIds.push(row.id);
+          }
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+
+    // 自动清理已失效/已卸载设备的 Token
+    let removedInvalid = 0;
+    if (staleTokenIds.length > 0) {
+      const { error: delErr } = await adminClient
+        .from('push_tokens')
+        .delete()
+        .in('id', staleTokenIds);
+      if (!delErr) {
+        removedInvalid = staleTokenIds.length;
+      }
+    }
+
+    return jsonRes(req, {
+      success: true,
+      sent,
+      failed,
+      removedInvalid,
+      totalTokens: tokenRows.length,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Internal server error';
+    return jsonRes(req, { error: msg }, 500);
+  }
+});

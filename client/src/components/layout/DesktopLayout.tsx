@@ -23,6 +23,7 @@ import {
   Users,
   UserPlus,
   Mail,
+  Disc3,
   LogOut,
   Settings,
   User as UserIcon,
@@ -120,6 +121,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/changelog') return t('nav.changelogTitle');
     if (path === '/voice-rooms') return t('nav.voiceRoomsTitle');
     if (path.startsWith('/voice-room/')) return t('nav.voiceRoomActiveTitle');
+    if (path === '/music-pavilion' || path.startsWith('/music-pavilion/')) return t('nav.musicPavilionTitle');
     return t('common.appName');
   }, [location.pathname, t]);
 
@@ -133,6 +135,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     if (path === '/search') return t('nav.searchDesc');
     if (path === '/voice-rooms') return t('nav.voiceRoomsDesc');
     if (path.startsWith('/voice-room/')) return t('nav.voiceRoomActiveDesc');
+    if (path === '/music-pavilion' || path.startsWith('/music-pavilion/')) return t('nav.musicPavilionDesc');
     return t('nav.defaultDesc');
   }, [location.pathname, t]);
 
@@ -254,6 +257,11 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         name: t('nav.voiceRooms'),
         path: '/voice-rooms',
         icon: <Mic className="w-5 h-5" />,
+      },
+      {
+        name: t('nav.musicPavilion'),
+        path: '/music-pavilion',
+        icon: <Disc3 className="w-5 h-5" />,
       },
       {
         name: t('nav.search'),
@@ -746,6 +754,22 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             >
               <Mic className="w-4 h-4 shrink-0" />
               <span className="hidden lg:inline">{t('nav.voiceRooms')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/music-pavilion')}
+              className={`flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
+                isChatRoute ? 'py-1' : 'py-1.5'
+              } ${
+                location.pathname === '/music-pavilion' || location.pathname.startsWith('/music-pavilion/')
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'bg-indigo-50 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-slate-700'
+              }`}
+              title={t('nav.musicPavilionTitle')}
+            >
+              <Disc3 className="w-4 h-4 shrink-0" />
+              <span className="hidden lg:inline">{t('nav.musicPavilion')}</span>
             </button>
 
             <button

@@ -8,6 +8,13 @@ import {
   parseExistingVersionCode,
   resolveNextAndroidVersionCode,
 } from './androidVersionHelper.mjs';
+import {
+  buildFcmAccentColorXml,
+  mergePushNotificationsCapConfig,
+  patchAppBuildGradleForFcm,
+  patchManifestForFcm,
+  patchRootBuildGradleForFcm,
+} from './fcmAndroidConfigHelper.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,6 +77,12 @@ if (fs.existsSync(appGradlePath)) {
     );
   }
 
+  const appFcmPatched = patchAppBuildGradleForFcm(gradle);
+  if (appFcmPatched.changed) {
+    gradle = appFcmPatched.content;
+    console.log('✅ [configure-android] Added conditional com.google.gms.google-services plugin block to android/app/build.gradle');
+  }
+
   fs.writeFileSync(appGradlePath, gradle, 'utf-8');
   if (resolved.reason === 'preserved') {
     console.log(
@@ -85,6 +98,17 @@ if (fs.existsSync(appGradlePath)) {
     );
   } else {
     console.log(`✅ [configure-android] Updated build.gradle (versionName=${rawVersion}, versionCode=${versionCode})`);
+  }
+}
+
+// 1b. Patch root android/build.gradle with Google Services Gradle plugin classpath (idempotent)
+const rootGradlePath = path.join(androidDir, 'build.gradle');
+if (fs.existsSync(rootGradlePath)) {
+  const rawRootGradle = fs.readFileSync(rootGradlePath, 'utf-8');
+  const rootFcmPatched = patchRootBuildGradleForFcm(rawRootGradle);
+  if (rootFcmPatched.changed) {
+    fs.writeFileSync(rootGradlePath, rootFcmPatched.content, 'utf-8');
+    console.log('✅ [configure-android] Added com.google.gms:google-services classpath to android/build.gradle');
   }
 }
 
@@ -181,6 +205,13 @@ if (fs.existsSync(manifestPath)) {
       manifestChanged = true;
       console.log('✅ [configure-android] Added LocalNotifications default_icon meta-data to AndroidManifest.xml');
     }
+  }
+
+  const fcmManifestPatched = patchManifestForFcm(manifest);
+  if (fcmManifestPatched.changed) {
+    manifest = fcmManifestPatched.content;
+    manifestChanged = true;
+    console.log('✅ [configure-android] Added FCM default notification icon/color/channel meta-data to AndroidManifest.xml');
   }
 
   // Guard against hardcoded numeric com.google.android.gms.version values (e.g. 12451000) causing GMS mismatch crashes
@@ -361,6 +392,7 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String ACTION_PLAY = "com.omnige.app.action.MEDIA_PLAY";
     public static final String ACTION_PAUSE = "com.omnige.app.action.MEDIA_PAUSE";
     public static final String ACTION_SEEK = "com.omnige.app.action.MEDIA_SEEK";
+    public static final String ACTION_SET_VOLUME = "com.omnige.app.action.MEDIA_SET_VOLUME";
     public static final String ACTION_PREV = "com.omnige.app.action.MEDIA_PREV";
     public static final String ACTION_NEXT = "com.omnige.app.action.MEDIA_NEXT";
     public static final String ACTION_STOP = "com.omnige.app.action.MEDIA_STOP";
@@ -378,6 +410,7 @@ public class MediaPlaybackForegroundService extends Service {
     public static final String EXTRA_USE_NATIVE_AUDIO = "useNativeAudio";
     public static final String EXTRA_FORCE_RELOAD = "forceReloadAudio";
     public static final String EXTRA_SEEK_SECONDS = "seekSeconds";
+    public static final String EXTRA_VOLUME = "volume";
     public static final String EXTRA_SESSION_SEQ = "sessionSeq";
     public static final String EXTRA_STARTED_AS_FOREGROUND = "startedAsForeground";
 
@@ -426,6 +459,7 @@ public class MediaPlaybackForegroundService extends Service {
     private boolean notificationPosted = false;
     private long lastMetadataDurationMs = -1L;
     private long lastSessionPositionSyncAtMs = 0L;
+    private volatile float currentVolume = 0.45f;
 
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = new AudioManager.OnAudioFocusChangeListener() {
         @Override
@@ -444,14 +478,15 @@ public class MediaPlaybackForegroundService extends Service {
                     break;
                 case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
                     try {
-                        mediaPlayer.setVolume(0.25f, 0.25f);
+                        float ducked = Math.min(currentVolume, currentVolume * 0.35f);
+                        mediaPlayer.setVolume(ducked, ducked);
                     } catch (IllegalStateException ignored) {
                         // ignore
                     }
                     break;
                 case AudioManager.AUDIOFOCUS_GAIN:
                     try {
-                        mediaPlayer.setVolume(1.0f, 1.0f);
+                        mediaPlayer.setVolume(currentVolume, currentVolume);
                     } catch (IllegalStateException ignored) {
                         // ignore
                     }
@@ -674,6 +709,18 @@ public class MediaPlaybackForegroundService extends Service {
         if (ACTION_SEEK.equals(action)) {
             double seekSec = Math.max(0.0, intent.getDoubleExtra(EXTRA_SEEK_SECONDS, 0.0));
             seekToPosition(seekSec, false);
+            return START_STICKY;
+        }
+        if (ACTION_SET_VOLUME.equals(action)) {
+            float rawVol = intent.getFloatExtra(EXTRA_VOLUME, currentVolume);
+            currentVolume = Math.max(0.0f, Math.min(1.0f, rawVol));
+            if (mediaPlayer != null) {
+                try {
+                    mediaPlayer.setVolume(currentVolume, currentVolume);
+                } catch (IllegalStateException ignored) {
+                    // ignore
+                }
+            }
             return START_STICKY;
         }
         if (ACTION_TOGGLE_PLAY_PAUSE.equals(action)) {
@@ -907,6 +954,7 @@ public class MediaPlaybackForegroundService extends Service {
                     if (autoStart || currentIsPlaying) {
                         requestAudioFocusForNativePlayer();
                         try {
+                            player.setVolume(currentVolume, currentVolume);
                             player.start();
                             currentIsPlaying = true;
                             MediaPlaybackPlugin.setPlaybackActive(true);
@@ -1820,6 +1868,7 @@ public class MediaPlaybackPlugin extends Plugin {
     private static final String PREFS_PERMISSIONS = "omnige_perm_prefs";
     private static volatile WeakReference<MediaPlaybackPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean playbackActive = false;
+    private static volatile boolean pipSuppressed = false;
     private static volatile long activeSessionSeq = 0L;
     private static volatile PluginCall pendingNotificationPermissionCall = null;
     private static volatile PluginCall pendingAppPermissionCall = null;
@@ -1831,6 +1880,15 @@ public class MediaPlaybackPlugin extends Plugin {
 
     public static boolean isPlaybackActive() {
         return playbackActive;
+    }
+
+    public static boolean isPipSuppressed() {
+        return pipSuppressed;
+    }
+
+    public static void setPipSuppressed(boolean suppressed) {
+        pipSuppressed = suppressed;
+        syncActivityPipParams();
     }
 
     public static void setPlaybackActive(boolean active) {
@@ -2356,6 +2414,28 @@ public class MediaPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setVolume(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        float volume = (float) Math.max(0.0, Math.min(1.0, safeDouble(call, "volume", 0.45)));
+        Intent intent = new Intent(ctx, MediaPlaybackForegroundService.class);
+        intent.setAction(MediaPlaybackForegroundService.ACTION_SET_VOLUME);
+        intent.putExtra(MediaPlaybackForegroundService.EXTRA_VOLUME, volume);
+        dispatchServiceIntent(ctx, intent, false);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setPipSuppressed(PluginCall call) {
+        boolean suppressed = Boolean.TRUE.equals(call.getBoolean("suppressed", false));
+        setPipSuppressed(suppressed);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void stop(PluginCall call) {
         setPlaybackActive(false);
         activeSessionSeq = activeSessionSeq + 1L;
@@ -2726,6 +2806,8 @@ import android.util.Rational;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.lang.reflect.Method;
@@ -2841,8 +2923,9 @@ public class MainActivity extends BridgeActivity {
 
         if (Build.VERSION.SDK_INT >= 31) {
             try {
+                boolean allowAutoEnter = playing && !MediaPlaybackPlugin.isPipSuppressed() && !isImeVisible();
                 Method setAutoEnter = builder.getClass().getMethod("setAutoEnterEnabled", boolean.class);
-                setAutoEnter.invoke(builder, playing);
+                setAutoEnter.invoke(builder, allowAutoEnter);
             } catch (Exception ignored) {
                 // ignore on unsupported SDKs
             }
@@ -2872,9 +2955,22 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    public boolean isImeVisible() {
+        try {
+            if (getWindow() == null) return false;
+            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(getWindow().getDecorView());
+            if (insets == null) return false;
+            return insets.isVisible(WindowInsetsCompat.Type.ime());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public boolean enterOmniGePictureInPicture(boolean force) {
         if (!isPipSupported() || isFinishing() || isDestroyed()) return false;
-        if (!force && !MediaPlaybackPlugin.isPlaybackActive()) return false;
+        if (!force && (!MediaPlaybackPlugin.isPlaybackActive() || MediaPlaybackPlugin.isPipSuppressed() || isImeVisible())) {
+            return false;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
             return true;
         }
@@ -2992,7 +3088,12 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (MediaPlaybackPlugin.isPlaybackActive() && isPipSupported()) {
+        if (
+            MediaPlaybackPlugin.isPlaybackActive() &&
+            !MediaPlaybackPlugin.isPipSuppressed() &&
+            !isImeVisible() &&
+            isPipSupported()
+        ) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPictureInPictureMode()) {
                 enterOmniGePictureInPicture(false);
             }
@@ -3193,8 +3294,24 @@ if (!googleWebClientId) {
   // Sync effective GoogleAuth & LocalNotifications options into android/app/src/main/assets/capacitor.config.json
   const syncedCapConfigPath = path.join(androidDir, 'app', 'src', 'main', 'assets', 'capacitor.config.json');
   if (fs.existsSync(syncedCapConfigPath)) {
+    // Ensure @color/omnige_notif_accent exists for FCM default_notification_color without duplicate defs
+    const omnigeColorsXmlPath = path.join(valuesDir, 'omnige_colors.xml');
+    let hasOmnigeAccentColor = false;
+    for (const entry of fs.readdirSync(valuesDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.xml')) continue;
+      const xmlContent = fs.readFileSync(path.join(valuesDir, entry.name), 'utf-8');
+      if (/name="omnige_notif_accent"/.test(xmlContent)) {
+        hasOmnigeAccentColor = true;
+        break;
+      }
+    }
+    if (!hasOmnigeAccentColor) {
+      fs.writeFileSync(omnigeColorsXmlPath, buildFcmAccentColorXml(), 'utf-8');
+      console.log('✅ [configure-android] Created values/omnige_colors.xml with omnige_notif_accent');
+    }
+
     try {
-      const capConfig = JSON.parse(fs.readFileSync(syncedCapConfigPath, 'utf-8'));
+      let capConfig = JSON.parse(fs.readFileSync(syncedCapConfigPath, 'utf-8'));
       capConfig.plugins = capConfig.plugins || {};
       capConfig.plugins.LocalNotifications = {
         ...(capConfig.plugins.LocalNotifications || {}),
@@ -3208,8 +3325,9 @@ if (!googleWebClientId) {
         serverClientId: googleWebClientId,
         forceCodeForRefreshToken: false,
       };
+      capConfig = mergePushNotificationsCapConfig(capConfig);
       fs.writeFileSync(syncedCapConfigPath, `${JSON.stringify(capConfig, null, 2)}\n`, 'utf-8');
-      console.log('✅ [configure-android] Synced LocalNotifications & GoogleAuth into assets/capacitor.config.json');
+      console.log('✅ [configure-android] Synced LocalNotifications, PushNotifications & GoogleAuth into assets/capacitor.config.json');
     } catch (err) {
       console.warn('⚠️ [configure-android] Failed to update assets/capacitor.config.json:', err);
     }

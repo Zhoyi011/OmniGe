@@ -23,6 +23,7 @@ import {
   Users,
   UserPlus,
   Mail,
+  Disc3,
   Menu,
   Home,
   MessageCircle,
@@ -327,6 +328,12 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             color: 'from-violet-500 to-fuchsia-500',
           },
           {
+            icon: <Disc3 className="w-4 h-4" />,
+            label: t('nav.musicPavilionTitle'),
+            action: 'musicPavilion',
+            color: 'from-indigo-500 to-cyan-500',
+          },
+          {
             icon: <BookOpen className="w-4 h-4" />,
             label: t('nav.moxiangge'),
             action: 'novel',
@@ -439,6 +446,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         case 'voiceRooms':
           navigate('/voice-rooms');
           break;
+        case 'musicPavilion':
+          navigate('/music-pavilion');
+          break;
         case 'shop':
           navigate('/shop');
           break;
@@ -518,6 +528,20 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
 
             <button
               type="button"
+              onClick={() => navigate('/music-pavilion')}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition ${
+                location.pathname === '/music-pavilion' || location.pathname.startsWith('/music-pavilion/')
+                  ? 'text-indigo-500 bg-indigo-100 dark:bg-indigo-900/30'
+                  : 'text-slate-500 dark:text-slate-300 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-slate-800'
+              }`}
+              title={t('nav.musicPavilionTitle')}
+              aria-label={t('nav.musicPavilionTitle')}
+            >
+              <Disc3 className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowSideMenu(true)}
               className="menu-trigger tour-mobile-menu-btn min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 dark:text-slate-300 hover:text-sky-600 rounded-xl hover:bg-sky-50 dark:hover:bg-slate-800 transition relative"
               title={t('nav.menu')}
@@ -570,7 +594,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
           hideBottomNav ||
           location.pathname.startsWith('/chat/') ||
           location.pathname.startsWith('/private-chat/') ||
-          location.pathname.startsWith('/voice-room/')
+          location.pathname.startsWith('/voice-room/') ||
+          location.pathname.startsWith('/music-pavilion/')
             ? 'overflow-hidden'
             : 'overflow-y-auto overscroll-y-contain'
         }`}
@@ -583,7 +608,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         !hideBottomNav &&
         !location.pathname.startsWith('/chat/') &&
         !location.pathname.startsWith('/private-chat/') &&
-        !location.pathname.startsWith('/voice-room/') && (
+        !location.pathname.startsWith('/voice-room/') &&
+        !location.pathname.startsWith('/music-pavilion/') && (
         <nav
           className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-t border-sky-100/80 dark:border-slate-800 z-20 tour-mobile-tabs shadow-lg shadow-sky-900/5"
           style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}

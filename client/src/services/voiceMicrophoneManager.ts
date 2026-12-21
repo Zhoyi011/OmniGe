@@ -19,7 +19,7 @@ export class VoiceMicrophoneManager {
    * 尝试开麦目标麦位时，若同账号其他麦位正处于未静音状态，自动将旧麦位静音并提示。
    */
   async enforceSingleMicrophone(
-    seats: Array<Pick<VoiceSeat, 'index' | 'persona' | 'userId' | 'muted'> & { index: number | string }>,
+    seats: Array<Pick<VoiceSeat, 'persona' | 'userId' | 'muted'> & { index: number | string }>,
     targetSeatIndex: number | string,
     targetMuted: boolean
   ): Promise<boolean> {

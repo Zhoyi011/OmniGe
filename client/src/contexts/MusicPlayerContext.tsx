@@ -60,6 +60,18 @@ import {
   type PipTierPreference,
 } from '../utils/pipHelpers';
 import { openLink } from '../utils/openLink';
+import { voiceApi } from '../services/api';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import {
+  clampVolume,
+  extractVoiceRoomIdFromRoute,
+  isEditableInputTarget,
+  readUnifiedVolume,
+  shouldCleanupGlobalMusicForRoom,
+  shouldSuppressAutoPip,
+  subscribeUnifiedVolume,
+  writeUnifiedVolume,
+} from '../utils/voiceRoomHelpers';
 
 export interface GlobalMusicTrack {
   id?: string;
@@ -115,6 +127,8 @@ interface MusicPlayerContextValue {
   currentQueueIndex: number;
   canPlayNext: boolean;
   canPlayPrevious: boolean;
+  volume: number;
+  isMuted: boolean;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   getTrackKey: (track: Pick<GlobalMusicTrack, 'videoUrl' | 'platform' | 'id'>) => string;
@@ -124,6 +138,8 @@ interface MusicPlayerContextValue {
   playPrevious: () => void;
   togglePlayPause: () => void;
   seekTo: (seconds: number) => void;
+  setVolume: (nextVolume: number) => void;
+  toggleMute: () => void;
   stopAndClose: () => void;
   setLyricsOpen: (open: boolean) => void;
   toggleLyricsOpen: () => void;
@@ -220,9 +236,13 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const navigate = useNavigate();
   const location = useLocation();
   const { openQuickByok } = useByokPrompt();
+  const { isKeyboardOpen } = useKeyboardHeight();
 
   const [currentTrack, setCurrentTrack] = useState<GlobalMusicTrack | null>(null);
   const [origin, setOrigin] = useState<PlaybackOrigin | null>(null);
+  const [volume, setVolumeState] = useState<number>(() => readUnifiedVolume());
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [isInputFocused, setIsInputFocused] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -538,12 +558,119 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const currentTrackRef = useRef(currentTrack);
   const isPlayingRef = useRef(isPlaying);
+  const originRef = useRef(origin);
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
   useEffect(() => {
     currentTrackRef.current = currentTrack;
   }, [currentTrack]);
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+  useEffect(() => {
+    originRef.current = origin;
+  }, [origin]);
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  const applyVolumeToActiveOutputs = useCallback(
+    (rawVol: number, muted: boolean) => {
+      const effectiveVol = muted ? 0 : clampVolume(rawVol);
+      const el = audioRef.current;
+      if (el) {
+        el.volume = effectiveVol;
+        el.muted = muted;
+      }
+      if (currentTrackRef.current?.platform === 'youtube') {
+        if (muted) {
+          postYouTubeCommand('mute');
+        } else {
+          postYouTubeCommand('unMute');
+          postYouTubeCommand('setVolume', [Math.round(effectiveVol * 100)]);
+        }
+      }
+      if (isCapacitorNative() && isUsingNativeAudioRef.current) {
+        void nativeMediaService.setNativeVolume(effectiveVol);
+      }
+    },
+    [postYouTubeCommand]
+  );
+
+  const setVolume = useCallback(
+    (nextVolume: number) => {
+      const clamped = writeUnifiedVolume(nextVolume);
+      setVolumeState(clamped);
+      const nextMuted = clamped <= 0;
+      setIsMuted(nextMuted);
+      applyVolumeToActiveOutputs(clamped, nextMuted);
+    },
+    [applyVolumeToActiveOutputs]
+  );
+
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      applyVolumeToActiveOutputs(volumeRef.current, next);
+      return next;
+    });
+  }, [applyVolumeToActiveOutputs]);
+
+  // 监听跨组件/跨标签页统一音量变化
+  useEffect(() => {
+    return subscribeUnifiedVolume((nextVol) => {
+      setVolumeState(nextVol);
+      if (nextVol > 0) {
+        setIsMuted(false);
+        applyVolumeToActiveOutputs(nextVol, false);
+      } else {
+        setIsMuted(true);
+        applyVolumeToActiveOutputs(0, true);
+      }
+    });
+  }, [applyVolumeToActiveOutputs]);
+
+  // 同步当前音轨/挂载元素音量
+  useEffect(() => {
+    applyVolumeToActiveOutputs(volume, isMuted);
+  }, [applyVolumeToActiveOutputs, currentTrack, isMuted, volume]);
+
+  // 监听输入框聚焦与软键盘状态，防止 FydeOS / Android 端打字时误触发 PiP
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+    const onFocusIn = (e: FocusEvent) => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      if (isEditableInputTarget(e.target)) {
+        setIsInputFocused(true);
+      }
+    };
+    const onFocusOut = () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        setIsInputFocused(isEditableInputTarget(document.activeElement));
+      }, 180);
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+    return () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isCapacitorNative()) return;
+    const suppressed = shouldSuppressAutoPip({ isInputFocused, isKeyboardOpen });
+    void nativeMediaService.setPipSuppressed(suppressed);
+  }, [isInputFocused, isKeyboardOpen]);
 
   const clearPlaybackError = useCallback(() => {
     setPlaybackError(null);
@@ -904,6 +1031,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           }
           if (info && typeof info.playerState === 'number') {
             lastYtPlayerStateRef.current = info.playerState;
+          }
+          if (isMutedRef.current) {
+            postYouTubeCommand('mute');
+          } else {
+            postYouTubeCommand('unMute');
+            postYouTubeCommand('setVolume', [Math.round(clampVolume(volumeRef.current) * 100)]);
           }
           if (isPlayingRef.current && !hasConfirmedRemotePlayRef.current) {
             postYouTubeCommand('playVideo');
@@ -1902,8 +2035,18 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         playTrack(detail.track, detail.origin ?? null);
       }
     };
+    const handleVoiceRoomClosed = (event: Event) => {
+      const detail = (event as CustomEvent<{ roomId?: string }>).detail;
+      if (shouldCleanupGlobalMusicForRoom(originRef.current?.route, detail?.roomId)) {
+        stopAndCloseRef.current();
+      }
+    };
     window.addEventListener('omnige:play-track', handlePlayTrackEvent);
-    return () => window.removeEventListener('omnige:play-track', handlePlayTrackEvent);
+    window.addEventListener('omnige:voice-room-closed', handleVoiceRoomClosed);
+    return () => {
+      window.removeEventListener('omnige:play-track', handlePlayTrackEvent);
+      window.removeEventListener('omnige:voice-room-closed', handleVoiceRoomClosed);
+    };
   }, [playTrack]);
 
   const findAndSaveLyricsWithAi = useCallback(
@@ -1931,10 +2074,29 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, [location.pathname, location.search, origin]);
 
   const returnToOrigin = useCallback(() => {
-    if (!origin?.route) return;
+    const target = originRef.current;
+    if (!target?.route) return;
     setIsLyricsOpen(false);
-    navigate(origin.route);
-  }, [navigate, origin]);
+    const voiceRoomId = extractVoiceRoomIdFromRoute(target.route);
+    if (voiceRoomId) {
+      void voiceApi
+        .getRoomDetails(voiceRoomId)
+        .then((room) => {
+          if (!room || !room.isActive) {
+            stopAndClose();
+            toast('该语音房已关闭，已为您清理播放卡片', { icon: '🚪' });
+            return;
+          }
+          navigate(target.route);
+        })
+        .catch(() => {
+          stopAndClose();
+          toast('该语音房已不存在或已被关闭，已为您清理播放卡片', { icon: '🚪' });
+        });
+      return;
+    }
+    navigate(target.route);
+  }, [navigate, stopAndClose]);
 
   const activeLyricIndex = useMemo(() => {
     if (lyricsState.status !== 'synced' || lyricsState.lines.length === 0) return -1;
@@ -1978,6 +2140,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currentQueueIndex,
       canPlayNext,
       canPlayPrevious,
+      volume,
+      isMuted,
       audioRef,
       iframeRef,
       getTrackKey: buildTrackKey,
@@ -1987,6 +2151,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       playPrevious,
       togglePlayPause,
       seekTo,
+      setVolume,
+      toggleMute,
       stopAndClose,
       setLyricsOpen: setIsLyricsOpen,
       toggleLyricsOpen: () => setIsLyricsOpen((v) => !v),
@@ -2028,6 +2194,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       isBuffering,
       isLyricsOpen,
       isMinimized,
+      isMuted,
       isNativePip,
       isPipMode,
       isPlaying,
@@ -2048,9 +2215,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       returnToOrigin,
       seekTo,
       setPipTierPreference,
+      setVolume,
       stopAndClose,
+      toggleMute,
       togglePlayPause,
       trackQueue,
+      volume,
       effectiveWebPipPreviewActive,
     ]
   );

@@ -1,7 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Wand2, Loader2, X } from 'lucide-react';
+import {
+  Wand2,
+  Loader2,
+  X,
+  ChevronDown,
+  UserPlus,
+  UserCheck,
+  UserMinus,
+  Clock,
+  Sparkles,
+  AlertCircle,
+} from 'lucide-react';
 import { ReportModal } from '../common/ReportModal';
 import { personaApi, roomApi, type Persona, type SpeechStyleConfig } from '../../services/api';
 import toast from 'react-hot-toast';
@@ -11,12 +22,17 @@ import PersonaGuardianList from './PersonaGuardianList';
 import PersonaRelationships from './PersonaRelationships';
 import PersonaPosts from './PersonaPosts';
 import PersonaEquipments from './PersonaEquipments';
-import AIChat from '../chat/AIChat';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { useI18n } from '../../i18n/I18nContext';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useFriend } from '../../contexts/FriendContext';
 import { type RelationshipDetails } from '../../services/friendApi';
+import { recordClientLog } from '../../services/clientLogService';
+import {
+  classifyFriendErrorMessage,
+  resolvePersonaCardIdentityButton,
+  resolvePersonaProfileFriendAction,
+} from '../../utils/friendRelationshipHelpers';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import SmartBackButton from '../common/SmartBackButton';
 import { useCropDraft } from '../../contexts/CropDraftContext';
@@ -48,20 +64,22 @@ const PersonaDetail = () => {
   const [persona, setPersona] = useState<Persona | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'info' | 'guardians' | 'relationships' | 'posts'>('info');
-  const [isCurrentUserPersona, setIsCurrentUserPersona] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
   const [showAvatarUpload, setShowAvatarUpload] = useState(false);
-  const [showAIChat, setShowAIChat] = useState(false);
   const [showCardPreview, setShowCardPreview] = useState(false);
   const [showSwitchPanel, setShowSwitchPanel] = useState(false);
   const [availablePersonas, setAvailablePersonas] = useState<Persona[]>([]);
+  const [switchingPersona, setSwitchingPersona] = useState(false);
   const switchPanelRef = useRef<HTMLDivElement>(null);
   const { language } = useI18n();
-  const { userInfo, currentPersona, switchPersona } = useAppData();
+  const { userInfo, personas: appPersonas, currentPersona, switchPersona } = useAppData();
   const {
     friends,
+    requests,
+    outgoingRequests,
     sendRequest,
     acceptRequest,
+    rejectRequest,
     cancelRequest,
     removeFriend,
     getRelationshipWithPersona,
@@ -70,6 +88,7 @@ const PersonaDetail = () => {
   const { openQuickByok } = useByokPrompt();
   const isMountedRef = useRef(true);
   const processedCropJobIdRef = useRef<string | null>(null);
+  const relRequestSeqRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -93,54 +112,157 @@ const PersonaDetail = () => {
   const [savingSettings, setSavingSettings] = useState(false);
   const [adoptingTemplate, setAdoptingTemplate] = useState(false);
   const [relationship, setRelationship] = useState<RelationshipDetails>({ status: 'none' });
+  const [relationshipLoading, setRelationshipLoading] = useState(false);
+  const [relationshipError, setRelationshipError] = useState<string | null>(null);
   const [friendBusy, setFriendBusy] = useState(false);
+  const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
+
+  const activePersonaId = currentPersona?._id || null;
+  const currentPairKey = `${personaId || ''}::${activePersonaId || ''}`;
+  const confirmRemoveFriend = Boolean(confirmRemoveKey && confirmRemoveKey === currentPairKey);
+  const isCurrentUserPersona = useMemo(
+    () =>
+      Boolean(
+        userInfo?._id && persona?.userId && String(persona.userId) === String(userInfo._id)
+      ),
+    [userInfo?._id, persona?.userId]
+  );
+
+  const mergedAvailablePersonas = useMemo(() => {
+    const source = availablePersonas.length > 0 ? availablePersonas : appPersonas || [];
+    const approved = source.filter((p: Persona) => !p.status || p.status === 'approved');
+    return approved.length > 0 ? approved : source;
+  }, [availablePersonas, appPersonas]);
 
   const loadPersona = async () => {
     try {
       setLoading(true);
       const data = await personaApi.getPersonaDetail(personaId!);
-      setPersona(data);
-      const isOwner = Boolean(userInfo && data.userId === userInfo._id);
-      setIsCurrentUserPersona(isOwner);
-    } catch {
+      if (isMountedRef.current) {
+        setPersona(data);
+      }
+    } catch (err) {
+      recordClientLog({
+        level: 'error',
+        module: 'PersonaDetail.loadPersona',
+        message: classifyFriendErrorMessage(err, '角色不存在或已被删除'),
+        meta: { personaId },
+      });
       toast.error('角色不存在或已被删除');
       navigate('/persona');
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
-  const loadAvailablePersonas = async () => {
+  const loadAvailablePersonas = useCallback(async () => {
+    if (!userInfo?._id) {
+      setAvailablePersonas([]);
+      return;
+    }
     try {
       const data = await personaApi.getMyPersonas();
       const list = Array.isArray(data) ? data : [];
-      setAvailablePersonas(list.filter((p: Persona) => p.status === 'approved'));
-    } catch {
-      // ignore
+      if (isMountedRef.current) {
+        const approved = list.filter((p: Persona) => !p.status || p.status === 'approved');
+        setAvailablePersonas(approved.length > 0 ? approved : list);
+      }
+    } catch (err) {
+      recordClientLog({
+        level: 'warn',
+        module: 'PersonaDetail.loadAvailablePersonas',
+        message: classifyFriendErrorMessage(err, '加载可用角色列表失败'),
+      });
     }
-  };
+  }, [userInfo?._id]);
+
+  const refreshRelationship = useCallback(
+    async (targetId: string, overrideActiveId?: string | null) => {
+      const cleanTarget = (targetId || '').trim();
+      const effectiveActiveId =
+        overrideActiveId !== undefined ? overrideActiveId : activePersonaId;
+
+      if (!cleanTarget) {
+        setRelationship({ status: 'none' });
+        setRelationshipError(null);
+        return;
+      }
+
+      if (effectiveActiveId && String(effectiveActiveId) === cleanTarget) {
+        setRelationship({ status: 'self' });
+        setRelationshipError(null);
+        setRelationshipLoading(false);
+        return;
+      }
+
+      if (!userInfo?._id || !effectiveActiveId) {
+        setRelationship({ status: 'none' });
+        setRelationshipError(null);
+        setRelationshipLoading(false);
+        return;
+      }
+
+      const seq = ++relRequestSeqRef.current;
+      setRelationshipLoading(true);
+      setRelationshipError(null);
+      try {
+        const rel = await getRelationshipWithPersona(cleanTarget, effectiveActiveId);
+        if (!isMountedRef.current || seq !== relRequestSeqRef.current) return;
+        setRelationship(rel);
+      } catch (err) {
+        if (!isMountedRef.current || seq !== relRequestSeqRef.current) return;
+        const msg = classifyFriendErrorMessage(err, '获取好友状态失败，请重试');
+        setRelationshipError(msg);
+        recordClientLog({
+          level: 'error',
+          module: 'PersonaDetail.refreshRelationship',
+          message: msg,
+          meta: { targetId: cleanTarget, activePersonaId: effectiveActiveId },
+        });
+      } finally {
+        if (isMountedRef.current && seq === relRequestSeqRef.current) {
+          setRelationshipLoading(false);
+        }
+      }
+    },
+    [activePersonaId, getRelationshipWithPersona, userInfo?._id]
+  );
 
   useEffect(() => {
-    if (personaId) void loadPersona();
-    void loadAvailablePersonas();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [personaId]);
-
-  useEffect(() => {
-    if (!personaId || isCurrentUserPersona) {
-      setRelationship({ status: isCurrentUserPersona ? 'self' : 'none' });
-      return;
-    }
     let cancelled = false;
-    void getRelationshipWithPersona(personaId)
-      .then((rel) => {
-        if (!cancelled) setRelationship(rel);
-      })
-      .catch(() => {});
+    const timer = Promise.resolve().then(() => {
+      if (cancelled) return;
+      if (personaId) void loadPersona();
+      void loadAvailablePersonas();
+    });
+    void timer;
     return () => {
       cancelled = true;
     };
-  }, [personaId, isCurrentUserPersona, friends, getRelationshipWithPersona]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [personaId, loadAvailablePersonas]);
+
+  useEffect(() => {
+    if (!personaId) return;
+    let cancelled = false;
+    const timer = Promise.resolve().then(() => {
+      if (cancelled) return;
+      void refreshRelationship(personaId, activePersonaId);
+    });
+    void timer;
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    personaId,
+    activePersonaId,
+    friends,
+    requests,
+    outgoingRequests,
+    refreshRelationship,
+  ]);
 
   useEffect(() => {
     if (!personaId) return;
@@ -208,16 +330,49 @@ const PersonaDetail = () => {
     }
   };
 
-  const handleQuickSwitch = async (selectedPersona: Persona) => {
-    try {
-      await roomApi.setActivePersona(selectedPersona._id);
-      await switchPersona(selectedPersona);
-      localStorage.setItem('lastUsedPersonaId', selectedPersona._id);
+  // 切换“当前使用角色”并停留在当前角色主页，立即重新计算好友/申请状态
+  const handleSwitchActivePersona = async (selectedPersona: Persona) => {
+    if (!selectedPersona?._id || switchingPersona) return;
+    const selectedId = String(selectedPersona._id);
+    if (activePersonaId && String(activePersonaId) === selectedId) {
       setShowSwitchPanel(false);
-      toast.success(`已切换至 ${selectedPersona.displayName || selectedPersona.name}`);
-      navigate(`/persona/${selectedPersona._id}`);
-    } catch {
-      toast.error('切换失败');
+      return;
+    }
+    setSwitchingPersona(true);
+    setConfirmRemoveKey(null);
+    try {
+      await roomApi.setActivePersona(selectedId).catch((err) => {
+        recordClientLog({
+          level: 'warn',
+          module: 'PersonaDetail.setActivePersona',
+          message: classifyFriendErrorMessage(err, '同步当前角色到服务端失败'),
+          meta: { selectedId },
+        });
+      });
+      await switchPersona(selectedPersona);
+      try {
+        localStorage.setItem('lastUsedPersonaId', selectedId);
+      } catch {
+        // ignore storage failure
+      }
+      setShowSwitchPanel(false);
+      toast.success(`已切换当前使用角色为 ${selectedPersona.displayName || selectedPersona.name}`);
+      if (personaId) {
+        await refreshRelationship(personaId, selectedId);
+      }
+    } catch (err) {
+      const msg = classifyFriendErrorMessage(err, '切换角色失败，请重试');
+      recordClientLog({
+        level: 'error',
+        module: 'PersonaDetail.handleSwitchActivePersona',
+        message: msg,
+        meta: { selectedId },
+      });
+      toast.error(msg);
+    } finally {
+      if (isMountedRef.current) {
+        setSwitchingPersona(false);
+      }
     }
   };
 
@@ -296,13 +451,67 @@ const PersonaDetail = () => {
     }
   };
 
-  const handleStartChat = () => {
-    if (!persona) return;
-    if (persona.category === 'ai' || !isCurrentUserPersona) {
-      navigate(`/private-chat/${persona._id}`);
+  const handleFriendAction = async (
+    actionType: 'send' | 'cancel' | 'accept' | 'reject' | 'remove'
+  ) => {
+    if (!persona || friendBusy) return;
+    if (!userInfo?._id) {
+      toast.error('请先登录后再进行好友操作');
       return;
     }
-    setShowAIChat(true);
+    if (!activePersonaId) {
+      toast.error('请先选择或创建一个当前使用角色');
+      return;
+    }
+    if (String(activePersonaId) === String(persona._id)) {
+      toast.error('不能添加当前同一个角色自己为好友');
+      return;
+    }
+
+    setFriendBusy(true);
+    setRelationshipError(null);
+    try {
+      let ok = false;
+      if (actionType === 'send') {
+        const myName = currentPersona?.displayName || currentPersona?.name || '旅人';
+        ok = await sendRequest(
+          persona._id,
+          `你好，我是 ${myName}，想和你成为好友`,
+          String(activePersonaId)
+        );
+      } else if (actionType === 'cancel' && relationship.outgoingRequestId) {
+        ok = await cancelRequest(relationship.outgoingRequestId);
+      } else if (actionType === 'accept' && relationship.incomingRequestId) {
+        ok = await acceptRequest(relationship.incomingRequestId);
+      } else if (actionType === 'reject' && relationship.incomingRequestId) {
+        ok = await rejectRequest(relationship.incomingRequestId);
+      } else if (actionType === 'remove') {
+        ok = await removeFriend(persona._id, String(activePersonaId));
+        if (ok) setConfirmRemoveKey(null);
+      } else {
+        const msg = '当前好友状态已过期，正在为你刷新';
+        toast.error(msg);
+      }
+
+      await refreshRelationship(persona._id, String(activePersonaId));
+      if (!ok) {
+        setRelationshipError('操作未完成，请稍后重试');
+      }
+    } catch (err) {
+      const msg = classifyFriendErrorMessage(err, '好友操作失败，请重试');
+      setRelationshipError(msg);
+      recordClientLog({
+        level: 'error',
+        module: 'PersonaDetail.handleFriendAction',
+        message: msg,
+        meta: { actionType, targetPersonaId: persona._id, activePersonaId },
+      });
+      toast.error(msg);
+    } finally {
+      if (isMountedRef.current) {
+        setFriendBusy(false);
+      }
+    }
   };
 
   const handleAdoptTemplate = async () => {
@@ -353,6 +562,21 @@ const PersonaDetail = () => {
       styleCfg.pacing ||
       styleCfg.sampleLine
   );
+  const isViewingActivePersona = Boolean(
+    activePersonaId && String(activePersonaId) === String(persona._id)
+  );
+  const cardIdentityBtn = resolvePersonaCardIdentityButton({
+    isOwnerPersona: isCurrentUserPersona,
+    isActivePersona: isViewingActivePersona,
+  });
+  const friendAction = resolvePersonaProfileFriendAction({
+    isAuthenticated: Boolean(userInfo?._id),
+    activePersonaId,
+    targetPersonaId: persona._id,
+    relationship,
+  });
+  const activePersonaDisplay =
+    currentPersona?.displayName || currentPersona?.name || '选择角色';
 
   return (
     <div className="min-h-[100dvh] overflow-x-hidden bg-gradient-to-br from-slate-50 to-sky-50/40 dark:from-slate-900 dark:to-slate-800">
@@ -366,6 +590,60 @@ const PersonaDetail = () => {
             ariaLabel="返回"
           />
           <h1 className="text-base sm:text-lg font-semibold flex-1 min-w-0 truncate">角色主页</h1>
+
+          {/* 顶部“当前使用角色”切换器：切换后停留在当前角色主页，不发生跳转 */}
+          {userInfo?._id && (
+            <div className="relative shrink-0" ref={switchPanelRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (mergedAvailablePersonas.length === 0) {
+                    toast('请先创建或领用一个角色');
+                    navigate('/persona');
+                    return;
+                  }
+                  setShowSwitchPanel((prev) => !prev);
+                }}
+                disabled={switchingPersona}
+                data-testid="active-persona-switcher"
+                className="min-h-[40px] max-w-[160px] sm:max-w-[200px] pl-1.5 pr-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 border border-white/25 backdrop-blur-sm flex items-center gap-1.5 transition disabled:opacity-60"
+                title="切换当前使用角色（停留当前主页）"
+                aria-label="切换当前使用角色"
+              >
+                {currentPersona ? (
+                  <img
+                    src={currentPersona.avatar || DEFAULT_AVATAR_URL}
+                    alt={activePersonaDisplay}
+                    className="w-6 h-6 rounded-full object-cover ring-1 ring-white/50 shrink-0"
+                  />
+                ) : (
+                  <span className="w-6 h-6 rounded-full bg-white/25 flex items-center justify-center text-[11px] shrink-0">
+                    角
+                  </span>
+                )}
+                <span className="text-xs font-semibold truncate">{activePersonaDisplay}</span>
+                {switchingPersona ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 opacity-90" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                )}
+              </button>
+
+              <AnimatePresence>
+                {showSwitchPanel && (
+                  <PersonaSwitchPanel
+                    personas={mergedAvailablePersonas}
+                    currentPersona={currentPersona}
+                    onSelect={handleSwitchActivePersona}
+                    onClose={() => setShowSwitchPanel(false)}
+                    position="top"
+                    align="right"
+                    emptyHint="暂无可用角色"
+                  />
+                )}
+              </AnimatePresence>
+            </div>
+          )}
 
           <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             {isCurrentUserPersona && (
@@ -396,12 +674,6 @@ const PersonaDetail = () => {
                 </button>
               </>
             )}
-
-            <button onClick={handleStartChat} className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/20 rounded-full transition" title="私聊 / 对话">
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-              </svg>
-            </button>
 
             <button onClick={() => setShowCardPreview(true)} className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/20 rounded-full transition" title="生成角色卡">
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -460,34 +732,34 @@ const PersonaDetail = () => {
                       setEditSignature(persona.signature || '');
                       setShowSettingsModal(true);
                     }}
-                    className="text-xs bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-lg transition flex items-center gap-1"
+                    className="min-h-[36px] text-xs bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-lg transition flex items-center gap-1"
                     title="设置角色主页"
                   >
                     <span>设置</span>
                   </button>
                 )}
 
-                {isCurrentUserPersona && availablePersonas.length > 1 && (
-                  <div className="relative" ref={switchPanelRef}>
-                    <button
-                      onClick={() => setShowSwitchPanel(!showSwitchPanel)}
-                      className="text-xs bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-lg transition flex items-center gap-1"
-                      title="切换角色"
-                    >
-                      <span>切换</span>
-                    </button>
+                {cardIdentityBtn.visible && cardIdentityBtn.mode === 'mine_active' && (
+                  <span
+                    data-testid="card-identity-badge"
+                    className="min-h-[36px] text-xs bg-emerald-500/25 border border-emerald-200/40 text-white px-2.5 py-1 rounded-lg inline-flex items-center gap-1 font-medium"
+                    title="这是你当前正在使用的角色"
+                  >
+                    <span>✓ {cardIdentityBtn.label}</span>
+                  </span>
+                )}
 
-                    {showSwitchPanel && (
-                      <PersonaSwitchPanel
-                        personas={availablePersonas}
-                        currentPersona={persona}
-                        onSelect={handleQuickSwitch}
-                        onClose={() => setShowSwitchPanel(false)}
-                        position="bottom"
-                        align="left"
-                      />
-                    )}
-                  </div>
+                {cardIdentityBtn.visible && cardIdentityBtn.mode === 'switch_to_this' && (
+                  <button
+                    type="button"
+                    data-testid="card-switch-to-persona-btn"
+                    disabled={switchingPersona}
+                    onClick={() => void handleSwitchActivePersona(persona)}
+                    className="min-h-[36px] text-xs bg-white/25 hover:bg-white/35 border border-white/30 px-3 py-1 rounded-lg transition flex items-center gap-1 font-semibold disabled:opacity-60"
+                    title="将当前使用角色切换为该角色（停留在当前主页）"
+                  >
+                    <span>{switchingPersona ? '切换中...' : cardIdentityBtn.label}</span>
+                  </button>
                 )}
               </div>
 
@@ -773,75 +1045,171 @@ const PersonaDetail = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <motion.button
                 onClick={() => setShowCardPreview(true)}
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
                 className="min-h-[44px] bg-gradient-to-r from-sky-500 to-indigo-500 text-white py-3 rounded-xl font-medium shadow-md flex items-center justify-center gap-2"
               >
                 生成角色卡
               </motion.button>
 
-              <motion.button
-                onClick={handleStartChat}
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                className="min-h-[44px] bg-gradient-to-r from-sky-500 to-cyan-600 text-white py-3 rounded-xl font-medium shadow-md flex items-center justify-center gap-2"
-              >
-                {persona.category === 'ai' || !isCurrentUserPersona ? '发起私聊' : 'AI 灵感对话'}
-              </motion.button>
-
-              {!isCurrentUserPersona && persona.category !== 'ai' && (
-                <motion.button
+              {friendAction.visible && friendAction.mode === 'login_required' && (
+                <button
                   type="button"
-                  disabled={friendBusy}
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.99 }}
-                  onClick={async () => {
-                    if (friendBusy) return;
-                    setFriendBusy(true);
-                    try {
-                      if (relationship.status === 'friend') {
-                        await removeFriend(persona._id, relationship.matchedMyPersonaId);
-                      } else if (relationship.status === 'received' && relationship.incomingRequestId) {
-                        await acceptRequest(relationship.incomingRequestId);
-                      } else if (relationship.status === 'sent' && relationship.outgoingRequestId) {
-                        await cancelRequest(relationship.outgoingRequestId);
-                      } else {
-                        const myName =
-                          currentPersona?.displayName || currentPersona?.name || '旅人';
-                        await sendRequest(
-                          persona._id,
-                          `你好，我是 ${myName}，想和你成为好友`
-                        );
-                      }
-                      const nextRel = await getRelationshipWithPersona(persona._id);
-                      setRelationship(nextRel);
-                    } finally {
-                      setFriendBusy(false);
-                    }
+                  onClick={() => {
+                    toast('请先登录后再添加好友');
+                    navigate('/login');
                   }}
-                  className={`sm:col-span-2 min-h-[44px] py-3 rounded-xl font-semibold shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-60 ${
-                    relationship.status === 'friend'
-                      ? 'bg-slate-100 dark:bg-slate-700/80 text-rose-600 dark:text-rose-400 hover:bg-rose-50 border border-slate-200 dark:border-slate-600'
-                      : relationship.status === 'received'
-                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white'
-                      : relationship.status === 'sent'
-                      ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/40'
-                      : 'bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/40 hover:bg-sky-100'
-                  }`}
+                  className="min-h-[44px] py-3 rounded-xl font-medium bg-slate-100 dark:bg-slate-700/70 text-slate-600 dark:text-slate-200 border border-slate-200 dark:border-slate-600 hover:bg-slate-200 dark:hover:bg-slate-700 transition flex items-center justify-center gap-2"
                 >
-                  {friendBusy
-                    ? '处理中...'
-                    : relationship.status === 'friend'
-                    ? '已是好友 · 解除好友关系'
-                    : relationship.status === 'received'
-                    ? '同意对方的好友申请'
-                    : relationship.status === 'sent'
-                    ? '已发送好友申请（点击撤回）'
-                    : '发送好友申请'}
-                </motion.button>
+                  <UserPlus className="w-4 h-4" />
+                  <span>{friendAction.label}</span>
+                </button>
+              )}
+
+              {friendAction.visible && friendAction.mode === 'need_persona' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toast('请先创建或选择一个角色后再添加好友');
+                    navigate('/persona');
+                  }}
+                  className="min-h-[44px] py-3 rounded-xl font-medium bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/40 hover:bg-amber-100 transition flex items-center justify-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4" />
+                  <span>{friendAction.label}</span>
+                </button>
+              )}
+
+              {friendAction.visible && friendAction.mode === 'ai_auto' && (
+                <div
+                  data-testid="persona-ai-auto-status"
+                  className="min-h-[44px] py-3 px-4 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/50 text-sm font-medium flex items-center justify-center gap-2"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{friendAction.label}</span>
+                </div>
+              )}
+
+              {friendAction.visible &&
+                friendAction.action &&
+                (friendAction.mode === 'friend' && confirmRemoveFriend ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={friendBusy}
+                      data-testid="confirm-remove-friend-btn"
+                      onClick={() => void handleFriendAction('remove')}
+                      className="flex-1 min-h-[44px] py-3 rounded-xl font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
+                    >
+                      {friendBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <UserMinus className="w-4 h-4" />
+                      )}
+                      <span>{friendBusy ? '解除中...' : '确认解除好友'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={friendBusy}
+                      onClick={() => setConfirmRemoveKey(null)}
+                      className="min-h-[44px] px-5 py-3 rounded-xl font-medium bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 hover:bg-slate-200 dark:hover:bg-slate-600 transition"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : friendAction.mode === 'received' ? (
+                  <div className="flex items-center gap-2">
+                    <motion.button
+                      type="button"
+                      data-testid="persona-friend-action-btn"
+                      disabled={friendBusy || relationshipLoading}
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.99 }}
+                      onClick={() => void handleFriendAction('accept')}
+                      className="flex-1 min-h-[44px] py-3 rounded-xl font-semibold shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-60 bg-gradient-to-r from-emerald-500 to-teal-600 text-white"
+                    >
+                      {friendBusy || relationshipLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <UserCheck className="w-4 h-4" />
+                      )}
+                      <span>
+                        {friendBusy
+                          ? '处理中...'
+                          : relationshipLoading
+                          ? '同步状态中...'
+                          : friendAction.label}
+                      </span>
+                    </motion.button>
+                    <button
+                      type="button"
+                      disabled={friendBusy || relationshipLoading}
+                      onClick={() => void handleFriendAction('reject')}
+                      className="min-h-[44px] px-4 py-3 rounded-xl font-medium bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600 hover:bg-slate-200 dark:hover:bg-slate-600 transition disabled:opacity-60"
+                    >
+                      忽略
+                    </button>
+                  </div>
+                ) : (
+                  <motion.button
+                    type="button"
+                    data-testid="persona-friend-action-btn"
+                    disabled={friendBusy || relationshipLoading}
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.99 }}
+                    onClick={() => {
+                      if (friendAction.mode === 'friend') {
+                        setConfirmRemoveKey(currentPairKey);
+                        return;
+                      }
+                      if (friendAction.action) {
+                        void handleFriendAction(friendAction.action);
+                      }
+                    }}
+                    className={`min-h-[44px] py-3 rounded-xl font-semibold shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-60 ${
+                      friendAction.mode === 'friend'
+                        ? 'bg-slate-100 dark:bg-slate-700/80 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 border border-slate-200 dark:border-slate-600'
+                        : friendAction.mode === 'sent'
+                        ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/40 hover:bg-amber-100/70'
+                        : 'bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/40 hover:bg-sky-100'
+                    }`}
+                  >
+                    {friendBusy || relationshipLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : friendAction.mode === 'friend' ? (
+                      <UserMinus className="w-4 h-4" />
+                    ) : friendAction.mode === 'sent' ? (
+                      <Clock className="w-4 h-4" />
+                    ) : (
+                      <UserPlus className="w-4 h-4" />
+                    )}
+                    <span>
+                      {friendBusy
+                        ? '处理中...'
+                        : relationshipLoading
+                        ? '同步状态中...'
+                        : friendAction.label}
+                    </span>
+                  </motion.button>
+                ))}
+
+              {relationshipError && friendAction.visible && (
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 text-xs text-rose-600 dark:text-rose-300">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{relationshipError}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshRelationship(persona._id, activePersonaId)}
+                    className="shrink-0 font-semibold underline hover:opacity-80"
+                  >
+                    重试
+                  </button>
+                </div>
               )}
 
               {!isCurrentUserPersona &&
@@ -853,7 +1221,7 @@ const PersonaDetail = () => {
                     disabled={adoptingTemplate}
                     whileHover={{ scale: 1.01 }}
                     whileTap={{ scale: 0.99 }}
-                    className="sm:col-span-2 min-h-[44px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white py-3 rounded-xl font-semibold shadow-md flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="min-h-[44px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white py-3 rounded-xl font-semibold shadow-md flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     {adoptingTemplate ? '正在领号...' : '领用同款公开角色（自动分配 #序号）'}
                   </motion.button>
@@ -958,10 +1326,6 @@ const PersonaDetail = () => {
             </motion.div>
           </motion.div>
         )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {showAIChat && <AIChat persona={persona} onClose={() => setShowAIChat(false)} />}
       </AnimatePresence>
 
       <AnimatePresence>

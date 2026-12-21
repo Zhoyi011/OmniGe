@@ -1,6 +1,8 @@
 // client/src/services/voiceTypes.ts
 // 语音房共享类型定义（麦位、同步观影、共享音乐、成员与消息）
 
+import type { ActivePersonaEntry } from '../utils/musicPavilionHelpers';
+
 export type WatchControlMode = 'host_only' | 'host_and_admin' | 'host_admin_speaker';
 
 export type WatchVideoPlatform = 'youtube' | 'bilibili';
@@ -94,6 +96,8 @@ export interface VoiceRoomMember {
   joinedAt?: string;
 }
 
+export type MusicControlMode = 'host_only' | 'host_and_admin' | 'everyone';
+
 export interface VoiceRoomState {
   roomId: string;
   creatorId: string;
@@ -104,8 +108,10 @@ export interface VoiceRoomState {
   intimacySeat: VoiceIntimacySeat | null;
   intimacySeatApplicants: VoiceIntimacyApplicant[];
   admins: string[];
+  musicControlMode: MusicControlMode;
   sharedMusic: VoiceSharedMusicState | null;
   watchParty: VoiceWatchPartyState;
+  activePersonas?: ActivePersonaEntry[];
 }
 
 export interface VoiceRoomMessage {
