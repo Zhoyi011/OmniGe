@@ -269,6 +269,25 @@ export function shouldTriggerIncomingMessageAlert(input: IncomingAlertDecisionIn
   return input.isPageBackground || !input.isViewingConversation;
 }
 
+export const DEFAULT_NOTIFICATION_ICON_PATH = 'icons/icon-192.png';
+
+export function resolveAppAssetUrl(relativePath: string, baseUrl?: string): string {
+  const rawBase =
+    baseUrl !== undefined
+      ? baseUrl
+      : typeof import.meta !== 'undefined' &&
+        (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL
+      ? String((import.meta as { env?: { BASE_URL?: string } }).env.BASE_URL)
+      : '/';
+  const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const cleanRelative = relativePath.replace(/^\/+/, '');
+  return `${normalizedBase}${cleanRelative}`;
+}
+
+export function getDefaultNotificationIconUrl(baseUrl?: string): string {
+  return resolveAppAssetUrl(DEFAULT_NOTIFICATION_ICON_PATH, baseUrl);
+}
+
 export function buildRoomNotificationPayload(params: RoomNotificationInput): RoomNotificationPayload {
   const cleanRoomId = String(params.roomId || '').trim();
   const title = (params.roomName || '').trim() || '万物阁群聊';
@@ -285,7 +304,7 @@ export function buildRoomNotificationPayload(params: RoomNotificationInput): Roo
     url,
     tag,
     group: tag,
-    icon: (params.avatar || '').trim() || '/pwa-192x192.png',
+    icon: (params.avatar || '').trim() || getDefaultNotificationIconUrl(),
     id: computeSafeNotificationId(idSeed),
   };
 }
@@ -306,7 +325,7 @@ export function buildDirectMessageNotificationPayload(
     url,
     tag,
     group: tag,
-    icon: (params.avatar || '').trim() || '/pwa-192x192.png',
+    icon: (params.avatar || '').trim() || getDefaultNotificationIconUrl(),
     id: computeSafeNotificationId(idSeed),
   };
 }

@@ -8,6 +8,7 @@ import {
   computeSafeNotificationId,
   extractNormalizedAppPath,
   extractSenderIdentifiers,
+  getDefaultNotificationIconUrl,
   isGroupChatMessageSelf,
   isPageVisiblyBackground,
   isSelfAuthoredMessage,
@@ -15,6 +16,7 @@ import {
   isViewingRoomConversation,
   mapCapacitorPermissionDisplay,
   parseNotificationNavigation,
+  resolveAppAssetUrl,
   sanitizeNotificationPath,
   shouldTriggerIncomingMessageAlert,
 } from './notificationHelpers.ts';
@@ -210,7 +212,19 @@ test('buildRoomNotificationPayload & buildDirectMessageNotificationPayload forma
   assert.equal(dmPayload.body, '今晚喝茶吗');
   assert.equal(dmPayload.url, '/private-chat/p-88');
   assert.equal(dmPayload.group, 'dm-p-88');
+  assert.equal(payload.icon, '/icons/icon-192.png');
+  assert.equal(dmPayload.icon, '/icons/icon-192.png');
+  assert.equal('badge' in payload, false);
+  assert.equal('badge' in dmPayload, false);
   assert.ok(dmPayload.id >= 1 && dmPayload.id <= 0x7fffffff);
+});
+
+test('getDefaultNotificationIconUrl respects Vite BASE_URL for root and subpath deployments', () => {
+  assert.equal(getDefaultNotificationIconUrl('/'), '/icons/icon-192.png');
+  assert.equal(getDefaultNotificationIconUrl('/omnige'), '/omnige/icons/icon-192.png');
+  assert.equal(getDefaultNotificationIconUrl('/omnige/'), '/omnige/icons/icon-192.png');
+  assert.equal(getDefaultNotificationIconUrl('./'), './icons/icon-192.png');
+  assert.equal(resolveAppAssetUrl('/icons/icon-192.png', '/app/'), '/app/icons/icon-192.png');
 });
 
 test('computeSafeNotificationId always yields positive 31-bit Android notification IDs', () => {

@@ -45,6 +45,7 @@ export default defineConfig(({ mode }) => {
         includeAssets: [
           'favicon.svg',
           'apple-touch-icon.png',
+          'icons/icon-192.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
@@ -63,7 +64,7 @@ export default defineConfig(({ mode }) => {
           categories: ['social', 'entertainment'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/icons/icon-192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
@@ -87,7 +88,7 @@ export default defineConfig(({ mode }) => {
               short_name: '大厅',
               description: '前往万物阁聊天大厅',
               url: '/chat',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
             },
           ],
         },

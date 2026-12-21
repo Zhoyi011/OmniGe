@@ -15,8 +15,10 @@ import App from './App.tsx';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import { I18nProvider } from './i18n/I18nContext';
 import { initGlobalClientLogListeners } from './services/clientLogService';
+import { initEarlyAuthAndDeepLinkLifecycle } from './services/authLifecycleService';
 
 initGlobalClientLogListeners();
+initEarlyAuthAndDeepLinkLifecycle();
 
 const queryClient = new QueryClient({
   defaultOptions: {

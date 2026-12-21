@@ -1,7 +1,7 @@
 // client/src/components/auth/AuthCallback.tsx
 // 处理 Supabase OAuth / 邮件确认回调，并衔接深度链接待办意图与 WaveTransition 转场
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { CheckCircle2, AlertCircle, Loader2, ArrowLeft } from 'lucide-react';
@@ -14,25 +14,81 @@ import {
   resolvePostAuthDestination,
   supabase,
 } from '../../lib/supabase';
+import {
+  buildCleanedCallbackPath,
+  formatOAuthErrorMessage,
+  hasOAuthCallbackCredentials,
+  OAUTH_CALLBACK_EXCHANGE_TIMEOUT_MS,
+  sanitizeOAuthUrlForLog,
+} from '../../lib/oauthFlowHelpers';
+import {
+  clearPendingOAuthFlow,
+  consumePendingAuthCallback,
+  peekPendingAuthCallback,
+} from '../../services/authLifecycleService';
+import { recordClientLog } from '../../services/clientLogService';
 import { consumeAndExecutePendingAction, getPendingAction } from '../../utils/pendingActionHelper';
 import { useWaveTransition } from '../common/WaveTransition';
 
 const callbackExchangeCache = new Map<string, Promise<boolean>>();
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function cleanCurrentUrlResidue(): void {
+  try {
+    const cleaned = buildCleanedCallbackPath(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash
+    );
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cleaned !== current) {
+      window.history.replaceState(null, '', cleaned);
+    }
+  } catch {
+    // ignore history replace errors in restricted WebViews
+  }
+}
+
 async function resolveCallbackSession(params: ReturnType<typeof parseOAuthCallbackParams>): Promise<boolean> {
-  const existing = await supabase.auth.getSession();
+  const existing = await withTimeout(
+    supabase.auth.getSession(),
+    OAUTH_CALLBACK_EXCHANGE_TIMEOUT_MS,
+    '读取当前登录会话超时，请重试'
+  );
   if (existing.data.session) return true;
 
   if (params.code) {
     const key = `code:${params.code}`;
     let pending = callbackExchangeCache.get(key);
     if (!pending) {
-      pending = supabase.auth
-        .exchangeCodeForSession(params.code)
-        .then(({ data, error }) => {
-          if (error) throw error;
-          return Boolean(data.session);
-        });
+      pending = withTimeout(
+        supabase.auth.exchangeCodeForSession(params.code),
+        OAUTH_CALLBACK_EXCHANGE_TIMEOUT_MS,
+        '授权校验超时，请检查网络后重试'
+      ).then(({ data, error }) => {
+        if (error) {
+          callbackExchangeCache.delete(key);
+          throw error;
+        }
+        return Boolean(data.session);
+      });
       callbackExchangeCache.set(key, pending);
     }
     return pending;
@@ -42,22 +98,31 @@ async function resolveCallbackSession(params: ReturnType<typeof parseOAuthCallba
     const key = `otp:${params.tokenHash}`;
     let pending = callbackExchangeCache.get(key);
     if (!pending) {
-      pending = supabase.auth
-        .verifyOtp({ token_hash: params.tokenHash, type: 'recovery' })
-        .then(({ data, error }) => {
-          if (error) throw error;
-          return Boolean(data.session);
-        });
+      pending = withTimeout(
+        supabase.auth.verifyOtp({ token_hash: params.tokenHash, type: 'recovery' }),
+        OAUTH_CALLBACK_EXCHANGE_TIMEOUT_MS,
+        '验证链接校验超时，请检查网络后重试'
+      ).then(({ data, error }) => {
+        if (error) {
+          callbackExchangeCache.delete(key);
+          throw error;
+        }
+        return Boolean(data.session);
+      });
       callbackExchangeCache.set(key, pending);
     }
     return pending;
   }
 
   if (params.accessToken && params.refreshToken) {
-    const { data, error } = await supabase.auth.setSession({
-      access_token: params.accessToken,
-      refresh_token: params.refreshToken,
-    });
+    const { data, error } = await withTimeout(
+      supabase.auth.setSession({
+        access_token: params.accessToken,
+        refresh_token: params.refreshToken,
+      }),
+      OAUTH_CALLBACK_EXCHANGE_TIMEOUT_MS,
+      '同步会话超时，请检查网络后重试'
+    );
     if (error) throw error;
     return Boolean(data.session);
   }
@@ -69,6 +134,11 @@ export const AuthCallback: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { triggerWave } = useWaveTransition();
+  const capturedParamsRef = useRef<{
+    params: ReturnType<typeof parseOAuthCallbackParams>;
+    source: string;
+    sanitizedUrl: string;
+  } | null>(null);
 
   const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
   const [message, setMessage] = useState('正在校验您的星海通行证...');
@@ -81,6 +151,15 @@ export const AuthCallback: React.FC = () => {
 
     const completeNavigation = (isRecovery = false) => {
       if (!active) return;
+      clearPendingOAuthFlow();
+      cleanCurrentUrlResidue();
+
+      recordClientLog({
+        level: 'info',
+        module: 'authFlow',
+        message: isRecovery ? '密码重置回调校验成功' : 'OAuth 回调换取会话成功',
+      });
+
       if (isRecovery) {
         setStatus('success');
         setMessage('已验证重置身份，正在前往设置新密码...');
@@ -124,6 +203,7 @@ export const AuthCallback: React.FC = () => {
 
     const runCallback = async () => {
       if (!isSupabaseConfigured) {
+        clearPendingOAuthFlow();
         if (active) {
           setStatus('error');
           setMessage('Supabase 尚未完成配置，无法处理认证回调。');
@@ -132,14 +212,61 @@ export const AuthCallback: React.FC = () => {
       }
 
       try {
-        const params = parseOAuthCallbackParams(
-          location.search || window.location.search,
-          location.hash || window.location.hash
-        );
+        let params: ReturnType<typeof parseOAuthCallbackParams>;
+        let source = 'location';
+        let sanitizedUrl = sanitizeOAuthUrlForLog(window.location.href);
+
+        if (capturedParamsRef.current) {
+          params = capturedParamsRef.current.params;
+          source = capturedParamsRef.current.source;
+          sanitizedUrl = capturedParamsRef.current.sanitizedUrl;
+        } else {
+          const locationParams = parseOAuthCallbackParams(
+            location.search || window.location.search,
+            location.hash || window.location.hash
+          );
+          const staged = peekPendingAuthCallback();
+
+          if (hasOAuthCallbackCredentials(locationParams)) {
+            params = locationParams;
+            source = 'location';
+            sanitizedUrl = sanitizeOAuthUrlForLog(
+              `${window.location.pathname}${location.search || window.location.search}${location.hash || window.location.hash}`
+            );
+            consumePendingAuthCallback(staged?.url);
+          } else if (staged?.url) {
+            params = parseOAuthCallbackParams(staged.url);
+            source = staged.source || 'staged-buffer';
+            sanitizedUrl = sanitizeOAuthUrlForLog(staged.url);
+            consumePendingAuthCallback(staged.url);
+          } else {
+            params = locationParams;
+          }
+
+          capturedParamsRef.current = { params, source, sanitizedUrl };
+        }
+
+        // 参数已读入内存，立即擦除地址栏里的 code/token/error 残留，防止刷新或回退重放
+        cleanCurrentUrlResidue();
+
         const isRecoveryFlow = params.type === 'recovery';
 
+        recordClientLog({
+          level: 'info',
+          module: 'authFlow',
+          message: `开始处理认证回调 (${source})`,
+          meta: {
+            source,
+            url: sanitizedUrl,
+            hasCode: Boolean(params.code),
+            hasTokenPair: Boolean(params.accessToken && params.refreshToken),
+            hasTokenHash: Boolean(params.tokenHash),
+            hasError: Boolean(params.error),
+          },
+        });
+
         if (params.error) {
-          throw new Error(params.errorDescription || params.error);
+          throw new Error(formatOAuthErrorMessage(params.error, params.errorDescription));
         }
 
         const resolved = await resolveCallbackSession(params);
@@ -161,18 +288,41 @@ export const AuthCallback: React.FC = () => {
         fallbackTimer = window.setTimeout(async () => {
           listener.subscription.unsubscribe();
           if (!active) return;
-          const retry = await supabase.auth.getSession();
-          if (!active) return;
-          if (retry.data.session) {
-            completeNavigation(isRecoveryFlow);
-          } else {
-            setStatus('error');
-            setMessage('未检测到有效的登录凭据或授权已过期，请重新登录。');
+          try {
+            const retry = await withTimeout(
+              supabase.auth.getSession(),
+              5000,
+              '读取会话超时'
+            );
+            if (!active) return;
+            if (retry.data.session) {
+              completeNavigation(isRecoveryFlow);
+              return;
+            }
+          } catch {
+            // fall through to error state below
           }
+          clearPendingOAuthFlow();
+          recordClientLog({
+            level: 'warn',
+            module: 'authFlow',
+            message: '认证回调未检测到有效登录凭据',
+            meta: { source, url: sanitizedUrl },
+          });
+          setStatus('error');
+          setMessage('未检测到有效的登录凭据或授权已过期，请返回登录页重试。');
         }, 2500);
       } catch (err: unknown) {
         if (!active) return;
-        const msg = err instanceof Error ? err.message : '认证回调处理失败';
+        clearPendingOAuthFlow();
+        cleanCurrentUrlResidue();
+        const rawMsg = err instanceof Error ? err.message : '认证回调处理失败';
+        const msg = formatOAuthErrorMessage(null, rawMsg);
+        recordClientLog({
+          level: 'warn',
+          module: 'authFlow',
+          message: `认证回调处理失败: ${msg}`,
+        });
         toast.error(msg);
         setStatus('error');
         setMessage(msg);

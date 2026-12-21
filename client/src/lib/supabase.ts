@@ -56,7 +56,27 @@ export interface OAuthStartResult {
   mode: 'redirect' | 'popup' | 'native' | 'native-token';
   url?: string;
   popupBlocked?: boolean;
+  browserFallback?: boolean;
   cancelled?: boolean;
+}
+
+function logAuthEvent(
+  level: 'info' | 'warn' | 'error',
+  message: string,
+  meta?: Record<string, unknown>
+): void {
+  void import('../services/clientLogService')
+    .then(({ recordClientLog }) => {
+      recordClientLog({
+        level,
+        module: 'authFlow',
+        message,
+        meta,
+      });
+    })
+    .catch(() => {
+      // ignore logger failure
+    });
 }
 
 export const DEFAULT_GOOGLE_WEB_CLIENT_ID =
@@ -155,8 +175,18 @@ function assertSupabaseConfigured(): void {
 
 async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIframe: boolean): Promise<OAuthStartResult> {
   if (!url || !isValidSupabaseUrl(url)) {
+    logAuthEvent('warn', 'OAuth 授权地址缺失或无效', { native, inIframe });
     return { mode: 'redirect' };
   }
+
+  const safeOrigin = (() => {
+    try {
+      const parsed = new URL(url);
+      return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return '[invalid-url]';
+    }
+  })();
 
   if (native) {
     try {
@@ -170,13 +200,30 @@ async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIfra
       });
       if (Browser) {
         await Browser.open({ url });
+        logAuthEvent('info', '已通过 Capacitor Browser 拉起外部授权页', { target: safeOrigin });
         return { mode: 'native', url };
       }
-    } catch {
-      // fall through to browser redirect
+      logAuthEvent('warn', 'Capacitor Browser 插件不可用，回退系统跳转', { target: safeOrigin });
+    } catch (err) {
+      logAuthEvent('warn', 'Capacitor Browser 拉起失败，回退安全外链/系统跳转', {
+        target: safeOrigin,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-    window.location.href = url;
-    return { mode: 'redirect', url };
+    const openResult = openExternalUrlSafely(url, undefined, triggerSafeAnchorOpen);
+    if (!openResult.opened) {
+      try {
+        window.location.href = url;
+        return { mode: 'redirect', url, browserFallback: true };
+      } catch (navErr) {
+        logAuthEvent('error', '外部授权页跳转失败', {
+          target: safeOrigin,
+          error: navErr instanceof Error ? navErr.message : String(navErr),
+        });
+        return { mode: 'native', url, popupBlocked: true, browserFallback: true };
+      }
+    }
+    return { mode: 'native', url, browserFallback: true };
   }
 
   if (inIframe) {
@@ -188,12 +235,21 @@ async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIfra
       try {
         const { openUrl } = await import('@tauri-apps/plugin-opener');
         await openUrl(url);
+        logAuthEvent('info', '已通过 Tauri opener 打开外部授权页', { target: safeOrigin });
         return { mode: 'popup', url };
-      } catch {
-        // fall through to browser popup fallback
+      } catch (err) {
+        logAuthEvent('warn', 'Tauri opener 打开授权页失败，回退浏览器弹窗', {
+          target: safeOrigin,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     const openResult = openExternalUrlSafely(url, undefined, triggerSafeAnchorOpen);
+    logAuthEvent(
+      openResult.blocked ? 'warn' : 'info',
+      openResult.blocked ? '外部授权弹窗被浏览器拦截' : '已在新窗口打开外部授权页',
+      { target: safeOrigin, blocked: openResult.blocked, usedFallback: openResult.usedFallback }
+    );
     if (openResult.blocked && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(
         new CustomEvent('showToast', {
@@ -208,6 +264,7 @@ async function dispatchOAuthUrl(url: string | undefined, native: boolean, inIfra
     };
   }
 
+  logAuthEvent('info', '发起 Web OAuth 重定向跳转', { target: safeOrigin });
   return { mode: 'redirect', url };
 }
 
@@ -316,6 +373,13 @@ export async function signInWithOAuthProvider(
   const redirectTo = getAuthRedirectUrl({ isNative: native });
   const skipBrowserRedirect = native || inIframe;
 
+  logAuthEvent('info', `发起第三方 OAuth 登录: ${provider}`, {
+    provider,
+    native,
+    inIframe,
+    redirectTo,
+  });
+
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: provider as Provider,
     options: {
@@ -325,6 +389,7 @@ export async function signInWithOAuthProvider(
   });
 
   if (error) {
+    logAuthEvent('error', `OAuth 发起失败 (${provider}): ${error.message}`, { provider });
     throw error;
   }
 

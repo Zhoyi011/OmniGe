@@ -1,5 +1,5 @@
 // client/src/components/auth/AuthPage.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -20,6 +20,8 @@ import {
   RefreshCw,
   CheckCircle2,
   KeyRound,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import { LanguageSelector } from '../common/LanguageSelector';
 import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
@@ -34,12 +36,48 @@ import {
   signInWithEmailPassword,
   signInWithOAuthProvider,
   signUpWithEmailPassword,
+  supabase,
   type SupportedOAuthProvider,
 } from '../../lib/supabase';
+import {
+  OAUTH_PENDING_TIMEOUT_MS,
+  OAUTH_RESUME_GRACE_MS,
+  OAUTH_START_TIMEOUT_MS,
+  decideResumeRecoveryAction,
+  isPendingOAuthFlowExpired,
+  type PendingOAuthFlowState,
+} from '../../lib/oauthFlowHelpers';
+import {
+  APP_RESUME_EVENT,
+  AUTH_CALLBACK_STAGED_EVENT,
+  clearPendingOAuthFlow,
+  peekPendingAuthCallback,
+  readPendingOAuthFlow,
+  savePendingOAuthFlow,
+} from '../../services/authLifecycleService';
+import { recordClientLog } from '../../services/clientLogService';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useI18n } from '../../i18n/I18nContext';
 import { hasLocalAuthSession } from '../../services/identitySnapshot';
 import { openSmartLink } from '../../utils/openSmartLink';
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 interface AuthPageProps {
   initialMode?: 'login' | 'register';
@@ -95,14 +133,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [username, setUsername] = useState('');
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<SupportedOAuthProvider | null>(null);
-  const [pendingPopupAuth, setPendingPopupAuth] = useState<{
-    provider: SupportedOAuthProvider;
-    url?: string;
-    popupBlocked?: boolean;
-  } | null>(null);
+  const [pendingAuthFlow, setPendingAuthFlow] = useState<PendingOAuthFlowState | null>(() =>
+    readPendingOAuthFlow()
+  );
+  const [flowTimedOut, setFlowTimedOut] = useState<boolean>(() => {
+    const existing = readPendingOAuthFlow();
+    return existing ? isPendingOAuthFlowExpired(existing) : false;
+  });
+  const [resumeNotice, setResumeNotice] = useState<string | null>(null);
   const [syncingSession, setSyncingSession] = useState(false);
   const [resetEmailSent, setResetEmailSent] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const resumeGraceTimerRef = useRef<number | null>(null);
 
   const getRedirectTarget = (defaultTarget = '/chat'): string => {
     const params = new URLSearchParams(location.search);
@@ -115,10 +157,25 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     });
   };
 
-  const activePopupAuth = isAuthenticated ? null : pendingPopupAuth;
+  const activePendingFlow = isAuthenticated ? null : pendingAuthFlow;
+
+  const clearResumeGraceTimer = () => {
+    if (resumeGraceTimerRef.current !== null) {
+      window.clearTimeout(resumeGraceTimerRef.current);
+      resumeGraceTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearResumeGraceTimer();
+    };
+  }, []);
 
   useEffect(() => {
     if (isInitialized && isAuthenticated) {
+      clearResumeGraceTimer();
+      clearPendingOAuthFlow();
       const params = new URLSearchParams(location.search);
       const pending = getPendingAction();
       const target = resolvePostAuthDestination({
@@ -144,13 +201,169 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     }
   }, [location.search]);
 
+  // 有界轮询：等待弹窗或外部浏览器授权时同步会话，超过 OAUTH_PENDING_TIMEOUT_MS 自动停止并提示重试
   useEffect(() => {
-    if (!activePopupAuth) return;
-    const timer = window.setInterval(() => {
-      void refreshUserInfo();
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [activePopupAuth, refreshUserInfo]);
+    if (!activePendingFlow || flowTimedOut) return;
+
+    const remainingMs = Math.max(
+      0,
+      OAUTH_PENDING_TIMEOUT_MS - (Date.now() - activePendingFlow.startedAt)
+    );
+
+    const markTimedOut = () => {
+      setFlowTimedOut(true);
+      setOauthLoading(null);
+      recordClientLog({
+        level: 'warn',
+        module: 'authFlow',
+        message: '等待第三方授权回跳超时',
+        meta: { provider: activePendingFlow.provider, mode: activePendingFlow.mode },
+      });
+    };
+
+    const pollTimer =
+      remainingMs > 0
+        ? window.setInterval(() => {
+            if (isPendingOAuthFlowExpired(activePendingFlow)) {
+              window.clearInterval(pollTimer);
+              markTimedOut();
+              return;
+            }
+            void refreshUserInfo();
+          }, 1500)
+        : undefined;
+
+    const timeoutTimer = window.setTimeout(() => {
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+      markTimedOut();
+    }, remainingMs);
+
+    return () => {
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+      window.clearTimeout(timeoutTimer);
+    };
+  }, [activePendingFlow, flowTimedOut, refreshUserInfo]);
+
+  // 监听前后台恢复（Capacitor appStateChange + Web visibilitychange/focus）
+  // 解决安卓模拟器 / FydeOS 用户在外部浏览器点返回未完成授权时按钮卡死或无反馈的问题
+  useEffect(() => {
+    const handleCallbackStaged = () => {
+      // 回调已抵达，取消“疑似取消授权”宽限计时
+      clearResumeGraceTimer();
+      setResumeNotice(null);
+    };
+
+    const handleAppResume = () => {
+      const currentFlow = readPendingOAuthFlow();
+      if (!currentFlow) return;
+
+      void (async () => {
+        let hasSession = false;
+        if (isSupabaseConfigured) {
+          try {
+            const { data } = await withTimeout(
+              supabase.auth.getSession(),
+              5000,
+              '检查会话超时'
+            );
+            hasSession = Boolean(data.session);
+          } catch {
+            hasSession = false;
+          }
+        }
+
+        const action = decideResumeRecoveryAction({
+          flow: currentFlow,
+          hasSession,
+          hasPendingCallback: Boolean(peekPendingAuthCallback()),
+        });
+
+        if (action === 'authenticated') {
+          clearResumeGraceTimer();
+          clearPendingOAuthFlow();
+          setPendingAuthFlow(null);
+          setFlowTimedOut(false);
+          setResumeNotice(null);
+          setOauthLoading(null);
+          recordClientLog({
+            level: 'info',
+            module: 'authFlow',
+            message: '回到前台时检测到已建立登录会话',
+            meta: { provider: currentFlow.provider },
+          });
+          await refreshUserInfo();
+          return;
+        }
+
+        if (action === 'await-callback') {
+          clearResumeGraceTimer();
+          return;
+        }
+
+        if (action === 'timed-out') {
+          clearResumeGraceTimer();
+          setFlowTimedOut(true);
+          setOauthLoading(null);
+          return;
+        }
+
+        if (action === 'cancelled-or-returned') {
+          // 留出宽限期给稍晚到达的 appUrlOpen Intent（FydeOS / 模拟器偶有 300~1200ms 延迟）
+          clearResumeGraceTimer();
+          resumeGraceTimerRef.current = window.setTimeout(() => {
+            resumeGraceTimerRef.current = null;
+            void (async () => {
+              let lateSession = false;
+              if (isSupabaseConfigured) {
+                try {
+                  const { data } = await withTimeout(
+                    supabase.auth.getSession(),
+                    4000,
+                    '检查会话超时'
+                  );
+                  lateSession = Boolean(data.session);
+                } catch {
+                  lateSession = false;
+                }
+              }
+              if (lateSession) {
+                clearPendingOAuthFlow();
+                setPendingAuthFlow(null);
+                setFlowTimedOut(false);
+                setOauthLoading(null);
+                await refreshUserInfo();
+                return;
+              }
+              if (peekPendingAuthCallback()) {
+                return;
+              }
+              // 确认未收到回调且无会话：释放按钮、清理进行中标记并明确提示
+              clearPendingOAuthFlow();
+              setPendingAuthFlow(null);
+              setFlowTimedOut(false);
+              setOauthLoading(null);
+              const notice = '未完成授权或已取消，可重新发起登录';
+              setResumeNotice(notice);
+              toast(notice);
+              recordClientLog({
+                level: 'info',
+                module: 'authFlow',
+                message: '从外部浏览器返回前台但未收到回调，已解锁登录按钮',
+                meta: { provider: currentFlow.provider, mode: currentFlow.mode },
+              });
+            })();
+          }, OAUTH_RESUME_GRACE_MS);
+        }
+      })();
+    };
+
+    window.addEventListener(AUTH_CALLBACK_STAGED_EVENT, handleCallbackStaged);
+    window.addEventListener(APP_RESUME_EVENT, handleAppResume);
+    return () => {
+      window.removeEventListener(AUTH_CALLBACK_STAGED_EVENT, handleCallbackStaged);
+      window.removeEventListener(APP_RESUME_EVENT, handleAppResume);
+    };
+  }, [refreshUserInfo]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -161,6 +374,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   }, [resendCooldown]);
 
   const navigateAfterAuth = (welcomeMessage: string) => {
+    clearResumeGraceTimer();
+    clearPendingOAuthFlow();
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'all' } }));
     const pending = getPendingAction();
     const finalTarget = getRedirectTarget('/chat');
@@ -180,18 +395,36 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   };
 
   const handleOAuthLogin = async (provider: SupportedOAuthProvider) => {
+    if (loading || oauthLoading !== null) return;
     if (!isSupabaseConfigured) {
       toast.error('Supabase 环境变量未配置，请先完善配置');
       return;
     }
+    clearResumeGraceTimer();
+    setResumeNotice(null);
+    setFlowTimedOut(false);
     setOauthLoading(provider);
-    setPendingPopupAuth(null);
+    setPendingAuthFlow(null);
+    clearPendingOAuthFlow();
+
     try {
       const target = getRedirectTarget('/chat');
       savePostAuthRedirect(target);
-      const result = await signInWithOAuthProvider(provider);
+      const result = await withTimeout(
+        signInWithOAuthProvider(provider),
+        OAUTH_START_TIMEOUT_MS,
+        '发起授权请求超时，请检查网络或重试'
+      );
       if (result.cancelled) {
         setOauthLoading(null);
+        const notice = '未完成授权或已取消，可重新发起登录';
+        setResumeNotice(notice);
+        recordClientLog({
+          level: 'info',
+          module: 'authFlow',
+          message: '用户取消第三方登录',
+          meta: { provider },
+        });
         return;
       }
       if (result.mode === 'native-token') {
@@ -201,28 +434,78 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         return;
       }
       if (result.mode === 'popup') {
-        setPendingPopupAuth({
+        const flow: PendingOAuthFlowState = {
           provider,
+          mode: 'popup',
+          startedAt: Date.now(),
           url: result.url,
-        });
+          popupBlocked: Boolean(result.popupBlocked),
+        };
+        savePendingOAuthFlow(flow);
+        setPendingAuthFlow(flow);
         setOauthLoading(null);
-        toast.success('已在新标签页打开授权窗口，完成后将自动同步登录状态');
+        if (result.popupBlocked) {
+          toast.error('浏览器拦截了授权弹窗，请点击页面中的按钮手动打开授权页');
+        } else {
+          toast.success('已在新标签页打开授权窗口，完成后将自动同步登录状态');
+        }
         return;
       }
       if (result.mode === 'native') {
+        const flow: PendingOAuthFlowState = {
+          provider,
+          mode: 'native',
+          startedAt: Date.now(),
+          url: result.url,
+          popupBlocked: Boolean(result.popupBlocked),
+        };
+        savePendingOAuthFlow(flow);
+        setPendingAuthFlow(flow);
         setOauthLoading(null);
+        if (result.browserFallback || result.popupBlocked) {
+          toast('已切换为系统外部浏览器打开授权页，完成后将自动返回万物阁');
+        } else {
+          toast.success('已打开授权页面，完成后将自动返回万物阁');
+        }
       }
     } catch (err: unknown) {
+      clearPendingOAuthFlow();
+      setPendingAuthFlow(null);
       const msg = err instanceof Error ? err.message : '第三方登录发起失败';
+      recordClientLog({
+        level: 'warn',
+        module: 'authFlow',
+        message: `第三方登录发起失败 (${provider}): ${msg}`,
+      });
       toast.error(msg);
       setOauthLoading(null);
     }
+  };
+
+  const handleCancelPendingOAuth = () => {
+    clearResumeGraceTimer();
+    clearPendingOAuthFlow();
+    setPendingAuthFlow(null);
+    setFlowTimedOut(false);
+    setOauthLoading(null);
+    setResumeNotice('已取消本次授权等待，可重新发起登录或改用邮箱密码登录');
+    recordClientLog({
+      level: 'info',
+      module: 'authFlow',
+      message: '用户手动取消等待授权状态',
+    });
   };
 
   const handleManualSyncSession = async () => {
     setSyncingSession(true);
     try {
       await refreshUserInfo();
+      if (isSupabaseConfigured) {
+        const { data } = await supabase.auth.getSession();
+        if (!data.session) {
+          toast('暂未检测到已完成的登录态，请先在授权页完成验证');
+        }
+      }
     } finally {
       setSyncingSession(false);
     }
@@ -387,24 +670,74 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             </button>
           </div>
 
-          {/* iframe 破框弹窗授权提示 */}
-          {activePopupAuth && (
-            <div className="mb-4 p-3.5 rounded-2xl bg-sky-50/95 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/60 text-sky-900 dark:text-sky-100 text-xs space-y-2">
+          {/* 从外部浏览器取消/返回未完成授权提示 */}
+          {resumeNotice && !activePendingFlow && (
+            <div className="mb-4 p-3 rounded-2xl bg-amber-50/95 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-900 dark:text-amber-100 text-xs flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <p className="flex-1 leading-relaxed font-medium">{resumeNotice}</p>
+              <button
+                type="button"
+                onClick={() => setResumeNotice(null)}
+                aria-label="关闭提示"
+                className="text-amber-600/80 dark:text-amber-300/80 hover:text-amber-800 dark:hover:text-amber-100 transition p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 外部浏览器 / 弹窗授权等待、拦截兜底与超时恢复提示 */}
+          {activePendingFlow && (
+            <div
+              className={`mb-4 p-3.5 rounded-2xl border text-xs space-y-2 ${
+                flowTimedOut || activePendingFlow.popupBlocked
+                  ? 'bg-amber-50/95 dark:bg-amber-950/55 border-amber-200/90 dark:border-amber-800/60 text-amber-900 dark:text-amber-100'
+                  : 'bg-sky-50/95 dark:bg-sky-950/60 border-sky-200/80 dark:border-sky-800/60 text-sky-900 dark:text-sky-100'
+              }`}
+            >
               <p className="font-semibold flex items-center gap-1.5">
-                <ExternalLink className="w-4 h-4 text-sky-500 shrink-0" />
-                <span>{t('auth.oauthOpened')}</span>
+                {flowTimedOut || activePendingFlow.popupBlocked ? (
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                ) : (
+                  <ExternalLink className="w-4 h-4 text-sky-500 shrink-0" />
+                )}
+                <span>
+                  {flowTimedOut
+                    ? '等待授权回跳超时'
+                    : activePendingFlow.popupBlocked
+                    ? '浏览器可能拦截了授权弹窗'
+                    : activePendingFlow.mode === 'native'
+                    ? '正在等待外部浏览器授权返回'
+                    : t('auth.oauthOpened')}
+                </span>
               </p>
-              <p className="text-sky-700 dark:text-sky-300 leading-relaxed">
-                {t('auth.oauthPopupHint')}
+              <p
+                className={`leading-relaxed ${
+                  flowTimedOut || activePendingFlow.popupBlocked
+                    ? 'text-amber-800/90 dark:text-amber-200/90'
+                    : 'text-sky-700 dark:text-sky-300'
+                }`}
+              >
+                {flowTimedOut
+                  ? '未在预期时间内收到登录回调，您可以重新打开授权页、手动同步状态，或取消后改用其他方式登录。'
+                  : activePendingFlow.popupBlocked
+                  ? '请允许弹窗或点击下方按钮手动打开授权页，完成后返回本页面同步登录状态。'
+                  : activePendingFlow.mode === 'native'
+                  ? '请在浏览器中完成授权后自动返回万物阁；若直接返回未完成验证，可随时取消或重新发起。'
+                  : t('auth.oauthPopupHint')}
               </p>
               <div className="flex flex-wrap gap-2 pt-0.5">
-                {activePopupAuth.url && (
+                {activePendingFlow.url && (
                   <button
                     type="button"
                     onClick={() => {
-                      void openSmartLink(activePopupAuth.url);
+                      void openSmartLink(activePendingFlow.url);
                     }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500 text-white font-semibold hover:bg-sky-600 transition"
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-white font-semibold transition ${
+                      flowTimedOut || activePendingFlow.popupBlocked
+                        ? 'bg-amber-500 hover:bg-amber-600'
+                        : 'bg-sky-500 hover:bg-sky-600'
+                    }`}
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>{t('auth.openAuthPage')}</span>
@@ -414,10 +747,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   type="button"
                   onClick={handleManualSyncSession}
                   disabled={syncingSession}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-semibold hover:bg-sky-50 dark:hover:bg-slate-700 transition disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 transition disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingSession ? 'animate-spin' : ''}`} />
                   <span>{t('auth.syncAuthNow')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelPendingOAuth}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-transparent border border-slate-300/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold hover:bg-white/70 dark:hover:bg-slate-800 transition"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>取消</span>
                 </button>
               </div>
             </div>

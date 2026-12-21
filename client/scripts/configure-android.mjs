@@ -207,6 +207,12 @@ if (fs.existsSync(manifestPath)) {
       );
     }
 
+    if (!/android:exported\s*=/.test(activityTag)) {
+      activityTag = activityTag.replace(/>$/, '\n            android:exported="true">');
+    } else {
+      activityTag = activityTag.replace(/android:exported="[^"]*"/, 'android:exported="true"');
+    }
+
     if (!/android:supportsPictureInPicture\s*=/.test(activityTag)) {
       activityTag = activityTag.replace(/>$/, '\n            android:supportsPictureInPicture="true">');
     } else {

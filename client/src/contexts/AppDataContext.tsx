@@ -50,6 +50,7 @@ import {
   readUnreadMentionsMap,
   writeUnreadMentionsMap,
 } from '../utils/mentionHelper';
+import { APP_RESUME_EVENT } from '../services/authLifecycleService';
 
 export type { Room, Persona, User, Message };
 
@@ -986,6 +987,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     };
 
     window.addEventListener('focus', syncIfSessionChanged);
+    window.addEventListener(APP_RESUME_EVENT, syncIfSessionChanged);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('refreshData', handleRefreshEvent);
@@ -1217,6 +1219,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       mounted = false;
       subscriptionData.subscription.unsubscribe();
       window.removeEventListener('focus', syncIfSessionChanged);
+      window.removeEventListener(APP_RESUME_EVENT, syncIfSessionChanged);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('refreshData', handleRefreshEvent);

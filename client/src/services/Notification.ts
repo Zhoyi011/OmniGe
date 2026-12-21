@@ -9,6 +9,7 @@ import {
   buildDirectMessageNotificationPayload,
   buildRoomNotificationPayload,
   computeSafeNotificationId,
+  getDefaultNotificationIconUrl,
   mapCapacitorPermissionDisplay,
   parseNotificationNavigation,
   type NormalizedNotificationPermission,
@@ -679,11 +680,15 @@ class NotificationService {
     delete (nativeRest as SystemNotificationExtraOptions).openMailbox;
     delete (nativeRest as SystemNotificationExtraOptions).silentAlert;
     delete (nativeRest as SystemNotificationExtraOptions).group;
+    // 移除 badge 字段，避免缺失文件 404 或在部分安卓/浏览器端把彩色图标压成实心白块
+    delete nativeRest.badge;
+
+    const defaultIcon = getDefaultNotificationIconUrl();
+    const requestedIcon = typeof nativeRest.icon === 'string' ? nativeRest.icon.trim() : '';
 
     const mergedOptions: NotificationOptions = {
-      icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
       ...nativeRest,
+      icon: requestedIcon || defaultIcon,
       data: {
         url: target.url,
         openMailbox: target.openMailbox,

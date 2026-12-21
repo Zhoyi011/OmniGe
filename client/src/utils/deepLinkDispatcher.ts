@@ -3,9 +3,19 @@
 
 import { parseQRCode, type QRParseResult } from './qrProtocol';
 import { sanitizeInternalRedirectPath, isCapacitorNative } from '../lib/authRedirect';
+import { sanitizeOAuthUrlForLog } from '../lib/oauthFlowHelpers';
 import { resolveCapacitorPlugin } from './capacitorBridge';
 import { isTauriDesktop } from './platform';
 import { recordClientLog } from '../services/clientLogService';
+import {
+  AUTH_CALLBACK_STAGED_EVENT,
+  DEEP_LINK_STAGED_EVENT,
+  consumePendingGeneralDeepLink,
+  isAuthLifecycleInitialized,
+  peekPendingAuthCallback,
+  peekPendingGeneralDeepLink,
+  stageIncomingDeepLink,
+} from '../services/authLifecycleService';
 
 export interface DeepLinkAction extends QRParseResult {
   internalPath: string;
@@ -51,18 +61,22 @@ export function parseDeepLink(rawUrl: string | null | undefined): DeepLinkAction
  * 防止冷启动 getLaunchUrl/getCurrent 与运行时 appUrlOpen/onOpenUrl 在短时间内重复分发同一条深链
  */
 export function createDeepLinkDeduplicator(windowMs = 1500): (rawUrl: string) => boolean {
-  let lastUrl = '';
-  let lastAt = 0;
+  const seen = new Map<string, number>();
 
   return (rawUrl: string): boolean => {
     const normalized = rawUrl.trim();
     if (!normalized) return false;
     const now = Date.now();
-    if (normalized === lastUrl && now - lastAt < windowMs) {
+    for (const [key, at] of seen.entries()) {
+      if (now - at >= windowMs) {
+        seen.delete(key);
+      }
+    }
+    const prev = seen.get(normalized);
+    if (prev !== undefined && now - prev < windowMs) {
       return false;
     }
-    lastUrl = normalized;
-    lastAt = now;
+    seen.set(normalized, now);
     return true;
   };
 }
@@ -103,13 +117,21 @@ export async function dispatchDeepLinkUrl(
 
 async function closeCapacitorInAppBrowser(): Promise<void> {
   if (!isCapacitorNative()) return;
-  const Browser = await resolveCapacitorPlugin<{ close: () => Promise<void> }>({
-    pluginName: 'Browser',
-    scope: '@capacitor',
-    packageName: 'browser',
-    exportKey: 'Browser',
-  });
-  await Browser?.close();
+  try {
+    const Browser = await resolveCapacitorPlugin<{ close: () => Promise<void> }>({
+      pluginName: 'Browser',
+      scope: '@capacitor',
+      packageName: 'browser',
+      exportKey: 'Browser',
+    });
+    await Browser?.close();
+  } catch (err) {
+    recordClientLog({
+      level: 'warn',
+      module: 'authFlow',
+      message: `关闭原生授权浏览器失败: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
 }
 
 interface CapacitorAppDeepLinkBridge {
@@ -126,26 +148,86 @@ interface TauriDeepLinkModuleBridge {
 }
 
 /**
- * 统一挂载跨端深链监听（Capacitor Android + Tauri V2 Windows/Linux），
- * 返回异步清理函数；Web/PWA 环境自动空操作安全返回。
+ * 统一挂载跨端深链监听与冷启动缓冲消费（Capacitor Android + Tauri V2 Windows/Linux）。
+ * 若 main.tsx 已提前注册早期监听，则直接订阅 staged 事件并消费启动缓冲，避免重复绑定原生监听器。
  */
 export function attachCrossPlatformDeepLinkListeners(
   navigate: (to: string, options?: { replace?: boolean }) => void
 ): () => void {
   let disposed = false;
   const cleanups: Array<() => void> = [];
-  const shouldAccept = createDeepLinkDeduplicator(1500);
+  const shouldAccept = createDeepLinkDeduplicator(2500);
 
-  const handleIncoming = (url?: string | null) => {
+  const handleIncoming = (url?: string | null, isGeneral = false) => {
     if (disposed || !url) return;
+    if (isGeneral) {
+      consumePendingGeneralDeepLink(url);
+    }
     void dispatchDeepLinkUrl(url, {
       navigate,
       closeNativeBrowser: closeCapacitorInAppBrowser,
       shouldAccept,
+      onHandled: (action) => {
+        recordClientLog({
+          level: 'info',
+          module: action.type === 'AUTH_CALLBACK' || action.type === 'RESET_PASSWORD' ? 'authFlow' : 'deepLink',
+          message: `已完成深链路由分发: ${action.type}`,
+          meta: {
+            target: sanitizeOAuthUrlForLog(action.internalPath),
+            scheme: action.scheme,
+          },
+        });
+      },
     });
   };
 
-  // 1. Capacitor Android / iOS：监听热启动 appUrlOpen + 冷启动 getLaunchUrl
+  // 1. 订阅早期生命周期服务派发的实时深链事件
+  if (typeof window !== 'undefined') {
+    const onAuthCallback = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string }>).detail;
+      if (detail?.url) {
+        handleIncoming(detail.url, false);
+      }
+    };
+    const onGeneralLink = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string }>).detail;
+      if (detail?.url) {
+        handleIncoming(detail.url, true);
+      }
+    };
+    window.addEventListener(AUTH_CALLBACK_STAGED_EVENT, onAuthCallback);
+    window.addEventListener(DEEP_LINK_STAGED_EVENT, onGeneralLink);
+    cleanups.push(() => {
+      window.removeEventListener(AUTH_CALLBACK_STAGED_EVENT, onAuthCallback);
+      window.removeEventListener(DEEP_LINK_STAGED_EVENT, onGeneralLink);
+    });
+
+    // 2. 立即冲刷挂载前暂存的冷启动回调与普通深链
+    const pendingAuth = peekPendingAuthCallback();
+    if (pendingAuth?.url) {
+      handleIncoming(pendingAuth.url, false);
+    }
+    const pendingGeneral = peekPendingGeneralDeepLink();
+    if (pendingGeneral?.url) {
+      handleIncoming(pendingGeneral.url, true);
+    }
+  }
+
+  // 若 main.tsx 已提前注册原生监听器，不再重复绑定
+  if (isAuthLifecycleInitialized()) {
+    return () => {
+      disposed = true;
+      for (const cleanup of cleanups) {
+        try {
+          cleanup();
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    };
+  }
+
+  // 3. 兼容直接调用未执行 main.tsx 早期初始化的场景
   if (isCapacitorNative()) {
     void resolveCapacitorPlugin<CapacitorAppDeepLinkBridge>({
       pluginName: 'App',
@@ -157,7 +239,9 @@ export function attachCrossPlatformDeepLinkListeners(
 
       try {
         const handle = await CapacitorApp.addListener('appUrlOpen', (data) => {
-          handleIncoming(data?.url);
+          if (data?.url) {
+            stageIncomingDeepLink(data.url, 'dispatcher-appUrlOpen');
+          }
         });
         if (disposed) {
           void handle.remove().catch(() => {});
@@ -174,7 +258,7 @@ export function attachCrossPlatformDeepLinkListeners(
         try {
           const launch = await CapacitorApp.getLaunchUrl();
           if (launch?.url) {
-            handleIncoming(launch.url);
+            stageIncomingDeepLink(launch.url, 'dispatcher-launchUrl');
           }
         } catch {
           // ignore launch URL probe errors
@@ -183,7 +267,6 @@ export function attachCrossPlatformDeepLinkListeners(
     });
   }
 
-  // 2. Tauri V2 Desktop（Windows / Linux / macOS）：监听运行时 onOpenUrl + 冷启动 getCurrent
   if (isTauriDesktop()) {
     void import('@tauri-apps/plugin-deep-link')
       .then(async (mod) => {
@@ -194,7 +277,9 @@ export function attachCrossPlatformDeepLinkListeners(
           try {
             const unlisten = await deepLink.onOpenUrl((urls) => {
               if (Array.isArray(urls)) {
-                for (const url of urls) handleIncoming(url);
+                for (const url of urls) {
+                  stageIncomingDeepLink(url, 'dispatcher-tauri-onOpenUrl');
+                }
               }
             });
             if (disposed) {
@@ -215,7 +300,9 @@ export function attachCrossPlatformDeepLinkListeners(
           try {
             const currentUrls = await deepLink.getCurrent();
             if (Array.isArray(currentUrls)) {
-              for (const url of currentUrls) handleIncoming(url);
+              for (const url of currentUrls) {
+                stageIncomingDeepLink(url, 'dispatcher-tauri-getCurrent');
+              }
             }
           } catch (err) {
             recordClientLog({
