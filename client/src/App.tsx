@@ -18,6 +18,7 @@ import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
 import { ActiveRoomProvider } from './contexts/ActiveRoomContext';
+import { MusicPavilionPlaybackProvider } from './contexts/MusicPavilionPlaybackContext';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import GlobalMinimizedRoomCard from './components/common/GlobalMinimizedRoomCard';
@@ -430,9 +431,11 @@ function App() {
                       <LogoutProvider>
                         <MusicPlayerProvider>
                           <ActiveRoomProvider>
-                            <PermissionProvider>
-                              <AppContent />
-                            </PermissionProvider>
+                            <MusicPavilionPlaybackProvider>
+                              <PermissionProvider>
+                                <AppContent />
+                              </PermissionProvider>
+                            </MusicPavilionPlaybackProvider>
                           </ActiveRoomProvider>
                         </MusicPlayerProvider>
                       </LogoutProvider>

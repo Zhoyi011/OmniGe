@@ -8,12 +8,11 @@ import { useAppData } from '../../contexts/AppDataContext';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
 import { useFriend } from '../../contexts/FriendContext';
-import { Bot, UserPlus, MessageCircle, Check, Clock, History, Archive } from 'lucide-react';
+import { Bot, UserPlus, MessageCircle, Check, Clock, Archive } from 'lucide-react';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
-import { chatArchiveDb, type RoomArchiveStats } from '../../services/chatArchiveDb';
-import { p2pHistorySync, type P2PRoomPeer } from '../../services/p2pHistorySync';
-import { P2PFeedConfirmModal, RoomArchiveModal } from './P2PHistorySyncModal';
+import { p2pHistorySync } from '../../services/p2pHistorySync';
+import { RoomArchiveModal } from './P2PHistorySyncModal';
 
 interface Member {
   _id: string;
@@ -69,9 +68,6 @@ const RoomMembers = () => {
   const [showTransferConfirm, setShowTransferConfirm] = useState<string | null>(null);
   const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
   const [roomName, setRoomName] = useState<string>('本群');
-  const [localStats, setLocalStats] = useState<RoomArchiveStats | null>(null);
-  const [p2pPeers, setP2pPeers] = useState<P2PRoomPeer[]>([]);
-  const [feedTargetMember, setFeedTargetMember] = useState<Member | null>(null);
   const [showArchiveModal, setShowArchiveModal] = useState(false);
 
   const loadMembers = useCallback(async () => {
@@ -157,26 +153,18 @@ const RoomMembers = () => {
         .then(({ data }) => {
           if (data?.name) setRoomName(String(data.name));
         });
-      void chatArchiveDb.getRoomArchiveStats(roomId).then(setLocalStats);
     }
   }, [loadMembers, roomId]);
 
   useEffect(() => {
     if (!roomId || !userInfo?._id) return;
     const release = p2pHistorySync.joinRoom(roomId, roomName, {
-      userId: userInfo._id,
-      personaId: currentPersona?._id,
-      personaName: currentPersona?.displayName || currentPersona?.name || '旅人',
-      personaAvatar: currentPersona?.avatar,
+      accountDedupKey: userInfo._id,
     });
-    const syncPeers = () => setP2pPeers(p2pHistorySync.getPeers(roomId));
-    syncPeers();
-    const unsub = p2pHistorySync.subscribe(syncPeers);
     return () => {
-      unsub();
       release();
     };
-  }, [roomId, roomName, userInfo?._id, currentPersona?._id, currentPersona?.displayName, currentPersona?.name, currentPersona?.avatar]);
+  }, [roomId, roomName, userInfo?._id]);
 
   const handleSetAdmin = async (member: Member, makeAdmin: boolean) => {
     if (makeAdmin && member.personaId?.category === 'ai') {
@@ -295,10 +283,10 @@ const RoomMembers = () => {
                 type="button"
                 onClick={() => setShowArchiveModal(true)}
                 className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-300 font-medium hover:bg-sky-100 dark:hover:bg-sky-900/50 transition"
-                title="查看本地历史归档与 P2P 备份"
+                title="查看本地历史归档与匿名同步"
               >
                 <Archive className="w-3.5 h-3.5" />
-                <span>历史同步</span>
+                <span>历史归档</span>
               </button>
             )}
             <span className="text-sm text-gray-500 dark:text-gray-400">
@@ -384,14 +372,6 @@ const RoomMembers = () => {
             const outgoingToMember = targetPersonaId
               ? outgoingRequests.some((r) => String(r.toPersona?.id || '') === targetPersonaId)
               : false;
-            const onlinePeer = p2pPeers.find((p) => p.userId === member.userId);
-            const hasLocalHistory = Boolean(localStats && localStats.count > 0 && localStats.earliestAt);
-            const isNewerThanLocal = Boolean(
-              hasLocalHistory &&
-                localStats?.earliestAt &&
-                member.joinedAt &&
-                Date.parse(member.joinedAt) > Date.parse(localStats.earliestAt) + 60_000
-            );
 
             return (
               <div
@@ -433,11 +413,6 @@ const RoomMembers = () => {
                         {member.title && (
                           <span className="text-xs bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 px-2 py-0.5 rounded-md">
                             {member.title}
-                          </span>
-                        )}
-                        {!isSelf && isNewerThanLocal && (
-                          <span className="text-[11px] text-sky-600 dark:text-sky-400 font-medium">
-                            · 入群较晚
                           </span>
                         )}
                       </div>
@@ -512,26 +487,6 @@ const RoomMembers = () => {
                     </span>
                   </div>
                 </div>
-
-                {!isSelf && hasLocalHistory && (
-                  <div className="flex items-center justify-between gap-2 mt-2.5 pt-2.5 border-t border-gray-100 dark:border-gray-700/70">
-                    <span className="text-[11px] text-gray-400 truncate">
-                      {onlinePeer
-                        ? '对方 P2P 在线 · 可点对点直连传输'
-                        : isNewerThanLocal
-                        ? '你存有对方入群前的早期历史记录'
-                        : `本地存有 ${localStats?.count || 0} 条群历史`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setFeedTargetMember(member)}
-                      className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-900/30 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-600 dark:text-sky-300 font-semibold transition shrink-0"
-                    >
-                      <History className="w-3.5 h-3.5" />
-                      <span>向 TA 同步完整历史记录</span>
-                    </button>
-                  </div>
-                )}
 
                 {canManage && member.role !== 'owner' && !isSelf && (
                   <div className="flex justify-end gap-2 mt-3 pt-2 border-t border-gray-100 dark:border-gray-700">
@@ -615,36 +570,12 @@ const RoomMembers = () => {
         )}
       </div>
 
-      {roomId && feedTargetMember && (
-        <P2PFeedConfirmModal
-          isOpen={true}
-          onClose={() => setFeedTargetMember(null)}
-          roomId={roomId}
-          roomName={roomName}
-          targetUserId={feedTargetMember.userId}
-          targetName={
-            feedTargetMember.personaId?.displayName ||
-            feedTargetMember.personaId?.name ||
-            '群友'
-          }
-          targetJoinedAt={feedTargetMember.joinedAt}
-          localStats={localStats}
-          onlinePeer={p2pPeers.find((p) => p.userId === feedTargetMember.userId)}
-        />
-      )}
-
-      {roomId && userInfo?._id && (
+      {roomId && (
         <RoomArchiveModal
           isOpen={showArchiveModal}
           onClose={() => setShowArchiveModal(false)}
           roomId={roomId}
           roomName={roomName}
-          selfUserId={userInfo._id}
-          selfName={
-            currentPersona?.displayName ||
-            currentPersona?.name ||
-            '旅人'
-          }
         />
       )}
     </div>

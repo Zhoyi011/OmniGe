@@ -14,6 +14,7 @@ class AgoraService {
   private localAudioTrack: IMicrophoneAudioTrack | null = null;
   private remoteUsers: Map<number | string, IRemoteAudioTrack> = new Map();
   private isJoined = false;
+  private currentChannelName: string | null = null;
   private isAudioPublished = false;
   private desiredMuted = true;
   private preferredDeviceId: string = '';
@@ -195,6 +196,15 @@ class AgoraService {
     this.onAutoplayBlockedCallback?.(false);
   }
 
+  isJoinedToChannel(channelName: string): boolean {
+    return Boolean(
+      this.isJoined &&
+        this.client &&
+        this.currentChannelName === channelName &&
+        this.client.connectionState !== 'DISCONNECTED'
+    );
+  }
+
   async joinChannel(appId: string, channelName: string, token: string | null, uid: number) {
     const joinEpoch = this.lifecycleEpoch;
     if (!this.client) {
@@ -240,6 +250,7 @@ class AgoraService {
     }
 
     this.isJoined = true;
+    this.currentChannelName = channelName;
 
     try {
       this.client.enableAudioVolumeIndicator();
@@ -452,6 +463,8 @@ class AgoraService {
 
   async destroy(): Promise<void> {
     this.lifecycleEpoch += 1;
+    this.currentChannelName = null;
+    this.isJoined = false;
     await this.leaveChannel();
     if (
       this.boundDeviceChangeHandler &&

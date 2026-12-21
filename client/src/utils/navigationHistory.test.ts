@@ -62,3 +62,46 @@ test('resolveCrashRecoveryTarget falls back to safe home when no valid predecess
   assert.equal(unauthedProtected.isPredecessor, false);
   assert.equal(unauthedProtected.target, '/');
 });
+
+test('room history helpers skip minimized and closed rooms and resolve music pavilion fallback', async () => {
+  const {
+    clearRoomClosedPath,
+    getMinimizedRoomPath,
+    getRoomLobbyFallbackFromPath,
+    isRoomClosedPath,
+    markRoomClosedPath,
+    recordNavigation,
+    removePathsFromHistory,
+    resolveFallbackRoute,
+    resolveSmartBackTarget,
+    setMinimizedRoomPath,
+  } = await import('./navigationHistory.ts');
+  const { NavigationType } = await import('react-router-dom');
+
+  assert.equal(resolveFallbackRoute('/music-pavilion/room-1', true), '/music-pavilion');
+  assert.equal(getRoomLobbyFallbackFromPath('/music-pavilion/room-1'), '/music-pavilion');
+  assert.equal(getRoomLobbyFallbackFromPath('/voice-room/vr-9'), '/voice-rooms');
+  assert.equal(getRoomLobbyFallbackFromPath('/chat'), null);
+
+  recordNavigation('/music-pavilion', '', NavigationType.Push);
+  recordNavigation('/music-pavilion/room-1', '', NavigationType.Push);
+  recordNavigation('/chat', '', NavigationType.Push);
+
+  // Minimize room-1: should skip /music-pavilion/room-1 when going back from /chat
+  setMinimizedRoomPath('/music-pavilion/room-1');
+  assert.equal(getMinimizedRoomPath(), '/music-pavilion/room-1');
+  const backWhileMinimized = resolveSmartBackTarget('/chat', '', true, '/home');
+  assert.equal(backWhileMinimized.target, '/music-pavilion');
+
+  // Remove path and collapse adjacent duplicates
+  removePathsFromHistory((p) => p === '/music-pavilion/room-1');
+  const backAfterRemoval = resolveSmartBackTarget('/chat', '', true, '/home');
+  assert.equal(backAfterRemoval.target, '/music-pavilion');
+
+  // Close room-1: clears minimized mark and flags closed path
+  markRoomClosedPath('/music-pavilion/room-1');
+  assert.equal(getMinimizedRoomPath(), null);
+  assert.equal(isRoomClosedPath('/music-pavilion/room-1'), true);
+  clearRoomClosedPath('/music-pavilion/room-1');
+  assert.equal(isRoomClosedPath('/music-pavilion/room-1'), false);
+});

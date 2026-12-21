@@ -23,6 +23,7 @@ import SmartBackButton from '../common/SmartBackButton';
 import AccountSecurityPanel from './AccountSecurityPanel';
 import AppLogsModal from './AppLogsModal';
 import { PWAInstallButton } from '../common/PWAStatusPrompt';
+import { DiscordCommunityLink } from '../common/DiscordCommunityLink';
 import {
   checkForAppUpdate,
   checkPWAUpdate,
@@ -1422,6 +1423,28 @@ const Settings: React.FC = () => {
                     查看应用日志
                   </button>
                 </div>
+              </motion.div>
+
+              {/* 关于与官方社群 */}
+              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-gray-800 dark:text-gray-200">
+                      关于 / 官方社群
+                    </h2>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      查看最新功能动态或加入官方 Discord 社群交流反馈
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/changelog')}
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition whitespace-nowrap shrink-0"
+                  >
+                    查看更新日志
+                  </button>
+                </div>
+                <DiscordCommunityLink variant="card" />
               </motion.div>
             </motion.div>
           )}

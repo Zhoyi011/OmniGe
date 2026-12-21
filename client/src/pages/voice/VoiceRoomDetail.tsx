@@ -2,7 +2,7 @@
 // 万物阁语音房详情页：Agora RTC 实时连麦、音量波纹与麦位管理、YouTube/B站 同步观影（3档权限+B站安全熔断）、共享音乐联动与三端响应式 OmniGe UI
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Crown,
@@ -118,6 +118,7 @@ const WATCH_MODE_LABELS: Record<WatchControlMode, string> = {
 export const VoiceRoomDetail: React.FC = () => {
   const { roomId } = useParams<{ roomId: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     currentPersona,
     userInfo,
@@ -131,6 +132,7 @@ export const VoiceRoomDetail: React.FC = () => {
     registerLeaveHandler,
     minimizeActiveRoom,
     notifyRoomClosed,
+    isRoomMinimizing,
   } = useActiveRoom();
 
   const [room, setRoom] = useState<VoiceRoom | null>(null);
@@ -187,6 +189,11 @@ export const VoiceRoomDetail: React.FC = () => {
   const isExitingRef = useRef(false);
   const roomClosedHandledRef = useRef(false);
   const userInfoIdRef = useRef<string | null>(null);
+  const locationPathRef = useRef(location.pathname);
+
+  useEffect(() => {
+    locationPathRef.current = location.pathname;
+  }, [location.pathname]);
 
   useEffect(() => {
     roomStateRef.current = roomState;
@@ -235,7 +242,8 @@ export const VoiceRoomDetail: React.FC = () => {
 
         if (!roomData.isActive) {
           toast('该语音房已关闭', { icon: '🚪' });
-          navigate('/voice-rooms');
+          notifyRoomClosed(roomId, 'voice_room');
+          navigate('/voice-rooms', { replace: true });
           return;
         }
 
@@ -261,7 +269,8 @@ export const VoiceRoomDetail: React.FC = () => {
         if (!cancelled) {
           console.error('[VoiceRoom] 加载房间详情失败:', err);
           toast.error('房间不存在或已被关闭');
-          navigate('/voice-rooms');
+          notifyRoomClosed(roomId, 'voice_room');
+          navigate('/voice-rooms', { replace: true });
         }
       } finally {
         if (!cancelled) {
@@ -274,7 +283,7 @@ export const VoiceRoomDetail: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [navigate, roomId, userInfo]);
+  }, [navigate, notifyRoomClosed, roomId, userInfo]);
 
   // 远端同步观影刚启动时自动展开观影区
   useEffect(() => {
@@ -295,6 +304,23 @@ export const VoiceRoomDetail: React.FC = () => {
     if (!roomId || !userInfo || isExitingRef.current) return;
     const numericUid = stringToAgoraUid(userInfo._id);
     setAgoraUid(numericUid);
+
+    if (agoraService.isJoinedToChannel(roomId)) {
+      setVoiceConfigured(true);
+      setVoiceConfigNote(null);
+      setVoiceConnectionError(null);
+      setVoiceStateName('已连接');
+      addVoiceLog('↩️ 复用已保活的声网实时语音频道');
+      const devices = await agoraService.getMicrophones().catch(() => []);
+      if (!isExitingRef.current) {
+        setMicDevices(devices);
+        if (devices.length > 0 && !agoraService.getPreferredDeviceId()) {
+          setSelectedMicId(devices[0].deviceId);
+        }
+      }
+      return;
+    }
+
     setVoiceStateName('获取凭证中');
     setVoiceConnectionError(null);
     addVoiceLog(`分配本地稳定 UID: ${numericUid}`);
@@ -438,9 +464,9 @@ export const VoiceRoomDetail: React.FC = () => {
   }, [addVoiceLog, roomId, userInfo]);
 
   const handleExitRoom = useCallback(
-    async (targetPath = '/voice-rooms') => {
+    async (targetPath = '/voice-rooms', shouldNavigate = true) => {
       if (isExitingRef.current) {
-        navigate(targetPath);
+        if (shouldNavigate) navigate(targetPath, { replace: true });
         return;
       }
       isExitingRef.current = true;
@@ -451,7 +477,7 @@ export const VoiceRoomDetail: React.FC = () => {
 
       await agoraService.destroy().catch(() => {});
 
-        if (roomId && currentRoom) {
+      if (roomId && currentRoom) {
         roomClosedHandledRef.current = true;
         emitVoiceRoomClosedEvent(roomId);
         notifyRoomClosed(roomId, 'voice_room');
@@ -476,7 +502,9 @@ export const VoiceRoomDetail: React.FC = () => {
         voiceRealtimeService.unsubscribeRoom(roomId);
       }
 
-      navigate(targetPath);
+      if (shouldNavigate) {
+        navigate(targetPath, { replace: true });
+      }
     },
     [navigate, notifyRoomClosed, roomId]
   );
@@ -488,15 +516,24 @@ export const VoiceRoomDetail: React.FC = () => {
       type: 'voice_room',
       roomId,
       roomName: room.name,
-      subtitle: `${roomState?.members.length || 1} 人在房`,
+      subtitle: roomState?.sharedMusic?.isPlaying
+        ? `听歌：${roomState.sharedMusic.track.title}`
+        : `${roomState?.members.length || 1} 人在房`,
+      trackTitle: roomState?.sharedMusic?.track?.title,
+      trackArtist: roomState?.sharedMusic?.track?.artist,
+      coverUrl: roomState?.sharedMusic?.track?.coverUrl || undefined,
       isPlaying: Boolean(roomState?.sharedMusic?.isPlaying),
       isMinimized: false,
       isCreator: Boolean(userInfo?._id && room.creatorId === userInfo._id),
       personaCount: localJoinedPersonas.length || 1,
     });
-    return registerLeaveHandler(roomId, async () => {
-      await handleExitRoom('/voice-rooms');
-    });
+    return registerLeaveHandler(
+      roomId,
+      async () => {
+        await handleExitRoom('/voice-rooms', false);
+      },
+      { persistOnMinimize: true }
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, room?.name]);
 
@@ -506,6 +543,9 @@ export const VoiceRoomDetail: React.FC = () => {
       subtitle: roomState.sharedMusic?.isPlaying
         ? `听歌：${roomState.sharedMusic.track.title}`
         : `${roomState.members.length} 人在房`,
+      trackTitle: roomState.sharedMusic?.track?.title,
+      trackArtist: roomState.sharedMusic?.track?.artist,
+      coverUrl: roomState.sharedMusic?.track?.coverUrl || undefined,
       isPlaying: Boolean(roomState.sharedMusic?.isPlaying),
       personaCount: Math.max(
         1,
@@ -521,7 +561,7 @@ export const VoiceRoomDetail: React.FC = () => {
     isMinimizingRef.current = false;
 
     return () => {
-      if (isMinimizingRef.current) {
+      if (isMinimizingRef.current || (roomId && isRoomMinimizing(roomId))) {
         return;
       }
       isExitingRef.current = true;
@@ -556,7 +596,7 @@ export const VoiceRoomDetail: React.FC = () => {
       }
       void agoraService.destroy().catch(() => {});
     };
-  }, [notifyRoomClosed, roomId]);
+  }, [isRoomMinimizing, notifyRoomClosed, roomId]);
 
   // 4b. 订阅 Supabase Realtime 房间状态、在线成员、房间销毁广播与聊天记录
   useEffect(() => {
@@ -576,10 +616,13 @@ export const VoiceRoomDetail: React.FC = () => {
           roomClosedHandledRef.current = true;
           isExitingRef.current = true;
           emitVoiceRoomClosedEvent(roomId);
+          notifyRoomClosed(roomId, 'voice_room');
           toast('房主已离开，语音房已销毁', { icon: '🚪' });
           void agoraService.destroy().catch(() => {});
           voiceRealtimeService.unsubscribeRoom(roomId);
-          navigate('/voice-rooms');
+          if (locationPathRef.current === `/voice-room/${roomId}`) {
+            navigate('/voice-rooms', { replace: true });
+          }
         },
         onMessageReceived: (msg) => {
           setChatMessages((prev) => {
@@ -626,9 +669,11 @@ export const VoiceRoomDetail: React.FC = () => {
 
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
-      unsubscribe();
+      if (!isMinimizingRef.current && !(roomId && isRoomMinimizing(roomId))) {
+        unsubscribe();
+      }
     };
-  }, [joinVoice, navigate, room, roomId, selectedPersona, toMemberPayload, userInfo]);
+  }, [isRoomMinimizing, joinVoice, navigate, notifyRoomClosed, room, roomId, selectedPersona, toMemberPayload, userInfo]);
 
   // 5. 根据权威 roomState 同步本地物理麦克风发布与静音状态（单麦克风互斥）
   useEffect(() => {

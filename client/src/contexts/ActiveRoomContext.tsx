@@ -1,7 +1,7 @@
 // client/src/contexts/ActiveRoomContext.tsx
-// 全局单账号单房会话管理：跨「乐音阁」与「星海语音房」互斥确认、缩小悬浮卡片状态与销毁清理
+// 全局单账号单房会话管理：跨「乐音阁」与「星海语音房」互斥确认、缩小悬浮卡片状态、路由历史去回跳与销毁清理
 
-import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Disc3, Mic, AlertTriangle, X } from 'lucide-react';
 import {
@@ -10,12 +10,23 @@ import {
   getRoomRoute,
   type PavilionRoomType,
 } from '../utils/musicPavilionHelpers';
+import {
+  clearRoomClosedPath,
+  getMinimizedRoomPath,
+  markRoomClosedPath,
+  removePathsFromHistory,
+  setMinimizedRoomPath,
+} from '../utils/navigationHistory';
 
 export interface ActiveRoomSession {
   type: PavilionRoomType;
   roomId: string;
   roomName: string;
   subtitle?: string;
+  coverUrl?: string;
+  trackTitle?: string;
+  trackArtist?: string;
+  progressPct?: number;
   isPlaying?: boolean;
   isMinimized: boolean;
   isCreator?: boolean;
@@ -30,9 +41,16 @@ interface SwitchConfirmState {
 
 interface ActiveRoomContextValue {
   activeRoom: ActiveRoomSession | null;
-  registerActiveRoom: (session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean }) => void;
+  registerActiveRoom: (
+    session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean }
+  ) => void;
   updateActiveRoomMeta: (roomId: string, patch: Partial<ActiveRoomSession>) => void;
-  registerLeaveHandler: (roomId: string, handler: () => Promise<void> | void) => () => void;
+  registerLeaveHandler: (
+    roomId: string,
+    handler: () => Promise<void> | void,
+    options?: { persistOnMinimize?: boolean }
+  ) => () => void;
+  isRoomMinimizing: (roomId: string) => boolean;
   minimizeActiveRoom: (fallbackPath?: string) => void;
   expandActiveRoom: () => void;
   clearActiveRoom: (roomId?: string) => void;
@@ -52,12 +70,25 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [switchConfirm, setSwitchConfirm] = useState<SwitchConfirmState | null>(null);
   const [switching, setSwitching] = useState(false);
 
+  const activeRoomRef = useRef<ActiveRoomSession | null>(null);
+  const minimizingRoomIdRef = useRef<string | null>(null);
   const leaveHandlersRef = useRef<Map<string, () => Promise<void> | void>>(new Map());
 
+  useEffect(() => {
+    activeRoomRef.current = activeRoom;
+  }, [activeRoom]);
+
   const registerLeaveHandler = useCallback(
-    (roomId: string, handler: () => Promise<void> | void) => {
+    (
+      roomId: string,
+      handler: () => Promise<void> | void,
+      options?: { persistOnMinimize?: boolean }
+    ) => {
       leaveHandlersRef.current.set(roomId, handler);
       return () => {
+        if (options?.persistOnMinimize && minimizingRoomIdRef.current === roomId) {
+          return;
+        }
         if (leaveHandlersRef.current.get(roomId) === handler) {
           leaveHandlersRef.current.delete(roomId);
         }
@@ -66,12 +97,31 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     []
   );
 
+  const isRoomMinimizing = useCallback((roomId: string) => {
+    return minimizingRoomIdRef.current === roomId;
+  }, []);
+
   const registerActiveRoom = useCallback(
     (session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean }) => {
-      setActiveRoom({
+      const isMinimized = session.isMinimized ?? false;
+      const roomRoute = getRoomRoute(session.type, session.roomId);
+      clearRoomClosedPath(roomRoute);
+      if (!isMinimized) {
+        if (minimizingRoomIdRef.current === session.roomId) {
+          minimizingRoomIdRef.current = null;
+        }
+        if (getMinimizedRoomPath() === roomRoute) {
+          setMinimizedRoomPath(null);
+        }
+      } else {
+        setMinimizedRoomPath(roomRoute);
+      }
+      const next: ActiveRoomSession = {
         ...session,
-        isMinimized: session.isMinimized ?? false,
-      });
+        isMinimized,
+      };
+      activeRoomRef.current = next;
+      setActiveRoom(next);
     },
     []
   );
@@ -79,24 +129,61 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const updateActiveRoomMeta = useCallback((roomId: string, patch: Partial<ActiveRoomSession>) => {
     setActiveRoom((prev) => {
       if (!prev || prev.roomId !== roomId) return prev;
-      return { ...prev, ...patch };
+      const entries = Object.entries(patch) as Array<[keyof ActiveRoomSession, unknown]>;
+      let changed = false;
+      for (const [key, value] of entries) {
+        if (!Object.is(prev[key], value)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = { ...prev, ...patch };
+      activeRoomRef.current = next;
+      return next;
     });
   }, []);
 
   const clearActiveRoom = useCallback((roomId?: string) => {
-    setActiveRoom((prev) => {
-      if (!prev) return null;
-      if (roomId && prev.roomId !== roomId) return prev;
-      return null;
-    });
+    const current = activeRoomRef.current;
+    if (roomId && minimizingRoomIdRef.current === roomId) {
+      minimizingRoomIdRef.current = null;
+    } else if (!roomId) {
+      minimizingRoomIdRef.current = null;
+    }
     if (roomId) {
       leaveHandlersRef.current.delete(roomId);
+    } else {
+      leaveHandlersRef.current.clear();
     }
+    if (!current) return;
+    if (roomId && current.roomId !== roomId) return;
+    const roomRoute = getRoomRoute(current.type, current.roomId);
+    if (getMinimizedRoomPath() === roomRoute) {
+      setMinimizedRoomPath(null);
+    }
+    activeRoomRef.current = null;
+    setActiveRoom(null);
   }, []);
 
   const notifyRoomClosed = useCallback(
     (roomId: string, roomType?: PavilionRoomType) => {
+      const musicRoute = getRoomRoute('music_pavilion', roomId);
+      const voiceRoute = getRoomRoute('voice_room', roomId);
+
+      if (!roomType || roomType === 'music_pavilion') {
+        markRoomClosedPath(musicRoute);
+      }
+      if (!roomType || roomType === 'voice_room') {
+        markRoomClosedPath(voiceRoute);
+      }
+      removePathsFromHistory((p) => {
+        if (!roomType) return p === musicRoute || p === voiceRoute;
+        return p === getRoomRoute(roomType, roomId);
+      });
+
       clearActiveRoom(roomId);
+
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('omnige:room-closed', { detail: { roomId, roomType } })
@@ -116,61 +203,88 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [clearActiveRoom]
   );
 
+  // 注意：绝不在 setState updater 内调用 navigate，避免 React 渲染期跨组件 setState 警告
   const minimizeActiveRoom = useCallback(
     (fallbackPath?: string) => {
-      setActiveRoom((prev) => {
-        if (!prev) return null;
-        const target = fallbackPath || getRoomLobbyRoute(prev.type);
-        navigate(target);
-        return { ...prev, isMinimized: true };
-      });
+      const current = activeRoomRef.current;
+      if (!current) return;
+      const roomRoute = getRoomRoute(current.type, current.roomId);
+      const target = fallbackPath || getRoomLobbyRoute(current.type);
+
+      minimizingRoomIdRef.current = current.roomId;
+      setMinimizedRoomPath(roomRoute);
+      removePathsFromHistory((p) => p === roomRoute);
+
+      const next: ActiveRoomSession = { ...current, isMinimized: true };
+      activeRoomRef.current = next;
+      setActiveRoom(next);
+
+      navigate(target, { replace: true });
     },
     [navigate]
   );
 
   const expandActiveRoom = useCallback(() => {
-    setActiveRoom((prev) => {
-      if (!prev) return null;
-      navigate(getRoomRoute(prev.type, prev.roomId));
-      return { ...prev, isMinimized: false };
-    });
+    const current = activeRoomRef.current;
+    if (!current) return;
+    const roomRoute = getRoomRoute(current.type, current.roomId);
+
+    minimizingRoomIdRef.current = null;
+    setMinimizedRoomPath(null);
+    clearRoomClosedPath(roomRoute);
+
+    const next: ActiveRoomSession = { ...current, isMinimized: false };
+    activeRoomRef.current = next;
+    setActiveRoom(next);
+
+    navigate(roomRoute);
   }, [navigate]);
 
   const leaveActiveRoom = useCallback(async () => {
-    const current = activeRoom;
+    const current = activeRoomRef.current;
     if (!current) return;
+    minimizingRoomIdRef.current = null;
     const handler = leaveHandlersRef.current.get(current.roomId);
     if (handler) {
       await Promise.resolve(handler()).catch(() => {});
     }
     notifyRoomClosed(current.roomId, current.type);
-  }, [activeRoom, notifyRoomClosed]);
+  }, [notifyRoomClosed]);
 
   const requestEnterRoom = useCallback(
     (
       target: { type: PavilionRoomType; roomId: string; roomName: string },
       onProceed: () => void
     ) => {
+      const current = activeRoomRef.current;
       const conflict = checkSingleRoomConflict(
-        activeRoom
-          ? { type: activeRoom.type, roomId: activeRoom.roomId, roomName: activeRoom.roomName }
+        current
+          ? { type: current.type, roomId: current.roomId, roomName: current.roomName }
           : null,
         target
       );
-      if (conflict.hasConflict && activeRoom) {
+      if (conflict.hasConflict && current) {
         setSwitchConfirm({
-          currentRoom: activeRoom,
+          currentRoom: current,
           targetRoom: target,
           onProceed,
         });
         return;
       }
-      if (activeRoom && activeRoom.roomId === target.roomId && activeRoom.type === target.type) {
-        setActiveRoom((prev) => (prev ? { ...prev, isMinimized: false } : null));
+      const targetRoute = getRoomRoute(target.type, target.roomId);
+      clearRoomClosedPath(targetRoute);
+      if (current && current.roomId === target.roomId && current.type === target.type) {
+        minimizingRoomIdRef.current = null;
+        if (getMinimizedRoomPath() === targetRoute) {
+          setMinimizedRoomPath(null);
+        }
+        const next: ActiveRoomSession = { ...current, isMinimized: false };
+        activeRoomRef.current = next;
+        setActiveRoom(next);
       }
       onProceed();
     },
-    [activeRoom]
+    []
   );
 
   const handleConfirmSwitch = useCallback(async () => {
@@ -178,6 +292,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       setSwitching(true);
       const oldRoom = switchConfirm.currentRoom;
+      minimizingRoomIdRef.current = null;
       const handler = leaveHandlersRef.current.get(oldRoom.roomId);
       if (handler) {
         await Promise.resolve(handler()).catch(() => {});
@@ -185,6 +300,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       notifyRoomClosed(oldRoom.roomId, oldRoom.type);
       const proceed = switchConfirm.onProceed;
       setSwitchConfirm(null);
+      clearRoomClosedPath(getRoomRoute(switchConfirm.targetRoom.type, switchConfirm.targetRoom.roomId));
       proceed();
     } finally {
       setSwitching(false);
@@ -198,6 +314,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         registerActiveRoom,
         updateActiveRoomMeta,
         registerLeaveHandler,
+        isRoomMinimizing,
         minimizeActiveRoom,
         expandActiveRoom,
         clearActiveRoom,

@@ -9,7 +9,7 @@
 // - 支持缩小为全局浮窗并一键回房，销毁/退出彻底清理
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -47,86 +47,31 @@ import {
 import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
+import {
+  isDirectAudioUrl,
+  useMusicPavilionPlayback,
+} from '../../contexts/MusicPavilionPlaybackContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitcherModal';
-import {
-  musicPavilionService,
-  type MusicPavilionMessage,
-  type MusicPavilionRoom,
-  type MusicPavilionState,
-} from '../../services/musicPavilionService';
-import { musicApi, extractYouTubeVideoId, extractBilibiliBvid } from '../../services/musicApi';
+import { musicPavilionService } from '../../services/musicPavilionService';
+import { musicApi } from '../../services/musicApi';
 import { lyricsApi, type LrcLine } from '../../services/lyricsApi';
-import { buildBilibiliEmbedUrl, resolveWatchPartyUrl } from '../../utils/watchPartyParser';
+import { resolveWatchPartyUrl } from '../../utils/watchPartyParser';
 import {
-  DEFAULT_UNIFIED_VOLUME,
   MAX_ROOM_PERSONAS_PER_ACCOUNT,
-  addOrKeepPersonaInRoom,
-  applyPersonalVolumeChange,
   buildMusicCardMetadata,
   canPerformRoomAction,
   getAccountPersonasInRoom,
-  getNextQueueTrackIndex,
   getPermissionModeLabel,
   removeSinglePersonaFromRoom,
   reorderQueueItems,
-  resetToUnifiedVolume,
-  resolveEffectiveVolume,
-  type ActivePersonaEntry,
   type PavilionLoopMode,
   type PavilionTrack,
   type RoomPermissionMode,
   type SanitizedPrivatePlaylist,
-  type VolumePreferenceState,
 } from '../../utils/musicPavilionHelpers';
 import type { Persona } from '../../types';
-
-declare global {
-  interface Window {
-    YT?: {
-      Player: new (
-        el: string | HTMLElement,
-        config: {
-          videoId: string;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onReady?: (e: { target: YTPlayerHandle }) => void;
-            onStateChange?: (e: { data: number; target: YTPlayerHandle }) => void;
-          };
-        }
-      ) => YTPlayerHandle;
-      PlayerState?: { ENDED: number; PLAYING: number; PAUSED: number };
-    };
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
-
-interface YTPlayerHandle {
-  playVideo: () => void;
-  pauseVideo: () => void;
-  seekTo: (sec: number, allowSeekAhead?: boolean) => void;
-  setVolume: (vol: number) => void;
-  mute: () => void;
-  unMute: () => void;
-  getCurrentTime: () => number;
-  getDuration: () => number;
-  destroy: () => void;
-}
-
-const getFrameNameFromUrl = (url: unknown): string | null => {
-  if (!url) return null;
-  if (typeof url === 'string') return url;
-  if (typeof url === 'object') {
-    const obj = url as { image?: unknown; name?: unknown };
-    return typeof obj.image === 'string'
-      ? obj.image
-      : typeof obj.name === 'string'
-        ? obj.name
-        : null;
-  }
-  return null;
-};
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -136,92 +81,39 @@ function formatClock(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-function isDirectAudioUrl(url: string): boolean {
-  return /\.(mp3|m4a|wav|ogg|flac|aac)(\?|$)/i.test(url || '');
-}
-
-function toActivePersonaEntry(persona: Persona, userId: string): ActivePersonaEntry {
-  return {
-    personaId: persona._id,
-    userId,
-    name: persona.name,
-    displayName: persona.displayName || persona.name,
-    avatar: persona.avatar || '',
-    avatarFrame: getFrameNameFromUrl(persona.avatarFrame || persona.equipped?.avatarFrame) || undefined,
-    title: persona.title,
-    sameNameNumber: persona.sameNameNumber,
-    joinedAt: new Date().toISOString(),
-  };
-}
-
-function loadPersonalVolPref(roomId: string, fallbackUnified: number): VolumePreferenceState {
-  try {
-    const raw = window.localStorage.getItem(`omnige_mp_personal_vol_v1:${roomId}`);
-    if (!raw) return { personalVolume: fallbackUnified, isPersonalOverride: false };
-    const parsed = JSON.parse(raw) as Partial<VolumePreferenceState>;
-    if (
-      typeof parsed.personalVolume === 'number' &&
-      Number.isFinite(parsed.personalVolume) &&
-      typeof parsed.isPersonalOverride === 'boolean'
-    ) {
-      return {
-        personalVolume: Math.min(1, Math.max(0, parsed.personalVolume)),
-        isPersonalOverride: parsed.isPersonalOverride,
-      };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return { personalVolume: fallbackUnified, isPersonalOverride: false };
-}
-
-function savePersonalVolPref(roomId: string, pref: VolumePreferenceState) {
-  try {
-    window.localStorage.setItem(`omnige_mp_personal_vol_v1:${roomId}`, JSON.stringify(pref));
-  } catch {
-    // ignore
-  }
-}
-
-function loadYouTubeApi(): Promise<void> {
-  if (window.YT?.Player) return Promise.resolve();
-  return new Promise((resolve) => {
-    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
-    const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      prev?.();
-      resolve();
-    };
-    if (!existing) {
-      const s = document.createElement('script');
-      s.src = 'https://www.youtube.com/iframe_api';
-      s.async = true;
-      document.head.appendChild(s);
-    }
-    window.setTimeout(() => resolve(), 3500);
-  });
-}
-
 export const MusicPavilionDetail: React.FC = () => {
   const { roomId } = useParams<{ roomId: string }>();
-  const navigate = useNavigate();
   const { userInfo, currentPersona, personas: allMyPersonas } = useAppData();
+  const { minimizeActiveRoom } = useActiveRoom();
   const {
-    registerActiveRoom,
-    updateActiveRoomMeta,
-    registerLeaveHandler,
-    minimizeActiveRoom,
-    notifyRoomClosed,
-  } = useActiveRoom();
+    room,
+    roomState,
+    messages,
+    loading,
+    currentTrack,
+    playbackTime,
+    duration,
+    volPref,
+    effectiveVolume,
+    isLocalMuted,
+    ensureRoomJoined,
+    setRoomStateDirect: setRoomState,
+    exitRoom,
+    registerStageSlot,
+    setStageMediaVisible,
+    togglePlay,
+    seek,
+    advanceTrack,
+    setPersonalVolume,
+    resetToUnifiedVolume,
+    toggleLocalMute,
+  } = useMusicPavilionPlayback();
 
   const myUserKey = userInfo?._id || '';
 
-  const [room, setRoom] = useState<MusicPavilionRoom | null>(null);
-  const [roomState, setRoomState] = useState<MusicPavilionState | null>(null);
-  const [messages, setMessages] = useState<MusicPavilionMessage[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const [activePersona, setActivePersona] = useState<Persona | null>(currentPersona || null);
+  const [activePersona, setActivePersona] = useState<Persona | null>(
+    () => currentPersona || allMyPersonas[0] || null
+  );
   const [stageTab, setStageTab] = useState<'video' | 'lyrics'>('video');
   const [isTheaterExpanded, setIsTheaterExpanded] = useState(false);
   const [bottomTab, setBottomTab] = useState<'chat' | 'queue' | 'playlists' | 'members'>('chat');
@@ -243,33 +135,20 @@ export const MusicPavilionDetail: React.FC = () => {
   const [editingPlaylistId, setEditingPlaylistId] = useState<string | null>(null);
   const [editingPlaylistTitle, setEditingPlaylistTitle] = useState('');
 
-  // 歌词与播放进度（按曲目 ID 关联，避免 effect 内同步 reset 状态）
+  // 歌词（按曲目 ID 关联，避免 effect 内同步 reset 状态）
   const [lyricsData, setLyricsData] = useState<{
     trackId: string;
     lines: LrcLine[];
     plain: string;
   }>({ trackId: '', lines: [], plain: '' });
-  const [playbackTime, setPlaybackTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-
-  // 音量（统一 vs 个人自调覆盖）
-  const [volPref, setVolPref] = useState<VolumePreferenceState>(() =>
-    roomId ? loadPersonalVolPref(roomId, DEFAULT_UNIFIED_VOLUME) : { personalVolume: DEFAULT_UNIFIED_VOLUME, isPersonalOverride: false }
-  );
-  const [isLocalMuted, setIsLocalMuted] = useState(false);
+  const [lyricsRetryNonce, setLyricsRetryNonce] = useState(0);
 
   // 弹窗
   const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const ytContainerRef = useRef<HTMLDivElement | null>(null);
-  const ytPlayerRef = useRef<YTPlayerHandle | null>(null);
-  const ytVideoIdLoadedRef = useRef<string>('');
+  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const exitingRef = useRef(false);
-  const isMinimizingRef = useRef(false);
-  const lastAutoAdvanceRef = useRef<string>('');
 
   const isCreator = Boolean(room && myUserKey && room.creatorId === myUserKey);
   const myJoinedPersonas = useMemo(
@@ -297,134 +176,35 @@ export const MusicPavilionDetail: React.FC = () => {
     [isAdmin, isCreator, roomState]
   );
 
-  const currentTrack = useMemo(() => {
-    if (!roomState || roomState.currentIndex < 0) return null;
-    return roomState.queue[roomState.currentIndex] || null;
-  }, [roomState]);
-
-  const effectiveVolume = useMemo(
-    () =>
-      resolveEffectiveVolume({
-        unifiedVolume: roomState?.unifiedVolume ?? DEFAULT_UNIFIED_VOLUME,
-        personalVolume: volPref.personalVolume,
-        isPersonalOverride: volPref.isPersonalOverride,
-        isMuted: isLocalMuted,
-      }),
-    [isLocalMuted, roomState?.unifiedVolume, volPref]
-  );
-
-  // 初始化房间
+  // 进入或恢复房间（若全局宿主已保活同一房间则瞬时复用播放器与实时会话）
   useEffect(() => {
     if (!roomId || !myUserKey) return;
-    let cancelled = false;
     const seedPersona = currentPersona || allMyPersonas[0] || null;
-
-    const bootstrap = async () => {
-      try {
-        setLoading(true);
-        const detail = await musicPavilionService.getRoomDetails(roomId);
-        if (!detail || !detail.isActive) {
-          toast.error('该乐音阁房间不存在或已关闭');
-          notifyRoomClosed(roomId, 'music_pavilion');
-          navigate('/music-pavilion', { replace: true });
-          return;
-        }
-        if (cancelled) return;
-        setActivePersona(seedPersona);
-        setRoom(detail);
-        setVolPref(loadPersonalVolPref(roomId, detail.state.unifiedVolume));
-
-        let nextState = await musicPavilionService
-          .performAction(roomId, detail.creatorId, 'init_state')
-          .catch(() => detail.state);
-
-        if (seedPersona) {
-          nextState = await musicPavilionService
-            .performAction(roomId, detail.creatorId, 'join_persona', {
-              personaId: seedPersona._id,
-            })
-            .catch(() => {
-              const localRes = addOrKeepPersonaInRoom(
-                nextState.activePersonas,
-                toActivePersonaEntry(seedPersona, myUserKey),
-                MAX_ROOM_PERSONAS_PER_ACCOUNT
-              );
-              return localRes.ok
-                ? { ...nextState, activePersonas: localRes.next }
-                : nextState;
-            });
-        }
-
-        if (cancelled) return;
-        setRoomState(nextState);
-
-        registerActiveRoom({
-          type: 'music_pavilion',
-          roomId,
-          roomName: detail.name,
-          subtitle:
-            nextState.currentIndex >= 0 && nextState.queue[nextState.currentIndex]
-              ? nextState.queue[nextState.currentIndex].title
-              : '等待点歌',
-          isPlaying: nextState.isPlaying,
-          isMinimized: false,
-          isCreator: detail.creatorId === myUserKey,
-          personaCount: getAccountPersonasInRoom(nextState.activePersonas, myUserKey).length || 1,
-        });
-
-        const recentMsgs = await musicPavilionService.fetchMessages(roomId).catch(() => []);
-        if (!cancelled) setMessages(recentMsgs);
-
-        if (seedPersona) {
-          musicPavilionService.subscribeRoom(
-            roomId,
-            detail.creatorId,
-            toActivePersonaEntry(seedPersona, myUserKey),
-            {
-              onStateChange: (s) => setRoomState(s),
-              onRoomClosed: () => {
-                if (exitingRef.current) return;
-                toast('房主已解散该乐音阁房间');
-                notifyRoomClosed(roomId, 'music_pavilion');
-                navigate('/music-pavilion', { replace: true });
-              },
-              onMessage: (msg) => {
-                setMessages((prev) =>
-                  prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
-                );
-              },
-            }
-          );
-        }
-      } catch (err) {
-        if (!cancelled) {
-          toast.error(err instanceof Error ? err.message : '加载乐音阁房间失败');
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void bootstrap();
-
-    return () => {
-      cancelled = true;
-      if (!isMinimizingRef.current) {
-        musicPavilionService.unsubscribeRoom(roomId);
-      }
-    };
+    void ensureRoomJoined(roomId, seedPersona);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomId, myUserKey]);
+  }, [roomId, myUserKey, ensureRoomJoined]);
 
-  // 同步浮窗元数据
+  // 将视频舞台槽位绑定到全局持久化播放器宿主
+  const handleStageSlotRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      registerStageSlot(el);
+    },
+    [registerStageSlot]
+  );
+
   useEffect(() => {
-    if (!roomId || !roomState) return;
-    updateActiveRoomMeta(roomId, {
-      subtitle: currentTrack ? `${currentTrack.title} · ${currentTrack.artist}` : '等待点歌',
-      isPlaying: roomState.isPlaying,
-      personaCount: myJoinedPersonas.length,
-    });
-  }, [currentTrack, myJoinedPersonas.length, roomId, roomState, updateActiveRoomMeta]);
+    setStageMediaVisible(Boolean(currentTrack && stageTab === 'video'));
+    return () => {
+      setStageMediaVisible(false);
+    };
+  }, [currentTrack, setStageMediaVisible, stageTab]);
+
+  useEffect(() => {
+    return () => {
+      registerStageSlot(null);
+      setStageMediaVisible(false);
+    };
+  }, [registerStageSlot, setStageMediaVisible]);
 
   // 自动滚动聊天
   useEffect(() => {
@@ -439,9 +219,6 @@ export const MusicPavilionDetail: React.FC = () => {
   const currentTrackVideoUrl = currentTrack?.videoUrl ?? '';
   const currentTrackDuration = currentTrack?.durationSeconds;
   const currentTrackPlatform = currentTrack?.platform ?? '';
-  const isRoomPlaying = Boolean(roomState?.isPlaying);
-  const roomHasState = Boolean(roomState);
-  const roomUpdatedAt = roomState?.updatedAt ?? 0;
 
   const lyricsLines = useMemo(
     () => (currentTrackId && lyricsData.trackId === currentTrackId ? lyricsData.lines : []),
@@ -488,215 +265,15 @@ export const MusicPavilionDetail: React.FC = () => {
     currentTrackVideoUrl,
     currentTrackDuration,
     currentTrackPlatform,
+    lyricsRetryNonce,
   ]);
 
-  // 切歌推进（支持列表循环 / 单曲循环）
-  const handleAdvanceTrack = useCallback(
-    async (direction: 'next' | 'prev' | 'auto') => {
-      if (!roomId || !room || !roomState || roomState.queue.length === 0) return;
-      if (direction !== 'auto' && !canControlMusic) {
-        toast.error(`当前房间仅限${getPermissionModeLabel(roomState.musicControlMode)}切歌`);
-        return;
-      }
-      if (!canControlMusic && direction === 'auto') {
-        // 非控播成员仅做单曲循环本地重播，避免越权报错
-        if (roomState.loopMode === 'single') {
-          if (audioRef.current) {
-            audioRef.current.currentTime = 0;
-            void audioRef.current.play().catch(() => {});
-          }
-          ytPlayerRef.current?.seekTo(0, true);
-          ytPlayerRef.current?.playVideo();
-        }
-        return;
-      }
+  const handleRetryLyrics = useCallback(() => {
+    setLyricsData({ trackId: '', lines: [], plain: '' });
+    setLyricsRetryNonce((n) => n + 1);
+  }, []);
 
-      const nextIdx = getNextQueueTrackIndex({
-        currentIndex: roomState.currentIndex,
-        queueLength: roomState.queue.length,
-        loopMode: roomState.loopMode,
-        direction,
-      });
-      if (nextIdx < 0) return;
-
-      if (direction === 'auto' && roomState.loopMode === 'single') {
-        if (audioRef.current) {
-          audioRef.current.currentTime = 0;
-          void audioRef.current.play().catch(() => {});
-        }
-        ytPlayerRef.current?.seekTo(0, true);
-        ytPlayerRef.current?.playVideo();
-      }
-
-      const nextState = await musicPavilionService
-        .performAction(roomId, room.creatorId, 'update_playback', {
-          currentIndex: nextIdx,
-          baseTime: 0,
-          isPlaying: true,
-        })
-        .catch((err) => {
-          toast.error(err instanceof Error ? err.message : '切歌失败');
-          return null;
-        });
-      if (nextState) setRoomState(nextState);
-    },
-    [canControlMusic, room, roomId, roomState]
-  );
-
-  // 同步直接音频播放
-  const currentIsDirectAudio = Boolean(currentTrack && isDirectAudioUrl(currentTrack.videoUrl));
-  const currentYtId = useMemo(
-    () => (currentTrack && !currentIsDirectAudio ? extractYouTubeVideoId(currentTrack.videoUrl) : null),
-    [currentIsDirectAudio, currentTrack]
-  );
-  const currentBiliId = useMemo(
-    () => (currentTrack && !currentIsDirectAudio ? extractBilibiliBvid(currentTrack.videoUrl) : null),
-    [currentIsDirectAudio, currentTrack]
-  );
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.volume = effectiveVolume;
-    audio.muted = isLocalMuted;
-  }, [effectiveVolume, isLocalMuted]);
-
-  useEffect(() => {
-    if (!currentIsDirectAudio || !audioRef.current || !roomHasState) return;
-    const audio = audioRef.current;
-    audio.volume = effectiveVolume;
-    if (isRoomPlaying) {
-      void audio.play().catch(() => {});
-    } else {
-      audio.pause();
-    }
-  }, [currentIsDirectAudio, currentTrackVideoUrl, roomHasState, isRoomPlaying, effectiveVolume]);
-
-  // YouTube IFrame API 播放器同步
-  useEffect(() => {
-    if (!currentYtId || !ytContainerRef.current) {
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-        ytPlayerRef.current = null;
-        ytVideoIdLoadedRef.current = '';
-      }
-      return;
-    }
-
-    let cancelled = false;
-    const initPlayer = async () => {
-      await loadYouTubeApi();
-      if (cancelled || !window.YT?.Player || !ytContainerRef.current) return;
-      if (ytPlayerRef.current && ytVideoIdLoadedRef.current === currentYtId) {
-        ytPlayerRef.current.setVolume(Math.round(effectiveVolume * 100));
-        if (isLocalMuted) ytPlayerRef.current.mute();
-        else ytPlayerRef.current.unMute();
-        if (roomState?.isPlaying) ytPlayerRef.current.playVideo();
-        else ytPlayerRef.current.pauseVideo();
-        return;
-      }
-
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-      }
-
-      ytVideoIdLoadedRef.current = currentYtId;
-      ytPlayerRef.current = new window.YT.Player(ytContainerRef.current, {
-        videoId: currentYtId,
-        playerVars: {
-          autoplay: roomState?.isPlaying ? 1 : 0,
-          playsinline: 1,
-          rel: 0,
-          modestbranding: 1,
-          controls: 0,
-        },
-        events: {
-          onReady: (e) => {
-            e.target.setVolume(Math.round(effectiveVolume * 100));
-            if (isLocalMuted) e.target.mute();
-            else e.target.unMute();
-            if (roomState?.baseTime && roomState.baseTime > 1) {
-              e.target.seekTo(roomState.baseTime, true);
-            }
-            if (roomState?.isPlaying) e.target.playVideo();
-            else e.target.pauseVideo();
-          },
-          onStateChange: (e) => {
-            const endedCode = window.YT?.PlayerState?.ENDED ?? 0;
-            if (e.data === endedCode) {
-              const token = `${roomState?.currentIndex}:${roomState?.updatedAt}`;
-              if (lastAutoAdvanceRef.current !== token) {
-                lastAutoAdvanceRef.current = token;
-                void handleAdvanceTrack('auto');
-              }
-            }
-          },
-        },
-      });
-    };
-
-    void initPlayer();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentYtId]);
-
-  useEffect(() => {
-    const p = ytPlayerRef.current;
-    if (!p || !currentYtId) return;
-    try {
-      p.setVolume(Math.round(effectiveVolume * 100));
-      if (isLocalMuted) p.mute();
-      else p.unMute();
-    } catch {
-      // player may not be ready
-    }
-  }, [currentYtId, effectiveVolume, isLocalMuted]);
-
-  useEffect(() => {
-    const p = ytPlayerRef.current;
-    if (!p || !currentYtId || !roomHasState) return;
-    try {
-      if (isRoomPlaying) p.playVideo();
-      else p.pauseVideo();
-    } catch {
-      // ignore
-    }
-  }, [currentYtId, roomHasState, isRoomPlaying, roomUpdatedAt]);
-
-  // 定时刷新当前进度（支持歌词高亮与进度条）
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (currentIsDirectAudio && audioRef.current) {
-        setPlaybackTime(audioRef.current.currentTime || 0);
-        setDuration(audioRef.current.duration || currentTrack?.durationSeconds || 0);
-      } else if (currentYtId && ytPlayerRef.current) {
-        try {
-          setPlaybackTime(ytPlayerRef.current.getCurrentTime() || 0);
-          setDuration(ytPlayerRef.current.getDuration() || currentTrack?.durationSeconds || 0);
-        } catch {
-          // ignore
-        }
-      } else if (roomState?.isPlaying) {
-        const elapsed = Math.max(0, (Date.now() - roomState.updatedAt) / 1000);
-        setPlaybackTime((roomState.baseTime || 0) + elapsed);
-        setDuration(currentTrack?.durationSeconds || 0);
-      } else {
-        setPlaybackTime(roomState?.baseTime || 0);
-        setDuration(currentTrack?.durationSeconds || 0);
-      }
-    }, 600);
-    return () => window.clearInterval(timer);
-  }, [currentIsDirectAudio, currentTrack?.durationSeconds, currentYtId, roomState]);
+  // 媒体播放、切歌推进与进度时钟已上提至全局 MusicPavilionPlaybackProvider 保活
 
   // 当前歌词高亮行
   const activeLyricIndex = useMemo(() => {
@@ -709,85 +286,36 @@ export const MusicPavilionDetail: React.FC = () => {
     return idx;
   }, [lyricsLines, playbackTime]);
 
-  // 离开 / 销毁房间清理
-  const performExitCleanup = useCallback(async () => {
-    if (!roomId || exitingRef.current) return;
-    exitingRef.current = true;
-    try {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.src = '';
-      }
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-        ytPlayerRef.current = null;
-      }
-      if (room) {
-        if (isCreator) {
-          await musicPavilionService.broadcastRoomClosed(roomId);
-          await musicPavilionService
-            .performAction(roomId, room.creatorId, 'close_room')
-            .catch(() => {});
-        } else {
-          await musicPavilionService
-            .performAction(roomId, room.creatorId, 'leave_account')
-            .catch(() => {});
-        }
-      }
-    } finally {
-      musicPavilionService.unsubscribeRoom(roomId);
-      notifyRoomClosed(roomId, 'music_pavilion');
-    }
-  }, [isCreator, notifyRoomClosed, room, roomId]);
-
+  // 歌词容器内平滑居中滚动（避免触发外层页面滚动）
   useEffect(() => {
-    if (!roomId) return undefined;
-    return registerLeaveHandler(roomId, performExitCleanup);
-  }, [performExitCleanup, registerLeaveHandler, roomId]);
+    if (stageTab !== 'lyrics' || activeLyricIndex < 0) return;
+    const container = lyricsScrollRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(
+      `[data-lyric-index="${activeLyricIndex}"]`
+    );
+    if (!activeEl) return;
+    const targetTop = Math.max(
+      0,
+      activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2
+    );
+    container.scrollTo({ top: targetTop, behavior: 'smooth' });
+  }, [activeLyricIndex, stageTab]);
 
+  // 离开 / 销毁房间（委托全局宿主清理播放器、Realtime 与历史记录）
   const handleExitRoom = async () => {
-    await performExitCleanup();
-    navigate('/music-pavilion');
+    await exitRoom(true);
   };
 
   const handleMinimize = () => {
-    isMinimizingRef.current = true;
+    setStageMediaVisible(false);
     minimizeActiveRoom('/music-pavilion');
   };
 
-  // 播放控制
-  const handleTogglePlay = async () => {
-    if (!roomId || !room || !roomState || !currentTrack) return;
-    if (!canControlMusic) {
-      toast.error(`当前房间仅限${getPermissionModeLabel(roomState.musicControlMode)}控制播放`);
-      return;
-    }
-    const nextState = await musicPavilionService
-      .performAction(roomId, room.creatorId, 'update_playback', {
-        isPlaying: !roomState.isPlaying,
-        baseTime: playbackTime,
-      })
-      .catch((err) => {
-        toast.error(err instanceof Error ? err.message : '操作失败');
-        return null;
-      });
-    if (nextState) setRoomState(nextState);
-  };
-
-  const handleSeek = async (sec: number) => {
-    setPlaybackTime(sec);
-    if (audioRef.current) audioRef.current.currentTime = sec;
-    ytPlayerRef.current?.seekTo(sec, true);
-    if (!roomId || !room || !canControlMusic) return;
-    const nextState = await musicPavilionService
-      .performAction(roomId, room.creatorId, 'update_playback', { baseTime: sec })
-      .catch(() => null);
-    if (nextState) setRoomState(nextState);
-  };
+  // 播放控制（委托全局宿主）
+  const handleAdvanceTrack = advanceTrack;
+  const handleTogglePlay = togglePlay;
+  const handleSeek = seek;
 
   const handleToggleLoopMode = async () => {
     if (!roomId || !room || !roomState) return;
@@ -809,21 +337,8 @@ export const MusicPavilionDetail: React.FC = () => {
   };
 
   // 个人音量（锁定后不被统一音量覆盖）
-  const handlePersonalVolumeChange = (val: number) => {
-    const nextPref = applyPersonalVolumeChange(val);
-    setVolPref(nextPref);
-    setIsLocalMuted(val <= 0);
-    if (roomId) savePersonalVolPref(roomId, nextPref);
-  };
-
-  const handleResetToUnifiedVolume = () => {
-    const unified = roomState?.unifiedVolume ?? DEFAULT_UNIFIED_VOLUME;
-    const nextPref = resetToUnifiedVolume(unified);
-    setVolPref(nextPref);
-    setIsLocalMuted(false);
-    if (roomId) savePersonalVolPref(roomId, nextPref);
-    toast.success('已恢复跟随房间统一音量');
-  };
+  const handlePersonalVolumeChange = setPersonalVolume;
+  const handleResetToUnifiedVolume = resetToUnifiedVolume;
 
   // 统一音量（受房主设置权限控制）
   const handleUnifiedVolumeChange = async (val: number) => {
@@ -1178,18 +693,10 @@ export const MusicPavilionDetail: React.FC = () => {
       data-unified-ui="true"
       className="h-[100dvh] flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden"
     >
-      {/* 隐藏直链音频节点 */}
-      {currentIsDirectAudio && currentTrack && (
-        <audio
-          ref={audioRef}
-          src={currentTrack.videoUrl}
-          onEnded={() => void handleAdvanceTrack('auto')}
-          className="hidden"
-        />
-      )}
+      {/* 播放器节点已常驻于 MusicPavilionPlaybackProvider 中 */}
 
-      {/* 顶栏（单行紧凑、触控热区 >= 40px） */}
-      <header className="shrink-0 z-20 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-5 pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-2">
+      {/* 顶栏（单行紧凑、触控热区 >= 40px、窄屏不溢出） */}
+      <header className="shrink-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-5 pt-[max(0.45rem,env(safe-area-inset-top,0px))] pb-2">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <SmartBackButton
@@ -1202,23 +709,23 @@ export const MusicPavilionDetail: React.FC = () => {
               ariaLabel="缩小返回乐音阁大厅"
             />
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-bold truncate">{room.name}</h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+              <h1 className="text-sm sm:text-base font-bold leading-tight truncate">{room.name}</h1>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight mt-0.5 truncate tabular-nums">
                 乐音阁 · {roomState.activePersonas.length} 角色 ·{' '}
                 {roomState.loopMode === 'single' ? '单曲循环' : '列表循环'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setIsPersonaModalOpen(true)}
-              className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-2 sm:px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               title="切换或添加在房角色"
             >
               <UserCheck className="w-4 h-4 text-indigo-500 shrink-0" />
-              <span className="hidden sm:inline max-w-[80px] truncate">
+              <span className="hidden sm:inline max-w-[84px] truncate">
                 {activePersona?.displayName || activePersona?.name || '角色'}
               </span>
               <span className="tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
@@ -1229,7 +736,7 @@ export const MusicPavilionDetail: React.FC = () => {
             <button
               type="button"
               onClick={handleMinimize}
-              className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+              className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               title="缩小为全局悬浮卡片"
               aria-label="缩小为全局悬浮卡片"
             >
@@ -1241,7 +748,7 @@ export const MusicPavilionDetail: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                 title="房主管理"
                 aria-label="房主管理"
               >
@@ -1253,7 +760,7 @@ export const MusicPavilionDetail: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleExitRoom()}
-              className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+              className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               title={isCreator ? '退出并解散房间' : '退出房间'}
             >
               <X className="w-4 h-4" />
@@ -1263,156 +770,227 @@ export const MusicPavilionDetail: React.FC = () => {
         </div>
       </header>
 
-      {/* 主体：上方宽屏 MV 画面 ↔ 歌词，下方宽敞聊天区 */}
-      <div className="flex-1 min-h-0 flex flex-col max-w-7xl w-full mx-auto overflow-hidden">
-        {/* 上半区：宽屏视觉舞台 + 播放控制与双轨音量 */}
+      {/* 主体：单树智能弹性布局 — 桌面常规双栏，宽屏与窄屏上下分层，切换零重建播放器 */}
+      <div
+        className={`flex-1 min-h-0 flex flex-col max-w-7xl w-full mx-auto overflow-hidden ${
+          isTheaterExpanded ? '' : 'lg:flex-row'
+        }`}
+      >
+        {/* 舞台区：MV 画面 / 歌词 + 播控 + 双轨音量 */}
         <section
-          className={`shrink-0 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-5 pt-2.5 pb-3 space-y-2.5 ${
-            isTheaterExpanded ? 'max-h-[68dvh] overflow-y-auto' : ''
+          className={`bg-white/95 dark:bg-slate-900/95 border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-4 lg:px-5 pt-2 pb-2.5 lg:py-3.5 flex flex-col gap-2 ${
+            isTheaterExpanded
+              ? 'shrink-0 border-b'
+              : 'shrink-0 border-b lg:w-[54%] xl:w-[56%] lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:border-b-0 lg:border-r'
           }`}
         >
-          {/* 画面 / 歌词切换栏 */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+          {/* 画面 / 歌词切换工具栏 */}
+          <div className="shrink-0 flex items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="舞台视图"
+              className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={stageTab === 'video'}
                 onClick={() => setStageTab('video')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                   stageTab === 'video'
                     ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Film className="w-3.5 h-3.5" />
+                <Film className="w-3.5 h-3.5 shrink-0" />
                 MV 画面
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={stageTab === 'lyrics'}
                 onClick={() => setStageTab('lyrics')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                   stageTab === 'lyrics'
                     ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Music2 className="w-3.5 h-3.5" />
+                <Music2 className="w-3.5 h-3.5 shrink-0" />
                 歌词
               </button>
             </div>
 
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               {currentTrack && (
                 <button
                   type="button"
                   onClick={() => void handleShareMusicCard(currentTrack)}
-                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="min-h-[36px] px-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="分享到公屏"
+                  aria-label="分享到公屏"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden sm:inline">分享到公屏</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setIsTheaterExpanded((v) => !v)}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title={isTheaterExpanded ? '还原高度' : '展开宽屏'}
+                aria-pressed={isTheaterExpanded}
+                className="min-h-[36px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title={isTheaterExpanded ? '还原布局' : '展开宽屏'}
+                aria-label={isTheaterExpanded ? '还原布局' : '展开宽屏'}
               >
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">{isTheaterExpanded ? '收起' : '宽屏'}</span>
               </button>
             </div>
           </div>
 
-          {/* 宽屏舞台容器 */}
+          {/* 独立层叠舞台：底层常驻播放器（切换歌词不断音）+ 顶层隔离歌词层（绝不遮挡/吞点击） */}
           <div
-            className={`relative w-full rounded-2xl overflow-hidden bg-slate-900 ${
-              isTheaterExpanded
-                ? 'aspect-video max-h-[48dvh] mx-auto'
-                : 'h-[190px] sm:h-[240px] lg:h-[280px]'
+            className={`relative isolate w-full rounded-2xl overflow-hidden bg-slate-950 mx-auto ${
+              stageTab === 'lyrics'
+                ? isTheaterExpanded
+                  ? 'h-[clamp(220px,42dvh,420px)] max-w-5xl'
+                  : 'h-[clamp(186px,31dvh,272px)] lg:h-auto lg:flex-1 lg:min-h-[260px] lg:max-h-[calc(100dvh-248px)]'
+                : isTheaterExpanded
+                  ? 'aspect-video max-w-[min(100%,calc(42dvh*16/9))] max-h-[42dvh]'
+                  : 'aspect-video max-w-[min(100%,calc(26dvh*16/9))] max-h-[clamp(146px,26dvh,228px)] lg:max-w-full lg:max-h-[calc(100dvh-280px)]'
             }`}
           >
-            {stageTab === 'video' ? (
-              !currentTrack ? (
-                <div className="w-full h-full flex flex-col items-center justify-center text-slate-300 gap-2 p-4 text-center">
-                  <Disc3 className="w-10 h-10 text-indigo-400/80" />
+            {/* 媒体常驻层：切至歌词时仅视觉隐藏并禁用指针事件，保留 iframe 与播放状态 */}
+            <div
+              data-stage-layer="media"
+              aria-hidden={stageTab === 'lyrics'}
+              className={`absolute inset-0 transition-opacity duration-150 ${
+                stageTab === 'lyrics'
+                  ? 'opacity-0 invisible pointer-events-none z-0'
+                  : 'opacity-100 visible pointer-events-auto z-10'
+              }`}
+            >
+              {!currentTrack ? (
+                <div className="w-full h-full flex flex-col items-center justify-center text-slate-300 gap-2 p-4 text-center bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/70">
+                  <Disc3 className="w-9 h-9 text-indigo-400/80" />
                   <p className="text-sm font-medium">暂无播放曲目</p>
                   <button
                     type="button"
                     onClick={() => setBottomTab('queue')}
-                    className="mt-1 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                    className="mt-0.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
                   >
                     前往点歌队列添加
                   </button>
                 </div>
-              ) : currentYtId ? (
-                <div ref={ytContainerRef} className="w-full h-full" />
-              ) : currentBiliId ? (
-                <iframe
-                  title={currentTrack.title}
-                  src={buildBilibiliEmbedUrl(currentBiliId, 1, isLocalMuted)}
-                  className="w-full h-full border-0"
-                  allow="autoplay; fullscreen; picture-in-picture"
-                  allowFullScreen
-                />
               ) : (
-                <div className="w-full h-full flex flex-col sm:flex-row items-center justify-center gap-4 p-5 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white">
-                  {currentTrack.coverUrl ? (
-                    <img
-                      src={currentTrack.coverUrl}
-                      alt={currentTrack.title}
-                      referrerPolicy="no-referrer"
-                      className="w-24 h-24 sm:w-32 sm:h-32 rounded-2xl object-cover shadow-lg"
-                    />
-                  ) : (
-                    <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-2xl bg-indigo-500/20 flex items-center justify-center">
-                      <Disc3 className={`w-12 h-12 text-indigo-300 ${roomState.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
-                    </div>
-                  )}
-                  <div className="text-center sm:text-left min-w-0">
-                    <p className="text-base sm:text-lg font-bold truncate">{currentTrack.title}</p>
-                    <p className="text-xs sm:text-sm text-indigo-200/80 mt-1 truncate">
+                <div ref={handleStageSlotRef} className="w-full h-full bg-slate-950" />
+              )}
+            </div>
+
+            {/* 歌词独立浮层：显式 z-20 与不透明渐变背景，完全隔离播放器合成层 */}
+            <div
+              data-stage-layer="lyrics"
+              aria-hidden={stageTab !== 'lyrics'}
+              className={`absolute inset-0 z-20 flex flex-col bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-950 transition-opacity duration-150 ${
+                stageTab === 'lyrics'
+                  ? 'opacity-100 visible pointer-events-auto'
+                  : 'opacity-0 invisible pointer-events-none'
+              }`}
+            >
+              {currentTrack && (
+                <div className="shrink-0 px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 text-left">
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                      {currentTrack.title}
+                    </p>
+                    <p className="text-[11px] text-indigo-200/75 truncate">
                       {currentTrack.artist}
                     </p>
                   </div>
+                  {lyricsLines.length > 0 && (
+                    <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline">
+                      点击歌词跳转
+                    </span>
+                  )}
                 </div>
-              )
-            ) : (
-              <div className="w-full h-full overflow-y-auto px-4 py-5 bg-gradient-to-b from-slate-900 via-indigo-950/90 to-slate-900 text-center space-y-2.5">
-                {loadingLyrics ? (
-                  <div className="h-full flex items-center justify-center text-slate-300 text-xs gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin" />
+              )}
+
+              <div
+                ref={lyricsScrollRef}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-center"
+              >
+                {!currentTrack ? (
+                  <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2">
+                    <Music2 className="w-8 h-8 text-indigo-400/75" />
+                    <p className="text-xs sm:text-sm">点播一首歌后即可查看同步歌词</p>
+                    <button
+                      type="button"
+                      onClick={() => setBottomTab('queue')}
+                      className="mt-1 min-h-[38px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      去点歌队列
+                    </button>
+                  </div>
+                ) : loadingLyrics ? (
+                  <div className="h-full flex items-center justify-center text-slate-200 text-xs sm:text-sm gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
                     正在查找歌词...
                   </div>
                 ) : lyricsLines.length > 0 ? (
-                  lyricsLines.map((line, i) => (
-                    <p
-                      key={`${line.time}-${i}`}
-                      onClick={() => void handleSeek(line.time)}
-                      className={`text-sm sm:text-base transition cursor-pointer ${
-                        i === activeLyricIndex
-                          ? 'text-white font-semibold scale-[1.02]'
-                          : 'text-slate-400/85 hover:text-slate-200'
-                      }`}
-                    >
-                      {line.text}
-                    </p>
-                  ))
+                  <div className="space-y-2.5 py-6">
+                    {lyricsLines.map((line, i) => (
+                      <button
+                        key={`${line.time}-${i}`}
+                        type="button"
+                        data-lyric-index={i}
+                        onClick={() => void handleSeek(line.time)}
+                        className={`block w-full max-w-xl mx-auto px-2 py-1 rounded-lg transition cursor-pointer leading-relaxed ${
+                          i === activeLyricIndex
+                            ? 'text-white text-sm sm:text-base font-semibold bg-white/10'
+                            : 'text-slate-300/75 text-xs sm:text-sm hover:text-white hover:bg-white/5'
+                        }`}
+                      >
+                        {line.text}
+                      </button>
+                    ))}
+                  </div>
                 ) : plainLyrics ? (
-                  <p className="text-sm text-slate-200 whitespace-pre-wrap leading-relaxed max-w-2xl mx-auto">
+                  <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-wrap leading-relaxed max-w-xl mx-auto py-2">
                     {plainLyrics}
                   </p>
                 ) : (
-                  <div className="h-full flex items-center justify-center text-slate-400 text-xs">
-                    暂无匹配歌词
+                  <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2.5">
+                    <p className="text-xs sm:text-sm text-slate-400">暂无匹配歌词</p>
+                    <button
+                      type="button"
+                      onClick={handleRetryLyrics}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-indigo-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      重新查找
+                    </button>
                   </div>
                 )}
               </div>
-            )}
+            </div>
           </div>
 
-          {/* 播放控制与进度条 */}
-          <div className="flex flex-col lg:flex-row lg:items-center gap-2.5 lg:gap-4">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
+          {/* 当前曲目摘要（仅在视频模式显示，歌词模式顶部已内置避免重复占用） */}
+          {currentTrack && stageTab === 'video' && (
+            <div className="shrink-0 flex items-center justify-between gap-2 min-w-0 px-0.5">
+              <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {currentTrack.title}
+                <span className="font-normal text-slate-500 dark:text-slate-400">
+                  {' '}
+                  · {currentTrack.artist}
+                </span>
+              </p>
+            </div>
+          )}
+
+          {/* 播控与进度条（窄屏自动舒适换行，桌面紧凑单行） */}
+          <div className="shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-2">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => void handleAdvanceTrack('prev')}
@@ -1424,7 +1002,7 @@ export const MusicPavilionDetail: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleTogglePlay()}
-                className="min-w-[42px] min-h-[42px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center cursor-pointer shrink-0 shadow-sm"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center cursor-pointer shrink-0 shadow-sm"
                 aria-label={roomState.isPlaying ? '暂停' : '播放'}
               >
                 {roomState.isPlaying ? (
@@ -1450,138 +1028,142 @@ export const MusicPavilionDetail: React.FC = () => {
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                 }`}
                 title={roomState.loopMode === 'single' ? '当前：单曲循环' : '当前：列表循环'}
+                aria-label={roomState.loopMode === 'single' ? '切换为列表循环' : '切换为单曲循环'}
               >
                 {roomState.loopMode === 'single' ? (
                   <Repeat1 className="w-4 h-4" />
                 ) : (
                   <Repeat className="w-4 h-4" />
                 )}
-                <span className="hidden sm:inline">
+                <span className="hidden sm:inline lg:hidden xl:inline">
                   {roomState.loopMode === 'single' ? '单曲循环' : '列表循环'}
                 </span>
               </button>
-
-              <div className="flex-1 min-w-0 flex items-center gap-2">
-                <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
-                  {formatClock(playbackTime)}
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(1, Math.round(duration || 100))}
-                  value={Math.min(playbackTime, Math.max(1, duration || 100))}
-                  onChange={(e) => void handleSeek(Number(e.target.value))}
-                  className="w-full accent-indigo-600 h-1.5 cursor-pointer"
-                  aria-label="播放进度"
-                />
-                <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
-                  {formatClock(duration)}
-                </span>
-              </div>
             </div>
 
-            {/* 双轨音量：我的音量（自调锁定不覆盖） + 房间统一音量 */}
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <div className="flex items-center gap-1.5 min-w-[165px]">
+            <div className="flex-1 min-w-[160px] flex items-center gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                {formatClock(playbackTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, Math.round(duration || 100))}
+                value={Math.min(playbackTime, Math.max(1, duration || 100))}
+                onChange={(e) => void handleSeek(Number(e.target.value))}
+                className="flex-1 min-w-0 accent-indigo-600 h-1.5 cursor-pointer"
+                aria-label="播放进度"
+              />
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                {formatClock(duration)}
+              </span>
+            </div>
+          </div>
+
+          {/* 双轨音量（窄屏单列宽敞易拖，横屏/大屏双列与单行自适应） */}
+          <div className="shrink-0 grid grid-cols-1 min-[430px]:grid-cols-2 gap-x-3 gap-y-1.5 sm:flex sm:items-center sm:gap-4 text-xs pt-0.5">
+            <div className="flex items-center gap-1.5 min-w-0 sm:flex-1">
+              <button
+                type="button"
+                onClick={toggleLocalMute}
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                aria-label={isLocalMuted ? '取消静音' : '静音'}
+              >
+                {isLocalMuted || effectiveVolume <= 0 ? (
+                  <VolumeX className="w-4 h-4 text-rose-500" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-indigo-500" />
+                )}
+              </button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                {volPref.isPersonalOverride ? '自调' : '跟随'}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={isLocalMuted ? 0 : effectiveVolume}
+                onChange={(e) => handlePersonalVolumeChange(Number(e.target.value))}
+                className="flex-1 min-w-0 accent-indigo-600 h-1.5 cursor-pointer"
+                aria-label="我的音量"
+              />
+              <span className="text-[11px] tabular-nums w-8 text-right text-slate-600 dark:text-slate-300 shrink-0">
+                {Math.round((isLocalMuted ? 0 : effectiveVolume) * 100)}%
+              </span>
+              {volPref.isPersonalOverride && (
                 <button
                   type="button"
-                  onClick={() => setIsLocalMuted((m) => !m)}
-                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label={isLocalMuted ? '取消静音' : '静音'}
+                  onClick={handleResetToUnifiedVolume}
+                  className="p-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer shrink-0"
+                  title="恢复跟随统一音量"
+                  aria-label="恢复跟随统一音量"
                 >
-                  {isLocalMuted || effectiveVolume <= 0 ? (
-                    <VolumeX className="w-4 h-4 text-rose-500" />
-                  ) : (
-                    <Volume2 className="w-4 h-4 text-indigo-500" />
-                  )}
+                  <RotateCcw className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-[11px] text-slate-500 whitespace-nowrap">
-                  {volPref.isPersonalOverride ? '自调' : '跟随'}
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={isLocalMuted ? 0 : effectiveVolume}
-                  onChange={(e) => handlePersonalVolumeChange(Number(e.target.value))}
-                  className="w-20 accent-indigo-600 h-1.5 cursor-pointer"
-                  aria-label="我的音量"
-                />
-                <span className="text-[11px] tabular-nums w-8 text-right text-slate-600 dark:text-slate-300">
-                  {Math.round((isLocalMuted ? 0 : effectiveVolume) * 100)}%
-                </span>
-                {volPref.isPersonalOverride && (
-                  <button
-                    type="button"
-                    onClick={handleResetToUnifiedVolume}
-                    className="p-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 cursor-pointer"
-                    title="恢复跟随统一音量"
-                    aria-label="恢复跟随统一音量"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+              )}
+            </div>
 
-              <div className="flex items-center gap-1.5 min-w-[155px]">
-                <span className="text-[11px] text-slate-500 whitespace-nowrap">统一</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  disabled={!canControlUnifiedVolume}
-                  value={roomState.unifiedVolume}
-                  onChange={(e) => void handleUnifiedVolumeChange(Number(e.target.value))}
-                  className="w-20 accent-cyan-600 h-1.5 cursor-pointer disabled:opacity-40"
-                  aria-label="房间统一音量"
-                />
-                <span className="text-[11px] tabular-nums w-8 text-right text-slate-500">
-                  {Math.round(roomState.unifiedVolume * 100)}%
-                </span>
-              </div>
+            <div className="flex items-center gap-1.5 min-w-0 sm:flex-1">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                统一
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                disabled={!canControlUnifiedVolume}
+                value={roomState.unifiedVolume}
+                onChange={(e) => void handleUnifiedVolumeChange(Number(e.target.value))}
+                className="flex-1 min-w-0 accent-cyan-600 h-1.5 cursor-pointer disabled:opacity-40"
+                aria-label="房间统一音量"
+              />
+              <span className="text-[11px] tabular-nums w-8 text-right text-slate-500 dark:text-slate-400 shrink-0">
+                {Math.round(roomState.unifiedVolume * 100)}%
+              </span>
             </div>
           </div>
         </section>
 
-        {/* 下半区：宽敞功能页签与聊天区（手机端全宽展示） */}
-        <div className="shrink-0 bg-white/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-5 py-1.5 flex items-center gap-1.5 overflow-x-auto">
-          {(
-            [
-              { id: 'chat', label: '公屏聊天', icon: MessageSquare },
-              { id: 'queue', label: `待播队列 (${roomState.queue.length})`, icon: ListMusic },
-              { id: 'playlists', label: '私有待播', icon: BookmarkPlus },
-              { id: 'members', label: `在房角色 (${roomState.activePersonas.length})`, icon: Users },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = bottomTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setBottomTab(tab.id);
-                  if (tab.id === 'playlists') {
-                    void fetchPlaylists();
-                  }
-                }}
-                className={`shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* 互动面板：桌面常规位于右侧通高，宽屏/移动端位于舞台下方 */}
+        <section className="flex-1 min-h-0 flex flex-col overflow-hidden bg-slate-50/70 dark:bg-slate-950/60">
+          <div className="shrink-0 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-4 py-1.5 flex items-center gap-1 overflow-x-auto">
+            {(
+              [
+                { id: 'chat', label: '公屏聊天', icon: MessageSquare },
+                { id: 'queue', label: `待播队列 (${roomState.queue.length})`, icon: ListMusic },
+                { id: 'playlists', label: '私有待播', icon: BookmarkPlus },
+                { id: 'members', label: `在房角色 (${roomState.activePersonas.length})`, icon: Users },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = bottomTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setBottomTab(tab.id);
+                    if (tab.id === 'playlists') {
+                      void fetchPlaylists();
+                    }
+                  }}
+                  className={`shrink-0 min-h-[36px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap tabular-nums ${
+                    active
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-        {/* 内容区 */}
-        <div className="flex-1 min-h-0 flex flex-col bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
+          {/* 内容区 */}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {bottomTab === 'chat' && (
             <div className="flex-1 min-h-0 flex flex-col w-full">
               <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-3 space-y-2.5 w-full">
@@ -2040,7 +1622,8 @@ export const MusicPavilionDetail: React.FC = () => {
               )}
             </div>
           )}
-        </div>
+          </div>
+        </section>
       </div>
 
       {/* 多角色切换抽屉（支持保留原角色 & 长按单独退出） */}

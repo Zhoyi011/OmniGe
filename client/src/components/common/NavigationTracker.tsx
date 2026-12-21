@@ -6,6 +6,9 @@ import { isCapacitorNative } from '../../lib/supabase';
 import { resolveCapacitorPlugin } from '../../utils/capacitorBridge';
 import {
   commitSmartBack,
+  getMinimizedRoomPath,
+  getRoomLobbyFallbackFromPath,
+  isRoomClosedPath,
   recordNavigation,
   resolveSmartBackTarget,
 } from '../../utils/navigationHistory';
@@ -19,8 +22,33 @@ export const NavigationTracker: React.FC = () => {
   const navigate = useNavigate();
   const { isAuthenticated } = useAppData();
 
-  // 记录每一次路由变化到智能回退栈与诊断日志
+  // 记录每一次路由变化到智能回退栈与诊断日志（并拦截已解散或已缩小房间的回跳）
   useEffect(() => {
+    const cleanPath =
+      location.pathname.length > 1 && location.pathname.endsWith('/')
+        ? location.pathname.slice(0, -1)
+        : location.pathname;
+
+    if (navigationType === 'POP') {
+      if (isRoomClosedPath(cleanPath)) {
+        const lobby = getRoomLobbyFallbackFromPath(cleanPath) || (isAuthenticated ? '/chat' : '/');
+        navigate(lobby, { replace: true });
+        return;
+      }
+      const minimizedPath = getMinimizedRoomPath();
+      if (minimizedPath && cleanPath === minimizedPath) {
+        const resolution = resolveSmartBackTarget(
+          location.pathname,
+          location.search,
+          isAuthenticated,
+          getRoomLobbyFallbackFromPath(cleanPath) || undefined
+        );
+        commitSmartBack(resolution);
+        navigate(resolution.target, { replace: true });
+        return;
+      }
+    }
+
     recordNavigation(location.pathname, location.search, navigationType);
     recordClientLog({
       level: 'info',
@@ -32,7 +60,7 @@ export const NavigationTracker: React.FC = () => {
         hash: location.hash,
       },
     });
-  }, [location.pathname, location.search, location.hash, navigationType]);
+  }, [isAuthenticated, location.pathname, location.search, location.hash, navigationType, navigate]);
 
   // Capacitor Android 物理返回键智能接入
   useEffect(() => {

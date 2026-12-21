@@ -42,7 +42,14 @@ import {
   ExternalLink,
   QrCode,
   Share2,
+  History,
 } from 'lucide-react';
+import {
+  DISCORD_COMMUNITY_INVITE_URL,
+  DISCORD_COMMUNITY_NAME,
+} from '../../constants/community';
+import { openLink } from '../../utils/openLink';
+import { DiscordBrandIcon } from '../common/DiscordCommunityLink';
 import { MOXIANGGE_META, openMoXiangGe } from '../../constants/externalLinks';
 
 interface TabletMenuItem {
@@ -261,7 +268,14 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
           { icon: <Sparkles className="w-4 h-4 text-sky-500" />, label: t('nav.guide'), action: 'replayTour' },
           { icon: <Lock className="w-4 h-4 text-slate-500" />, label: t('nav.privacyMode'), action: 'afk' },
           { icon: <Settings className="w-4 h-4 text-slate-500" />, label: t('nav.settingsTitle'), action: 'settings' },
+          { icon: <History className="w-4 h-4 text-sky-500" />, label: t('nav.changelogTitle'), action: 'changelog' },
           { icon: <MessageSquare className="w-4 h-4 text-cyan-500" />, label: t('nav.feedback'), action: 'feedback' },
+          {
+            icon: <DiscordBrandIcon className="w-4 h-4 text-[#5865F2]" />,
+            label: DISCORD_COMMUNITY_NAME,
+            action: 'discordCommunity',
+            external: true,
+          },
           ...(userData?.role === 'admin' ||
           userData?.role === 'super_admin' ||
           userData?.role === 'owner'
@@ -346,8 +360,14 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         case 'settings':
           navigate('/settings');
           break;
+        case 'changelog':
+          navigate('/changelog');
+          break;
         case 'feedback':
           navigate('/feedback');
+          break;
+        case 'discordCommunity':
+          void openLink(DISCORD_COMMUNITY_INVITE_URL);
           break;
         case 'adminDashboard':
           navigate('/admin/dashboard');

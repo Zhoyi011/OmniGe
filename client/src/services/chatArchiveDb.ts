@@ -2,6 +2,10 @@
 // 万物阁群聊本地持久历史归档存储（基于 IndexedDB，兼容 Web / PWA / Capacitor APK / Tauri EXE）
 
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
+import {
+  buildAnonymousFallbackPersonaId,
+  sanitizeMessageForAnonymousWire,
+} from '../utils/p2pHistoryPrivacy';
 import type { Message } from './api';
 
 export const CLOUD_RETENTION_DAYS = 30;
@@ -50,30 +54,6 @@ export interface RoomArchiveStats {
   count: number;
   earliestAt: string | null;
   latestAt: string | null;
-}
-
-export interface RoomArchiveBackupFile {
-  format: 'omnige-room-archive-v1';
-  exportedAt: string;
-  roomId: string;
-  roomName: string;
-  exportedBy?: string;
-  messageCount: number;
-  earliestAt: string | null;
-  latestAt: string | null;
-  messages: P2PWireMessage[];
-}
-
-export interface ImportArchiveResult {
-  totalParsed: number;
-  insertedCount: number;
-  skippedDuplicates: number;
-  totalAfter: number;
-  earliestAt: string | null;
-  latestAt: string | null;
-  sourceRoomId?: string;
-  sourceRoomName?: string;
-  needsRoomConfirm?: boolean;
 }
 
 const memoryFallbackStore = new Map<string, ArchivedChatMessage>();
@@ -196,6 +176,8 @@ export function normalizeToWireMessage(
 }
 
 export function archivedToChatMessage(item: ArchivedChatMessage): Message {
+  const isAnonSource = item.source === 'p2p' || item.source === 'import' || !item.personaId;
+  const senderName = item.senderName || '旅人';
   return {
     _id: item.id,
     content: item.content,
@@ -210,18 +192,24 @@ export function archivedToChatMessage(item: ArchivedChatMessage): Message {
     createdAt: item.createdAt,
     roomId: item.roomId,
     personaId: {
-      _id: item.personaId || `archived-${item.senderName}`,
-      name: item.senderName || '旅人',
-      displayName: item.senderName || '旅人',
-      avatar: item.senderAvatar || DEFAULT_AVATAR_URL,
-      category: (item.senderCategory as 'public' | 'original' | 'ai') || 'public',
-      roleMode: (item.senderRoleMode as 'normal' | 'oc') || undefined,
-      aiOrigin: (item.senderAiOrigin as 'public' | 'original') || undefined,
-      instanceNumber: item.senderInstanceNumber ?? undefined,
-      sameNameNumber: item.senderSameNameNumber ?? undefined,
+      _id: isAnonSource ? buildAnonymousFallbackPersonaId(senderName) : (item.personaId as string),
+      name: senderName,
+      displayName: senderName,
+      avatar: isAnonSource ? DEFAULT_AVATAR_URL : (item.senderAvatar || DEFAULT_AVATAR_URL),
+      category: isAnonSource
+        ? 'public'
+        : ((item.senderCategory as 'public' | 'original' | 'ai') || 'public'),
+      roleMode: isAnonSource
+        ? undefined
+        : ((item.senderRoleMode as 'normal' | 'oc') || undefined),
+      aiOrigin: isAnonSource
+        ? undefined
+        : ((item.senderAiOrigin as 'public' | 'original') || undefined),
+      instanceNumber: isAnonSource ? undefined : (item.senderInstanceNumber ?? undefined),
+      sameNameNumber: isAnonSource ? undefined : (item.senderSameNameNumber ?? undefined),
     },
     userId: {
-      _id: item.userId || '',
+      _id: isAnonSource ? '' : (item.userId || ''),
     },
     isRecalled: Boolean(item.isRecalled),
   };
@@ -297,7 +285,7 @@ class ChatArchiveDbService {
   async upsertMessages(
     roomId: string,
     items: Array<Message | P2PWireMessage | ArchivedChatMessage>,
-    source: 'cloud' | 'p2p' | 'import' = 'cloud',
+    source: 'cloud' | 'p2p' = 'cloud',
     options?: { silent?: boolean }
   ): Promise<{ insertedCount: number; updatedCount: number; totalCount: number }> {
     if (!roomId || !Array.isArray(items) || items.length === 0) {
@@ -309,10 +297,15 @@ class ChatArchiveDbService {
     for (const raw of items) {
       const wire = normalizeToWireMessage(raw);
       if (!wire) continue;
-      const createdAtMs = parseTimestampMs(wire.createdAt);
-      const archiveKey = `${roomId}::${wire.id}`;
+      const storedPayload: P2PWireMessage | null =
+        source === 'p2p'
+          ? sanitizeMessageForAnonymousWire(wire as unknown as Record<string, unknown>)
+          : wire;
+      if (!storedPayload) continue;
+      const createdAtMs = parseTimestampMs(storedPayload.createdAt);
+      const archiveKey = `${roomId}::${storedPayload.id}`;
       dedupMap.set(archiveKey, {
-        ...wire,
+        ...storedPayload,
         archiveKey,
         roomId,
         createdAtMs,
@@ -492,150 +485,6 @@ class ChatArchiveDbService {
 
   async getAllRoomMessages(roomId: string): Promise<ArchivedChatMessage[]> {
     return this.getMessagesRange(roomId);
-  }
-
-  async buildRoomBackupPayload(
-    roomId: string,
-    roomName: string,
-    exportedBy?: string
-  ): Promise<RoomArchiveBackupFile> {
-    const all = await this.getAllRoomMessages(roomId);
-    const wireList: P2PWireMessage[] = all.map((m) => ({
-      id: m.id,
-      content: m.content,
-      senderName: m.senderName,
-      senderAvatar: m.senderAvatar,
-      personaId: m.personaId,
-      userId: m.userId,
-      speakMode: m.speakMode,
-      createdAt: m.createdAt,
-      emojiUrl: m.emojiUrl,
-      audioUrl: m.audioUrl,
-      audioDuration: m.audioDuration,
-      mediaUrls: m.mediaUrls,
-      isAction: m.isAction,
-      isPat: m.isPat,
-      isEmoji: m.isEmoji,
-      isAudio: m.isAudio,
-      isRecalled: m.isRecalled,
-    }));
-    return {
-      format: 'omnige-room-archive-v1',
-      exportedAt: new Date().toISOString(),
-      roomId,
-      roomName,
-      exportedBy,
-      messageCount: wireList.length,
-      earliestAt: wireList[0]?.createdAt || null,
-      latestAt: wireList[wireList.length - 1]?.createdAt || null,
-      messages: wireList,
-    };
-  }
-
-  async exportRoomArchiveJson(
-    roomId: string,
-    roomName: string,
-    exportedBy?: string
-  ): Promise<{ messageCount: number; fileName: string }> {
-    const payload = await this.buildRoomBackupPayload(roomId, roomName, exportedBy);
-    const safeName = (roomName || 'group').replace(/[\\/:*?"<>|]/g, '_').slice(0, 32);
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    const fileName = `omnige-chat-${safeName}-${dateStamp}.json`;
-    const jsonString = JSON.stringify(payload, null, 2);
-
-    const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => {
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-    }, 1000);
-
-    return { messageCount: payload.messageCount, fileName };
-  }
-
-  async importRoomArchiveJson(
-    targetRoomId: string,
-    rawJsonText: string,
-    options?: { allowDifferentRoom?: boolean }
-  ): Promise<ImportArchiveResult> {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawJsonText);
-    } catch {
-      throw new Error('JSON 文件格式无效，无法解析备份内容');
-    }
-
-    let sourceRoomId: string | undefined;
-    let sourceRoomName: string | undefined;
-    let rawMessages: unknown[] = [];
-
-    if (Array.isArray(parsed)) {
-      rawMessages = parsed;
-    } else if (
-      parsed &&
-      typeof parsed === 'object' &&
-      'messages' in parsed &&
-      Array.isArray((parsed as { messages?: unknown }).messages)
-    ) {
-      const obj = parsed as { roomId?: unknown; roomName?: unknown; messages: unknown[] };
-      sourceRoomId = obj.roomId ? String(obj.roomId) : undefined;
-      sourceRoomName = obj.roomName ? String(obj.roomName) : undefined;
-      rawMessages = obj.messages;
-    } else {
-      throw new Error('备份文件缺少 messages 数组，请确认文件为万物阁聊天备份');
-    }
-
-    if (
-      sourceRoomId &&
-      sourceRoomId !== targetRoomId &&
-      !options?.allowDifferentRoom
-    ) {
-      return {
-        totalParsed: rawMessages.length,
-        insertedCount: 0,
-        skippedDuplicates: 0,
-        totalAfter: (await this.getRoomArchiveStats(targetRoomId)).count,
-        earliestAt: null,
-        latestAt: null,
-        sourceRoomId,
-        sourceRoomName,
-        needsRoomConfirm: true,
-      };
-    }
-
-    const validWireList: P2PWireMessage[] = [];
-    for (const item of rawMessages) {
-      if (!item || typeof item !== 'object') continue;
-      const wire = normalizeToWireMessage(item as P2PWireMessage | Message);
-      if (wire) validWireList.push(wire);
-    }
-
-    if (validWireList.length === 0) {
-      throw new Error('备份文件中未找到有效聊天消息');
-    }
-
-    const { insertedCount, updatedCount, totalCount } = await this.upsertMessages(
-      targetRoomId,
-      validWireList,
-      'import'
-    );
-    const stats = await this.getRoomArchiveStats(targetRoomId);
-    return {
-      totalParsed: validWireList.length,
-      insertedCount,
-      skippedDuplicates: updatedCount,
-      totalAfter: totalCount,
-      earliestAt: stats.earliestAt,
-      latestAt: stats.latestAt,
-      sourceRoomId,
-      sourceRoomName,
-    };
   }
 }
 

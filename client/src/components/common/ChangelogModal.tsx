@@ -1,31 +1,45 @@
+// client/src/components/common/ChangelogModal.tsx
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Sparkles, GitCommit, Calendar, User, RefreshCw, Layers, ExternalLink, Plus } from 'lucide-react';
+import {
+  AlertCircle,
+  Calendar,
+  History,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useI18n } from '../../i18n/I18nContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import SmartBackButton from './SmartBackButton';
-import toast from 'react-hot-toast';
-
-interface CommitEntry {
-  _id?: string;
-  type: 'auto' | 'manual' | 'discord';
-  sha?: string;
-  title?: string;
-  content?: string;
-  message?: string;
-  formattedMessage?: string;
-  date: string;
-  author: string;
-  url?: string;
-  commitType?: string;
-}
+import { DiscordCommunityLink } from './DiscordCommunityLink';
+import {
+  buildFallbackChangelogEntry,
+  getChangelogCategoryMeta,
+  sanitizePublicChangelogRow,
+  stripSensitiveRepoInfo,
+  type ChangelogCategory,
+  type PublicChangelogEntry,
+} from '../../utils/changelogPrivacy';
 
 interface Props {
   isOpen?: boolean;
   onClose?: () => void;
   isStandalone?: boolean;
 }
+
+const CATEGORY_OPTIONS: Array<{ value: ChangelogCategory; label: string }> = [
+  { value: 'feat', label: '新功能' },
+  { value: 'improve', label: '优化' },
+  { value: 'fix', label: '修复' },
+  { value: 'perf', label: '性能' },
+  { value: 'style', label: '界面' },
+  { value: 'docs', label: '说明' },
+  { value: 'manual', label: '公告' },
+];
 
 export const ChangelogModal: React.FC<Props> = ({
   isOpen = true,
@@ -35,60 +49,89 @@ export const ChangelogModal: React.FC<Props> = ({
   const { t } = useI18n();
   const { isAdmin, isOwner } = usePermissions();
 
-  const [entries, setEntries] = useState<CommitEntry[]>([]);
+  const [entries, setEntries] = useState<PublicChangelogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualTitle, setManualTitle] = useState('');
   const [manualContent, setManualContent] = useState('');
+  const [manualVersion, setManualVersion] = useState('');
+  const [manualCategory, setManualCategory] = useState<ChangelogCategory>('manual');
+  const [syncToDiscord, setSyncToDiscord] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadChangelog = useCallback(async () => {
+  const loadChangelog = useCallback(async (opts?: { showToast?: boolean }) => {
     if (!isSupabaseConfigured) {
       setEntries([]);
+      setLoadError('当前环境尚未连接云端数据库，暂无法加载更新日志');
       return;
     }
     setLoading(true);
+    setLoadError(null);
     try {
       const { data, error } = await supabase
         .from('changelogs')
-        .select('*')
+        .select('id, type, title, content, bullets, commit_type, version, ai_polished, created_at')
         .order('created_at', { ascending: false })
         .limit(50);
-      if (error) throw error;
+
+      if (error) {
+        // 兼容尚未执行新迁移、仅包含基础列的旧表结构
+        if (error.code === '42703') {
+          const fallback = await supabase
+            .from('changelogs')
+            .select('id, type, title, content, commit_type, created_at')
+            .order('created_at', { ascending: false })
+            .limit(50);
+          if (fallback.error) throw fallback.error;
+          setEntries(
+            (fallback.data || []).map((row) =>
+              sanitizePublicChangelogRow(row as Record<string, unknown>)
+            )
+          );
+          if (opts?.showToast) toast.success('已刷新最新更新日志');
+          return;
+        }
+        throw error;
+      }
 
       setEntries(
-        (data || []).map((row: any) => ({
-          _id: String(row.id),
-          type: row.type === 'commit' ? 'auto' : 'manual',
-          sha: row.sha || undefined,
-          title: String(row.title || '系统更新'),
-          content: String(row.content || ''),
-          date: String(row.created_at),
-          author: String(row.author || 'OmniGe Team'),
-          url: row.url || undefined,
-          commitType: String(row.commit_type || 'feat'),
-        }))
+        (data || []).map((row) =>
+          sanitizePublicChangelogRow(row as Record<string, unknown>)
+        )
       );
-    } catch (err: any) {
-      console.error('加载更新日志失败:', err);
-      toast.error(err?.message || '加载更新日志失败');
+      if (opts?.showToast) toast.success('已刷新最新更新日志');
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message?: unknown }).message || '')
+          : '';
+      const friendly =
+        /does not exist|42P01/i.test(msg)
+          ? '云端更新日志数据表尚未初始化，请先执行数据库迁移脚本'
+          : '加载更新日志失败，请检查网络后重试';
+      setLoadError(friendly);
+      setEntries([]);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (isOpen || isStandalone) {
+    if (!isOpen && !isStandalone) return;
+    const timer = window.setTimeout(() => {
       void loadChangelog();
-    }
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [isOpen, isStandalone, loadChangelog]);
 
-  const handleSync = async () => {
+  const handleRefresh = async () => {
     setSyncing(true);
     try {
-      await loadChangelog();
-      toast.success('已同步最新云端更新日志');
+      await loadChangelog({ showToast: true });
     } finally {
       setSyncing(false);
     }
@@ -96,71 +139,88 @@ export const ChangelogModal: React.FC<Props> = ({
 
   const handleAddManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualTitle.trim() || !manualContent.trim()) {
-      toast.error('请填写完整标题和内容');
+    const cleanTitle = stripSensitiveRepoInfo(manualTitle.trim());
+    const cleanContent = stripSensitiveRepoInfo(manualContent.trim());
+    if (!cleanTitle || !cleanContent) {
+      toast.error('请填写有效的标题和更新说明（请勿包含仓库链接）');
       return;
     }
 
     setSubmitting(true);
     try {
+      if (syncToDiscord) {
+        const { data: fnData, error: fnErr } = await supabase.functions.invoke('sync-changelog', {
+          body: {
+            source: 'admin',
+            title: cleanTitle,
+            content: cleanContent,
+            category: manualCategory,
+            version: manualVersion.trim() || undefined,
+            skipDiscord: false,
+          },
+        });
+
+        if (!fnErr && fnData?.ok && fnData?.entry) {
+          const entry = sanitizePublicChangelogRow(fnData.entry as Record<string, unknown>);
+          setEntries((prev) => [entry, ...prev.filter((item) => item.id !== entry.id)]);
+          toast.success(
+            fnData.discordSynced
+              ? '已发布并同步至 Discord 官方社群'
+              : '更新日志已发布（Discord 推送未配置或暂不可用）'
+          );
+          setManualTitle('');
+          setManualContent('');
+          setManualVersion('');
+          setShowManualForm(false);
+          return;
+        }
+      }
+
+      // 降级：若 Edge Function 尚未部署或未勾选同步，直接写入脱敏记录到 changelogs
+      const fallbackDraft = buildFallbackChangelogEntry(
+        cleanContent.split(/\r?\n/).filter(Boolean),
+        { category: manualCategory, version: manualVersion.trim() || undefined }
+      );
       const { data, error } = await supabase
         .from('changelogs')
         .insert({
           type: 'notice',
-          title: manualTitle.trim(),
-          content: manualContent.trim(),
-          author: '管理员',
-          commit_type: 'manual',
+          title: cleanTitle,
+          content: fallbackDraft.content,
+          bullets: fallbackDraft.bullets,
+          commit_type: manualCategory,
+          version: manualVersion.trim() || null,
+          source: 'admin',
+          ai_polished: false,
+          author: '万物阁团队',
         })
-        .select('*')
+        .select('id, type, title, content, bullets, commit_type, version, ai_polished, created_at')
         .single();
       if (error) throw error;
 
-      const newEntry: CommitEntry = {
-        _id: String(data.id),
-        type: 'manual',
-        title: String(data.title),
-        content: String(data.content),
-        date: String(data.created_at),
-        author: String(data.author || '管理员'),
-        commitType: 'manual',
-      };
-      setEntries((prev) => [newEntry, ...prev]);
-      toast.success('更新公告发布成功');
+      const entry = sanitizePublicChangelogRow(data as Record<string, unknown>);
+      setEntries((prev) => [entry, ...prev]);
+      toast.success(
+        syncToDiscord
+          ? '更新日志已写入云端（Edge Function 暂未部署，未推送 Discord）'
+          : '更新日志已发布'
+      );
       setManualTitle('');
       setManualContent('');
+      setManualVersion('');
       setShowManualForm(false);
-    } catch (err: any) {
-      toast.error(err?.message || '发布更新公告失败');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '发布更新日志失败';
+      toast.error(message);
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const getBadgeStyle = (commitType?: string) => {
-    switch (commitType) {
-      case 'feat':
-        return { icon: '✨', label: '新功能', bg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' };
-      case 'fix':
-        return { icon: '🐛', label: '修复', bg: 'bg-rose-500/20 text-rose-300 border-rose-500/30' };
-      case 'docs':
-        return { icon: '📝', label: '文档', bg: 'bg-blue-500/20 text-blue-300 border-blue-500/30' };
-      case 'style':
-        return { icon: '🎨', label: '界面样式', bg: 'bg-purple-500/20 text-purple-300 border-purple-500/30' };
-      case 'refactor':
-        return { icon: '♻️', label: '重构', bg: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' };
-      case 'perf':
-        return { icon: '⚡', label: '性能优化', bg: 'bg-amber-500/20 text-amber-300 border-amber-500/30' };
-      case 'manual':
-        return { icon: '📢', label: '系统公告', bg: 'bg-pink-500/20 text-pink-300 border-pink-500/30' };
-      default:
-        return { icon: '💬', label: '更新节点', bg: 'bg-slate-700/40 text-slate-300 border-slate-600/40' };
     }
   };
 
   const formatDate = (dateStr: string) => {
     try {
       const d = new Date(dateStr);
+      if (Number.isNaN(d.getTime())) return dateStr;
       return d.toLocaleString('zh-CN', {
         year: 'numeric',
         month: '2-digit',
@@ -176,60 +236,68 @@ export const ChangelogModal: React.FC<Props> = ({
   if (!isOpen && !isStandalone) return null;
 
   const contentBody = (
-    <div className="relative w-full max-w-3xl max-h-[85dvh] flex flex-col rounded-3xl bg-slate-900/90 text-slate-100 border border-slate-800/80 backdrop-blur-xl shadow-2xl overflow-hidden">
-      <div className="px-4 sm:px-6 py-4 bg-slate-900/95 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+    <div
+      className={`relative w-full max-w-3xl flex flex-col bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 shadow-xl overflow-hidden ${
+        isStandalone
+          ? 'rounded-3xl min-h-[min(78dvh,760px)] max-h-[88dvh]'
+          : 'rounded-3xl max-h-[86dvh]'
+      }`}
+    >
+      {/* 头部 */}
+      <div className="px-4 sm:px-6 py-4 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {isStandalone && !onClose && (
             <SmartBackButton
-              variant="dark"
+              fallback="/home"
+              variant="ghost"
               className="!rounded-xl"
               title="返回"
               ariaLabel="返回"
             />
           )}
-          <div className="p-2.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-purple-400 shrink-0">
-            <Layers className="w-6 h-6" />
+          <div className="w-10 h-10 rounded-2xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200/70 dark:border-sky-800/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+            <History className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
               {t('changelog.title', '万物阁更新日志')}
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-mono">
-                Cloud Live
-              </span>
             </h2>
-            <p className="text-xs text-slate-400">
-              {t('changelog.subtitle', '实时同步版本迭代动态、功能演进与系统公告记录')}
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {t('changelog.subtitle', '查看功能上新、体验优化与问题修复动态')}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleRefresh()}
+            disabled={syncing || loading}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition flex items-center gap-1.5 text-xs font-medium disabled:opacity-50"
+            title="刷新更新日志"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing || loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">刷新</span>
+          </button>
+
           {(isAdmin || isOwner) && (
-            <>
-              <button
-                onClick={handleSync}
-                disabled={syncing}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition flex items-center gap-1.5 text-xs"
-                title="刷新云端日志"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">刷新</span>
-              </button>
-              <button
-                onClick={() => setShowManualForm(!showManualForm)}
-                className="p-2 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 text-purple-300 border border-purple-500/40 transition flex items-center gap-1.5 text-xs"
-                title="发布更新公告"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">添加</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setShowManualForm((prev) => !prev)}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white transition flex items-center gap-1.5 text-xs font-semibold shadow-sm"
+              title="新增更新日志"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">新增日志</span>
+            </button>
           )}
 
           {onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 rounded-full hover:bg-white/10 text-slate-400 hover:text-white transition"
+              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+              aria-label="关闭"
             >
               <X className="w-5 h-5" />
             </button>
@@ -237,145 +305,204 @@ export const ChangelogModal: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* 管理员手动新增面板 */}
       <AnimatePresence>
-        {showManualForm && (
+        {showManualForm && (isAdmin || isOwner) && (
           <motion.div
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            className="bg-slate-950/80 border-b border-slate-800/80 px-6 py-4 overflow-hidden shrink-0"
+            className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 py-4 overflow-hidden shrink-0"
           >
-            <form onSubmit={handleAddManual} className="space-y-3">
-              <h4 className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4" />
-                发布系统更新 / 重要公告
-              </h4>
-              <input
-                type="text"
-                value={manualTitle}
-                onChange={(e) => setManualTitle(e.target.value)}
-                placeholder="更新标题（例如：Feat: 升级角色模型交互机制）"
-                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-purple-500"
-              />
+            <form onSubmit={(e) => void handleAddManual(e)} className="space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-sky-500" />
+                  <span>发布更新说明（自动脱敏，支持 AI 润色与 Discord 同步）</span>
+                </h4>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  value={manualTitle}
+                  onChange={(e) => setManualTitle(e.target.value)}
+                  placeholder="简短中文标题"
+                  className="sm:col-span-2 px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
+                />
+                <input
+                  type="text"
+                  value={manualVersion}
+                  onChange={(e) => setManualVersion(e.target.value)}
+                  placeholder="版本号（可选，如 2.4.0）"
+                  className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {CATEGORY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setManualCategory(opt.value)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                      manualCategory === opt.value
+                        ? 'bg-sky-500 text-white border-sky-500'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
               <textarea
                 value={manualContent}
                 onChange={(e) => setManualContent(e.target.value)}
-                placeholder="更新详细说明..."
+                placeholder="更新要点（每行一条，切勿粘贴内部仓库链接）..."
                 rows={3}
-                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-purple-500 resize-none"
+                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:border-sky-500 resize-none"
               />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowManualForm(false)}
-                  className="px-3 py-1.5 bg-slate-800 text-slate-300 rounded-xl text-xs hover:bg-slate-700"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-4 py-1.5 bg-purple-600 text-white rounded-xl text-xs font-medium hover:bg-purple-500 disabled:opacity-50"
-                >
-                  {submitting ? '发布中...' : '发布公告'}
-                </button>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncToDiscord}
+                    onChange={(e) => setSyncToDiscord(e.target.checked)}
+                    className="rounded border-slate-300 text-sky-500 focus:ring-sky-500"
+                  />
+                  <span>经云端 AI 润色并同步推送至 Discord</span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowManualForm(false)}
+                    className="min-h-[36px] px-3 py-1.5 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-medium hover:bg-slate-300 dark:hover:bg-slate-700"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="min-h-[36px] px-4 py-1.5 bg-sky-500 text-white rounded-xl text-xs font-semibold hover:bg-sky-600 disabled:opacity-50"
+                  >
+                    {submitting ? '发布中...' : '确认发布'}
+                  </button>
+                </div>
               </div>
             </form>
           </motion.div>
         )}
       </AnimatePresence>
 
-      <div className="flex-1 p-6 overflow-y-auto min-h-0 space-y-6">
+      {/* 内容列表区 */}
+      <div className="flex-1 p-4 sm:p-6 overflow-y-auto min-h-0 space-y-5">
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-16 text-slate-500 space-y-3">
-            <RefreshCw className="w-8 h-8 animate-spin text-purple-400" />
-            <p className="text-xs">{t('common.loading', '正在调取更新节点...')}</p>
+          <div className="flex flex-col items-center justify-center py-16 text-slate-500 dark:text-slate-400 space-y-3">
+            <RefreshCw className="w-7 h-7 animate-spin text-sky-500" />
+            <p className="text-xs">{t('common.loading', '正在加载更新日志...')}</p>
+          </div>
+        ) : loadError ? (
+          <div className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-6 text-center space-y-3">
+            <AlertCircle className="w-8 h-8 text-amber-500 mx-auto" />
+            <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void loadChangelog()}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold transition inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>重新加载</span>
+            </button>
           </div>
         ) : entries.length === 0 ? (
-          <div className="text-center py-16 text-slate-500 space-y-2">
-            <div className="text-4xl">📜</div>
-            <p className="text-sm font-medium">{t('changelog.empty', '暂无更新日志记录')}</p>
-            <p className="text-xs text-slate-600">研发更新节点将持续同步至云端</p>
+          <div className="text-center py-14 space-y-2">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto mb-3">
+              <History className="w-6 h-6" />
+            </div>
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              {t('changelog.empty', '暂无更新日志记录')}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              新版本发布后将自动同步到这里，也可以加入官方社群第一时间查看动态
+            </p>
           </div>
         ) : (
-          <div className="relative border-l-2 border-purple-500/30 ml-4 pl-6 space-y-6">
+          <div className="space-y-4">
             {entries.map((entry, idx) => {
-              const badge = getBadgeStyle(entry.commitType);
-              const titleText = entry.title || entry.formattedMessage || entry.message || '系统更新';
-              const detailContent = entry.content || (entry.message && entry.message !== titleText ? entry.message : '');
-
+              const badge = getChangelogCategoryMeta(entry.category);
               return (
-                <motion.div
-                  key={entry._id || entry.sha || idx}
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: Math.min(idx * 0.03, 0.3) }}
-                  className="relative group"
+                <motion.article
+                  key={entry.id || idx}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: Math.min(idx * 0.03, 0.25) }}
+                  className="p-4 sm:p-5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/70 hover:border-sky-300 dark:hover:border-sky-700/70 transition space-y-3"
                 >
-                  <div className="absolute -left-[31px] top-1.5 w-4 h-4 rounded-full bg-slate-900 border-2 border-purple-500 group-hover:scale-125 group-hover:border-pink-400 transition-all shadow-lg shadow-purple-950/80" />
-
-                  <div className="p-4 rounded-2xl bg-slate-800/50 border border-slate-700/60 hover:border-purple-500/40 hover:bg-slate-800/80 transition-all duration-200 shadow-md">
-                    <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
-                      <div className="flex items-center gap-2">
-                        <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium flex items-center gap-1 ${badge.bg}`}>
-                          <span>{badge.icon}</span>
-                          <span>{badge.label}</span>
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold ${badge.badgeClass}`}
+                      >
+                        <span>{badge.emoji}</span>
+                        <span>{badge.label}</span>
+                      </span>
+                      {entry.version && (
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                          v{entry.version.replace(/^v/i, '')}
                         </span>
-
-                        {entry.sha && (
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-900/80 text-slate-400 border border-slate-800 flex items-center gap-1">
-                            <GitCommit className="w-3 h-3 text-purple-400" />
-                            {entry.sha.slice(0, 7)}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-3 text-[11px] text-slate-400">
-                        <span className="flex items-center gap-1">
-                          <User className="w-3 h-3 text-slate-500" />
-                          {entry.author || 'OmniGe Team'}
+                      )}
+                      {entry.aiPolished && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 font-medium">
+                          <Sparkles className="w-3 h-3" />
+                          <span>已整理</span>
                         </span>
-                        <span className="flex items-center gap-1 text-slate-500">
-                          <Calendar className="w-3 h-3" />
-                          {formatDate(entry.date)}
-                        </span>
-                      </div>
+                      )}
                     </div>
 
-                    <h4 className="text-sm font-semibold text-slate-100 leading-snug">
-                      {titleText}
-                    </h4>
-
-                    {detailContent && (
-                      <p className="text-xs text-slate-400 mt-2 whitespace-pre-wrap leading-relaxed bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/60">
-                        {detailContent}
-                      </p>
-                    )}
-
-                    {entry.url && (
-                      <a
-                        href={entry.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline mt-2.5"
-                      >
-                        <span>查看详情</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
+                    <time className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      <Calendar className="w-3 h-3" />
+                      <span>{formatDate(entry.createdAt)}</span>
+                    </time>
                   </div>
-                </motion.div>
+
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                    {entry.title}
+                  </h3>
+
+                  {entry.bullets.length > 0 ? (
+                    <ul className="space-y-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {entry.bullets.map((line, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="mt-2 w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                          <span className="min-w-0 break-words">{line}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : entry.content ? (
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                      {entry.content}
+                    </p>
+                  ) : null}
+                </motion.article>
               );
             })}
           </div>
         )}
+
+        {/* 底部官方社群卡片 */}
+        <div className="pt-2">
+          <DiscordCommunityLink variant="card" />
+        </div>
       </div>
     </div>
   );
 
   if (isStandalone) {
     return (
-      <div className="min-h-[100dvh] bg-slate-950 flex items-center justify-center p-4 md:p-8">
+      <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 via-sky-50/40 to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center p-3 sm:p-6">
         {contentBody}
       </div>
     );
@@ -383,11 +510,11 @@ export const ChangelogModal: React.FC<Props> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/80 backdrop-blur-md">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-slate-950/60 backdrop-blur-sm">
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 20 }}
+          initial={{ opacity: 0, scale: 0.96, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 20 }}
+          exit={{ opacity: 0, scale: 0.96, y: 16 }}
           className="w-full flex justify-center"
         >
           {contentBody}

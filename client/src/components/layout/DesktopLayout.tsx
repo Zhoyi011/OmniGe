@@ -35,8 +35,10 @@ import {
   QrCode,
   Share2,
   ExternalLink,
+  History,
 } from 'lucide-react';
 import { MOXIANGGE_META, MOXIANGGE_URL, openMoXiangGe } from '../../constants/externalLinks';
+import { DiscordCommunityLink } from '../common/DiscordCommunityLink';
 
 interface Props {
   children: React.ReactNode;
@@ -680,6 +682,23 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                     <MessageSquare className="w-4 h-4 text-cyan-500" />
                     <span>{t('nav.feedback')}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigate('/changelog');
+                      setShowUserMenu(false);
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <History className="w-4 h-4 text-sky-500" />
+                    <span>{t('nav.changelogTitle')}</span>
+                  </button>
+
+                  <DiscordCommunityLink
+                    variant="menu-item"
+                    onNavigate={() => setShowUserMenu(false)}
+                  />
 
                   <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
 

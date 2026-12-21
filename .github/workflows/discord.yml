@@ -1,27 +1,81 @@
 # .github/workflows/discord.yml
-name: Discord 更新通知
+# 推送主分支或手动触发时，仅向 Supabase Edge Function（sync-changelog）发送脱敏后的变更摘要，
+# 由云端完成 AI 美化中文、写入 /changelog 数据库并推送至 Discord（绝不发送仓库 URL、SHA 或作者信息）。
+name: 同步美化更新日志
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      summary:
+        description: '可选：手动补充的更新摘要（多行可用换行分隔）'
+        required: false
+        type: string
+      version:
+        description: '可选：版本号（例如 2.4.0）'
+        required: false
+        type: string
 
 jobs:
-  notify:
+  sync_changelog:
     runs-on: ubuntu-latest
     steps:
-      - name: 发送 Discord 通知
+      - name: 发送变更摘要至 sync-changelog Edge Function
         env:
-          DISCORD_WEBHOOK: ${{ secrets.UPDATES_DISCORD_WEBHOOK }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          CHANGELOG_SYNC_SECRET: ${{ secrets.CHANGELOG_SYNC_SECRET }}
+          MANUAL_SUMMARY: ${{ inputs.summary }}
+          MANUAL_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
-          COMMIT_MSG="${{ github.event.head_commit.message }}"
-          COMMIT_AUTHOR="${{ github.event.head_commit.author.name }}"
-          COMMIT_URL="https://github.com/${{ github.repository }}/commit/${{ github.sha }}"
-          
-          # 只取第一行，截断到 100 字符
-          SHORT_MSG=$(echo "$COMMIT_MSG" | head -1 | cut -c1-100)
-          
-          # 发送简单消息
-          curl -X POST "$DISCORD_WEBHOOK" \
+          if [ -z "$SUPABASE_URL" ] || [ -z "$CHANGELOG_SYNC_SECRET" ]; then
+            echo "::warning::未配置 SUPABASE_URL 或 CHANGELOG_SYNC_SECRET，已跳过更新日志云端同步。"
+            exit 0
+          fi
+
+          # 仅收集纯文本提交主题（彻底剔除 repo 名、URL、commit SHA、作者与邮箱）
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$MANUAL_SUMMARY" ]; then
+            COMMITS_JSON=$(printf '%s' "$MANUAL_SUMMARY" | jq -Rsc 'split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | map({message: .})')
+          else
+            COMMITS_JSON=$(jq -c '[(.commits // [])[] | {message: ((.message // "") | split("\n")[0])}] | map(select(.message != ""))' "$GITHUB_EVENT_PATH")
+            if [ "$COMMITS_JSON" = "[]" ] && [ -n "$COMMIT_HEAD_MSG" ]; then
+              COMMITS_JSON=$(printf '%s' "$COMMIT_HEAD_MSG" | jq -Rsc 'split("\n")[0] | select(length > 0) | [{message: .}]')
+            fi
+          fi
+
+          if [ -z "$COMMITS_JSON" ] || [ "$COMMITS_JSON" = "[]" ]; then
+            echo "本次触发无有效变更摘要，跳过同步。"
+            exit 0
+          fi
+
+          # 本地单向哈希去重键，不上传原始 SHA 或仓库标识
+          DEDUP_KEY=$(printf '%s' "${RUN_ID}:${COMMITS_JSON}" | sha256sum | awk '{print $1}')
+
+          PAYLOAD=$(jq -n \
+            --argjson commits "$COMMITS_JSON" \
+            --arg version "$MANUAL_VERSION" \
+            --arg dedupKey "$DEDUP_KEY" \
+            '{
+              source: "auto",
+              commits: $commits,
+              dedupKey: $dedupKey
+            } + (if ($version | length) > 0 then {version: $version} else {} end)')
+
+          ENDPOINT="${SUPABASE_URL%/}/functions/v1/sync-changelog"
+          HTTP_STATUS=$(curl -sS -o /tmp/sync_resp.json -w "%{http_code}" \
+            -X POST "$ENDPOINT" \
             -H "Content-Type: application/json" \
-            -d "{\"content\": \"📦 万物阁 更新: ${SHORT_MSG}\n👤 ${COMMIT_AUTHOR}\n🔗 ${COMMIT_URL}\"}"
+            -H "x-changelog-secret: $CHANGELOG_SYNC_SECRET" \
+            --data "$PAYLOAD")
+
+          echo "sync-changelog 响应状态: $HTTP_STATUS"
+          cat /tmp/sync_resp.json || true
+          echo ""
+
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error::sync-changelog 调用失败（HTTP $HTTP_STATUS）"
+            exit 1
+          fi

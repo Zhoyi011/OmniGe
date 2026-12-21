@@ -37,7 +37,7 @@ import { buildAiPatPrompt } from '../../utils/patActions';
 import { buildMentionPayload, hasExactAtMention } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
 import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff, Upload } from 'lucide-react';
+import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
 import { parseReplyPreview } from '../../utils/replyPreview';
 import MusicSearchModal from './MusicSearchModal';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
@@ -2271,13 +2271,7 @@ const ChatHome = () => {
     }
 
     const release = p2pHistorySync.joinRoom(rid, selectedRoom.name || '群聊', {
-      userId: String(uid),
-      personaId: selectedPersona?._id,
-      personaName:
-        selectedPersona?.displayName ||
-        selectedPersona?.name ||
-        '旅人',
-      personaAvatar: selectedPersona?.avatar,
+      accountDedupKey: String(uid),
     });
 
     const syncP2P = () => {
@@ -2315,10 +2309,6 @@ const ChatHome = () => {
     selectedRoom?.name,
     user?.uid,
     user?._id,
-    selectedPersona?._id,
-    selectedPersona?.displayName,
-    selectedPersona?.name,
-    selectedPersona?.avatar,
     syncLocalHistoryIntoTimeline,
   ]);
 
@@ -4957,7 +4947,7 @@ const ChatHome = () => {
             {selectedRoom && !isLoadingMore && !hasMoreMessages && (() => {
               const oldestMs = oldestMessageDate ? Date.parse(oldestMessageDate) : Date.now();
               const isPast30Days = Date.now() - oldestMs >= CLOUD_RETENTION_MS - 24 * 60 * 60 * 1000;
-              const assistPeers = p2pPeers.filter((p) => p.allowAssist);
+              const assistPeers = p2pPeers.filter((p) => p.allowAssist && p.hasArchive);
               const rangeSession = p2pSessions.find((s) => s.mode === 'range') || null;
               const boundaryIso = oldestMessageDate || new Date(Date.now() - CLOUD_RETENTION_MS).toISOString();
               return (
@@ -4986,10 +4976,10 @@ const ChatHome = () => {
                           )}
                           <span>
                             {rangeSession.status === 'completed'
-                              ? `已从 ${rangeSession.peerName} 补拉 ${rangeSession.insertedMessages} 条缺失记录`
+                              ? `已从匿名协助节点补拉 ${rangeSession.insertedMessages} 条缺失记录`
                               : rangeSession.status === 'timeout' || rangeSession.status === 'failed'
-                              ? '点对点补拉连接超时/中断'
-                              : `正在从 ${rangeSession.peerName} 补拉（${rangeSession.completedChunks}/${Math.max(1, rangeSession.totalChunks)} 片）`}
+                              ? '匿名补拉连接超时/中断'
+                              : `正在从匿名协助节点补拉（${rangeSession.completedChunks}/${Math.max(1, rangeSession.totalChunks)} 片）`}
                           </span>
                         </span>
                       </div>
@@ -5012,9 +5002,9 @@ const ChatHome = () => {
                             roomName: selectedRoom.name,
                             endIso: boundaryIso,
                           });
-                          toast.success('已向在线老成员发起 30 天+ 历史补拉');
+                          toast.success('已向在线匿名协助节点发起缺失历史补拉');
                         } catch (err: any) {
-                          toast.error(err?.message || '发起补拉失败');
+                          toast.error(err?.message || '发起匿名补拉失败');
                         } finally {
                           setIsRequestingBackfill(false);
                         }
@@ -5024,8 +5014,8 @@ const ChatHome = () => {
                       <History className="w-3.5 h-3.5" />
                       <span>
                         {assistPeers.length > 0
-                          ? `向在线群友补拉缺失段 (${assistPeers.length} 人)`
-                          : '暂无在线协助成员可补拉'}
+                          ? `匿名补拉缺失历史 (${assistPeers.length} 个节点)`
+                          : '暂无在线匿名协助节点'}
                       </span>
                     </button>
                     <button
@@ -5033,8 +5023,8 @@ const ChatHome = () => {
                       onClick={() => setShowArchiveModal(true)}
                       className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition inline-flex items-center gap-1.5"
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>导入/管理备份</span>
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>历史归档与匿名补位</span>
                     </button>
                   </div>
                 </div>
@@ -5348,7 +5338,7 @@ const ChatHome = () => {
               <button onClick={() => { navigate(`/room/${selectedRoom._id}/members`); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 transition">成员列表</button>
               <button onClick={() => { setShowArchiveModal(true); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-900/30 flex items-center gap-2.5 transition">
                 <Archive className="w-4 h-4" />
-                <span>历史归档与 P2P 同步</span>
+                <span>历史归档与匿名补位</span>
               </button>
               {(isRoomAdmin || isRoomOwner) && <button onClick={() => { navigate(`/group/${selectedRoom._id}/settings`); setShowRoomMenu(false); }} className="w-full px-4 py-2.5 text-left text-sm text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 flex items-center gap-3 transition">群管理</button>}
               <div className="border-t border-gray-100 dark:border-gray-700 my-1"></div>
@@ -5359,22 +5349,13 @@ const ChatHome = () => {
         )}
       </AnimatePresence>
 
-      {selectedRoom && (user?.uid || user?._id) && (
+      {selectedRoom && (
         <RoomArchiveModal
           isOpen={showArchiveModal}
           onClose={() => setShowArchiveModal(false)}
           roomId={selectedRoom._id}
           roomName={selectedRoom.name}
-          selfUserId={String(user.uid || user._id)}
-          selfName={
-            selectedPersona?.displayName ||
-            selectedPersona?.name ||
-            '旅人'
-          }
           oldestLoadedIso={oldestMessageDate}
-          onArchiveImported={() => {
-            void syncLocalHistoryIntoTimeline(selectedRoom._id);
-          }}
         />
       )}
 

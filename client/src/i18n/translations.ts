@@ -504,12 +504,12 @@ export const translations: Record<Language, Record<string, string>> = {
 
     // Changelog
     'changelog.title': '万物阁更新日志',
-    'changelog.subtitle': '实时同步版本迭代动态、功能演进与 Discord 节点记录',
+    'changelog.subtitle': '查看功能上新、体验优化与问题修复动态',
     'changelog.empty': '暂无更新日志记录',
-    'changelog.manualAdd': '手动添加日志',
-    'changelog.syncGithub': '应急同步 GitHub',
-    'changelog.commitSha': '版本 SHA',
-    'changelog.author': '贡献者',
+    'changelog.manualAdd': '新增日志',
+    'changelog.syncGithub': '刷新日志',
+    'changelog.commitSha': '版本',
+    'changelog.author': '发布者',
   },
 
   'zh-TW': {
@@ -1016,12 +1016,12 @@ export const translations: Record<Language, Record<string, string>> = {
 
     // Changelog
     'changelog.title': '萬物閣更新日誌',
-    'changelog.subtitle': '即時同步版本迭代動態、功能演進與 Discord 節點記錄',
+    'changelog.subtitle': '查看功能上新、體驗優化與問題修復動態',
     'changelog.empty': '暫無更新日誌記錄',
-    'changelog.manualAdd': '手動新增日誌',
-    'changelog.syncGithub': '應急同步 GitHub',
-    'changelog.commitSha': '版本 SHA',
-    'changelog.author': '貢獻者',
+    'changelog.manualAdd': '新增日誌',
+    'changelog.syncGithub': '重新整理',
+    'changelog.commitSha': '版本',
+    'changelog.author': '發布者',
   },
 
   'en-US': {
@@ -1527,12 +1527,12 @@ export const translations: Record<Language, Record<string, string>> = {
     'legal.tab5Title': '5. Privacy Policy & Data Encryption',
 
     // Changelog
-    'changelog.title': 'OmniGe Realm Changelog',
-    'changelog.subtitle': 'Real-time version updates, feature evolutions, and Discord commit timeline',
+    'changelog.title': 'OmniGe Changelog',
+    'changelog.subtitle': 'Latest features, improvements, and fixes',
     'changelog.empty': 'No update logs found',
     'changelog.manualAdd': 'Add Log',
-    'changelog.syncGithub': 'Sync GitHub',
-    'changelog.commitSha': 'Commit SHA',
-    'changelog.author': 'Contributor',
+    'changelog.syncGithub': 'Refresh',
+    'changelog.commitSha': 'Version',
+    'changelog.author': 'Published by',
   },
 };

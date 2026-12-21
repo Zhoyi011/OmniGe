@@ -8,6 +8,7 @@ import { supabase } from '../../lib/supabase';
 import { useAppData } from '../../contexts/AppDataContext';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
+import { p2pHistorySync } from '../../services/p2pHistorySync';
 
 interface MyMembershipState {
   id: string;
@@ -163,6 +164,7 @@ const JoinRoom = () => {
       const needApproval = Boolean(room?.requireApproval) && !isRoomManagerUser;
       const nextStatus = needApproval ? 'pending' : 'active';
 
+      let joinedMemberRowId = '';
       if (selectedMembership?.status === 'rejected') {
         const { error } = await supabase
           .from('room_members')
@@ -173,16 +175,22 @@ const JoinRoom = () => {
           })
           .eq('id', selectedMembership.id);
         if (error) throw error;
+        joinedMemberRowId = selectedMembership.id;
       } else {
-        const { error } = await supabase.from('room_members').insert({
-          room_id: roomId,
-          user_id: user.id,
-          persona_id: selectedPersona,
-          role: 'member',
-          status: nextStatus,
-          application_message: message.trim(),
-        });
+        const { data: insertedRow, error } = await supabase
+          .from('room_members')
+          .insert({
+            room_id: roomId,
+            user_id: user.id,
+            persona_id: selectedPersona,
+            role: 'member',
+            status: nextStatus,
+            application_message: message.trim(),
+          })
+          .select('id')
+          .single();
         if (error) throw error;
+        joinedMemberRowId = insertedRow?.id ? String(insertedRow.id) : '';
       }
 
       await refreshRooms();
@@ -191,6 +199,11 @@ const JoinRoom = () => {
         toast.success('该角色入群申请已提交，等待管理员审核');
         await loadRoomAndPersonas();
       } else {
+        if (joinedMemberRowId) {
+          void p2pHistorySync.notifyNewMemberJoined(roomId, joinedMemberRowId, {
+            isSelfJoin: true,
+          });
+        }
         toast.success('该角色已成功加入群组！');
         navigate(`/chat/${roomId}`);
       }

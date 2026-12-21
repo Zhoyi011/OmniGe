@@ -1,5 +1,5 @@
 // client/src/services/p2pHistorySync.ts
-// 万物阁群内 WebRTC DataChannel 点对点历史补位服务（模式一主动投喂 + 模式二按需补拉 + 分片持久化兜底）
+// 万物阁群内匿名历史补位服务（新角色入群单账号单次匿名补位 + 匿名按需范围补拉）
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -7,33 +7,28 @@ import {
   chatArchiveDb,
   getAllowHistoryAssist,
   P2P_CHUNK_SIZE,
-  type P2PWireMessage,
 } from './chatArchiveDb';
+import {
+  buildAnonymousBackfillPacket,
+  buildLocalAccountEventKey,
+  buildOpaqueJoinEventId,
+  createAnonymousNodeId,
+  createAnonymousToken,
+  hashOpaqueId,
+  MAX_STORED_SENT_EVENTS,
+  sanitizeMessageForAnonymousWire,
+  toDayOnlyIso,
+  validateIncomingBackfillPacket,
+  type AnonymousWireMessage,
+} from '../utils/p2pHistoryPrivacy';
 
 export interface P2PRoomPeer {
-  userId: string;
-  personaId?: string;
-  personaName: string;
-  personaAvatar?: string;
+  nodeId: string;
   allowAssist: boolean;
-  messageCount: number;
-  earliestAt: string | null;
-  latestAt: string | null;
-  joinedAt?: string;
+  hasArchive: boolean;
+  earliestDay: string | null;
+  latestDay: string | null;
   updatedAt: string;
-}
-
-export interface IncomingFeedRequest {
-  sessionId: string;
-  roomId: string;
-  roomName: string;
-  fromUserId: string;
-  fromName: string;
-  totalMessages: number;
-  totalChunks: number;
-  earliestAt: string | null;
-  latestAt: string | null;
-  receivedAt: number;
 }
 
 export type P2PTransferStatus =
@@ -48,12 +43,12 @@ export type P2PTransferStatus =
 
 export interface P2PTransferSession {
   sessionId: string;
-  mode: 'feed' | 'range';
+  mode: 'range';
   direction: 'send' | 'receive';
   roomId: string;
   roomName: string;
-  peerUserId: string;
-  peerName: string;
+  peerNodeId: string;
+  peerLabel: string;
   status: P2PTransferStatus;
   totalMessages: number;
   transferredMessages: number;
@@ -67,17 +62,13 @@ export interface P2PTransferSession {
   rangeEndIso?: string;
 }
 
-interface SelfProfile {
-  userId: string;
-  personaId?: string;
-  personaName: string;
-  personaAvatar?: string;
-}
-
 interface RoomChannelEntry {
   channel: RealtimeChannel;
   refCount: number;
   roomName: string;
+  anonNodeId: string;
+  accountDedupKey?: string;
+  selfAccountHash?: string;
   peers: P2PRoomPeer[];
   isSubscribed: boolean;
 }
@@ -93,16 +84,15 @@ interface ActiveRtcHandle {
   acceptTimer: number | null;
   writeChain: Promise<void>;
   aborted: boolean;
-  messagesToSend?: P2PWireMessage[];
+  messagesToSend?: AnonymousWireMessage[];
 }
 
 type WireFrame =
   | {
       type: 'meta';
       sessionId: string;
-      mode: 'feed' | 'range';
+      mode: 'range';
       roomId: string;
-      roomName: string;
       totalMessages: number;
       totalChunks: number;
       rangeStartIso?: string;
@@ -113,7 +103,7 @@ type WireFrame =
       sessionId: string;
       chunkIndex: number;
       totalChunks: number;
-      messages: P2PWireMessage[];
+      messages: AnonymousWireMessage[];
     }
   | {
       type: 'ack';
@@ -142,37 +132,116 @@ const RTC_CONFIGURATION: RTCConfiguration = {
   iceCandidatePoolSize: 4,
 };
 
-const ACCEPT_WAIT_TIMEOUT_MS = 25_000;
+const SENT_EVENTS_STORAGE_KEY = 'omnige_p2p_sent_events_v1';
+const ANON_PEER_LABEL = '匿名协助节点';
 const CONNECT_OR_STALL_TIMEOUT_MS = 18_000;
 const BUFFER_HIGH_WATERMARK = 512 * 1024;
 const BUFFER_LOW_WATERMARK = 128 * 1024;
+const BACKFILL_JITTER_MIN_MS = 150;
+const BACKFILL_JITTER_MAX_MS = 1200;
+const MAX_RECEIVED_PACKET_IDS = 300;
 
 function makeSessionId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
+  return createAnonymousToken('sess');
+}
+
+function readPersistedSentEvents(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SENT_EVENTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+  } catch {
+    return [];
   }
-  return `p2p_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function writePersistedSentEvents(keys: string[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = keys.slice(-MAX_STORED_SENT_EVENTS);
+    window.localStorage.setItem(SENT_EVENTS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 class P2PHistorySyncService {
   private roomEntries = new Map<string, RoomChannelEntry>();
-  private selfProfile: SelfProfile | null = null;
   private sessions = new Map<string, P2PTransferSession>();
   private rtcHandles = new Map<string, ActiveRtcHandle>();
-  private incomingRequests = new Map<string, IncomingFeedRequest>();
   private stateListeners = new Set<() => void>();
   private windowBound = false;
+
+  // 单账号单次匿名补位防重集合（仅本地哈希键，绝不随网络广播）
+  private sentEventKeys = new Set<string>();
+  private inFlightEventKeys = new Set<string>();
+  private selfJoinEvents = new Set<string>();
+  private receivedPacketIds: string[] = [];
+  private receivedPacketIdSet = new Set<string>();
 
   private ensureGlobalListeners() {
     if (this.windowBound || typeof window === 'undefined') return;
     this.windowBound = true;
+    for (const k of readPersistedSentEvents()) {
+      this.sentEventKeys.add(k);
+    }
+
     const refreshAllPresence = () => {
       for (const roomId of this.roomEntries.keys()) {
         void this.trackRoomPresence(roomId);
       }
     };
+    const syncCrossTabSentEvents = (evt: StorageEvent) => {
+      if (evt.key !== SENT_EVENTS_STORAGE_KEY) return;
+      for (const k of readPersistedSentEvents()) {
+        this.sentEventKeys.add(k);
+      }
+    };
+
     window.addEventListener('omnige:archive-updated', refreshAllPresence);
     window.addEventListener('omnige:p2p-assist-pref-changed', refreshAllPresence);
+    window.addEventListener('storage', syncCrossTabSentEvents);
+  }
+
+  private hasSentOrSuppressedEvent(localKey: string, eventId: string): boolean {
+    if (this.selfJoinEvents.has(eventId)) return true;
+    if (this.sentEventKeys.has(localKey) || this.inFlightEventKeys.has(localKey)) return true;
+    // 读取最新 localStorage，防止同账号多标签页并发重复发送
+    const latest = readPersistedSentEvents();
+    for (const k of latest) {
+      this.sentEventKeys.add(k);
+    }
+    return this.sentEventKeys.has(localKey);
+  }
+
+  private commitSentEvent(localKey: string): boolean {
+    const latest = readPersistedSentEvents();
+    for (const k of latest) {
+      this.sentEventKeys.add(k);
+    }
+    if (this.sentEventKeys.has(localKey)) {
+      return false;
+    }
+    this.sentEventKeys.add(localKey);
+    const nextList = Array.from(this.sentEventKeys).slice(-MAX_STORED_SENT_EVENTS);
+    this.sentEventKeys = new Set(nextList);
+    writePersistedSentEvents(nextList);
+    return true;
+  }
+
+  private rememberReceivedPacketId(packetId: string): boolean {
+    if (this.receivedPacketIdSet.has(packetId)) return false;
+    this.receivedPacketIdSet.add(packetId);
+    this.receivedPacketIds.push(packetId);
+    if (this.receivedPacketIds.length > MAX_RECEIVED_PACKET_IDS) {
+      const oldest = this.receivedPacketIds.shift();
+      if (oldest) this.receivedPacketIdSet.delete(oldest);
+    }
+    return true;
   }
 
   subscribe(listener: () => void): () => void {
@@ -196,12 +265,7 @@ class P2PHistorySyncService {
     if (!roomId) return [];
     const entry = this.roomEntries.get(roomId);
     if (!entry) return [];
-    const selfUid = this.selfProfile?.userId;
-    return entry.peers.filter((p) => p.userId && p.userId !== selfUid);
-  }
-
-  getIncomingRequests(): IncomingFeedRequest[] {
-    return Array.from(this.incomingRequests.values()).sort((a, b) => b.receivedAt - a.receivedAt);
+    return entry.peers.filter((p) => p.nodeId && p.nodeId !== entry.anonNodeId);
   }
 
   getSessions(roomId?: string): P2PTransferSession[] {
@@ -219,41 +283,36 @@ class P2PHistorySyncService {
     this.notifyListeners();
   }
 
-  setSelfProfile(profile: SelfProfile) {
-    const changed =
-      !this.selfProfile ||
-      this.selfProfile.userId !== profile.userId ||
-      this.selfProfile.personaId !== profile.personaId ||
-      this.selfProfile.personaName !== profile.personaName;
-    this.selfProfile = profile;
-    if (changed) {
-      for (const roomId of this.roomEntries.keys()) {
-        void this.trackRoomPresence(roomId);
-      }
-    }
-  }
-
-  joinRoom(roomId: string, roomName: string, profile: SelfProfile): () => void {
+  joinRoom(
+    roomId: string,
+    roomName: string,
+    options?: { accountDedupKey?: string }
+  ): () => void {
     this.ensureGlobalListeners();
-    this.selfProfile = profile;
-    if (!isSupabaseConfigured || !roomId || !profile.userId) {
+    if (!isSupabaseConfigured || !roomId) {
       return () => {};
     }
 
+    const accountDedupKey = options?.accountDedupKey?.trim() || undefined;
     const existing = this.roomEntries.get(roomId);
     if (existing) {
       existing.refCount += 1;
       existing.roomName = roomName || existing.roomName;
+      if (accountDedupKey && !existing.accountDedupKey) {
+        existing.accountDedupKey = accountDedupKey;
+        existing.selfAccountHash = hashOpaqueId(accountDedupKey);
+      }
       if (existing.isSubscribed) {
         void this.trackRoomPresence(roomId);
       }
       return () => this.releaseRoom(roomId);
     }
 
+    const anonNodeId = createAnonymousNodeId();
     const channel = supabase.channel(`p2p-history:${roomId}`, {
       config: {
         broadcast: { self: false },
-        presence: { key: profile.userId },
+        presence: { key: anonNodeId },
       },
     });
 
@@ -261,6 +320,9 @@ class P2PHistorySyncService {
       channel,
       refCount: 1,
       roomName: roomName || '群聊',
+      anonNodeId,
+      accountDedupKey,
+      selfAccountHash: accountDedupKey ? hashOpaqueId(accountDedupKey) : undefined,
       peers: [],
       isSubscribed: false,
     };
@@ -271,53 +333,81 @@ class P2PHistorySyncService {
         const state = channel.presenceState<Record<string, unknown>>();
         const list: P2PRoomPeer[] = [];
         for (const [key, presences] of Object.entries(state)) {
-          const latest = Array.isArray(presences) && presences.length > 0 ? presences[presences.length - 1] : null;
+          const latest =
+            Array.isArray(presences) && presences.length > 0
+              ? presences[presences.length - 1]
+              : null;
           if (!latest) continue;
+          const nodeId = typeof latest.nodeId === 'string' && latest.nodeId ? latest.nodeId : key;
           list.push({
-            userId: String(latest.userId || key),
-            personaId: latest.personaId ? String(latest.personaId) : undefined,
-            personaName: String(latest.personaName || '旅人'),
-            personaAvatar: latest.personaAvatar ? String(latest.personaAvatar) : undefined,
+            nodeId,
             allowAssist: Boolean(latest.allowAssist),
-            messageCount: Number(latest.messageCount || 0),
-            earliestAt: latest.earliestAt ? String(latest.earliestAt) : null,
-            latestAt: latest.latestAt ? String(latest.latestAt) : null,
-            joinedAt: latest.joinedAt ? String(latest.joinedAt) : undefined,
-            updatedAt: String(latest.updatedAt || new Date().toISOString()),
+            hasArchive: Boolean(latest.hasArchive),
+            earliestDay: toDayOnlyIso(
+              typeof latest.earliestDay === 'string' ? latest.earliestDay : null
+            ),
+            latestDay: toDayOnlyIso(
+              typeof latest.latestDay === 'string' ? latest.latestDay : null
+            ),
+            updatedAt: typeof latest.updatedAt === 'string' ? latest.updatedAt : '',
           });
         }
         entry.peers = list;
         this.notifyListeners();
       })
-      .on('broadcast', { event: 'feed-request' }, ({ payload }) => {
-        this.handleIncomingFeedRequest(roomId, payload);
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'room_members',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          this.handleRoomMemberActiveChange(roomId, payload.new as Record<string, unknown> | null);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'room_members',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          const oldRow = payload.old as Record<string, unknown> | null;
+          const newRow = payload.new as Record<string, unknown> | null;
+          if (oldRow?.status === 'active') return;
+          this.handleRoomMemberActiveChange(roomId, newRow);
+        }
+      )
+      .on('broadcast', { event: 'anon-backfill-trigger' }, ({ payload }) => {
+        this.handleIncomingBackfillTrigger(roomId, payload);
       })
-      .on('broadcast', { event: 'feed-accept' }, ({ payload }) => {
-        void this.handleFeedAccepted(roomId, payload);
-      })
-      .on('broadcast', { event: 'feed-reject' }, ({ payload }) => {
-        this.handleFeedRejected(payload);
+      .on('broadcast', { event: 'anon-backfill-packet' }, ({ payload }) => {
+        void this.handleIncomingBackfillPacket(roomId, payload);
       })
       .on('broadcast', { event: 'range-request' }, ({ payload }) => {
         void this.handleIncomingRangeRequest(roomId, payload);
       })
       .on('broadcast', { event: 'range-accept' }, ({ payload }) => {
-        this.handleRangeAccepted(payload);
+        this.handleRangeAccepted(roomId, payload);
       })
       .on('broadcast', { event: 'range-unavailable' }, ({ payload }) => {
-        this.handleRangeUnavailable(payload);
+        this.handleRangeUnavailable(roomId, payload);
       })
       .on('broadcast', { event: 'rtc-offer' }, ({ payload }) => {
         void this.handleRtcOffer(roomId, payload);
       })
       .on('broadcast', { event: 'rtc-answer' }, ({ payload }) => {
-        void this.handleRtcAnswer(payload);
+        void this.handleRtcAnswer(roomId, payload);
       })
       .on('broadcast', { event: 'rtc-ice' }, ({ payload }) => {
-        void this.handleRtcIce(payload);
+        void this.handleRtcIce(roomId, payload);
       })
       .on('broadcast', { event: 'transfer-cancel' }, ({ payload }) => {
-        this.handleRemoteCancel(payload);
+        this.handleRemoteCancel(roomId, payload);
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
@@ -340,21 +430,22 @@ class P2PHistorySyncService {
     }
   }
 
+  /**
+   * 仅广播随机匿名节点标识、协助开关及天级日期范围。
+   * 绝不包含 userId、personaId、角色名、头像 URL、精确消息条数、入群时间或设备信息。
+   */
   private async trackRoomPresence(roomId: string) {
     const entry = this.roomEntries.get(roomId);
-    if (!entry || !entry.isSubscribed || !this.selfProfile?.userId) return;
+    if (!entry || !entry.isSubscribed) return;
     const stats = await chatArchiveDb.getRoomArchiveStats(roomId);
     try {
       await entry.channel.track({
-        userId: this.selfProfile.userId,
-        personaId: this.selfProfile.personaId,
-        personaName: this.selfProfile.personaName,
-        personaAvatar: this.selfProfile.personaAvatar,
+        nodeId: entry.anonNodeId,
         allowAssist: getAllowHistoryAssist(),
-        messageCount: stats.count,
-        earliestAt: stats.earliestAt,
-        latestAt: stats.latestAt,
-        updatedAt: new Date().toISOString(),
+        hasArchive: stats.count > 0,
+        earliestDay: toDayOnlyIso(stats.earliestAt),
+        latestDay: toDayOnlyIso(stats.latestAt),
+        updatedAt: new Date().toISOString().slice(0, 10),
       });
     } catch {
       // ignore presence track error
@@ -364,16 +455,173 @@ class P2PHistorySyncService {
   private async sendBroadcast(roomId: string, event: string, payload: Record<string, unknown>) {
     const entry = this.roomEntries.get(roomId);
     if (!entry) {
-      throw new Error('未连接到群聊点对点信令通道');
+      throw new Error('未连接到群聊匿名同步通道');
     }
     if (entry.channel.state === 'joined') {
       await entry.channel.send({ type: 'broadcast', event, payload });
     } else if (typeof entry.channel.httpSend === 'function') {
       await entry.channel.httpSend(event, payload);
     } else {
-      throw new Error('信令通道尚在连接中，请稍候重试');
+      throw new Error('匿名同步通道尚在连接中，请稍候重试');
     }
   }
+
+  // ==================== 新角色入群：单账号单次匿名补位 ====================
+
+  /**
+   * 当新角色直接入群或通过审核后调用，仅广播不可反查的 eventId 哈希。
+   * 若 isSelfJoin 为 true，则本账号本地抑制对本次入群事件的回发。
+   */
+  async notifyNewMemberJoined(
+    roomId: string,
+    membershipEventSeed: string,
+    options?: { isSelfJoin?: boolean }
+  ): Promise<void> {
+    this.ensureGlobalListeners();
+    if (!isSupabaseConfigured || !roomId || !membershipEventSeed) return;
+
+    const eventId = buildOpaqueJoinEventId(roomId, membershipEventSeed);
+    if (options?.isSelfJoin) {
+      this.selfJoinEvents.add(eventId);
+    }
+
+    const existing = this.roomEntries.get(roomId);
+    if (existing && existing.isSubscribed) {
+      await this.sendBroadcast(roomId, 'anon-backfill-trigger', { eventId }).catch(() => {});
+      if (!options?.isSelfJoin) {
+        void this.maybeSendSingleShotBackfill(roomId, eventId);
+      }
+      return;
+    }
+
+    // 未进入群通道（如 JoinRoom 或 PendingRequests 页）时使用临时匿名通道发送一次 trigger
+    const tempChannel = supabase.channel(`p2p-history:${roomId}`, {
+      config: { broadcast: { self: false } },
+    });
+    try {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 2500);
+        tempChannel.subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            window.clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      await tempChannel
+        .send({
+          type: 'broadcast',
+          event: 'anon-backfill-trigger',
+          payload: { eventId },
+        })
+        .catch(() => {});
+    } finally {
+      void supabase.removeChannel(tempChannel);
+    }
+  }
+
+  private handleRoomMemberActiveChange(roomId: string, row: Record<string, unknown> | null) {
+    if (!row || row.status !== 'active') return;
+    const memberRowId = row.id ? String(row.id) : '';
+    if (!memberRowId) return;
+
+    const entry = this.roomEntries.get(roomId);
+    if (!entry) return;
+
+    const eventId = buildOpaqueJoinEventId(roomId, memberRowId);
+    const joinedUserId = row.user_id ? String(row.user_id) : '';
+    if (joinedUserId && entry.selfAccountHash && hashOpaqueId(joinedUserId) === entry.selfAccountHash) {
+      this.selfJoinEvents.add(eventId);
+      return;
+    }
+
+    void this.maybeSendSingleShotBackfill(roomId, eventId);
+  }
+
+  private handleIncomingBackfillTrigger(
+    roomId: string,
+    payload: Record<string, unknown> | undefined
+  ) {
+    if (!payload) return;
+    const eventId = typeof payload.eventId === 'string' ? payload.eventId.trim() : '';
+    if (!eventId) return;
+    void this.maybeSendSingleShotBackfill(roomId, eventId);
+  }
+
+  /**
+   * 严格保证：同一次新角色入群事件（eventId），每个已在群账号最多发送 1 条完全匿名的补位消息。
+   */
+  private async maybeSendSingleShotBackfill(roomId: string, eventId: string): Promise<void> {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !entry.isSubscribed) return;
+    if (!getAllowHistoryAssist()) return;
+
+    const localKey = buildLocalAccountEventKey(roomId, eventId, entry.accountDedupKey);
+    if (this.hasSentOrSuppressedEvent(localKey, eventId)) return;
+
+    this.inFlightEventKeys.add(localKey);
+    try {
+      // 随机抖动降低时间关联性
+      const jitterMs =
+        BACKFILL_JITTER_MIN_MS +
+        Math.floor(Math.random() * (BACKFILL_JITTER_MAX_MS - BACKFILL_JITTER_MIN_MS));
+      await new Promise((resolve) => window.setTimeout(resolve, jitterMs));
+
+      // 抖动结束后再次确认开关状态与多标签页防重
+      const currentEntry = this.roomEntries.get(roomId);
+      if (!currentEntry || !currentEntry.isSubscribed || !getAllowHistoryAssist()) return;
+      if (this.hasSentOrSuppressedEvent(localKey, eventId)) return;
+
+      const allLocal = await chatArchiveDb.getAllRoomMessages(roomId);
+      if (allLocal.length === 0) return;
+
+      const packet = buildAnonymousBackfillPacket(
+        allLocal as unknown as Array<Record<string, unknown>>,
+        eventId
+      );
+      if (!packet) return;
+
+      // 先落盘占位再发出，确保并发触发或同账号多角色不会发第二条
+      if (!this.commitSentEvent(localKey)) return;
+
+      await this.sendBroadcast(
+        roomId,
+        'anon-backfill-packet',
+        packet as unknown as Record<string, unknown>
+      );
+    } catch {
+      // 忽略网络瞬态错误，保持单次语义不刷屏重试
+    } finally {
+      this.inFlightEventKeys.delete(localKey);
+    }
+  }
+
+  private async handleIncomingBackfillPacket(roomId: string, payload: unknown): Promise<void> {
+    const packet = validateIncomingBackfillPacket(payload);
+    if (!packet) return;
+    if (!this.rememberReceivedPacketId(packet.packetId)) return;
+
+    const res = await chatArchiveDb.upsertMessages(
+      roomId,
+      packet.messages,
+      'p2p',
+      { silent: false }
+    );
+
+    if (res.insertedCount > 0 && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('omnige:p2p-sync-completed', {
+          detail: {
+            roomId,
+            mode: 'auto-backfill',
+            insertedMessages: res.insertedCount,
+          },
+        })
+      );
+    }
+  }
+
+  // ==================== 匿名按需范围补拉（30 天+ 边界） ====================
 
   private updateSession(sessionId: string, patch: Partial<P2PTransferSession>) {
     const current = this.sessions.get(sessionId);
@@ -435,241 +683,31 @@ class P2PHistorySyncService {
     }, CONNECT_OR_STALL_TIMEOUT_MS);
   }
 
-  // ==================== 模式一：老手手动向新人发送完整历史记录 ====================
-
-  async startFeedToMember(params: {
-    roomId: string;
-    roomName: string;
-    targetUserId: string;
-    targetName: string;
-  }): Promise<P2PTransferSession> {
-    if (typeof RTCPeerConnection === 'undefined') {
-      throw new Error('当前环境不支持 WebRTC 点对点直连，请改用「导出 JSON 备份文件」迁移');
-    }
-    if (!this.selfProfile?.userId) {
-      throw new Error('登录状态无效，无法发起同步');
-    }
-
-    const allMessages = await chatArchiveDb.getAllRoomMessages(params.roomId);
-    if (allMessages.length === 0) {
-      throw new Error('你本地暂无该群的持久历史记录可发送');
-    }
-
-    const wireMessages: P2PWireMessage[] = allMessages.map((m) => ({
-      id: m.id,
-      content: m.content,
-      senderName: m.senderName,
-      senderAvatar: m.senderAvatar,
-      personaId: m.personaId,
-      userId: m.userId,
-      speakMode: m.speakMode,
-      createdAt: m.createdAt,
-      emojiUrl: m.emojiUrl,
-      audioUrl: m.audioUrl,
-      audioDuration: m.audioDuration,
-      mediaUrls: m.mediaUrls,
-      isAction: m.isAction,
-      isPat: m.isPat,
-      isEmoji: m.isEmoji,
-      isAudio: m.isAudio,
-      isRecalled: m.isRecalled,
-    }));
-
-    const sessionId = makeSessionId();
-    const totalChunks = Math.max(1, Math.ceil(wireMessages.length / P2P_CHUNK_SIZE));
-    const session: P2PTransferSession = {
-      sessionId,
-      mode: 'feed',
-      direction: 'send',
-      roomId: params.roomId,
-      roomName: params.roomName,
-      peerUserId: params.targetUserId,
-      peerName: params.targetName,
-      status: 'awaiting_accept',
-      totalMessages: wireMessages.length,
-      transferredMessages: 0,
-      insertedMessages: 0,
-      totalChunks,
-      completedChunks: 0,
-      partialSavedCount: 0,
-      startedAt: Date.now(),
-    };
-    this.sessions.set(sessionId, session);
-
-    const pc = new RTCPeerConnection(RTC_CONFIGURATION);
-    const handle: ActiveRtcHandle = {
-      sessionId,
-      roomId: params.roomId,
-      pc,
-      dc: null,
-      pendingIce: [],
-      remoteDescSet: false,
-      watchdogTimer: null,
-      acceptTimer: null,
-      writeChain: Promise.resolve(),
-      aborted: false,
-      messagesToSend: wireMessages,
-    };
-    this.rtcHandles.set(sessionId, handle);
-
-    handle.acceptTimer = window.setTimeout(() => {
-      const current = this.sessions.get(sessionId);
-      if (current && current.status === 'awaiting_accept') {
-        this.cleanupRtcHandle(sessionId);
-        this.updateSession(sessionId, {
-          status: 'timeout',
-          errorMessage: '对方暂未在线或未在 25 秒内确认接收，可改用「导出 JSON 备份文件」发送给对方',
-        });
-      }
-    }, ACCEPT_WAIT_TIMEOUT_MS);
-
-    this.notifyListeners();
-
-    await this.sendBroadcast(params.roomId, 'feed-request', {
-      sessionId,
-      roomId: params.roomId,
-      roomName: params.roomName,
-      fromUserId: this.selfProfile.userId,
-      fromName: this.selfProfile.personaName,
-      targetUserId: params.targetUserId,
-      totalMessages: wireMessages.length,
-      totalChunks,
-      earliestAt: wireMessages[0]?.createdAt || null,
-      latestAt: wireMessages[wireMessages.length - 1]?.createdAt || null,
-    });
-
-    return session;
-  }
-
-  private handleIncomingFeedRequest(roomId: string, payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
-    const sessionId = String(payload.sessionId || '');
-    if (!sessionId) return;
-
-    this.incomingRequests.set(sessionId, {
-      sessionId,
-      roomId,
-      roomName: String(payload.roomName || '群聊'),
-      fromUserId: String(payload.fromUserId || ''),
-      fromName: String(payload.fromName || '群友'),
-      totalMessages: Number(payload.totalMessages || 0),
-      totalChunks: Number(payload.totalChunks || 1),
-      earliestAt: payload.earliestAt ? String(payload.earliestAt) : null,
-      latestAt: payload.latestAt ? String(payload.latestAt) : null,
-      receivedAt: Date.now(),
-    });
-    this.notifyListeners();
-  }
-
-  async acceptIncomingFeed(sessionId: string): Promise<void> {
-    const req = this.incomingRequests.get(sessionId);
-    if (!req || !this.selfProfile?.userId) return;
-    this.incomingRequests.delete(sessionId);
-
-    const session: P2PTransferSession = {
-      sessionId,
-      mode: 'feed',
-      direction: 'receive',
-      roomId: req.roomId,
-      roomName: req.roomName,
-      peerUserId: req.fromUserId,
-      peerName: req.fromName,
-      status: 'connecting',
-      totalMessages: req.totalMessages,
-      transferredMessages: 0,
-      insertedMessages: 0,
-      totalChunks: req.totalChunks,
-      completedChunks: 0,
-      partialSavedCount: 0,
-      startedAt: Date.now(),
-    };
-    this.sessions.set(sessionId, session);
-    this.prepareReceiverPeerConnection(session);
-    this.notifyListeners();
-
-    await this.sendBroadcast(req.roomId, 'feed-accept', {
-      sessionId,
-      targetUserId: req.fromUserId,
-      fromUserId: this.selfProfile.userId,
-      fromName: this.selfProfile.personaName,
-    });
-  }
-
-  async rejectIncomingFeed(sessionId: string): Promise<void> {
-    const req = this.incomingRequests.get(sessionId);
-    if (!req || !this.selfProfile?.userId) return;
-    this.incomingRequests.delete(sessionId);
-    this.notifyListeners();
-
-    try {
-      await this.sendBroadcast(req.roomId, 'feed-reject', {
-        sessionId,
-        targetUserId: req.fromUserId,
-        fromUserId: this.selfProfile.userId,
-      });
-    } catch {
-      // ignore signal failure on decline
-    }
-  }
-
-  private async handleFeedAccepted(roomId: string, payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
-    const sessionId = String(payload.sessionId || '');
-    const handle = this.rtcHandles.get(sessionId);
-    const session = this.sessions.get(sessionId);
-    if (!handle || !session || handle.aborted) return;
-
-    if (handle.acceptTimer !== null) {
-      window.clearTimeout(handle.acceptTimer);
-      handle.acceptTimer = null;
-    }
-
-    this.updateSession(sessionId, { status: 'connecting' });
-    await this.startOfferTransfer(handle, session, roomId);
-  }
-
-  private handleFeedRejected(payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
-    const sessionId = String(payload.sessionId || '');
-    this.cleanupRtcHandle(sessionId);
-    this.updateSession(sessionId, {
-      status: 'rejected',
-      errorMessage: '对方暂不接收本次历史同步',
-    });
-  }
-
-  // ==================== 模式二：翻看 30 天+ 记录按需补拉缺失段 ====================
-
   async requestMissingRange(params: {
     roomId: string;
     roomName: string;
     startIso?: string;
     endIso: string;
-    targetPeer?: P2PRoomPeer;
   }): Promise<P2PTransferSession> {
     if (typeof RTCPeerConnection === 'undefined') {
-      throw new Error('当前环境不支持 WebRTC 点对点直连，请改用「导入 JSON 备份文件」');
+      throw new Error('当前环境不支持点对点直连补拉');
     }
-    if (!this.selfProfile?.userId) {
-      throw new Error('登录状态无效，无法发起补拉');
+    const entry = this.roomEntries.get(params.roomId);
+    if (!entry) {
+      throw new Error('尚未接入本群匿名同步通道，请稍候重试');
     }
 
-    const candidates = this.getPeers(params.roomId).filter((p) => p.allowAssist);
-    const chosenPeer =
-      params.targetPeer ||
-      candidates
-        .slice()
-        .sort((a, b) => {
-          const aTime = a.earliestAt ? Date.parse(a.earliestAt) : Number.MAX_SAFE_INTEGER;
-          const bTime = b.earliestAt ? Date.parse(b.earliestAt) : Number.MAX_SAFE_INTEGER;
-          return aTime - bTime;
-        })[0];
+    const candidates = this.getPeers(params.roomId).filter((p) => p.allowAssist && p.hasArchive);
+    const chosenPeer = candidates
+      .slice()
+      .sort((a, b) => {
+        const aTime = a.earliestDay ? Date.parse(a.earliestDay) : Number.MAX_SAFE_INTEGER;
+        const bTime = b.earliestDay ? Date.parse(b.earliestDay) : Number.MAX_SAFE_INTEGER;
+        return aTime - bTime;
+      })[0];
 
     if (!chosenPeer) {
-      throw new Error('当前群内暂无开启“允许协助补拉历史”的在线成员，可改为导入 JSON 备份文件');
+      throw new Error('当前群内暂无开启“允许协助补拉历史”的在线匿名节点');
     }
 
     const sessionId = makeSessionId();
@@ -679,8 +717,8 @@ class P2PHistorySyncService {
       direction: 'receive',
       roomId: params.roomId,
       roomName: params.roomName,
-      peerUserId: chosenPeer.userId,
-      peerName: chosenPeer.personaName,
+      peerNodeId: chosenPeer.nodeId,
+      peerLabel: ANON_PEER_LABEL,
       status: 'awaiting_accept',
       totalMessages: 0,
       transferredMessages: 0,
@@ -701,7 +739,7 @@ class P2PHistorySyncService {
         this.cleanupRtcHandle(sessionId);
         this.updateSession(sessionId, {
           status: 'timeout',
-          errorMessage: '点对点补拉连接超时（可能受蜂窝网络或防火墙限制），可改为「导入 JSON 备份文件」',
+          errorMessage: '匿名节点直连超时（可能受当前网络环境限制），请稍后重试',
         });
       }
     }, CONNECT_OR_STALL_TIMEOUT_MS);
@@ -710,11 +748,8 @@ class P2PHistorySyncService {
 
     await this.sendBroadcast(params.roomId, 'range-request', {
       sessionId,
-      roomId: params.roomId,
-      roomName: params.roomName,
-      requesterUserId: this.selfProfile.userId,
-      requesterName: this.selfProfile.personaName,
-      targetUserId: chosenPeer.userId,
+      replyNodeId: entry.anonNodeId,
+      targetNodeId: chosenPeer.nodeId,
       startIso: params.startIso || null,
       endIso: params.endIso,
     });
@@ -722,20 +757,23 @@ class P2PHistorySyncService {
     return session;
   }
 
-  private async handleIncomingRangeRequest(roomId: string, payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+  private async handleIncomingRangeRequest(
+    roomId: string,
+    payload: Record<string, unknown> | undefined
+  ) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
 
     const sessionId = String(payload.sessionId || '');
-    const requesterUserId = String(payload.requesterUserId || '');
-    const requesterName = String(payload.requesterName || '群友');
-    if (!sessionId || !requesterUserId) return;
+    const replyNodeId = String(payload.replyNodeId || '');
+    if (!sessionId || !replyNodeId) return;
 
     if (!getAllowHistoryAssist()) {
       await this.sendBroadcast(roomId, 'range-unavailable', {
         sessionId,
-        targetUserId: requesterUserId,
-        reason: '对方已关闭「允许协助补拉历史」',
+        targetNodeId: replyNodeId,
+        reason: '当前匿名节点已暂停协助补拉',
       }).catch(() => {});
       return;
     }
@@ -747,11 +785,17 @@ class P2PHistorySyncService {
       endIso,
     });
 
-    if (rangeMessages.length === 0) {
+    const wireMessages: AnonymousWireMessage[] = [];
+    for (const m of rangeMessages) {
+      const clean = sanitizeMessageForAnonymousWire(m as unknown as Record<string, unknown>);
+      if (clean) wireMessages.push(clean);
+    }
+
+    if (wireMessages.length === 0) {
       await this.sendBroadcast(roomId, 'range-unavailable', {
         sessionId,
-        targetUserId: requesterUserId,
-        reason: '该群友本地暂无更早该时间段的历史记录',
+        targetNodeId: replyNodeId,
+        reason: '当前匿名节点暂无该时间段的历史记录',
       }).catch(() => {});
       return;
     }
@@ -759,42 +803,21 @@ class P2PHistorySyncService {
     if (typeof RTCPeerConnection === 'undefined') {
       await this.sendBroadcast(roomId, 'range-unavailable', {
         sessionId,
-        targetUserId: requesterUserId,
-        reason: '对方端不支持 WebRTC 直连',
+        targetNodeId: replyNodeId,
+        reason: '协助节点不支持点对点直连',
       }).catch(() => {});
       return;
     }
 
-    const wireMessages: P2PWireMessage[] = rangeMessages.map((m) => ({
-      id: m.id,
-      content: m.content,
-      senderName: m.senderName,
-      senderAvatar: m.senderAvatar,
-      personaId: m.personaId,
-      userId: m.userId,
-      speakMode: m.speakMode,
-      createdAt: m.createdAt,
-      emojiUrl: m.emojiUrl,
-      audioUrl: m.audioUrl,
-      audioDuration: m.audioDuration,
-      mediaUrls: m.mediaUrls,
-      isAction: m.isAction,
-      isPat: m.isPat,
-      isEmoji: m.isEmoji,
-      isAudio: m.isAudio,
-      isRecalled: m.isRecalled,
-    }));
-
     const totalChunks = Math.max(1, Math.ceil(wireMessages.length / P2P_CHUNK_SIZE));
-    const entry = this.roomEntries.get(roomId);
     const session: P2PTransferSession = {
       sessionId,
       mode: 'range',
       direction: 'send',
       roomId,
-      roomName: String(payload.roomName || entry?.roomName || '群聊'),
-      peerUserId: requesterUserId,
-      peerName: requesterName,
+      roomName: entry.roomName || '群聊',
+      peerNodeId: replyNodeId,
+      peerLabel: ANON_PEER_LABEL,
       status: 'connecting',
       totalMessages: wireMessages.length,
       transferredMessages: 0,
@@ -827,7 +850,7 @@ class P2PHistorySyncService {
 
     await this.sendBroadcast(roomId, 'range-accept', {
       sessionId,
-      targetUserId: requesterUserId,
+      targetNodeId: replyNodeId,
       totalMessages: wireMessages.length,
       totalChunks,
     });
@@ -835,9 +858,10 @@ class P2PHistorySyncService {
     await this.startOfferTransfer(handle, session, roomId);
   }
 
-  private handleRangeAccepted(payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+  private handleRangeAccepted(roomId: string, payload: Record<string, unknown> | undefined) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const handle = this.rtcHandles.get(sessionId);
     if (handle?.acceptTimer) {
@@ -849,22 +873,18 @@ class P2PHistorySyncService {
       totalMessages: Number(payload.totalMessages || 0),
       totalChunks: Number(payload.totalChunks || 0),
     });
-    this.armWatchdog(
-      sessionId,
-      'WebRTC 点对点直连建立超时，已保留所有已接收分片，可改用 JSON 备份文件完成迁移'
-    );
+    this.armWatchdog(sessionId, '点对点直连建立超时，已接收分片已安全保留在本地');
   }
 
-  private handleRangeUnavailable(payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+  private handleRangeUnavailable(roomId: string, payload: Record<string, unknown> | undefined) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     this.cleanupRtcHandle(sessionId);
     this.updateSession(sessionId, {
       status: 'failed',
-      errorMessage: String(
-        payload.reason || '对方暂无缺失时间段的历史记录，可改用 JSON 备份文件导入'
-      ),
+      errorMessage: String(payload.reason || '当前暂无可补拉该时间段的历史记录'),
     });
   }
 
@@ -876,16 +896,17 @@ class P2PHistorySyncService {
     roomId: string
   ) {
     const { pc, sessionId } = handle;
+    const entry = this.roomEntries.get(roomId);
     const dc = pc.createDataChannel('omnige-history', { ordered: true });
     dc.bufferedAmountLowThreshold = BUFFER_LOW_WATERMARK;
     handle.dc = dc;
 
     pc.onicecandidate = (evt) => {
-      if (evt.candidate && this.selfProfile?.userId) {
+      if (evt.candidate && entry) {
         void this.sendBroadcast(roomId, 'rtc-ice', {
           sessionId,
-          targetUserId: session.peerUserId,
-          fromUserId: this.selfProfile.userId,
+          targetNodeId: session.peerNodeId,
+          fromNodeId: entry.anonNodeId,
           candidate: evt.candidate.toJSON(),
         }).catch(() => {});
       }
@@ -899,7 +920,7 @@ class P2PHistorySyncService {
           this.cleanupRtcHandle(sessionId);
           this.updateSession(sessionId, {
             status: 'failed',
-            errorMessage: '点对点传输连接中断（可能受 NAT/防火墙影响），建议改用「导出 JSON 备份」',
+            errorMessage: '匿名点对点连接中断，请稍后重试',
           });
         }
       }
@@ -934,22 +955,19 @@ class P2PHistorySyncService {
         this.cleanupRtcHandle(sessionId);
         this.updateSession(sessionId, {
           status: 'failed',
-          errorMessage: 'WebRTC DataChannel 传输异常，建议改用 JSON 备份文件迁移',
+          errorMessage: '匿名数据通道异常，请稍后重试',
         });
       }
     };
 
-    this.armWatchdog(
-      sessionId,
-      '点对点连接超时（手机蜂窝网络或防火墙可能拦截直连），可改用「导出 JSON 备份文件」'
-    );
+    this.armWatchdog(sessionId, '点对点连接超时，请稍后重试');
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await this.sendBroadcast(roomId, 'rtc-offer', {
       sessionId,
-      targetUserId: session.peerUserId,
-      fromUserId: this.selfProfile?.userId,
+      targetNodeId: session.peerNodeId,
+      fromNodeId: entry?.anonNodeId,
       sdp: pc.localDescription,
     });
   }
@@ -962,7 +980,7 @@ class P2PHistorySyncService {
     if (!dc || handle.aborted) return;
 
     this.updateSession(sessionId, { status: 'transferring' });
-    this.armWatchdog(sessionId, '分片发送超时，点对点连接已断开');
+    this.armWatchdog(sessionId, '分片发送超时，连接已断开');
 
     const totalMessages = messagesToSend.length;
     const totalChunks = Math.max(1, Math.ceil(totalMessages / P2P_CHUNK_SIZE));
@@ -989,9 +1007,8 @@ class P2PHistorySyncService {
       const metaFrame: WireFrame = {
         type: 'meta',
         sessionId,
-        mode: session.mode,
+        mode: 'range',
         roomId: session.roomId,
-        roomName: session.roomName,
         totalMessages,
         totalChunks,
         rangeStartIso: session.rangeStartIso,
@@ -1030,7 +1047,6 @@ class P2PHistorySyncService {
           ),
         });
 
-        // 让出主线程一帧，避免大归档卡顿 UI
         await new Promise((r) => setTimeout(r, 12));
       }
 
@@ -1056,8 +1072,7 @@ class P2PHistorySyncService {
         this.cleanupRtcHandle(sessionId);
         this.updateSession(sessionId, {
           status: 'failed',
-          errorMessage:
-            err instanceof Error ? err.message : '发送中断，建议改用 JSON 备份文件迁移',
+          errorMessage: err instanceof Error ? err.message : '匿名补拉发送中断',
         });
       }
     }
@@ -1067,6 +1082,7 @@ class P2PHistorySyncService {
     const existing = this.rtcHandles.get(session.sessionId);
     if (existing) return existing;
 
+    const entry = this.roomEntries.get(session.roomId);
     const pc = new RTCPeerConnection(RTC_CONFIGURATION);
     const handle: ActiveRtcHandle = {
       sessionId: session.sessionId,
@@ -1083,11 +1099,11 @@ class P2PHistorySyncService {
     this.rtcHandles.set(session.sessionId, handle);
 
     pc.onicecandidate = (evt) => {
-      if (evt.candidate && this.selfProfile?.userId) {
+      if (evt.candidate && entry) {
         void this.sendBroadcast(session.roomId, 'rtc-ice', {
           sessionId: session.sessionId,
-          targetUserId: session.peerUserId,
-          fromUserId: this.selfProfile.userId,
+          targetNodeId: session.peerNodeId,
+          fromNodeId: entry.anonNodeId,
           candidate: evt.candidate.toJSON(),
         }).catch(() => {});
       }
@@ -1103,8 +1119,8 @@ class P2PHistorySyncService {
             status: 'failed',
             errorMessage:
               cur.partialSavedCount > 0
-                ? `点对点连接意外断开，已成功写入的 ${cur.partialSavedCount} 条分片已安全保留在本地，剩余部分可改用「导入 JSON 备份」完成迁移`
-                : '点对点直连失败（可能因手机蜂窝网络/防火墙限制），请改用「导出/导入本地聊天备份文件（JSON）」',
+                ? `连接意外断开，已写入的 ${cur.partialSavedCount} 条记录已保留在本地`
+                : '匿名点对点直连未建立，请稍后重试',
           });
         }
       }
@@ -1113,10 +1129,7 @@ class P2PHistorySyncService {
     pc.ondatachannel = (event) => {
       const dc = event.channel;
       handle.dc = dc;
-      this.armWatchdog(
-        session.sessionId,
-        '接收分片超时，已写入本地的历史记录已保留，可改用 JSON 备份文件导入剩余记录'
-      );
+      this.armWatchdog(session.sessionId, '接收分片超时，已写入本地的记录已保留');
 
       dc.onmessage = (msgEvt) => {
         let frame: WireFrame;
@@ -1141,14 +1154,17 @@ class P2PHistorySyncService {
           this.armWatchdog(session.sessionId, '接收下一分片超时');
           handle.writeChain = handle.writeChain.then(async () => {
             if (handle.aborted) return;
-            const res = await chatArchiveDb.upsertMessages(
-              session.roomId,
-              frame.messages,
-              'p2p'
-            );
+            const sanitized: AnonymousWireMessage[] = [];
+            for (const rawItem of frame.messages) {
+              const clean = sanitizeMessageForAnonymousWire(
+                rawItem as unknown as Record<string, unknown>
+              );
+              if (clean) sanitized.push(clean);
+            }
+            const res = await chatArchiveDb.upsertMessages(session.roomId, sanitized, 'p2p');
             const cur = this.sessions.get(session.sessionId);
             if (!cur) return;
-            const nextTransferred = cur.transferredMessages + frame.messages.length;
+            const nextTransferred = cur.transferredMessages + sanitized.length;
             const nextInserted = cur.insertedMessages + res.insertedCount;
             const nextCompletedChunks = Math.max(cur.completedChunks, frame.chunkIndex + 1);
             this.updateSession(session.sessionId, {
@@ -1164,7 +1180,7 @@ class P2PHistorySyncService {
                   type: 'ack',
                   sessionId: session.sessionId,
                   chunkIndex: frame.chunkIndex,
-                  savedCount: frame.messages.length,
+                  savedCount: sanitized.length,
                   insertedCount: res.insertedCount,
                 } satisfies WireFrame)
               );
@@ -1203,7 +1219,7 @@ class P2PHistorySyncService {
           this.cleanupRtcHandle(session.sessionId);
           this.updateSession(session.sessionId, {
             status: 'failed',
-            errorMessage: frame.message || '对方终止了同步',
+            errorMessage: frame.message || '协助节点已终止补拉',
           });
         }
       };
@@ -1213,8 +1229,9 @@ class P2PHistorySyncService {
   }
 
   private async handleRtcOffer(roomId: string, payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const handle = this.rtcHandles.get(sessionId);
     const session = this.sessions.get(sessionId);
@@ -1234,22 +1251,23 @@ class P2PHistorySyncService {
       await handle.pc.setLocalDescription(answer);
       await this.sendBroadcast(roomId, 'rtc-answer', {
         sessionId,
-        targetUserId: session.peerUserId,
-        fromUserId: this.selfProfile.userId,
+        targetNodeId: session.peerNodeId,
+        fromNodeId: entry.anonNodeId,
         sdp: handle.pc.localDescription,
       });
     } catch {
       this.cleanupRtcHandle(sessionId);
       this.updateSession(sessionId, {
         status: 'failed',
-        errorMessage: 'WebRTC 握手失败，已保留已写分片，建议改用「导入 JSON 备份文件」',
+        errorMessage: '匿名直连握手失败，已保留已写入分片',
       });
     }
   }
 
-  private async handleRtcAnswer(payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+  private async handleRtcAnswer(roomId: string, payload: Record<string, unknown> | undefined) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const handle = this.rtcHandles.get(sessionId);
     if (!handle || handle.aborted) return;
@@ -1267,14 +1285,15 @@ class P2PHistorySyncService {
       this.cleanupRtcHandle(sessionId);
       this.updateSession(sessionId, {
         status: 'failed',
-        errorMessage: 'WebRTC 应答握手失败，建议改用「导出 JSON 备份文件」',
+        errorMessage: '匿名应答握手失败，请稍后重试',
       });
     }
   }
 
-  private async handleRtcIce(payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+  private async handleRtcIce(roomId: string, payload: Record<string, unknown> | undefined) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const handle = this.rtcHandles.get(sessionId);
     if (!handle || handle.aborted || !payload.candidate) return;
@@ -1295,20 +1314,19 @@ class P2PHistorySyncService {
       status: 'cancelled',
       errorMessage:
         session.partialSavedCount > 0
-          ? `已取消，此前接收的 ${session.partialSavedCount} 条分片仍保留在本地存储`
-          : '传输已取消',
+          ? `已取消，此前接收的 ${session.partialSavedCount} 条记录仍保留在本地存储`
+          : '补拉已取消',
     });
-    if (this.selfProfile?.userId) {
-      await this.sendBroadcast(session.roomId, 'transfer-cancel', {
-        sessionId,
-        targetUserId: session.peerUserId,
-      }).catch(() => {});
-    }
+    await this.sendBroadcast(session.roomId, 'transfer-cancel', {
+      sessionId,
+      targetNodeId: session.peerNodeId,
+    }).catch(() => {});
   }
 
-  private handleRemoteCancel(payload: Record<string, unknown> | undefined) {
-    if (!payload || !this.selfProfile?.userId) return;
-    if (String(payload.targetUserId || '') !== this.selfProfile.userId) return;
+  private handleRemoteCancel(roomId: string, payload: Record<string, unknown> | undefined) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !payload) return;
+    if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const cur = this.sessions.get(sessionId);
     if (!cur) return;
@@ -1317,8 +1335,8 @@ class P2PHistorySyncService {
       status: 'cancelled',
       errorMessage:
         cur.partialSavedCount > 0
-          ? `对方已取消传输，此前已写入的 ${cur.partialSavedCount} 条消息已安全保留`
-          : '对方已取消本次同步',
+          ? `协作方已取消传输，此前写入的 ${cur.partialSavedCount} 条记录已安全保留`
+          : '协作方已取消本次补拉',
     });
   }
 }

@@ -51,6 +51,63 @@ export interface SmartBackResolution {
 
 let memoryStack: NavEntry[] = [];
 let stackLoaded = false;
+let minimizedRoomPath: string | null = null;
+const closedRoomPaths = new Set<string>();
+
+function isExcludedRoomPath(pathname: string): boolean {
+  const clean = normalizePathname(pathname);
+  if (minimizedRoomPath && clean === minimizedRoomPath) {
+    return true;
+  }
+  return closedRoomPaths.has(clean);
+}
+
+export function setMinimizedRoomPath(pathname: string | null): void {
+  minimizedRoomPath = pathname ? normalizePathname(pathname) : null;
+}
+
+export function getMinimizedRoomPath(): string | null {
+  return minimizedRoomPath;
+}
+
+export function markRoomClosedPath(pathname: string): void {
+  const clean = normalizePathname(pathname);
+  if (!clean) return;
+  closedRoomPaths.add(clean);
+  if (minimizedRoomPath === clean) {
+    minimizedRoomPath = null;
+  }
+}
+
+export function clearRoomClosedPath(pathname: string): void {
+  closedRoomPaths.delete(normalizePathname(pathname));
+}
+
+export function isRoomClosedPath(pathname: string): boolean {
+  return closedRoomPaths.has(normalizePathname(pathname));
+}
+
+export function getRoomLobbyFallbackFromPath(pathname: string): string | null {
+  const clean = normalizePathname(pathname);
+  if (clean.startsWith('/music-pavilion/')) return '/music-pavilion';
+  if (clean.startsWith('/voice-room/')) return '/voice-rooms';
+  return null;
+}
+
+export function removePathsFromHistory(
+  matcher: (pathname: string) => boolean
+): NavEntry[] {
+  const stack = loadStack();
+  const filtered = stack.filter((entry) => !matcher(normalizePathname(entry.pathname)));
+  const collapsed: NavEntry[] = [];
+  for (const entry of filtered) {
+    const prev = collapsed[collapsed.length - 1];
+    if (prev && prev.fullPath === entry.fullPath) continue;
+    collapsed.push(entry);
+  }
+  saveStack(collapsed);
+  return collapsed;
+}
 
 function normalizePathname(pathname: string): string {
   if (!pathname) return '/';
@@ -229,6 +286,11 @@ export function resolveFallbackRoute(
     return isAuthenticated ? '/voice-rooms' : '/';
   }
 
+  // /music-pavilion/:roomId -> /music-pavilion
+  if (clean.startsWith('/music-pavilion/')) {
+    return isAuthenticated ? '/music-pavilion' : '/';
+  }
+
   // /persona/create or /persona/:id -> /persona
   if (clean === '/persona/create' || (clean.startsWith('/persona/') && clean !== '/persona')) {
     return isAuthenticated ? '/persona' : '/';
@@ -266,6 +328,11 @@ export function resolveSmartBackTarget(
 
     // 跳过当前位置本身，避免原地踏步
     if (candidate.fullPath === currentFullPath || candidate.pathname === cleanCurrentPath) {
+      continue;
+    }
+
+    // 跳过已缩小或已解散/关闭的房间路由（除非用户主动点击浮窗「回到房间」）
+    if (isExcludedRoomPath(candidate.pathname)) {
       continue;
     }
 
@@ -377,6 +444,11 @@ export function resolveCrashRecoveryTarget(
 
     // 跳过错误隔离页
     if (isErrorIsolationPath(cleanCandidatePath)) {
+      continue;
+    }
+
+    // 跳过已缩小或已解散/关闭的房间路由
+    if (isExcludedRoomPath(cleanCandidatePath)) {
       continue;
     }
 

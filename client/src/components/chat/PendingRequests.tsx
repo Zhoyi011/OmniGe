@@ -8,6 +8,7 @@ import { groupAiService, type RoomAiMember } from '../../services/groupAiService
 import { AiRoleBadge, OriginalRoleBadge, PublicNumberBadge, RoleIdentityBadges } from '../common/RoleBadge';
 import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
+import { p2pHistorySync } from '../../services/p2pHistorySync';
 
 interface PendingMember {
   _id: string;
@@ -110,6 +111,9 @@ const PendingRequests = () => {
           .update({ status: 'active' })
           .eq('id', memberId);
         if (error) throw error;
+        if (roomId) {
+          void p2pHistorySync.notifyNewMemberJoined(roomId, memberId, { isSelfJoin: false });
+        }
       } else {
         const { error } = await supabase.from('room_members').delete().eq('id', memberId);
         if (error) throw error;
