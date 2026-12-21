@@ -159,7 +159,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
 
-/* ========== 安全区工具类（位于 @layer utilities，避免在桌面/网页端无条件把 px-*/py-*/pb-* 覆盖为 0）========== */
+/* ========== 安全区工具类（位于 @layer utilities，避免在桌面/网页端无条件把 px/py/pb 工具类覆盖为 0）========== */
 @layer utilities {
   .safe-top {
     padding-top: max(0.5rem, env(safe-area-inset-top, 0px));

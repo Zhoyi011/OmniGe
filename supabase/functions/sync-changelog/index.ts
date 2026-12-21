@@ -42,7 +42,7 @@ const CATEGORY_META: Record<ChangelogCategory, { label: string; emoji: string; c
 };
 
 const DISCORD_EMBED_FOOTER = '万物阁OmniGe · 官方更新动态';
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'; //请勿更改模型
 const AI_TIMEOUT_MS = 20_000;
 const MAX_COMMIT_INPUT_COUNT = 25;
 const MAX_BULLET_COUNT = 10;

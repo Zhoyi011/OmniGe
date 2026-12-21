@@ -693,7 +693,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
       : []),
     { icon: <Music2 className="w-4 h-4" />, label: '分享音乐 / 链接', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
     { icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
-    { icon: <Coins className="w-4 h-4" />, label: t('chat.sendRedPacket'), onClick: handleOpenRedPacket, color: 'from-red-500 to-amber-500' },
   ];
 
   // 角色切换按钮（头像）
@@ -980,13 +979,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         >
                           <Gift className="w-5 h-5 text-pink-500" />
                           <span className="text-[11px] font-medium">{t('chat.sendGift')}</span>
-                        </button>
-                        <button
-                          onClick={() => { setShowMoreMenu(false); setShowRedPacketModal(true); }}
-                          className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 hover:bg-red-100 transition border border-red-200/50 dark:border-red-700/30"
-                        >
-                          <Coins className="w-5 h-5 text-red-500" />
-                          <span className="text-[11px] font-medium">{t('chat.sendRedPacket')}</span>
                         </button>
                         <button
                           onClick={() => { setShowMoreMenu(false); onOpenMusicSearch?.(); }}

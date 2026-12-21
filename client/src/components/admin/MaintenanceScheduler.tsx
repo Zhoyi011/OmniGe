@@ -4,6 +4,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import GlassDatePicker from '../common/GlassDatePicker';
 import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+
+interface SchedulerRuntimeStatus {
+  pgCronInstalled: boolean;
+  jobScheduled: boolean;
+  lastRunAt: string | null;
+  lastAction: string;
+  activeScheduleId: string | null;
+}
 
 interface MaintenanceSchedule {
   _id: string;
@@ -23,6 +32,8 @@ interface MaintenanceSchedule {
 const MaintenanceScheduler: React.FC = () => {
   const [schedules, setSchedules] = useState<MaintenanceSchedule[]>([]);
   const [loading, setLoading] = useState(true);
+  const [evaluating, setEvaluating] = useState(false);
+  const [schedulerStatus, setSchedulerStatus] = useState<SchedulerRuntimeStatus | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   
@@ -55,6 +66,57 @@ const MaintenanceScheduler: React.FC = () => {
     }
   };
 
+  const loadSchedulerStatus = async () => {
+    if (!isSupabaseConfigured) {
+      setSchedulerStatus(null);
+      return;
+    }
+    try {
+      const { data, error } = await supabase.rpc('rpc_get_maintenance_scheduler_status');
+      if (!error && data && typeof data === 'object') {
+        setSchedulerStatus(data as SchedulerRuntimeStatus);
+      } else {
+        setSchedulerStatus(null);
+      }
+    } catch {
+      setSchedulerStatus(null);
+    }
+  };
+
+  const evaluateSchedulesNow = async (silent = false) => {
+    if (!isSupabaseConfigured) return;
+    setEvaluating(true);
+    try {
+      const { data, error } = await supabase.rpc('rpc_evaluate_maintenance_schedules');
+      if (error) {
+        if (!silent) {
+          toast.error('排期检测接口尚未部署，请先执行 20261230 迁移 SQL');
+        }
+        return;
+      }
+      await loadSchedules();
+      await loadSchedulerStatus();
+      if (!silent) {
+        const action = (data as { action?: string } | null)?.action || 'noop';
+        if (action === 'enabled') {
+          toast.success('已按计划自动开启维护模式');
+        } else if (action === 'disabled') {
+          toast.success('已按计划自动解除维护模式');
+        } else if (action === 'switched') {
+          toast.success('已切换至当前生效的维护计划');
+        } else {
+          toast.success('已完成排期检查，当前状态无需变更');
+        }
+      }
+    } catch {
+      if (!silent) {
+        toast.error('排期检查失败，请稍后重试');
+      }
+    } finally {
+      setEvaluating(false);
+    }
+  };
+
   const loadSchedules = async () => {
     setLoading(true);
     try {
@@ -73,6 +135,7 @@ const MaintenanceScheduler: React.FC = () => {
 
   useEffect(() => {
     void loadSchedules();
+    void loadSchedulerStatus();
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -132,6 +195,8 @@ const MaintenanceScheduler: React.FC = () => {
         toast.success('计划已创建并同步至云端');
       }
 
+      void evaluateSchedulesNow(true);
+
       setShowForm(false);
       setEditingId(null);
       setFormData({
@@ -154,8 +219,23 @@ const MaintenanceScheduler: React.FC = () => {
       await persistSchedules(next);
       setSchedules(next);
       toast.success('计划已删除');
+      void evaluateSchedulesNow(true);
     } catch (err: any) {
       toast.error(err?.message || '删除维护计划失败');
+    }
+  };
+
+  const handleToggleActive = async (schedule: MaintenanceSchedule) => {
+    try {
+      const next = schedules.map((s) =>
+        s._id === schedule._id ? { ...s, isActive: !s.isActive } : s
+      );
+      await persistSchedules(next);
+      setSchedules(next);
+      toast.success(schedule.isActive ? '计划已停用' : '计划已启用');
+      void evaluateSchedulesNow(true);
+    } catch (err: any) {
+      toast.error(err?.message || '更新计划状态失败');
     }
   };
 
@@ -209,8 +289,35 @@ const MaintenanceScheduler: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
-        提示：此处计划目前仅作云端排期备忘记录，暂不会到点自动开启维护模式；开始维护前请在上方手动开启主开关。
+      <div
+        className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
+          schedulerStatus?.jobScheduled
+            ? 'border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/90 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200'
+            : 'border-amber-200/80 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200'
+        }`}
+      >
+        <div className="space-y-0.5">
+          <p className="font-medium">
+            {schedulerStatus?.jobScheduled
+              ? '自动巡检已启用（pg_cron 每分钟自动检测并切换维护状态）'
+              : schedulerStatus?.pgCronInstalled
+              ? '已检测到 pg_cron，请执行 20261230 迁移 SQL 注册定时任务'
+              : '请先在 Supabase 启用 pg_cron 扩展并执行 20261230 迁移 SQL 以开启每分钟自动切换'}
+          </p>
+          {schedulerStatus?.lastRunAt && (
+            <p className="opacity-80">
+              最近检查：{formatDateTime(schedulerStatus.lastRunAt)}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void evaluateSchedulesNow(false)}
+          disabled={evaluating}
+          className="px-3 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-current/20 hover:bg-white dark:hover:bg-slate-900 transition font-medium whitespace-nowrap disabled:opacity-50"
+        >
+          {evaluating ? '检查中...' : '立即检查并执行'}
+        </button>
       </div>
       {/* 添加计划按钮 */}
       <button
@@ -443,8 +550,21 @@ const MaintenanceScheduler: React.FC = () => {
                       )}
                     </div>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-1.5 items-center">
                     <button
+                      type="button"
+                      onClick={() => void handleToggleActive(schedule)}
+                      title={schedule.isActive ? '停用计划' : '启用计划'}
+                      className={`px-2 py-1 text-xs rounded-lg border transition ${
+                        schedule.isActive
+                          ? 'border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20'
+                          : 'border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      {schedule.isActive ? '停用' : '启用'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleEdit(schedule)}
                       className="p-2 text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition"
                     >

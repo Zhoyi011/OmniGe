@@ -32,7 +32,6 @@ import { sanitizeRouteSegment } from './utils/qrProtocol';
 import { savePostAuthRedirect } from './lib/authRedirect';
 import { isTauriDesktop } from './utils/platform';
 import { useI18n } from './i18n/I18nContext';
-import CropStudioPage from './pages/CropStudioPage';
 import { P2PIncomingFeedOverlay } from './components/chat/P2PHistorySyncModal';
 
 const Router = isTauriDesktop() ? HashRouter : BrowserRouter;
@@ -62,46 +61,52 @@ import LandingPage from './pages/LandingPage';
 import Login from './components/auth/Login';
 import { AuthPage } from './components/auth/AuthPage';
 import AuthCallback from './components/auth/AuthCallback';
-import ResetPasswordPage from './components/auth/ResetPasswordPage';
-import InviteCode from './components/auth/InviteCode';
-import PrivacyPolicy from './components/legal/PrivacyPolicy';
-import TermsOfService from './components/legal/TermsOfService';
 
 // ============================================================
-// ✅ 核心受保护业务页面（直接导入）
+// ✅ 其余公开与受保护业务页面（按路由懒加载，降低首屏体积）
 // ============================================================
-import ChatHome from './components/chat/ChatHome';
-import PersonaManager from './components/persona/PersonaManager';
-import PersonaDetail from './components/persona/PersonaDetail';
-import PersonaCreate from './components/persona/PersonaCreate';
-import Settings from './components/settings/Settings';
-import SearchPage from './components/common/SearchPage';
-import Changelog from './components/common/Changelog';
-import FeedbackPage from './components/feedback/FeedbackPage';
-import MobileFeed from './components/feed/MobileFeed';
-import MobileHome from './components/home/MobileHome';
-import Shop from './components/shop/Shop';
-import Inventory from './components/inventory/Inventory';
-import OnboardingWizard from './components/onboarding/OnboardingWizard';
-import { EmojiManager } from './components/emoji/EmojiManager';
-import GroupDetail from './components/chat/GroupDetail';
-import GroupSettings from './components/chat/GroupSettings';
-import RoomMembers from './components/chat/RoomMembers';
-import PendingRequests from './components/chat/PendingRequests';
-import JoinRoom from './components/chat/JoinRoom';
-import AdminDashboard from './pages/admin/AdminDashboard';
+const ResetPasswordPage = lazy(() => import('./components/auth/ResetPasswordPage'));
+const InviteCode = lazy(() => import('./components/auth/InviteCode'));
+const PrivacyPolicy = lazy(() => import('./components/legal/PrivacyPolicy'));
+const TermsOfService = lazy(() => import('./components/legal/TermsOfService'));
+const CropStudioPage = lazy(() => import('./pages/CropStudioPage'));
 
-// ============================================================
-// ✅ 语音房与乐音阁功能
-// ============================================================
-import { VoiceRooms } from './pages/voice/VoiceRooms';
-import { VoiceRoomDetail } from './pages/voice/VoiceRoomDetail';
-import { MusicPavilionRooms } from './pages/music/MusicPavilionRooms';
-import { MusicPavilionDetail } from './pages/music/MusicPavilionDetail';
+const ChatHome = lazy(() => import('./components/chat/ChatHome'));
+const PersonaManager = lazy(() => import('./components/persona/PersonaManager'));
+const PersonaDetail = lazy(() => import('./components/persona/PersonaDetail'));
+const PersonaCreate = lazy(() => import('./components/persona/PersonaCreate'));
+const Settings = lazy(() => import('./components/settings/Settings'));
+const SearchPage = lazy(() => import('./components/common/SearchPage'));
+const Changelog = lazy(() => import('./components/common/Changelog'));
+const FeedbackPage = lazy(() => import('./components/feedback/FeedbackPage'));
+const MobileFeed = lazy(() => import('./components/feed/MobileFeed'));
+const MobileHome = lazy(() => import('./components/home/MobileHome'));
+const Shop = lazy(() => import('./components/shop/Shop'));
+const Inventory = lazy(() => import('./components/inventory/Inventory'));
+const OnboardingWizard = lazy(() => import('./components/onboarding/OnboardingWizard'));
+const EmojiManager = lazy(() =>
+  import('./components/emoji/EmojiManager').then((m) => ({ default: m.EmojiManager }))
+);
+const GroupDetail = lazy(() => import('./components/chat/GroupDetail'));
+const GroupSettings = lazy(() => import('./components/chat/GroupSettings'));
+const RoomMembers = lazy(() => import('./components/chat/RoomMembers'));
+const PendingRequests = lazy(() => import('./components/chat/PendingRequests'));
+const JoinRoom = lazy(() => import('./components/chat/JoinRoom'));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
 
-// ============================================================
-// ✅ 天仪阁 - 懒加载
-// ============================================================
+const VoiceRooms = lazy(() =>
+  import('./pages/voice/VoiceRooms').then((m) => ({ default: m.VoiceRooms }))
+);
+const VoiceRoomDetail = lazy(() =>
+  import('./pages/voice/VoiceRoomDetail').then((m) => ({ default: m.VoiceRoomDetail }))
+);
+const MusicPavilionRooms = lazy(() =>
+  import('./pages/music/MusicPavilionRooms').then((m) => ({ default: m.MusicPavilionRooms }))
+);
+const MusicPavilionDetail = lazy(() =>
+  import('./pages/music/MusicPavilionDetail').then((m) => ({ default: m.MusicPavilionDetail }))
+);
+
 const TianyiGe = lazy(() => import('./pages/tianyige/TianyiGe'));
 
 const LazyLoadingFallback: React.FC = () => {
@@ -307,6 +312,7 @@ function AppContent() {
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className="w-full min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased selection:bg-sky-500 selection:text-white"
           >
+          <Suspense fallback={<LazyLoadingFallback />}>
           <Routes location={location}>
             {/* 公开与门户页面 */}
             <Route path="/" element={<LandingPage />} />
@@ -319,14 +325,7 @@ function AppContent() {
             <Route path="/terms" element={<TermsOfService />} />
 
             {/* 天仪阁（公开观星展示） */}
-            <Route
-              path="/tianyige"
-              element={
-                <Suspense fallback={<LazyLoadingFallback />}>
-                  <TianyiGe />
-                </Suspense>
-              }
-            />
+            <Route path="/tianyige" element={<TianyiGe />} />
 
             <Route path="/admin/dashboard" element={<ProtectedRoute><AdminDashboard /></ProtectedRoute>} />
 
@@ -368,6 +367,7 @@ function AppContent() {
             {/* 404 重定向 */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </motion.div>
       </AnimatePresence>
       )}

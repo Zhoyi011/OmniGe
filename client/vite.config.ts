@@ -37,6 +37,41 @@ export default defineConfig(({ mode }) => {
       outDir: 'dist',
       sourcemap: false,
       chunkSizeWarningLimit: 2000,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (/[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) {
+              return 'react-vendor';
+            }
+            if (id.includes('@supabase/')) {
+              return 'supabase-vendor';
+            }
+            if (id.includes('framer-motion')) {
+              return 'motion-vendor';
+            }
+            if (id.includes('three') || id.includes('@react-three/')) {
+              return 'three-vendor';
+            }
+            if (id.includes('livekit-client') || id.includes('@livekit/') || id.includes('agora-rtc-sdk-ng')) {
+              return 'rtc-vendor';
+            }
+            if (id.includes('firebase')) {
+              return 'firebase-vendor';
+            }
+            if (id.includes('phaser')) {
+              return 'phaser-vendor';
+            }
+            if (id.includes('emoji-picker-react') || id.includes('react-datepicker') || id.includes('swiper')) {
+              return 'widgets-vendor';
+            }
+            if (id.includes('lucide-react') || id.includes('@radix-ui/') || id.includes('react-hot-toast')) {
+              return 'ui-vendor';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     plugins: [
       react(),
