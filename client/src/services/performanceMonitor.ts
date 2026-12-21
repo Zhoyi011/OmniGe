@@ -456,7 +456,6 @@ export class AutoDegradationManager {
     if (isIntegratedGPU || hasLowMemory) {
       this.qualityLevel = 'low';
       this.currentStepIndex = 2;
-      console.log('🔧 Auto-detected low-end device, setting quality to low');
     }
   }
 
@@ -473,7 +472,6 @@ export class AutoDegradationManager {
       if (this.currentStepIndex < this.degradationSteps.length - 1) {
         this.currentStepIndex++;
         this.qualityLevel = this.degradationSteps[this.currentStepIndex];
-        console.log(`🔽 Degraded quality to ${this.qualityLevel} due to poor performance`);
       }
     }
     
@@ -486,7 +484,6 @@ export class AutoDegradationManager {
       if (fps > nextFpsThreshold * 1.2 && memoryUsage < nextMemoryThreshold * 0.8) {
         this.currentStepIndex--;
         this.qualityLevel = this.degradationSteps[this.currentStepIndex];
-        console.log(`🔼 Upgraded quality to ${this.qualityLevel} due to good performance`);
       }
     }
     

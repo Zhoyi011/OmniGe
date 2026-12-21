@@ -14,7 +14,6 @@ let globalAFKDisabled = false;
 
 export const setGlobalAFKDisabled = (disabled: boolean) => {
   globalAFKDisabled = disabled;
-  console.log(`🚫 [AFK] 全局禁用状态: ${disabled ? '已禁用' : '已启用'}`);
 };
 
 interface AFKContextType {
@@ -78,7 +77,7 @@ type Timer = ReturnType<typeof setTimeout>;
 
 const getInitialAfkConfig = (fallbackMs: number) => {
   try {
-    const savedPassword = localStorage.getItem('afkPassword') || '1234';
+    const savedPassword = localStorage.getItem('afkPassword') || '';
     const savedEnabled = localStorage.getItem('afkPasswordEnabled');
     const savedTimeout = localStorage.getItem('afkTimeout');
     const { ms, normalizedMinutes } = parseAfkTimeoutMs(savedTimeout, fallbackMs);
@@ -87,12 +86,12 @@ const getInitialAfkConfig = (fallbackMs: number) => {
     }
     return {
       password: savedPassword,
-      passwordEnabled: savedEnabled === 'true',
+      passwordEnabled: savedEnabled === 'true' && savedPassword.length > 0,
       timeoutMs: ms,
     };
   } catch {
     return {
-      password: '1234',
+      password: '',
       passwordEnabled: false,
       timeoutMs: fallbackMs,
     };
@@ -165,12 +164,10 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
     // 检查全局禁用标志
     if (globalAFKDisabled) {
-      console.log('⏸️ [AFK] 全局禁用中，跳过自动进入');
       return;
     }
     if (isAFKRef.current) return;
-    
-    console.log('🔴 [AFK] 用户长时间无操作，进入 AFK');
+
     setIsAFK(true);
     afkStartTimeRef.current = Date.now();
     
@@ -199,12 +196,10 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
     // 检查全局禁用标志
     if (globalAFKDisabled) {
-      console.log('⏸️ [AFK] 全局禁用中，无法手动进入');
       return;
     }
     if (isAFKRef.current) return;
-    
-    console.log('🔴 [AFK] 用户手动进入 AFK');
+
     setIsAFK(true);
     afkStartTimeRef.current = Date.now();
     
@@ -217,7 +212,6 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
 
   // 🆕 请求 iOS 播放（由外部调用，如手动进入后或点击按钮）
   const requestIOSPlayback = useCallback(() => {
-    console.log('📱 [AFK] 请求 iOS 播放视频');
     setShowIOSPlayButton(false);
     // 触发自定义事件，让 AFKScreen 响应
     window.dispatchEvent(new CustomEvent('requestIOSVideoPlay'));
@@ -226,8 +220,7 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
   // 退出 AFK 的函数
   const exitAFK = useCallback(() => {
     if (!isAFKRef.current) return;
-    
-    console.log('🟢 [AFK] 用户恢复活动，退出 AFK');
+
     setIsAFK(false);
     afkStartTimeRef.current = null;
     setAfkDuration(0);
@@ -236,7 +229,7 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
 
   // 解锁 AFK（需要密码验证）
   const unlockAFK = useCallback((password: string): boolean => {
-    if (!afkPasswordEnabled) {
+    if (!afkPasswordEnabled || !afkPassword) {
       exitAFK();
       return true;
     }
@@ -415,7 +408,6 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
         const videos = document.querySelectorAll('video');
         const anyPlaying = Array.from(videos).some(v => !v.paused && v.currentTime > 0);
         if (!anyPlaying) {
-          console.log('📱 [AFK] iOS 视频未自动播放，显示播放按钮');
           setShowIOSPlayButton(true);
         }
       }

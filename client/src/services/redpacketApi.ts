@@ -49,7 +49,7 @@ export const sendRedPacket = async (
   throw new Error('聊天室红包功能暂未开放云端派发');
 };
 
-export const claimRedPacket = async (): Promise<ClaimRedPacketResponse> => {
+export const claimRedPacket = async (_redPacketId?: string): Promise<ClaimRedPacketResponse> => {
   throw new Error('暂无可领取的云端红包');
 };
 

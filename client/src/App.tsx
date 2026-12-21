@@ -20,8 +20,10 @@ import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerConte
 import { ActiveRoomProvider } from './contexts/ActiveRoomContext';
 import { MusicPavilionPlaybackProvider } from './contexts/MusicPavilionPlaybackContext';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
+import { MaintenanceProvider, useMaintenance } from './contexts/MaintenanceContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import GlobalMinimizedRoomCard from './components/common/GlobalMinimizedRoomCard';
+import MaintenancePage from './components/common/MaintenancePage';
 import MailboxModal from './components/common/MailboxModal';
 import { notificationService } from './services/Notification';
 import { fcmPushService } from './services/fcmPushService';
@@ -178,7 +180,15 @@ function AppContent() {
   const { isPipMode } = useMusicPlayer();
   const { setAFKEligible, setPipSuppressed } = useAFK();
   const { triggerStartupNotificationCheck } = usePermissionContext();
-  const isAppReadyForAFK = Boolean(isInitialized && isAuthenticated);
+  const {
+    config: maintenanceConfig,
+    loaded: maintenanceLoaded,
+    isLandingRoute,
+    isBlocked: isMaintenanceBlocked,
+    blockReason: maintenanceBlockReason,
+    refreshConfig: refreshMaintenanceConfig,
+  } = useMaintenance();
+  const isAppReadyForAFK = Boolean(isInitialized && isAuthenticated && !isMaintenanceBlocked);
 
   useEffect(() => {
     setAFKEligible(isAppReadyForAFK);
@@ -187,28 +197,6 @@ function AppContent() {
   useEffect(() => {
     setPipSuppressed(isPipMode);
   }, [isPipMode, setPipSuppressed]);
-
-  const [theme] = React.useState(() => {
-    try {
-      const saved = localStorage.getItem('theme');
-      return saved || 'light';
-    } catch {
-      return 'light';
-    }
-  });
-
-  useEffect(() => {
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-    try {
-      localStorage.setItem('theme', theme);
-    } catch {
-      // ignore restricted storage errors
-    }
-  }, [theme]);
 
   const [globalMailboxOpen, setGlobalMailboxOpen] = React.useState(false);
 
@@ -283,25 +271,42 @@ function AppContent() {
     });
   }, [navigate]);
 
+  const showMaintenanceGate = !isLandingRoute && isMaintenanceBlocked;
+  const showMaintenanceBootLoader = !isLandingRoute && !maintenanceLoaded;
+
   return (
     <AFKScreen enabled={isAppReadyForAFK && !isPipMode}>
       <NavigationTracker />
-      <PWAStatusPrompt />
-      <AppUpdateManager />
-      <GlobalMusicPlayerBar />
-      <GlobalMinimizedRoomCard />
-      <MailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
-      {isAppReadyForAFK && <P2PIncomingFeedOverlay />}
+      {!showMaintenanceGate && <PWAStatusPrompt />}
+      {!showMaintenanceGate && <AppUpdateManager />}
+      {!showMaintenanceGate && <GlobalMusicPlayerBar />}
+      {!showMaintenanceGate && <GlobalMinimizedRoomCard />}
+      {!showMaintenanceGate && (
+        <MailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
+      )}
+      {!showMaintenanceGate && isAppReadyForAFK && <P2PIncomingFeedOverlay />}
 
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={location.pathname}
-          initial={{ opacity: 0, y: 6, scale: 0.995 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -6, scale: 0.995 }}
-          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased selection:bg-sky-500 selection:text-white"
-        >
+      {showMaintenanceBootLoader ? (
+        <LazyLoadingFallback />
+      ) : showMaintenanceGate ? (
+        <MaintenancePage
+          message={maintenanceConfig.message}
+          endTime={maintenanceConfig.estimatedEnd}
+          blockReason={maintenanceBlockReason}
+          onAdminLoginSuccess={() => {
+            void refreshMaintenanceConfig();
+          }}
+        />
+      ) : (
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={location.pathname}
+            initial={{ opacity: 0, y: 6, scale: 0.995 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.995 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased selection:bg-sky-500 selection:text-white"
+          >
           <Routes location={location}>
             {/* 公开与门户页面 */}
             <Route path="/" element={<LandingPage />} />
@@ -365,6 +370,7 @@ function AppContent() {
           </Routes>
         </motion.div>
       </AnimatePresence>
+      )}
 
       <Toaster
         position="top-center"
@@ -429,15 +435,17 @@ function App() {
                   <Router>
                     <WaveTransitionProvider>
                       <LogoutProvider>
-                        <MusicPlayerProvider>
-                          <ActiveRoomProvider>
-                            <MusicPavilionPlaybackProvider>
-                              <PermissionProvider>
-                                <AppContent />
-                              </PermissionProvider>
-                            </MusicPavilionPlaybackProvider>
-                          </ActiveRoomProvider>
-                        </MusicPlayerProvider>
+                        <MaintenanceProvider>
+                          <MusicPlayerProvider>
+                            <ActiveRoomProvider>
+                              <MusicPavilionPlaybackProvider>
+                                <PermissionProvider>
+                                  <AppContent />
+                                </PermissionProvider>
+                              </MusicPavilionPlaybackProvider>
+                            </ActiveRoomProvider>
+                          </MusicPlayerProvider>
+                        </MaintenanceProvider>
                       </LogoutProvider>
                     </WaveTransitionProvider>
                   </Router>

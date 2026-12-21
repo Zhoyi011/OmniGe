@@ -1,5 +1,4 @@
 // ==================== 字体管理 Hook ====================
-console.log('🔧 [useFont] 加载字体管理Hook');
 
 import { useState, useEffect, useCallback } from 'react';
 
@@ -16,12 +15,9 @@ export const useFont = () => {
   // 加载可用字体
   useEffect(() => {
     const loadFonts = async () => {
-      console.log('📁 [useFont] 扫描可用字体...');
-      
       // 从 localStorage 读取
       const saved = localStorage.getItem('selectedFont');
       if (saved) {
-        console.log(`🔤 [useFont] 读取保存的字体: ${saved}`);
         setCurrentFont(saved);
       }
       
@@ -35,7 +31,6 @@ export const useFont = () => {
       // 这里需要后端提供字体列表API，或前端预置
       
       setFonts(presetFonts);
-      console.log(`✅ [useFont] 加载了 ${presetFonts.length} 个字体`);
     };
     
     loadFonts();
@@ -43,7 +38,6 @@ export const useFont = () => {
 
   // 切换字体
   const switchFont = useCallback((fontName: string, fontValue: string) => {
-    console.log(`🔤 [useFont] 切换字体: ${fontName}`);
     document.documentElement.style.setProperty('--font-family-base', fontValue);
     document.body.style.fontFamily = fontValue;
     localStorage.setItem('selectedFont', fontName);
@@ -52,7 +46,6 @@ export const useFont = () => {
 
   // 加载自定义字体
   const loadCustomFont = useCallback(async (fontName: string, fontUrl: string) => {
-    console.log(`📁 [useFont] 加载自定义字体: ${fontName}`);
     try {
       const font = new FontFace(fontName, `url(${fontUrl})`);
       await font.load();
@@ -64,7 +57,6 @@ export const useFont = () => {
         isLoaded: true
       }]);
       
-      console.log(`✅ [useFont] 字体加载成功: ${fontName}`);
       return true;
     } catch (error) {
       console.error(`❌ [useFont] 字体加载失败:`, error);

@@ -104,18 +104,16 @@ export const inviteApi = {
       .eq('id', user.id)
       .maybeSingle();
 
-    const { data: referrals } = await supabase
-      .from('profiles')
-      .select('id, username, email, created_at')
-      .eq('referred_by', user.id)
-      .order('created_at', { ascending: false });
+    const { data: referrals, error: refErr } = await supabase.rpc('rpc_get_my_referrals');
 
-    const list: ReferralRecordItem[] = (referrals || []).map((r: any) => ({
-      _id: String(r.id),
-      username: String(r.username || '旅人'),
-      email: r.email || undefined,
-      createdAt: String(r.created_at),
-    }));
+    const list: ReferralRecordItem[] =
+      !refErr && Array.isArray(referrals)
+        ? referrals.map((r: any) => ({
+            _id: String(r.id),
+            username: String(r.username || '旅人'),
+            createdAt: String(r.created_at),
+          }))
+        : [];
 
     return {
       success: true,

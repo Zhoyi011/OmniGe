@@ -219,6 +219,20 @@ export const GlobalMusicPlayerBar: React.FC = () => {
   } = useMusicPlayer();
 
   const hasTrack = Boolean(currentTrack);
+  const [isRequestingLyrics, setIsRequestingLyrics] = useState(false);
+
+  const handleFindLyricsWithAi = useCallback(
+    async (forceRefresh: boolean) => {
+      if (isRequestingLyrics) return;
+      setIsRequestingLyrics(true);
+      try {
+        await findAndSaveLyricsWithAi(forceRefresh);
+      } finally {
+        setIsRequestingLyrics(false);
+      }
+    },
+    [findAndSaveLyricsWithAi, isRequestingLyrics]
+  );
 
   // Sync viewport dimensions, orientation changes, visualViewport & Capacitor safe-area insets
   useEffect(() => {
@@ -1072,12 +1086,12 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 </p>
                 <button
                   type="button"
-                  disabled={lyricsState.status === 'loading'}
-                  onClick={() => void findAndSaveLyricsWithAi(false)}
+                  disabled={isRequestingLyrics}
+                  onClick={() => void handleFindLyricsWithAi(false)}
                   className="min-h-[36px] px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-xs font-medium text-white shadow-sm inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>让 AI 查找并保存（全站共享）</span>
+                  <span>{isRequestingLyrics ? 'AI 查找中...' : '让 AI 查找并保存（全站共享）'}</span>
                 </button>
               </div>
             )}
@@ -1107,13 +1121,13 @@ export const GlobalMusicPlayerBar: React.FC = () => {
               {lyricsState.status === 'synced' || lyricsState.status === 'static' ? (
                 <button
                   type="button"
-                  disabled={lyricsState.status === 'loading'}
-                  onClick={() => void findAndSaveLyricsWithAi(true)}
+                  disabled={isRequestingLyrics}
+                  onClick={() => void handleFindLyricsWithAi(true)}
                   className="font-sans text-[11px] text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 inline-flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-60"
                   title="歌词不准确？点击重新让 AI 查找并覆盖保存"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>重新让 AI 找</span>
+                  <span>{isRequestingLyrics ? '查找中...' : '重新让 AI 找'}</span>
                 </button>
               ) : (
                 <span className="truncate max-w-[200px] font-sans text-[10px] text-slate-400">

@@ -209,6 +209,9 @@ const MaintenanceScheduler: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+        提示：此处计划目前仅作云端排期备忘记录，暂不会到点自动开启维护模式；开始维护前请在上方手动开启主开关。
+      </div>
       {/* 添加计划按钮 */}
       <button
         onClick={() => {

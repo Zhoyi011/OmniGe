@@ -1,7 +1,7 @@
 // client/src/services/groupAiService.ts
 // 自定义 AI 角色 CRUD、入群审批管理与群聊 @AI 严格个人 BYOK 共演服务
 
-import { resolvePersonaAvatar } from '../constants/assets';
+import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../constants/assets';
 import {
   buildWeimingKnowledgePrompt,
   isWeimingAiPersona,

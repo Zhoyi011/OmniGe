@@ -409,6 +409,14 @@ class VoiceRealtimeService {
     this.memberSnapshots.delete(roomId);
     this.rawStateSnapshots.delete(roomId);
   }
+
+  unsubscribeAll() {
+    for (const roomId of Array.from(this.channels.keys())) {
+      this.unsubscribeRoom(roomId);
+    }
+    this.memberSnapshots.clear();
+    this.rawStateSnapshots.clear();
+  }
 }
 
 export const voiceRealtimeService = new VoiceRealtimeService();

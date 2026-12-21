@@ -43,7 +43,7 @@ const CATEGORY_META: Record<ChangelogCategory, { label: string; emoji: string; c
 
 const DISCORD_EMBED_FOOTER = '万物阁OmniGe · 官方更新动态';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-const AI_TIMEOUT_MS = 12_000;
+const AI_TIMEOUT_MS = 20_000;
 const MAX_COMMIT_INPUT_COUNT = 25;
 const MAX_BULLET_COUNT = 10;
 
@@ -70,7 +70,8 @@ function isAllowedOrigin(origin: string | null): boolean {
 function buildCorsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('Origin');
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-changelog-secret',
+    'Access-Control-Allow-Headers':
+      'authorization, x-client-info, apikey, content-type, x-changelog-secret',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
@@ -142,7 +143,7 @@ function stripSensitiveRepoInfo(input: string): string {
   text = text.replace(/\b[a-f0-9]{40}\b/gi, '');
   text = text.replace(/\b(?:co-authored-by|signed-off-by)\s*:[^\n]*/gi, '');
   text = text.replace(/(?:仓库|repo|repository)\s*[:：]\s*[a-z0-9_.-]+\/[a-z0-9_.-]+/gi, '');
-  // 额外清理 Discord 推送文本中的任意外链 URL，避免自动生成预览卡片
+  // 额外清理推送文本中的任意外链 URL，避免自动生成预览卡片或暴露外部地址
   text = text.replace(/https?:\/\/[^\s"'<>）)]+/gi, '');
   text = text.replace(/\(\s*\)|\[\s*\]|（\s*）/g, '');
   text = text.replace(/[ \t]{2,}/g, ' ');
@@ -177,6 +178,39 @@ function extractCommitMessages(rawCommits: unknown[]): string[] {
   return out;
 }
 
+function humanizeFallbackBullet(rawText: string, prefix?: string): string {
+  let s = rawText.trim();
+  if (!s) return '优化了整体使用体验与系统稳定性';
+
+  // 若已经是中文为主且较清晰，直接返回
+  const cjkCount = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
+  const asciiLetters = (s.match(/[a-zA-Z]/g) || []).length;
+  if (cjkCount >= 4 && cjkCount >= asciiLetters * 0.4) {
+    return s.slice(0, 160);
+  }
+
+  // 常见英文动作短语转自然中文
+  s = s.replace(/\bintegrate\b/gi, '接入');
+  s = s.replace(/\badd\b/gi, '新增');
+  s = s.replace(/\bupdate\b/gi, '更新');
+  s = s.replace(/\bimprove\b/gi, '优化');
+  s = s.replace(/\bfix\b/gi, '修复');
+  s = s.replace(/\bremove\b/gi, '移除');
+  s = s.replace(/\bclean\s*up\b/gi, '清理');
+  s = s.replace(/\bmusic playback provider\b/gi, '音乐播放支持');
+  s = s.replace(/\bhistory sync\b/gi, '历史记录同步');
+  s = s.replace(/\bpush notification\b/gi, '消息推送');
+  s = s.replace(/\s{2,}/g, ' ').trim();
+
+  const p = (prefix || '').toLowerCase();
+  if (p === 'feat' && !/^新增|^接入|^上线/.test(s)) return `新增：${s}`.slice(0, 160);
+  if (p === 'fix' && !/^修复/.test(s)) return `修复：${s}`.slice(0, 160);
+  if ((p === 'perf' || p === 'style' || p === 'refactor') && !/^优化|^更新|^清理/.test(s)) {
+    return `优化：${s}`.slice(0, 160);
+  }
+  return s.slice(0, 160);
+}
+
 function buildFallbackEntry(
   lines: string[],
   options?: { title?: string; category?: string; version?: string; isManual?: boolean }
@@ -196,13 +230,16 @@ function buildFallbackEntry(
     const match = clean.match(
       /^(feat|fix|perf|style|refactor|docs|chore|ci|build|test)(?:\([^)]*\))?!?:\s*(.+)$/i
     );
-    const text = (match ? match[2] : clean).replace(/^[•\-*·\s]+/, '').trim();
-    if (!text) continue;
-    if (match) prefixes.push(match[1].toLowerCase());
-    const key = text.toLowerCase();
+    const rawBody = (match ? match[2] : clean).replace(/^[•\-*·\s]+/, '').trim();
+    if (!rawBody) continue;
+    const prefix = match ? match[1].toLowerCase() : undefined;
+    if (prefix) prefixes.push(prefix);
+
+    const bullet = humanizeFallbackBullet(rawBody, prefix);
+    const key = bullet.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    bullets.push(text.slice(0, 160));
+    bullets.push(bullet);
     if (bullets.length >= MAX_BULLET_COUNT) break;
   }
 
@@ -259,7 +296,10 @@ async function polishWithGemini(
   options: { title?: string; category?: string; version?: string; isManual: boolean }
 ): Promise<PolishedEntry | null> {
   const apiKey = getGeminiApiKey();
-  if (!apiKey) return null;
+  if (!apiKey) {
+    console.warn('[sync-changelog] GEMINI_API_KEY / GEMINI_API_KEYS 未配置');
+    return null;
+  }
 
   const model = (Deno.env.get('GEMINI_CHANGELOG_MODEL') || DEFAULT_GEMINI_MODEL).trim();
   const promptInput = options.title
@@ -297,14 +337,28 @@ async function polishWithGemini(
       }
     );
 
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error(
+        `[sync-changelog] Gemini 请求失败 HTTP ${res.status} (model=${model}):`,
+        errText.slice(0, 400)
+      );
+      return null;
+    }
+
     const data = await res.json();
-    const rawText =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!rawText) return null;
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    if (!rawText) {
+      console.error('[sync-changelog] Gemini 返回内容为空');
+      return null;
+    }
 
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
+    if (!jsonMatch) {
+      console.error('[sync-changelog] Gemini 未返回合法 JSON:', rawText.slice(0, 300));
+      return null;
+    }
+
     const parsed = JSON.parse(jsonMatch[0]) as {
       title?: unknown;
       category?: unknown;
@@ -322,7 +376,11 @@ async function polishWithGemini(
       .filter(Boolean)
       .slice(0, MAX_BULLET_COUNT);
 
-    if (!title || bullets.length === 0) return null;
+    if (!title || bullets.length === 0) {
+      console.error('[sync-changelog] Gemini 润色结果缺少标题或要点');
+      return null;
+    }
+
     return {
       title,
       category,
@@ -330,7 +388,8 @@ async function polishWithGemini(
       content: bullets.map((b) => `• ${b}`).join('\n'),
       aiPolished: true,
     };
-  } catch {
+  } catch (err) {
+    console.error('[sync-changelog] Gemini 调用异常:', err);
     return null;
   } finally {
     clearTimeout(timer);
@@ -355,6 +414,7 @@ function isValidDiscordWebhookUrl(url: string): boolean {
 async function sendDiscordEmbed(entry: PolishedEntry, version?: string): Promise<boolean> {
   const webhookUrl = (Deno.env.get('DISCORD_CHANGELOG_WEBHOOK_URL') || '').trim();
   if (!webhookUrl || !isValidDiscordWebhookUrl(webhookUrl)) {
+    console.warn('[sync-changelog] DISCORD_CHANGELOG_WEBHOOK_URL 未配置或格式无效');
     return false;
   }
 
@@ -394,8 +454,13 @@ async function sendDiscordEmbed(entry: PolishedEntry, version?: string): Promise
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error(`[sync-changelog] Discord 推送失败 HTTP ${res.status}:`, errText.slice(0, 300));
+    }
     return res.ok;
-  } catch {
+  } catch (err) {
+    console.error('[sync-changelog] Discord 推送异常:', err);
     return false;
   }
 }
@@ -544,6 +609,7 @@ Deno.serve(async (req: Request) => {
     .single();
 
   if (insertError) {
+    console.error('[sync-changelog] 写入 changelogs 失败:', insertError);
     return jsonRes(req, { error: 'Failed to store changelog entry' }, 500);
   }
 

@@ -356,13 +356,17 @@ export const reportEmoji = async (emojiId?: string, reason?: string): Promise<{ 
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  await supabase.from('feedbacks').insert({
-    user_id: user?.id || null,
+  if (!user) {
+    throw new Error('请先登录后再提交举报');
+  }
+  const { error } = await supabase.from('feedbacks').insert({
+    user_id: user.id,
     type: 'complaint',
     title: `表情举报 ${emojiId || ''}`,
     content: reason || '用户提交表情举报',
     severity: 'low',
   });
+  if (error) throw error;
   return { message: '举报已记录，感谢反馈' };
 };
 

@@ -13,9 +13,13 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem('theme');
-    if (saved === 'dark' || saved === 'light') {
-      return saved as Theme;
+    try {
+      const saved = localStorage.getItem('theme');
+      if (saved === 'dark' || saved === 'light') {
+        return saved as Theme;
+      }
+    } catch {
+      // ignore restricted storage errors
     }
     return 'light';
   });
@@ -24,11 +28,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const html = document.documentElement;
     html.classList.remove('light', 'dark');
     html.classList.add(theme);
-    localStorage.setItem('theme', theme);
-    if (theme === 'dark') {
-      document.body.style.backgroundColor = '#111827';
-    } else {
-      document.body.style.backgroundColor = '#f9fafb';
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {
+      // ignore restricted storage errors
+    }
+    const bgColor = theme === 'dark' ? '#111827' : '#f9fafb';
+    document.body.style.backgroundColor = bgColor;
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', bgColor);
     }
   }, [theme]);
 

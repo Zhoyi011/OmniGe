@@ -4,6 +4,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Disc3, Mic, AlertTriangle, X } from 'lucide-react';
+import toast from 'react-hot-toast';
 import {
   checkSingleRoomConflict,
   getRoomLobbyRoute,
@@ -17,6 +18,10 @@ import {
   removePathsFromHistory,
   setMinimizedRoomPath,
 } from '../utils/navigationHistory';
+import { MAINTENANCE_ACTIVATED_EVENT } from '../utils/maintenanceHelpers';
+import { agoraService } from '../services/agoraService';
+import { voiceRealtimeService } from '../services/voiceRealtimeService';
+import { musicPavilionService } from '../services/musicPavilionService';
 
 export interface ActiveRoomSession {
   type: PavilionRoomType;
@@ -306,6 +311,43 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setSwitching(false);
     }
   }, [notifyRoomClosed, switchConfirm]);
+
+  // 维护模式开启时强制释放所有活跃语音房与乐音房（包括处于缩小悬浮状态的房间）
+  useEffect(() => {
+    const handleMaintenanceActivated = () => {
+      const current = activeRoomRef.current;
+      const roomType = current?.type;
+      const roomId = current?.roomId;
+
+      if (current) {
+        toast.error(
+          roomType === 'music_pavilion'
+            ? '系统已进入维护模式，当前乐音房即将关闭并销毁'
+            : '系统已进入维护模式，当前语音房即将关闭并销毁',
+          { id: 'omnige-maintenance-room-teardown', duration: 5000 }
+        );
+      }
+
+      setSwitchConfirm(null);
+      minimizingRoomIdRef.current = null;
+      setMinimizedRoomPath(null);
+
+      void agoraService.destroy().catch(() => {});
+      voiceRealtimeService.unsubscribeAll();
+      musicPavilionService.unsubscribeAll();
+
+      if (roomId && roomType) {
+        notifyRoomClosed(roomId, roomType);
+      } else {
+        clearActiveRoom();
+      }
+    };
+
+    window.addEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    return () => {
+      window.removeEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    };
+  }, [clearActiveRoom, notifyRoomClosed]);
 
   return (
     <ActiveRoomContext.Provider

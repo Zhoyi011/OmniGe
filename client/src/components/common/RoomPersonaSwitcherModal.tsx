@@ -5,7 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, LogOut, Check, Mic } from 'lucide-react';
 import AvatarFrame from './AvatarFrame';
-import type { Persona } from '../../types';
+import type { Persona } from '../../services/api';
 import { MAX_ROOM_PERSONAS_PER_ACCOUNT } from '../../utils/musicPavilionHelpers';
 
 interface Props {

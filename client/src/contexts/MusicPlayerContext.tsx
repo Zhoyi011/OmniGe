@@ -72,6 +72,7 @@ import {
   subscribeUnifiedVolume,
   writeUnifiedVolume,
 } from '../utils/voiceRoomHelpers';
+import { MAINTENANCE_ACTIVATED_EVENT } from '../utils/maintenanceHelpers';
 
 export interface GlobalMusicTrack {
   id?: string;
@@ -1331,6 +1332,17 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setPlaybackError(null);
     setLyricsState(INITIAL_LYRICS_STATE);
   }, [clearEmbedTimers, resetAudioElement]);
+
+  // 维护模式开启时立即停止全局播放器（避免后台音轨残留或与维护页冲突）
+  useEffect(() => {
+    const handleMaintenanceActivated = () => {
+      stopAndClose();
+    };
+    window.addEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    return () => {
+      window.removeEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    };
+  }, [stopAndClose]);
 
   const setPipTierPreference = useCallback((pref: PipTierPreference) => {
     setPipTierPreferenceState(pref);

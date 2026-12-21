@@ -168,9 +168,9 @@ const Inventory: React.FC = () => {
     if (isMountedRef.current) setLoading(true);
     try {
       await Promise.all([
-        loadInventory(controller.signal),
-        loadReceivedGifts(controller.signal),
-        loadSentGifts(controller.signal),
+        loadInventory(),
+        loadReceivedGifts(),
+        loadSentGifts(),
         loadMyPersonas()
       ]);
     } catch (err: any) {
@@ -198,9 +198,9 @@ const Inventory: React.FC = () => {
     }
   };
 
-  const loadInventory = async (signal?: AbortSignal) => {
+  const loadInventory = async () => {
     try {
-      const data = await shopApi.getMyItems(signal);
+      const data = await shopApi.getMyItems();
       if (isMountedRef.current) {
         setItems(data || []);
       }
@@ -213,9 +213,9 @@ const Inventory: React.FC = () => {
     }
   };
 
-  const loadReceivedGifts = async (signal?: AbortSignal) => {
+  const loadReceivedGifts = async () => {
     try {
-      const data = await shopApi.getReceivedGifts(1, 50, signal);
+      const data = await shopApi.getReceivedGifts(1, 50);
       if (isMountedRef.current) {
         setReceivedGifts(data.gifts || []);
       }
@@ -225,9 +225,9 @@ const Inventory: React.FC = () => {
     }
   };
 
-  const loadSentGifts = async (signal?: AbortSignal) => {
+  const loadSentGifts = async () => {
     try {
-      const data = await shopApi.getSentGifts(1, 50, signal);
+      const data = await shopApi.getSentGifts(1, 50);
       if (isMountedRef.current) {
         setSentGifts(data.gifts || []);
       }
@@ -241,11 +241,10 @@ const Inventory: React.FC = () => {
     if (equipping) return;
     setEquipping(item._id);
     try {
-      const res = await shopApi.equip({ 
-        inventoryId: item._id, 
-        itemId: item.itemId,
-        personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
-      });
+      const res = await shopApi.equip(
+        item.itemId,
+        selectedPersonaId === 'all' ? undefined : selectedPersonaId
+      );
       
       if (!isMountedRef.current) return;
       toast.success(res.message || (selectedPersonaId === 'all' ? `已同步装备 ${item.itemName} 到所有角色` : `已装备 ${item.itemName}`));
@@ -268,12 +267,10 @@ const Inventory: React.FC = () => {
     if (equipping) return;
     setEquipping(item._id);
     try {
-      const res = await shopApi.unequip({ 
-        inventoryId: item._id, 
-        itemId: item.itemId, 
-        itemType: item.itemType,
-        personaId: selectedPersonaId === 'all' ? undefined : selectedPersonaId
-      });
+      const res = await shopApi.unequip(
+        item.itemId,
+        selectedPersonaId === 'all' ? undefined : selectedPersonaId
+      );
       
       if (!isMountedRef.current) return;
       toast.success(res.message || (selectedPersonaId === 'all' ? `已从所有角色中卸下 ${item.itemName}` : `已卸下 ${item.itemName}`));

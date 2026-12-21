@@ -33,6 +33,7 @@ import SmartBackButton from '../../components/common/SmartBackButton';
 import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitcherModal';
 import { ensurePermission } from '../../services/permissionService';
 import { voiceApi, type Persona, type VoiceRoom } from '../../services/api';
+import { MAINTENANCE_ACTIVATED_EVENT } from '../../utils/maintenanceHelpers';
 import { agoraService } from '../../services/agoraService';
 import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
 import {
@@ -597,6 +598,38 @@ export const VoiceRoomDetail: React.FC = () => {
       void agoraService.destroy().catch(() => {});
     };
   }, [isRoomMinimizing, notifyRoomClosed, roomId]);
+
+  // 4a. 维护模式开启时立即通知、释放麦克风与音轨、断开 Agora 与 Realtime，并离开已销毁房间
+  useEffect(() => {
+    const handleMaintenanceActivated = () => {
+      if (roomClosedHandledRef.current || isExitingRef.current) return;
+      roomClosedHandledRef.current = true;
+      isExitingRef.current = true;
+      isMinimizingRef.current = false;
+      joinVoiceStartedRef.current = false;
+
+      toast.error('系统已进入维护模式，当前语音房即将关闭并销毁', {
+        id: 'omnige-maintenance-room-teardown',
+        duration: 5000,
+      });
+
+      emitVoiceRoomClosedEvent(roomId);
+      if (roomId) {
+        notifyRoomClosed(roomId, 'voice_room');
+        voiceRealtimeService.unsubscribeRoom(roomId);
+      }
+      void agoraService.destroy().catch(() => {});
+
+      if (roomId && locationPathRef.current === `/voice-room/${roomId}`) {
+        navigate('/voice-rooms', { replace: true });
+      }
+    };
+
+    window.addEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    return () => {
+      window.removeEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    };
+  }, [navigate, notifyRoomClosed, roomId]);
 
   // 4b. 订阅 Supabase Realtime 房间状态、在线成员、房间销毁广播与聊天记录
   useEffect(() => {

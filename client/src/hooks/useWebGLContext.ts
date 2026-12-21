@@ -103,8 +103,6 @@ export const useWebGLContext = (
 
   // 处理Context Restored事件
   const handleContextRestored = useCallback(() => {
-    console.log('✅ WebGL Context Restored');
-    
     // 清理定时器
     if (recoveryTimerRef.current) {
       clearTimeout(recoveryTimerRef.current);
@@ -141,9 +139,7 @@ export const useWebGLContext = (
                canvasRef.current.getContext('experimental-webgl');
     
     if (!gl) return;
-    
-    console.log('🧹 Forcing WebGL resource cleanup');
-    
+
     // 获取所有纹理并删除
     const numTextureUnits = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
     for (let i = 0; i < numTextureUnits; i++) {
@@ -167,8 +163,6 @@ export const useWebGLContext = (
 
   // 手动触发恢复
   const triggerRecovery = useCallback(() => {
-    console.log('🔄 Manually triggering context recovery');
-    
     if (recoveryTimerRef.current) {
       clearTimeout(recoveryTimerRef.current);
       recoveryTimerRef.current = null;
@@ -179,7 +173,6 @@ export const useWebGLContext = (
 
   // 重置恢复计数器
   const resetRecoveryCount = useCallback(() => {
-    console.log('🔄 Resetting recovery counter');
     setState(prev => ({
       ...prev,
       recoveryAttempts: 0,

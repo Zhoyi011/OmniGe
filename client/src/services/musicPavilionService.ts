@@ -494,6 +494,14 @@ class MusicPavilionService {
     this.presencePersonas.delete(roomId);
     this.stateSnapshots.delete(roomId);
   }
+
+  unsubscribeAll() {
+    for (const roomId of Array.from(this.channels.keys())) {
+      this.unsubscribeRoom(roomId);
+    }
+    this.presencePersonas.clear();
+    this.stateSnapshots.clear();
+  }
 }
 
 export const musicPavilionService = new MusicPavilionService();

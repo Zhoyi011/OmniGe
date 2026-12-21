@@ -1,9 +1,8 @@
 // client/src/components/tianyige/PlanetLOD.tsx
 // LOD（Level of Detail）行星组件
 
-import React, { useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { LOD } from '@react-three/drei';
 import * as THREE from 'three';
 import type { PlanetData } from '../../pages/tianyige/types';
 
@@ -30,8 +29,6 @@ const PlanetLow: React.FC<PlanetLODProps> = ({ data, onSelect, isSelected }) => 
     if (data.id === 'sun') {
       return new THREE.MeshBasicMaterial({
         color: data.color,
-        emissive: data.color,
-        emissiveIntensity: 0.8,
       });
     }
     
@@ -206,15 +203,29 @@ export const PlanetLOD: React.FC<PlanetLODProps> = (props) => {
     return baseDistances[props.quality];
   }, [props.quality]);
 
+  const [lodLevel, setLodLevel] = useState<0 | 1 | 2>(1);
+  const lodLevelRef = useRef<0 | 1 | 2>(1);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    const dist = groupRef.current.position.distanceTo(camera.position);
+    const nextLevel: 0 | 1 | 2 =
+      dist <= lodDistances[0] ? 0 : dist <= lodDistances[1] ? 1 : 2;
+    if (nextLevel !== lodLevelRef.current) {
+      lodLevelRef.current = nextLevel;
+      setLodLevel(nextLevel);
+    }
+  });
+
   return (
     <group ref={groupRef}>
-      <LOD
-        levels={[
-          { distance: lodDistances[0], element: <PlanetHigh {...props} /> },
-          { distance: lodDistances[1], element: <PlanetMedium {...props} /> },
-          { distance: lodDistances[2], element: <PlanetLow {...props} /> },
-        ]}
-      />
+      {lodLevel === 0 ? (
+        <PlanetHigh {...props} />
+      ) : lodLevel === 1 ? (
+        <PlanetMedium {...props} />
+      ) : (
+        <PlanetLow {...props} />
+      )}
     </group>
   );
 };
@@ -320,8 +331,6 @@ export const SimplePlanet: React.FC<PlanetLODProps> = ({
     if (data.id === 'sun') {
       return new THREE.MeshBasicMaterial({
         color: data.color,
-        emissive: data.color,
-        emissiveIntensity: 0.9,
       });
     }
     

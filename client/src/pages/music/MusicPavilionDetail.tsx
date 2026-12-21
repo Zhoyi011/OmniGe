@@ -71,7 +71,7 @@ import {
   type RoomPermissionMode,
   type SanitizedPrivatePlaylist,
 } from '../../utils/musicPavilionHelpers';
-import type { Persona } from '../../types';
+import type { Persona } from '../../services/api';
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';

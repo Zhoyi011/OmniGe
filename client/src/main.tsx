@@ -30,9 +30,6 @@ const queryClient = new QueryClient({
   },
 });
 
-const html = document.documentElement;
-html.classList.remove('dark');
-
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>

@@ -7,10 +7,55 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  const allowlistRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
+  if (allowlistRaw) {
+    const allowed = allowlistRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return allowed.includes(origin);
+  }
+  return (
+    origin.startsWith('https://') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('http://127.0.0.1') ||
+    origin === 'capacitor://localhost' ||
+    origin === 'ionic://localhost' ||
+    origin === 'tauri://localhost'
+  );
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin');
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+  if (origin && isAllowedOrigin(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
+
+function parsePublishableKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const dict = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof dict.default === 'string' && dict.default.trim()) return dict.default.trim();
+      for (const v of Object.values(dict)) {
+        if (typeof v === 'string' && v.trim()) return v.trim();
+      }
+    } catch {
+      // ignore malformed json
+    }
+  }
+  return trimmed.split(',').map((s) => s.trim()).find(Boolean) || '';
+}
 
 type ModerationStatus = 'safe' | 'pending' | 'warning' | 'blocked';
 
@@ -46,7 +91,11 @@ interface SightengineResponse {
   error?: { message?: string };
 }
 
-function jsonResponse(payload: unknown, status = 200): Response {
+function jsonResponse(
+  payload: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
@@ -175,24 +224,30 @@ async function destroyCloudinaryImage(
 }
 
 Deno.serve(async (req: Request) => {
+  const corsHeaders = buildCorsHeaders(req);
+  const respond = (payload: unknown, status = 200) => jsonResponse(payload, status, corsHeaders);
+
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ success: false, error: 'Method Not Allowed' }, 405);
+    return respond({ success: false, error: 'Method Not Allowed' }, 405);
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
+  const anonKey =
+    parsePublishableKey(Deno.env.get('SUPABASE_PUBLISHABLE_KEYS') ?? '') ||
+    (Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '').trim() ||
+    (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
 
   if (!supabaseUrl || !serviceRoleKey || !anonKey) {
-    return jsonResponse({ success: false, error: 'Supabase environment not configured' }, 500);
+    return respond({ success: false, error: 'Supabase environment not configured' }, 500);
   }
 
   const authHeader = req.headers.get('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
-    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
+    return respond({ success: false, error: 'Unauthorized' }, 401);
   }
 
   const userClient = createClient(supabaseUrl, anonKey, {
@@ -202,7 +257,7 @@ Deno.serve(async (req: Request) => {
 
   const { data: userData, error: userErr } = await userClient.auth.getUser();
   if (userErr || !userData?.user?.id) {
-    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
+    return respond({ success: false, error: 'Unauthorized' }, 401);
   }
   const callerId = userData.user.id;
 
@@ -210,7 +265,7 @@ Deno.serve(async (req: Request) => {
   try {
     body = (await req.json()) as RequestPayload;
   } catch {
-    return jsonResponse({ success: false, error: 'Invalid JSON body' }, 400);
+    return respond({ success: false, error: 'Invalid JSON body' }, 400);
   }
 
   const targetType = body?.targetType;
@@ -219,7 +274,7 @@ Deno.serve(async (req: Request) => {
 
   const validTargetTypes = new Set<TargetType>(['post', 'message', 'private_message', 'ai_message']);
   if (!validTargetTypes.has(targetType) || !targetId || rawItems.length === 0) {
-    return jsonResponse({ success: false, error: 'Invalid moderation payload' }, 400);
+    return respond({ success: false, error: 'Invalid moderation payload' }, 400);
   }
 
   // 校验目标记录存在性与调用者归属（作者本人或平台管理员）
@@ -238,7 +293,7 @@ Deno.serve(async (req: Request) => {
     .maybeSingle();
 
   if (targetErr || !targetRow) {
-    return jsonResponse({ success: false, error: 'Target record not found' }, 404);
+    return respond({ success: false, error: 'Target record not found' }, 404);
   }
 
   const ownerUserId = String(targetRow.user_id || targetRow.sender_user_id || '');
@@ -248,9 +303,9 @@ Deno.serve(async (req: Request) => {
       .select('role')
       .eq('id', callerId)
       .maybeSingle();
-    const isAdmin = prof && ['owner', 'super_admin', 'admin'].includes(String(prof.role));
+    const isAdmin = prof && ['owner', 'super_admin', 'superadmin', 'admin'].includes(String(prof.role));
     if (!isAdmin) {
-      return jsonResponse({ success: false, error: 'Forbidden' }, 403);
+      return respond({ success: false, error: 'Forbidden' }, 403);
     }
   }
 
@@ -263,7 +318,7 @@ Deno.serve(async (req: Request) => {
   // 校验所有 URL 均来自允许的 Cloudinary 域名
   for (const item of rawItems) {
     if (!item?.url || !isAllowedCloudinaryUrl(item.url, cloudName)) {
-      return jsonResponse({ success: false, error: 'Unsupported media host' }, 400);
+      return respond({ success: false, error: 'Unsupported media host' }, 400);
     }
   }
 
@@ -408,7 +463,7 @@ Deno.serve(async (req: Request) => {
       // 忽略尚未扩展 target_type 约束的旧库日志写入错误
     }
 
-    return jsonResponse({
+    return respond({
       success: true,
       overallStatus: 'safe',
       degraded: true,
@@ -556,7 +611,7 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  return jsonResponse({
+  return respond({
     success: true,
     overallStatus,
     degraded: results.some((r) => r.degraded),

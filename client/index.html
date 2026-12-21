@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <meta name="theme-color" content="#121212" />
+  <meta name="theme-color" content="#f9fafb" />
   <meta name="description" content="万物阁 OmniGe - 沉浸式二次元 AI 角色扮演聊天与陪伴社区，支持 Web、PWA、Android、Windows 与 Linux 多端畅玩。" />
   <meta property="og:title" content="万物阁 - 角色扮演聊天室" />
   <meta property="og:description" content="沉浸式二次元 AI 角色扮演聊天与陪伴社区，遇见无限可能的自己。" />
@@ -18,26 +18,23 @@
   <meta name="mobile-web-app-capable" content="yes" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <script>
+    (function() {
+      try {
+        var saved = localStorage.getItem('theme');
+        var isDark = saved === 'dark';
+        var html = document.documentElement;
+        html.classList.remove('light', 'dark');
+        html.classList.add(isDark ? 'dark' : 'light');
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', isDark ? '#111827' : '#f9fafb');
+      } catch (e) {}
+    })();
+  </script>
   <title>万物阁 - 角色扮演聊天室</title>
 </head>
 <body>
   <div id="root"></div>
   <script type="module" src="/src/main.tsx"></script>
-  
-  <!-- 仅在非编辑区域禁用默认右键菜单，保留输入框长按粘贴/复制与文本选择菜单 -->
-  <script>
-    document.addEventListener('contextmenu', function(e) {
-      var target = e.target;
-      if (target && target.closest && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) {
-        return true;
-      }
-      var sel = window.getSelection ? String(window.getSelection()).trim() : '';
-      if (sel.length > 0) {
-        return true;
-      }
-      e.preventDefault();
-      return false;
-    });
-  </script>
 </body>
 </html>

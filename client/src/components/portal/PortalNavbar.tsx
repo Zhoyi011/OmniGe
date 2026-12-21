@@ -24,12 +24,12 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useI18n();
+  const normalizedRole = String(userInfo?.role || '').toLowerCase();
   const isAdmin =
-    userInfo?.role === 'owner' ||
-    userInfo?.role === 'super_admin' ||
-    userInfo?.role === 'admin' ||
-    userInfo?.username === 'admin' ||
-    localStorage.getItem('omnige_admin_passcode_token') !== null;
+    normalizedRole === 'owner' ||
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'superadmin' ||
+    normalizedRole === 'admin';
 
   const getRedirectParam = () => {
     return encodeURIComponent(location.pathname + location.search);

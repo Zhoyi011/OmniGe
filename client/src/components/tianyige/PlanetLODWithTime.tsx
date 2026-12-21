@@ -1,9 +1,8 @@
 // client/src/components/tianyige/PlanetLODWithTime.tsx
 // 支持时间引擎的LOD行星组件
 
-import React, { useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { LOD } from '@react-three/drei';
 import * as THREE from 'three';
 import type { PlanetData } from '../../pages/tianyige/types';
 import type { TimeEngineState } from '../../hooks/useTimeEngine';
@@ -39,8 +38,6 @@ const PlanetLowWithTime: React.FC<PlanetLODWithTimeProps> = ({
     if (data.id === 'sun') {
       return new THREE.MeshBasicMaterial({
         color: data.color,
-        emissive: data.color,
-        emissiveIntensity: 0.8,
       });
     }
     
@@ -270,15 +267,29 @@ export const PlanetLODWithTime: React.FC<PlanetLODWithTimeProps> = (props) => {
     return baseDistances[props.quality];
   }, [props.quality]);
 
+  const [lodLevel, setLodLevel] = useState<0 | 1 | 2>(1);
+  const lodLevelRef = useRef<0 | 1 | 2>(1);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    const dist = groupRef.current.position.distanceTo(camera.position);
+    const nextLevel: 0 | 1 | 2 =
+      dist <= lodDistances[0] ? 0 : dist <= lodDistances[1] ? 1 : 2;
+    if (nextLevel !== lodLevelRef.current) {
+      lodLevelRef.current = nextLevel;
+      setLodLevel(nextLevel);
+    }
+  });
+
   return (
     <group ref={groupRef}>
-      <LOD
-        levels={[
-          { distance: lodDistances[0], element: <PlanetHighWithTime {...props} /> },
-          { distance: lodDistances[1], element: <PlanetMediumWithTime {...props} /> },
-          { distance: lodDistances[2], element: <PlanetLowWithTime {...props} /> },
-        ]}
-      />
+      {lodLevel === 0 ? (
+        <PlanetHighWithTime {...props} />
+      ) : lodLevel === 1 ? (
+        <PlanetMediumWithTime {...props} />
+      ) : (
+        <PlanetLowWithTime {...props} />
+      )}
     </group>
   );
 };
@@ -310,8 +321,6 @@ export const SimplePlanetWithTime: React.FC<PlanetLODWithTimeProps> = ({
     if (data.id === 'sun') {
       return new THREE.MeshBasicMaterial({
         color: data.color,
-        emissive: data.color,
-        emissiveIntensity: 0.9,
       });
     }
     

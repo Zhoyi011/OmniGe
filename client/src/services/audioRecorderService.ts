@@ -42,7 +42,6 @@ class WebAudioRecorder implements IAudioRecorder {
     // 先尝试 MP3
     for (const type of mp3Types) {
       if (MediaRecorder.isTypeSupported(type)) {
-        console.log(`✅ 使用录音格式: ${type}`);
         return type;
       }
     }
@@ -56,7 +55,6 @@ class WebAudioRecorder implements IAudioRecorder {
     
     for (const type of aacTypes) {
       if (MediaRecorder.isTypeSupported(type)) {
-        console.log(`⚠️ 使用备选格式: ${type}（将转为 MP3）`);
         return type;
       }
     }
@@ -69,7 +67,6 @@ class WebAudioRecorder implements IAudioRecorder {
     
     for (const type of webmTypes) {
       if (MediaRecorder.isTypeSupported(type)) {
-        console.log(`⚠️ 使用备选格式: ${type}（将转为 MP3）`);
         return type;
       }
     }
@@ -117,7 +114,6 @@ class WebAudioRecorder implements IAudioRecorder {
       };
 
       this.mediaRecorder.start(100); // 每100ms收集一次数据
-      console.log('🎙️ 开始录音');
     } catch (error) {
       console.error('录音失败:', error);
       throw new Error('无法获取麦克风权限');

@@ -368,38 +368,145 @@ Deno.serve(async (req) => {
       (typeof body.tag === 'string' ? body.tag.trim().slice(0, 120) : '') ||
       (roomId ? `room-${roomId}` : senderPersonaId ? `dm-${senderPersonaId}` : 'omnige-push');
 
-    // 对普通已登录用户调用方做基本授权边界校验，避免任意向无关账号滥刷推送
+    // 对普通已登录用户调用方做严格授权边界校验：防止向无关用户越权推送
+    let authorizedTargetUserIds = targetUserIds;
     if (!isServiceCaller && callerUserId) {
       const isSelfOnly = targetUserIds.length === 1 && targetUserIds[0] === callerUserId;
       if (!isSelfOnly) {
-        let authorized = false;
+        const allowedSet = new Set<string>();
+        const externalTargetIds = targetUserIds.filter((id) => id !== callerUserId);
+        if (targetUserIds.includes(callerUserId)) {
+          allowedSet.add(callerUserId);
+        }
 
-        if (roomId && uuidRegex.test(roomId)) {
-          const { data: membership } = await adminClient
+        // 1) 群聊推送：调用者必须在群内，且仅允许推送给确实同在该群内的目标用户
+        if (roomId && uuidRegex.test(roomId) && externalTargetIds.length > 0) {
+          const { data: callerMembership } = await adminClient
             .from('room_members')
             .select('user_id')
             .eq('room_id', roomId)
             .eq('user_id', callerUserId)
             .limit(1)
             .maybeSingle();
-          if (membership) {
-            authorized = true;
+
+          if (callerMembership) {
+            const { data: targetMemberships } = await adminClient
+              .from('room_members')
+              .select('user_id')
+              .eq('room_id', roomId)
+              .in('user_id', externalTargetIds);
+
+            for (const row of targetMemberships || []) {
+              if (row?.user_id) allowedSet.add(String(row.user_id));
+            }
           }
         }
 
-        if (!authorized && senderPersonaId && uuidRegex.test(senderPersonaId)) {
+        // 2) 角色私聊推送：调用者必须拥有 senderPersonaId，且双方需存在好友关系、历史私聊或同群关系
+        const remainingTargets = externalTargetIds.filter((id) => !allowedSet.has(id));
+        if (senderPersonaId && uuidRegex.test(senderPersonaId) && remainingTargets.length > 0) {
           const { data: ownPersona } = await adminClient
             .from('personas')
             .select('id, user_id')
             .eq('id', senderPersonaId)
             .eq('user_id', callerUserId)
             .maybeSingle();
+
           if (ownPersona) {
-            authorized = true;
+            // 检查目标用户是否已有私聊往来
+            const { data: existingDms } = await adminClient
+              .from('private_messages')
+              .select('sender_user_id, receiver_user_id')
+              .or(`sender_user_id.eq.${callerUserId},receiver_user_id.eq.${callerUserId}`)
+              .limit(200);
+
+            const dmPeers = new Set<string>();
+            for (const dm of existingDms || []) {
+              if (dm?.sender_user_id && dm.sender_user_id !== callerUserId) {
+                dmPeers.add(String(dm.sender_user_id));
+              }
+              if (dm?.receiver_user_id && dm.receiver_user_id !== callerUserId) {
+                dmPeers.add(String(dm.receiver_user_id));
+              }
+            }
+            for (const tid of remainingTargets) {
+              if (dmPeers.has(tid)) allowedSet.add(tid);
+            }
+
+            // 检查目标用户是否与 senderPersonaId 存在好友关系（accepted）
+            const stillRemainingAfterDm = remainingTargets.filter((id) => !allowedSet.has(id));
+            if (stillRemainingAfterDm.length > 0) {
+              const { data: targetPersonas } = await adminClient
+                .from('personas')
+                .select('id, user_id')
+                .in('user_id', stillRemainingAfterDm);
+
+              const personaToUser = new Map<string, string>();
+              const targetPersonaIds: string[] = [];
+              for (const tp of targetPersonas || []) {
+                if (tp?.id && tp?.user_id) {
+                  const pid = String(tp.id);
+                  personaToUser.set(pid, String(tp.user_id));
+                  targetPersonaIds.push(pid);
+                }
+              }
+
+              if (targetPersonaIds.length > 0) {
+                const [{ data: outgoingFriends }, { data: incomingFriends }] = await Promise.all([
+                  adminClient
+                    .from('friendships')
+                    .select('friend_persona_id')
+                    .eq('persona_id', senderPersonaId)
+                    .eq('status', 'accepted')
+                    .in('friend_persona_id', targetPersonaIds),
+                  adminClient
+                    .from('friendships')
+                    .select('persona_id')
+                    .eq('friend_persona_id', senderPersonaId)
+                    .eq('status', 'accepted')
+                    .in('persona_id', targetPersonaIds),
+                ]);
+
+                for (const row of outgoingFriends || []) {
+                  const uid = personaToUser.get(String(row.friend_persona_id));
+                  if (uid) allowedSet.add(uid);
+                }
+                for (const row of incomingFriends || []) {
+                  const uid = personaToUser.get(String(row.persona_id));
+                  if (uid) allowedSet.add(uid);
+                }
+              }
+            }
+
+            // 检查双方是否同在任一聊天室
+            const stillRemainingAfterFriends = remainingTargets.filter((id) => !allowedSet.has(id));
+            if (stillRemainingAfterFriends.length > 0) {
+              const { data: callerRooms } = await adminClient
+                .from('room_members')
+                .select('room_id')
+                .eq('user_id', callerUserId)
+                .limit(200);
+
+              const callerRoomIds = Array.from(
+                new Set((callerRooms || []).map((r) => String(r.room_id)).filter(Boolean))
+              );
+              if (callerRoomIds.length > 0) {
+                const { data: sharedMembers } = await adminClient
+                  .from('room_members')
+                  .select('user_id')
+                  .in('room_id', callerRoomIds)
+                  .in('user_id', stillRemainingAfterFriends);
+
+                for (const row of sharedMembers || []) {
+                  if (row?.user_id) allowedSet.add(String(row.user_id));
+                }
+              }
+            }
           }
         }
 
-        if (!authorized) {
+        authorizedTargetUserIds = targetUserIds.filter((id) => allowedSet.has(id));
+        if (authorizedTargetUserIds.length === 0) {
           return jsonRes(
             req,
             { error: 'Caller is not authorized to push to specified targets' },
@@ -413,7 +520,7 @@ Deno.serve(async (req) => {
     const { data: tokenRows, error: tokenErr } = await adminClient
       .from('push_tokens')
       .select('id, user_id, token')
-      .in('user_id', targetUserIds)
+      .in('user_id', authorizedTargetUserIds)
       .eq('platform', 'android')
       .eq('is_active', true);
 
@@ -449,7 +556,7 @@ Deno.serve(async (req) => {
     let failed = 0;
     const staleTokenIds: string[] = [];
 
-    for (const row of tokenRows) {
+    const sendSinglePush = async (row: { id: string; user_id: string; token: string }) => {
       const fcmBody = {
         message: {
           token: row.token,
@@ -466,33 +573,45 @@ Deno.serve(async (req) => {
               color: '#0EA5E9',
               tag,
               default_sound: true,
-              visibility: 'PUBLIC',
+              visibility: 'PRIVATE',
             },
           },
         },
       };
 
-      try {
-        const resp = await fetch(fcmEndpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json; charset=utf-8',
-          },
-          body: JSON.stringify(fcmBody),
-        });
+      const resp = await fetch(fcmEndpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+        body: JSON.stringify(fcmBody),
+      });
 
-        if (resp.ok) {
+      if (resp.ok) {
+        return { ok: true, staleId: null as string | null };
+      }
+
+      const errText = await resp.text().catch(() => '');
+      return {
+        ok: false,
+        staleId: isInvalidTokenError(resp.status, errText) ? row.id : null,
+      };
+    };
+
+    const BATCH_SIZE = 8;
+    for (let i = 0; i < tokenRows.length; i += BATCH_SIZE) {
+      const batch = tokenRows.slice(i, i + BATCH_SIZE);
+      const settled = await Promise.allSettled(batch.map((row) => sendSinglePush(row)));
+      for (const item of settled) {
+        if (item.status === 'fulfilled' && item.value.ok) {
           sent += 1;
         } else {
           failed += 1;
-          const errText = await resp.text().catch(() => '');
-          if (isInvalidTokenError(resp.status, errText)) {
-            staleTokenIds.push(row.id);
+          if (item.status === 'fulfilled' && item.value.staleId) {
+            staleTokenIds.push(item.value.staleId);
           }
         }
-      } catch {
-        failed += 1;
       }
     }
 

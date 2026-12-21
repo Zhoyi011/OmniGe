@@ -43,6 +43,7 @@ import {
 } from '../utils/musicPavilionHelpers';
 import { extractBilibiliBvid, extractYouTubeVideoId } from '../services/musicApi';
 import { buildBilibiliEmbedUrl } from '../utils/watchPartyParser';
+import { MAINTENANCE_ACTIVATED_EVENT } from '../utils/maintenanceHelpers';
 
 export interface YTPlayerHandle {
   playVideo: () => void;
@@ -383,6 +384,35 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       persistOnMinimize: true,
     });
   }, [activeRoomId, exitRoom, registerLeaveHandler]);
+
+  // 维护模式开启时立即停止乐音阁播放器、释放 iframe/audio 并断开频道订阅
+  useEffect(() => {
+    const handleMaintenanceActivated = () => {
+      const currentRoomId = roomRef.current?._id || activeRoomId;
+      bootstrapSeqRef.current += 1;
+      exitingRef.current = true;
+      if (currentRoomId) {
+        toast.error('系统已进入维护模式，当前乐音房即将关闭并销毁', {
+          id: 'omnige-maintenance-room-teardown',
+          duration: 5000,
+        });
+      }
+      teardownMediaAndState(currentRoomId);
+      musicPavilionService.unsubscribeAll();
+      if (currentRoomId) {
+        notifyRoomClosed(currentRoomId, 'music_pavilion');
+        if (locationPathRef.current === getRoomRoute('music_pavilion', currentRoomId)) {
+          navigate('/music-pavilion', { replace: true });
+        }
+      }
+      exitingRef.current = false;
+    };
+
+    window.addEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    return () => {
+      window.removeEventListener(MAINTENANCE_ACTIVATED_EVENT, handleMaintenanceActivated);
+    };
+  }, [activeRoomId, navigate, notifyRoomClosed, teardownMediaAndState]);
 
   const ensureRoomJoined = useCallback(
     async (roomId: string, seedPersona: Persona | null) => {

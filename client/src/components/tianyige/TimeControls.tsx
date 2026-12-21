@@ -165,7 +165,7 @@ export const TimeControls: React.FC<TimeControlsProps> = ({
         </div>
       </div>
 
-      <style jsx>{`
+      <style>{`
         .time-controls {
           background: rgba(15, 23, 42, 0.92);
           backdrop-filter: blur(16px);

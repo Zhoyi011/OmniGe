@@ -1,5 +1,4 @@
 // ==================== 右键/长按菜单组件 ====================
-console.log('🔧 [ContextMenu] 加载菜单组件');
 
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';

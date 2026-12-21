@@ -9,11 +9,13 @@ import type {
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
-export const getGuardianRanking = async (): Promise<{
+export const getGuardianRanking = async (limit = 50): Promise<{
   ranking: GuardianRankingItem[];
   total: number;
 }> => {
   if (!isSupabaseConfigured) return { ranking: [], total: 0 };
+
+  const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(1, Math.floor(limit)), 100) : 50;
 
   const { data, error } = await supabase
     .from('personas')
@@ -21,7 +23,7 @@ export const getGuardianRanking = async (): Promise<{
     .eq('status', 'approved')
     .gt('guardian_value', 0)
     .order('guardian_value', { ascending: false })
-    .limit(50);
+    .limit(safeLimit);
 
   if (error) throw error;
 
@@ -68,7 +70,7 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
   if (senderUserIds.length > 0) {
     const { data: senderPersonas } = await supabase
       .from('personas')
-      .select('id, user_id, name, display_name, avatar_url, equipped, status')
+      .select('id, user_id, name, display_name, avatar_url, category, equipped, status')
       .in('user_id', senderUserIds)
       .eq('status', 'approved')
       .order('created_at', { ascending: true });

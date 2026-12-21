@@ -169,14 +169,13 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
   // 监听 iOS 播放请求事件
   useEffect(() => {
     const handleRequestPlay = () => {
-      console.log('📱 [AFK] 收到 iOS 播放请求');
       const currentVideo = getVideoByLayer(activeLayerRef.current);
       if (currentVideo && currentVideo.paused) {
-        currentVideo.play().catch(e => console.log('iOS 播放失败:', e));
+        currentVideo.play().catch(() => {});
       }
       const backupVideo = getVideoByLayer(activeLayerRef.current === 'A' ? 'B' : 'A');
       if (backupVideo && backupVideo.paused && backupVideo.src) {
-        backupVideo.play().catch(e => console.log('备用层播放失败:', e));
+        backupVideo.play().catch(() => {});
       }
     };
     
@@ -288,8 +287,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
             setVideoLoadError(false);
             videoStartTimeRef.current = Date.now();
           })
-          .catch((err) => {
-            console.log('视频播放失败:', err);
+          .catch(() => {
             if (retry < 3) {
               setTimeout(() => {
                 video.load();
@@ -347,18 +345,18 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
           setLayerReady(prev => ({ ...prev, [layer]: true }));
         }
         if (!isVideoPaused) {
-          video.play().catch(e => console.log('播放失败:', e));
+          video.play().catch(() => {});
         }
       };
       if (video.readyState >= 2) {
         setLayerReady(prev => ({ ...prev, [layer]: true }));
-        video.play().catch(e => console.log('播放失败:', e));
+        video.play().catch(() => {});
       } else {
         video.addEventListener('canplay', handleCanPlay);
         setTimeout(() => {
           video.removeEventListener('canplay', handleCanPlay);
           if (!isVideoPaused) {
-            video.play().catch(e => console.log('播放失败:', e));
+            video.play().catch(() => {});
           }
         }, 1000);
       }
@@ -419,7 +417,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     
     newVideo.currentTime = 0;
     setLayerReady(prev => ({ ...prev, [newLayer]: true }));
-    if (!isVideoPaused) newVideo.play().catch(e => console.log('播放失败:', e));
+    if (!isVideoPaused) newVideo.play().catch(() => {});
     if (oldVideo) {
       setTimeout(() => oldVideo.pause(), 500);
     }
@@ -476,11 +474,11 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       if (!currentVideo || !shouldRenderAFK || isTransitioning || isVideoPaused) return;
       if (!currentVideo.paused && !currentVideo.ended) {
         if (lastCurrentTimeRef.current === currentVideo.currentTime && currentVideo.currentTime > 0) {
-          currentVideo.play().catch(e => console.log('恢复播放失败:', e));
+          currentVideo.play().catch(() => {});
         }
         lastCurrentTimeRef.current = currentVideo.currentTime;
       } else if (currentVideo.paused && !currentVideo.ended && currentVideo.readyState >= 2 && !isVideoPaused) {
-        currentVideo.play().catch(e => console.log('恢复播放失败:', e));
+        currentVideo.play().catch(() => {});
       }
     }, 5000);
   }, [getVideoByLayer, shouldRenderAFK, isTransitioning, isVideoPaused]);
@@ -558,7 +556,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     const currentVideo = getVideoByLayer(activeLayerRef.current);
     if (currentVideo) {
       if (paused) currentVideo.pause();
-      else currentVideo.play().catch(e => console.log('播放失败:', e));
+      else currentVideo.play().catch(() => {});
     }
   }, [getVideoByLayer]);
 
@@ -656,7 +654,6 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
               poster={TRANSPARENT_VIDEO_POSTER}
               muted
               playsInline
-              webkitplaysinline="true"
               preload="auto"
               controls={false}
               disablePictureInPicture
@@ -676,7 +673,6 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
               poster={TRANSPARENT_VIDEO_POSTER}
               muted
               playsInline
-              webkitplaysinline="true"
               preload="auto"
               controls={false}
               disablePictureInPicture

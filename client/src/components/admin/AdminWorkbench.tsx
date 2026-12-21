@@ -168,9 +168,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const [savingLanding, setSavingLanding] = useState(false);
   const [availableChars, setAvailableChars] = useState<SelectableCharacter[]>([]);
 
-  // Operations: Exempt Admin & Invites
-  const [exemptAdmin, setExemptAdmin] = useState(true);
-  const [togglingExempt, setTogglingExempt] = useState(false);
+  // Operations: Invites
   const [inviteCodes, setInviteCodes] = useState<InviteCodeRecord[]>([]);
   const [loadingInvites, setLoadingInvites] = useState(false);
   const [inviteQuota, setInviteQuota] = useState<InviteQuotaInfo | null>(null);
@@ -348,12 +346,10 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const loadOperationsData = useCallback(async () => {
     setLoadingInvites(true);
     try {
-      const [exemptRes, codes, quota] = await Promise.all([
-        readSystemSetting<{ exemptAdmin?: boolean }>('maintenance', {}),
+      const [codes, quota] = await Promise.all([
         adminApi.getInviteCodes(),
         adminApi.getInviteQuota().catch(() => null),
       ]);
-      setExemptAdmin(exemptRes.data?.exemptAdmin !== false);
       setInviteCodes(codes as InviteCodeRecord[]);
       if (quota) setInviteQuota(quota);
     } catch (err: any) {
@@ -565,25 +561,6 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         featuredPersonaIds: [...prev.featuredPersonaIds, charKey],
       };
     });
-  };
-
-  const handleToggleExemptAdmin = async () => {
-    setTogglingExempt(true);
-    try {
-      const next = !exemptAdmin;
-      const { data: prevVal } = await readSystemSetting<Record<string, unknown>>('maintenance', {});
-      const res = await upsertSystemSetting('maintenance', {
-        ...prevVal,
-        exemptAdmin: next,
-      });
-      if (!res.ok) throw new Error(res.errorMessage);
-      setExemptAdmin(next);
-      toast.success(next ? '已开启管理员维护豁免' : '已关闭管理员维护豁免');
-    } catch (err: any) {
-      toast.error(err?.message || '更新白名单配置失败');
-    } finally {
-      setTogglingExempt(false);
-    }
   };
 
   const handleCreateInviteCode = async () => {
@@ -1995,32 +1972,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
               {/* 系统维护模式 & 定时计划（仅超级管理员与站长可见） */}
               {isSuperOrOwner && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div className="space-y-4">
+                  <div>
                     <MaintenanceControl isSuperAdmin={isSuperOrOwner} />
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 flex items-center justify-between gap-4">
-                      <div>
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                          授权管理员维护白名单豁免
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          开启后，管理员账号在系统维护期间可正常进入调试与验证。
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleExemptAdmin()}
-                        disabled={togglingExempt}
-                        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                          exemptAdmin ? 'bg-sky-600' : 'bg-slate-300 dark:bg-slate-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
-                            exemptAdmin ? 'translate-x-6' : 'translate-x-1'
-                          }`}
-                        />
-                      </button>
-                    </div>
                   </div>
 
                   <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">

@@ -189,7 +189,6 @@ export const translateApi = {
     const { reply } = await invokeAiProxy({
       byokOnly: true,
       temperature: 0.2,
-      maxTokens: 2048,
       systemPrompt,
       userPrompt: cleanText,
     });

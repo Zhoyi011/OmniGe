@@ -55,7 +55,6 @@ export {
   type ReleaseAssetMap,
   type UpdateCheckResult,
   type UpdateCheckSource,
-  type UpdateCheckStatus,
   type VersionJsonPayload,
   type VersionUrlMap,
 } from './appUpdateHelpers';

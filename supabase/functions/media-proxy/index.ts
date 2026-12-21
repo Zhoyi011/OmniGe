@@ -2,10 +2,57 @@
 // Supabase Edge Function：音乐搜索代理（YouTube / Bilibili）、音视频元数据解析 & 外链安全预览抓取
 // 部署命令：supabase functions deploy media-proxy
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  const allowlistRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
+  if (allowlistRaw) {
+    const allowed = allowlistRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return allowed.includes(origin);
+  }
+  return (
+    origin.startsWith('https://') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('http://127.0.0.1') ||
+    origin === 'capacitor://localhost' ||
+    origin === 'ionic://localhost' ||
+    origin === 'tauri://localhost'
+  );
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin');
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+  if (origin && isAllowedOrigin(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
+
+function parsePublishableKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const dict = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof dict.default === 'string' && dict.default.trim()) return dict.default.trim();
+      for (const v of Object.values(dict)) {
+        if (typeof v === 'string' && v.trim()) return v.trim();
+      }
+    } catch {
+      // ignore malformed json
+    }
+  }
+  return trimmed.split(',').map((s) => s.trim()).find(Boolean) || '';
+}
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -35,7 +82,11 @@ interface NormalizedMusicItem {
   danmakuCount?: number;
 }
 
-function jsonResponse(payload: unknown, status = 200): Response {
+function jsonResponse(
+  payload: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
@@ -1360,15 +1411,43 @@ async function fetchLinkPreview(rawUrl: string) {
 // Main Request Handler
 // =========================================================================
 Deno.serve(async (req) => {
+  const corsHeaders = buildCorsHeaders(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, corsHeaders);
   }
 
   try {
+    const authHeader = (req.headers.get('Authorization') ?? '').trim();
+    if (!authHeader.startsWith('Bearer ')) {
+      return jsonResponse({ error: 'Unauthorized' }, 401, corsHeaders);
+    }
+
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim();
+    const supabaseClientKey =
+      parsePublishableKey(Deno.env.get('SUPABASE_PUBLISHABLE_KEYS') ?? '') ||
+      (Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '').trim() ||
+      (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
+
+    if (!supabaseUrl || !supabaseClientKey) {
+      return jsonResponse({ error: 'Server Supabase configuration missing' }, 500, corsHeaders);
+    }
+
+    const userClient = createClient(supabaseUrl, supabaseClientKey, {
+      global: { headers: { Authorization: authHeader } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const {
+      data: { user },
+      error: authError,
+    } = await userClient.auth.getUser();
+    if (authError || !user) {
+      return jsonResponse({ error: 'Unauthorized' }, 401, corsHeaders);
+    }
+
     const body = await req.json().catch(() => ({}));
     const action = typeof body?.action === 'string' ? body.action : '';
 
@@ -1376,12 +1455,12 @@ Deno.serve(async (req) => {
       const platform = body?.platform === 'bilibili' ? 'bilibili' : 'youtube';
       const query = typeof body?.query === 'string' ? body.query.trim() : '';
       if (!query) {
-        return jsonResponse({ items: [], error: '搜索关键词不能为空' }, 400);
+        return jsonResponse({ items: [], error: '搜索关键词不能为空' }, 400, corsHeaders);
       }
 
       const items =
         platform === 'bilibili' ? await searchBilibili(query) : await searchYouTube(query);
-      return jsonResponse({ items, platform });
+      return jsonResponse({ items, platform }, 200, corsHeaders);
     }
 
     if (action === 'video_info') {
@@ -1390,40 +1469,41 @@ Deno.serve(async (req) => {
       const url = typeof body?.url === 'string' ? body.url.trim() : '';
       const target = url || id;
       if (!target) {
-        return jsonResponse({ error: '缺少视频 ID 或链接' }, 400);
+        return jsonResponse({ error: '缺少视频 ID 或链接' }, 400, corsHeaders);
       }
 
       const info =
         platform === 'bilibili'
           ? await getBilibiliVideoInfo(target)
           : await getYouTubeVideoInfo(target);
-      return jsonResponse(info);
+      return jsonResponse(info, 200, corsHeaders);
     }
 
     if (action === 'resolve_media') {
       const targetUrl = typeof body?.url === 'string' ? body.url.trim() : '';
       if (!targetUrl) {
-        return jsonResponse({ error: '缺少媒体链接' }, 400);
+        return jsonResponse({ error: '缺少媒体链接' }, 400, corsHeaders);
       }
       const item = await resolveMediaByUrl(targetUrl);
-      return jsonResponse({ item });
+      return jsonResponse({ item }, 200, corsHeaders);
     }
 
     if (action === 'link_preview') {
       const targetUrl = typeof body?.url === 'string' ? body.url.trim() : '';
       if (!targetUrl) {
-        return jsonResponse({ error: '缺少待解析的链接' }, 400);
+        return jsonResponse({ error: '缺少待解析的链接' }, 400, corsHeaders);
       }
       const preview = await fetchLinkPreview(targetUrl);
-      return jsonResponse({ preview });
+      return jsonResponse({ preview }, 200, corsHeaders);
     }
 
-    return jsonResponse({ error: `Unsupported action: ${action}` }, 400);
+    return jsonResponse({ error: `Unsupported action: ${action}` }, 400, corsHeaders);
   } catch (err: any) {
     console.error('[media-proxy] error:', err);
     return jsonResponse(
       { error: err?.message || '媒体代理请求失败，请稍后重试' },
-      500
+      500,
+      corsHeaders
     );
   }
 });

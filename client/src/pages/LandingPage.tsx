@@ -1,7 +1,7 @@
 // client/src/pages/LandingPage.tsx
 
 import React, { useState, useEffect } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Megaphone } from 'lucide-react';
 import { useAppData } from '../contexts/AppDataContext';
 import {
@@ -30,6 +30,7 @@ const isAppOrPwa = (): boolean => {
 
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { userInfo, personas, notifications, isAuthenticated } = useAppData();
   const [landingConfig, setLandingConfig] = useState<LandingConfig>(() => getLandingConfig());
   const [isMailboxOpen, setIsMailboxOpen] = useState(false);
@@ -95,7 +96,7 @@ export const LandingPage: React.FC = () => {
         const [
           publicPersonasRes,
           aiPersonasRes,
-          usersCountRes,
+          publicStatsRes,
           personasCountRes,
           roomsCountRes,
         ] = await Promise.all([
@@ -113,7 +114,7 @@ export const LandingPage: React.FC = () => {
             .order('is_default', { ascending: false })
             .order('created_at', { ascending: false })
             .limit(18),
-          supabase.from('profiles').select('id', { count: 'exact', head: true }),
+          supabase.rpc('rpc_get_public_platform_stats'),
           supabase.from('personas').select('id', { count: 'exact', head: true }),
           supabase.from('rooms').select('id', { count: 'exact', head: true }),
         ]);
@@ -183,16 +184,33 @@ export const LandingPage: React.FC = () => {
 
         setFeaturedCharacters(ordered.slice(0, 6));
 
+        const statsPayload =
+          !publicStatsRes.error &&
+          publicStatsRes.data &&
+          typeof publicStatsRes.data === 'object'
+            ? (publicStatsRes.data as {
+                userCount?: number;
+                personaCount?: number;
+                roomCount?: number;
+              })
+            : null;
+
         const hasCounts =
-          typeof usersCountRes.count === 'number' ||
+          statsPayload !== null ||
           typeof personasCountRes.count === 'number' ||
           typeof roomsCountRes.count === 'number';
 
         if (hasCounts) {
           setLiveStats({
-            users: usersCountRes.count ?? 0,
-            personas: (personasCountRes.count ?? 0) + (aiPersonasRes.data?.length ?? 0),
-            rooms: roomsCountRes.count ?? 0,
+            users: Number(statsPayload?.userCount ?? 0),
+            personas:
+              (typeof statsPayload?.personaCount === 'number'
+                ? statsPayload.personaCount
+                : personasCountRes.count ?? 0) + (aiPersonasRes.data?.length ?? 0),
+            rooms:
+              typeof statsPayload?.roomCount === 'number'
+                ? statsPayload.roomCount
+                : roomsCountRes.count ?? 0,
           });
         }
       } catch (err) {
@@ -211,7 +229,9 @@ export const LandingPage: React.FC = () => {
   const unreadCount = (notifications || []).filter((n) => !n.read).length;
 
   // Smart Environment Redirection: If running inside PWA Standalone, Capacitor Native, or Tauri Desktop shell
-  if (isAppOrPwa()) {
+  const forcePortalView = new URLSearchParams(location.search).get('portal') === '1';
+
+  if (isAppOrPwa() && !forcePortalView) {
     const hasSession = isAuthenticated || hasLocalAuthSession();
     return <Navigate to={hasSession ? '/chat' : '/login'} replace />;
   }
