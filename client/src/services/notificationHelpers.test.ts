@@ -8,6 +8,7 @@ import {
   computeSafeNotificationId,
   extractNormalizedAppPath,
   extractSenderIdentifiers,
+  getDefaultNotificationBadgeUrl,
   getDefaultNotificationIconUrl,
   isGroupChatMessageSelf,
   isPageVisiblyBackground,
@@ -202,6 +203,17 @@ test('buildRoomNotificationPayload & buildDirectMessageNotificationPayload forma
   assert.equal(fallback.title, '万物阁群聊');
   assert.equal(fallback.body, '旅人: 发来了一条新消息');
 
+  const literalNull = buildRoomNotificationPayload({
+    roomId: 'r3',
+    roomName: 'null',
+    senderName: 'undefined',
+    content: 'null',
+    avatar: 'null',
+  });
+  assert.equal(literalNull.title, '万物阁群聊');
+  assert.equal(literalNull.body, '旅人: 发来了一条新消息');
+  assert.equal(literalNull.icon, '/icons/icon-192.png');
+
   const dmPayload = buildDirectMessageNotificationPayload({
     senderPersonaId: 'p-88',
     senderName: '钟离',
@@ -214,16 +226,20 @@ test('buildRoomNotificationPayload & buildDirectMessageNotificationPayload forma
   assert.equal(dmPayload.group, 'dm-p-88');
   assert.equal(payload.icon, '/icons/icon-192.png');
   assert.equal(dmPayload.icon, '/icons/icon-192.png');
-  assert.equal('badge' in payload, false);
-  assert.equal('badge' in dmPayload, false);
+  assert.equal(payload.badge, '/icons/badge-96x96.png');
+  assert.equal(dmPayload.badge, '/icons/badge-96x96.png');
   assert.ok(dmPayload.id >= 1 && dmPayload.id <= 0x7fffffff);
 });
 
-test('getDefaultNotificationIconUrl respects Vite BASE_URL for root and subpath deployments', () => {
+test('getDefaultNotificationIconUrl & getDefaultNotificationBadgeUrl respect Vite BASE_URL for root and subpath deployments', () => {
   assert.equal(getDefaultNotificationIconUrl('/'), '/icons/icon-192.png');
   assert.equal(getDefaultNotificationIconUrl('/omnige'), '/omnige/icons/icon-192.png');
   assert.equal(getDefaultNotificationIconUrl('/omnige/'), '/omnige/icons/icon-192.png');
   assert.equal(getDefaultNotificationIconUrl('./'), './icons/icon-192.png');
+  assert.equal(getDefaultNotificationBadgeUrl('/'), '/icons/badge-96x96.png');
+  assert.equal(getDefaultNotificationBadgeUrl('/omnige'), '/omnige/icons/badge-96x96.png');
+  assert.equal(getDefaultNotificationBadgeUrl('/omnige/'), '/omnige/icons/badge-96x96.png');
+  assert.equal(getDefaultNotificationBadgeUrl('./'), './icons/badge-96x96.png');
   assert.equal(resolveAppAssetUrl('/icons/icon-192.png', '/app/'), '/app/icons/icon-192.png');
 });
 

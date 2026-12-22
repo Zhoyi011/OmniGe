@@ -472,7 +472,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                       }`}
                     >
                       <img
-                        src={music.coverUrl || '/favicon.svg'}
+                        src={music.coverUrl || '/icons/favicon.svg'}
                         alt={music.title}
                         referrerPolicy="no-referrer"
                         className="w-12 h-12 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"
@@ -560,7 +560,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                 {resolvedMediaLink && (
                   <div className="rounded-2xl border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-3 flex items-center gap-3">
                     <img
-                      src={resolvedMediaLink.coverUrl || '/favicon.svg'}
+                      src={resolvedMediaLink.coverUrl || '/icons/favicon.svg'}
                       alt={resolvedMediaLink.title}
                       referrerPolicy="no-referrer"
                       className="w-12 h-12 rounded-xl object-cover bg-slate-200 dark:bg-slate-700 shrink-0"

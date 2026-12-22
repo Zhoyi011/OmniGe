@@ -1508,7 +1508,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         album: currentTrack.channelName || '万物阁音乐卡片',
         artwork: currentTrack.coverUrl
           ? [{ src: currentTrack.coverUrl, sizes: '512x512', type: 'image/jpeg' }]
-          : [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+          : [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
       });
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
 

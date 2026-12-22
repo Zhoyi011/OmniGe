@@ -157,7 +157,7 @@ export const WaveTransitionProvider: React.FC<{ children: React.ReactNode }> = (
                 <div className="relative mb-4">
                   <div className="absolute inset-0 rounded-3xl bg-gradient-to-r from-cyan-400 via-teal-400 to-purple-500 blur-xl opacity-80 animate-pulse" />
                   <div className="relative w-16 h-16 sm:w-20 sm:h-20 bg-white/15 rounded-2xl border border-white/30 backdrop-blur-md flex items-center justify-center p-3 shadow-2xl">
-                    <img src="/favicon.svg" alt="万物阁" className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-md animate-bounce" />
+                    <img src="/icons/favicon.svg" alt="万物阁" className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-md animate-bounce" />
                   </div>
                 </div>
 

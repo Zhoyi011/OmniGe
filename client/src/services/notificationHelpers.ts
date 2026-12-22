@@ -35,6 +35,7 @@ export interface RoomNotificationPayload {
   tag: string;
   group: string;
   icon: string;
+  badge: string;
   id: number;
 }
 
@@ -270,6 +271,15 @@ export function shouldTriggerIncomingMessageAlert(input: IncomingAlertDecisionIn
 }
 
 export const DEFAULT_NOTIFICATION_ICON_PATH = 'icons/icon-192.png';
+export const DEFAULT_NOTIFICATION_BADGE_PATH = 'icons/badge-96x96.png';
+
+export function sanitizeNotificationText(raw: unknown, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  return lower === 'null' || lower === 'undefined' ? fallback : trimmed;
+}
 
 export function resolveAppAssetUrl(relativePath: string, baseUrl?: string): string {
   const rawBase =
@@ -288,15 +298,20 @@ export function getDefaultNotificationIconUrl(baseUrl?: string): string {
   return resolveAppAssetUrl(DEFAULT_NOTIFICATION_ICON_PATH, baseUrl);
 }
 
+export function getDefaultNotificationBadgeUrl(baseUrl?: string): string {
+  return resolveAppAssetUrl(DEFAULT_NOTIFICATION_BADGE_PATH, baseUrl);
+}
+
 export function buildRoomNotificationPayload(params: RoomNotificationInput): RoomNotificationPayload {
   const cleanRoomId = String(params.roomId || '').trim();
-  const title = (params.roomName || '').trim() || '万物阁群聊';
-  const sender = (params.senderName || '').trim() || '旅人';
-  const content = (params.content || '').trim() || '发来了一条新消息';
+  const title = sanitizeNotificationText(params.roomName, '万物阁群聊');
+  const sender = sanitizeNotificationText(params.senderName, '旅人');
+  const content = sanitizeNotificationText(params.content, '发来了一条新消息');
   const body = `${sender}: ${content}`;
   const url = cleanRoomId ? `/chat/${cleanRoomId}` : '/chat';
   const tag = cleanRoomId ? `room-${cleanRoomId}` : 'room-chat';
   const idSeed = params.messageId ? `msg-${params.messageId}` : `${tag}-${Date.now()}-${Math.random()}`;
+  const avatar = sanitizeNotificationText(params.avatar);
 
   return {
     title,
@@ -304,7 +319,8 @@ export function buildRoomNotificationPayload(params: RoomNotificationInput): Roo
     url,
     tag,
     group: tag,
-    icon: (params.avatar || '').trim() || getDefaultNotificationIconUrl(),
+    icon: avatar || getDefaultNotificationIconUrl(),
+    badge: getDefaultNotificationBadgeUrl(),
     id: computeSafeNotificationId(idSeed),
   };
 }
@@ -313,11 +329,12 @@ export function buildDirectMessageNotificationPayload(
   params: DirectMessageNotificationInput
 ): RoomNotificationPayload {
   const cleanSenderPid = String(params.senderPersonaId || '').trim();
-  const sender = (params.senderName || '').trim() || '好友';
-  const content = (params.content || '').trim() || '发来了一条私聊消息';
+  const sender = sanitizeNotificationText(params.senderName, '好友');
+  const content = sanitizeNotificationText(params.content, '发来了一条私聊消息');
   const url = cleanSenderPid ? `/private-chat/${cleanSenderPid}` : '/chat';
   const tag = cleanSenderPid ? `dm-${cleanSenderPid}` : 'dm-chat';
   const idSeed = params.messageId ? `dm-${params.messageId}` : `${tag}-${Date.now()}-${Math.random()}`;
+  const avatar = sanitizeNotificationText(params.avatar);
 
   return {
     title: `${sender}（私聊）`,
@@ -325,7 +342,8 @@ export function buildDirectMessageNotificationPayload(
     url,
     tag,
     group: tag,
-    icon: (params.avatar || '').trim() || getDefaultNotificationIconUrl(),
+    icon: avatar || getDefaultNotificationIconUrl(),
+    badge: getDefaultNotificationBadgeUrl(),
     id: computeSafeNotificationId(idSeed),
   };
 }

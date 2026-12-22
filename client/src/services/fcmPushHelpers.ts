@@ -303,11 +303,20 @@ export interface RoomPushPayloadInput {
   isPat?: boolean;
 }
 
+export function sanitizePushText(raw: unknown, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  return lower === 'null' || lower === 'undefined' ? fallback : trimmed;
+}
+
 export interface RoomPushRequestBody {
   targetUserIds: string[];
   title: string;
   body: string;
   roomId: string;
+  senderName: string;
   messageId?: string;
   senderPersonaId?: string;
   type: 'chat';
@@ -323,16 +332,12 @@ export function buildRoomPushRequestBody(
   input: RoomPushPayloadInput
 ): RoomPushRequestBody {
   const cleanRoomId = input.roomId.trim();
-  const title =
-    (typeof input.roomName === 'string' ? input.roomName.trim() : '').slice(0, 120) ||
-    '万物阁群聊';
+  const title = sanitizePushText(input.roomName, '万物阁群聊').slice(0, 120) || '万物阁群聊';
 
-  const senderLabel =
-    typeof input.senderName === 'string' ? input.senderName.trim().slice(0, 48) : '';
-  const cleanContent =
-    typeof input.content === 'string' ? input.content.replace(/\s+/g, ' ').trim() : '';
-  const msgType =
-    typeof input.messageType === 'string' ? input.messageType.trim().toLowerCase() : 'text';
+  const rawSender = sanitizePushText(input.senderName).slice(0, 48);
+  const senderLabel = rawSender || '群成员';
+  const cleanContent = sanitizePushText(input.content);
+  const msgType = sanitizePushText(input.messageType, 'text').toLowerCase() || 'text';
 
   let preview = cleanContent;
   if (input.isAudio) {
@@ -358,11 +363,11 @@ export function buildRoomPushRequestBody(
   }
 
   let composedBody = preview;
-  if (input.isPat && !senderLabel) {
+  if (input.isPat && !rawSender) {
     composedBody = preview;
-  } else if (input.isAction && senderLabel) {
+  } else if (input.isAction) {
     composedBody = `${senderLabel} ${preview}`;
-  } else if (senderLabel) {
+  } else {
     composedBody = `${senderLabel}: ${preview}`;
   }
 
@@ -380,6 +385,7 @@ export function buildRoomPushRequestBody(
     title,
     body,
     roomId: cleanRoomId,
+    senderName: senderLabel,
     ...(messageId ? { messageId } : {}),
     ...(senderPersonaId ? { senderPersonaId } : {}),
     type: 'chat',
@@ -387,7 +393,7 @@ export function buildRoomPushRequestBody(
     tag: `room-${cleanRoomId}`,
     data: {
       messageType: msgType || 'text',
-      ...(senderLabel ? { senderName: senderLabel } : {}),
+      senderName: senderLabel,
     },
   };
 }

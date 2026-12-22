@@ -74,6 +74,11 @@ test('patchManifestForFcm injects FCM defaults without removing deep links or Pi
 
   const second = patchManifestForFcm(first.content);
   assert.equal(second.changed, false);
+
+  const legacyManifest = first.content.replace(new RegExp(`@drawable/${FCM_DEFAULT_ICON_NAME}`, 'g'), '@drawable/ic_stat_omnige');
+  const upgraded = patchManifestForFcm(legacyManifest);
+  assert.equal(upgraded.changed, true);
+  assert.match(upgraded.content, /@drawable\/ic_stat_notify_white/);
 });
 
 test('buildFcmAccentColorXml and mergePushNotificationsCapConfig preserve existing options', () => {
@@ -83,10 +88,10 @@ test('buildFcmAccentColorXml and mergePushNotificationsCapConfig preserve existi
   const merged = mergePushNotificationsCapConfig({
     appId: 'com.omnige.app',
     plugins: {
-      LocalNotifications: { smallIcon: 'ic_stat_omnige' },
+      LocalNotifications: { smallIcon: 'ic_stat_notify_white' },
     },
   });
   assert.equal(merged.appId, 'com.omnige.app');
-  assert.deepEqual(merged.plugins.LocalNotifications, { smallIcon: 'ic_stat_omnige' });
+  assert.deepEqual(merged.plugins.LocalNotifications, { smallIcon: 'ic_stat_notify_white' });
   assert.deepEqual(merged.plugins.PushNotifications, { presentationOptions: [] });
 });

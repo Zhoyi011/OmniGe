@@ -1621,40 +1621,89 @@ export const roomApi = {
     }
 
     if (isValidPushUuid(roomId)) {
-      const metaAiName =
-        typeof options?.metadata?.aiPersonaName === 'string'
-          ? options.metadata.aiPersonaName.trim()
-          : '';
-      const pushSenderName =
-        resolvedAiPersonaId && metaAiName
-          ? metaAiName
-          : resolvedSpeakMode === 'self'
-            ? String(
-                (user.user_metadata as Record<string, unknown> | undefined)?.username ||
-                  msg.sender?.username ||
-                  '群成员'
-              ).trim()
-            : personaDisplayName || personaName
-              ? formatPersonaNameWithNumber(
-                  String(personaDisplayName || personaName),
-                  typeof personaInstanceNumber === 'number' ? personaInstanceNumber : null
-                )
-              : '群成员';
+      const sanitizePushName = (raw: unknown): string => {
+        if (typeof raw !== 'string') return '';
+        const cleaned = raw.trim();
+        if (!cleaned) return '';
+        const lower = cleaned.toLowerCase();
+        return lower === 'null' || lower === 'undefined' ? '' : cleaned;
+      };
 
-      void dispatchGroupMessageFcmPush({
-        roomId,
-        senderUserId: user.id,
-        senderPersonaId: validatedPersonaId,
-        senderName: pushSenderName,
-        messageId: msg._id,
-        content: cleanContent,
-        messageType: options?.type || 'text',
-        isAction: Boolean(options?.isAction),
-        isAudio: Boolean(options?.isAudio),
-        audioDuration: options?.audioDuration,
-        isEmoji: Boolean(options?.isEmoji),
-        isPat: Boolean(options?.isPat),
-      });
+      void (async () => {
+        const metaAiName = sanitizePushName(options?.metadata?.aiPersonaName);
+        let resolvedSenderName = '';
+
+        if (resolvedAiPersonaId) {
+          resolvedSenderName =
+            metaAiName ||
+            sanitizePushName(msg.personaId?.displayName) ||
+            sanitizePushName(msg.personaId?.name) ||
+            'AI 伙伴';
+        } else if (resolvedSpeakMode === 'self') {
+          const metaObj = user.user_metadata as Record<string, unknown> | undefined;
+          resolvedSenderName =
+            sanitizePushName(metaObj?.display_name) ||
+            sanitizePushName(metaObj?.username) ||
+            sanitizePushName(metaObj?.name) ||
+            '';
+          if (!resolvedSenderName) {
+            try {
+              const { data: prof } = await supabase
+                .from('profiles')
+                .select('display_name, username')
+                .eq('id', user.id)
+                .maybeSingle();
+              resolvedSenderName =
+                sanitizePushName(prof?.display_name) ||
+                sanitizePushName(prof?.username) ||
+                '';
+            } catch {
+              // ignore profile lookup failure
+            }
+          }
+          resolvedSenderName = resolvedSenderName || '群成员';
+        } else {
+          const cleanName = sanitizePushName(personaName) || sanitizePushName(msg.personaId?.name);
+          const cleanDisplayName =
+            sanitizePushName(personaDisplayName) || sanitizePushName(msg.personaId?.displayName);
+          if (cleanDisplayName || cleanName) {
+            resolvedSenderName = formatPersonaNameWithNumber(
+              {
+                name: cleanName || undefined,
+                displayName: cleanDisplayName || undefined,
+                category: typeof personaCategory === 'string' ? personaCategory : msg.personaId?.category,
+                roleMode: typeof personaRoleMode === 'string' ? personaRoleMode : msg.personaId?.roleMode,
+                aiOrigin:
+                  typeof personaAiOrigin === 'string' || personaAiOrigin === null
+                    ? personaAiOrigin
+                    : msg.personaId?.aiOrigin,
+                instanceNumber:
+                  typeof personaInstanceNumber === 'number' || typeof personaInstanceNumber === 'string'
+                    ? personaInstanceNumber
+                    : msg.personaId?.instanceNumber ?? null,
+              },
+              '群成员'
+            );
+          } else {
+            resolvedSenderName = '群成员';
+          }
+        }
+
+        await dispatchGroupMessageFcmPush({
+          roomId,
+          senderUserId: user.id,
+          senderPersonaId: validatedPersonaId || resolvedAiPersonaId,
+          senderName: resolvedSenderName,
+          messageId: msg._id,
+          content: cleanContent,
+          messageType: options?.type || 'text',
+          isAction: Boolean(options?.isAction),
+          isAudio: Boolean(options?.isAudio),
+          audioDuration: options?.audioDuration,
+          isEmoji: Boolean(options?.isEmoji),
+          isPat: Boolean(options?.isPat),
+        });
+      })();
     }
 
     return { success: true, message: msg };

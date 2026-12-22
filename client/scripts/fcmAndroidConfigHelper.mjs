@@ -2,7 +2,7 @@
 // 幂等配置 Capacitor Android 的 FCM Gradle 插件、AndroidManifest meta-data、通知强调色与 PushNotifications 插件配置。
 
 export const FCM_DEFAULT_CHANNEL_ID = 'omnige_chat_channel_v2';
-export const FCM_DEFAULT_ICON_NAME = 'ic_stat_omnige';
+export const FCM_DEFAULT_ICON_NAME = 'ic_stat_notify_white';
 export const FCM_DEFAULT_ACCENT_COLOR = '#0EA5E9';
 export const GOOGLE_SERVICES_GRADLE_CLASSPATH = 'com.google.gms:google-services:4.4.2';
 
@@ -84,6 +84,15 @@ export function patchManifestForFcm(rawManifest) {
   }
 
   let manifest = rawManifest;
+  let upgradedLegacyIcon = false;
+  if (
+    manifest.includes('com.google.firebase.messaging.default_notification_icon') &&
+    manifest.includes('@drawable/ic_stat_omnige')
+  ) {
+    manifest = manifest.replace(/@drawable\/ic_stat_omnige/g, `@drawable/${FCM_DEFAULT_ICON_NAME}`);
+    upgradedLegacyIcon = manifest !== rawManifest;
+  }
+
   const blocks = [];
 
   if (!manifest.includes('com.google.firebase.messaging.default_notification_icon')) {
@@ -105,7 +114,7 @@ export function patchManifestForFcm(rawManifest) {
   }
 
   if (blocks.length === 0) {
-    return { content: manifest, changed: false };
+    return { content: manifest, changed: upgradedLegacyIcon };
   }
 
   const metaBlock = `\n        <!-- OMNIGE_FCM_DEFAULTS -->\n${blocks.join('\n')}`;

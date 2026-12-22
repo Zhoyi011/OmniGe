@@ -23,8 +23,11 @@
   },
   "plugins": {
     "LocalNotifications": {
-      "smallIcon": "ic_stat_omnige",
+      "smallIcon": "ic_stat_notify_white",
       "iconColor": "#0EA5E9"
+    },
+    "PushNotifications": {
+      "presentationOptions": []
     },
     "GoogleAuth": {
       "scopes": [

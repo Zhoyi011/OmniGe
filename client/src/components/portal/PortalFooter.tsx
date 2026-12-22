@@ -17,7 +17,7 @@ export const PortalFooter: React.FC = () => {
         {/* Brand */}
         <div className="flex items-center gap-3">
           <div className="p-1.5 bg-sky-50 dark:bg-slate-800 border border-sky-200/70 dark:border-slate-700 rounded-xl">
-            <img src="/favicon.svg" alt="万物阁" className="w-6 h-6" />
+            <img src="/icons/favicon.svg" alt="万物阁" className="w-6 h-6" />
           </div>
           <div>
             <span className="font-bold text-slate-900 dark:text-white text-sm">万物阁 (OmniGe)</span>

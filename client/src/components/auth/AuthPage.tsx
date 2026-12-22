@@ -607,7 +607,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           {/* Logo 与 标题 */}
           <div className="text-center mb-5">
             <div className="inline-block p-3 bg-sky-50 dark:bg-slate-800 rounded-2xl mb-2.5 border border-sky-200/70 dark:border-slate-700 hover:scale-105 transition-transform duration-200 shadow-sm">
-              <img src="/favicon.svg" alt={t('common.appName')} className="w-11 h-11" />
+              <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-11 h-11" />
             </div>
             <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               {t('common.appName')}

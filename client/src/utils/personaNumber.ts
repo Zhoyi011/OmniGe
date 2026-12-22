@@ -74,6 +74,14 @@ export function shouldShowPersonaNumber(input?: PersonaNumberInput | null): bool
   return resolvePersonaNumber(input) !== null;
 }
 
+function cleanPersonaLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  return lower === 'null' || lower === 'undefined' ? '' : trimmed;
+}
+
 /**
  * 格式化带编号的角色显示名（防重复叠加 #N；原创角色绝不追加编号）。
  * 例如：
@@ -87,7 +95,9 @@ export function formatPersonaNameWithNumber(
   input?: PersonaNumberInput | null,
   fallbackName = '旅人'
 ): string {
-  const baseName = String(input?.displayName || input?.name || fallbackName).trim() || fallbackName;
+  const safeFallback = cleanPersonaLabel(fallbackName) || '旅人';
+  const baseName =
+    cleanPersonaLabel(input?.displayName) || cleanPersonaLabel(input?.name) || safeFallback;
   const num = resolvePersonaNumber(input);
   if (!num) return baseName;
   // 避免重复拼接 #N
@@ -111,12 +121,12 @@ export function formatMessageSenderWithNumber(params: {
   const isAi = Boolean(params.isAiReply || meta.isAiReply || p?.isAi || p?.category === 'ai');
 
   const merged: PersonaNumberInput = {
-    name: p?.name || (isAi ? meta.aiPersonaName : null) || meta.personaName || null,
+    name: cleanPersonaLabel(p?.name) || (isAi ? cleanPersonaLabel(meta.aiPersonaName) : '') || cleanPersonaLabel(meta.personaName) || null,
     displayName:
-      p?.displayName ||
-      (isAi ? meta.aiPersonaName : null) ||
-      meta.personaDisplayName ||
-      meta.personaName ||
+      cleanPersonaLabel(p?.displayName) ||
+      (isAi ? cleanPersonaLabel(meta.aiPersonaName) : '') ||
+      cleanPersonaLabel(meta.personaDisplayName) ||
+      cleanPersonaLabel(meta.personaName) ||
       null,
     category: isAi ? 'ai' : p?.category ?? meta.personaCategory ?? null,
     roleMode: p?.roleMode ?? p?.role_mode ?? meta.personaRoleMode ?? null,
@@ -126,5 +136,8 @@ export function formatMessageSenderWithNumber(params: {
     sameNameNumber: p?.sameNameNumber ?? p?.same_name_number ?? null,
   };
 
-  return formatPersonaNameWithNumber(merged, params.fallbackName || (isAi ? 'AI 伙伴' : '旅人'));
+  return formatPersonaNameWithNumber(
+    merged,
+    cleanPersonaLabel(params.fallbackName) || (isAi ? 'AI 伙伴' : '旅人')
+  );
 }

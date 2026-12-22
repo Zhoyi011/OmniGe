@@ -19,6 +19,8 @@ interface PushPayloadRequest {
   targetUserId?: string;
   title?: string;
   body?: string;
+  senderName?: string;
+  sender_name?: string;
   data?: Record<string, unknown>;
   roomId?: string;
   voiceRoomId?: string;
@@ -250,6 +252,14 @@ function isInvalidTokenError(status: number, bodyText: string): boolean {
   return false;
 }
 
+function sanitizeText(raw: unknown, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  return lower === 'null' || lower === 'undefined' ? fallback : trimmed;
+}
+
 function toStringDataMap(raw: Record<string, unknown>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
@@ -343,8 +353,10 @@ Deno.serve(async (req) => {
       return jsonRes(req, { error: `Too many targets (max ${maxTargets})` }, 400);
     }
 
-    const title = (typeof body.title === 'string' ? body.title.trim() : '').slice(0, 120) || '万物阁新消息';
-    const messageBody = (typeof body.body === 'string' ? body.body.trim() : '').slice(0, 400) || '点击查看详情';
+    const extraData =
+      body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : {};
+    const title = sanitizeText(body.title, '万物阁新消息').slice(0, 120) || '万物阁新消息';
+    let messageBody = sanitizeText(body.body, '点击查看详情').slice(0, 400) || '点击查看详情';
     const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
     const voiceRoomId = typeof body.voiceRoomId === 'string' ? body.voiceRoomId.trim() : '';
     const musicPavilionRoomId =
@@ -367,6 +379,12 @@ Deno.serve(async (req) => {
     const tag =
       (typeof body.tag === 'string' ? body.tag.trim().slice(0, 120) : '') ||
       (roomId ? `room-${roomId}` : senderPersonaId ? `dm-${senderPersonaId}` : 'omnige-push');
+
+    let resolvedSenderName =
+      sanitizeText(body.senderName) ||
+      sanitizeText(body.sender_name) ||
+      sanitizeText(extraData.senderName) ||
+      sanitizeText(extraData.sender_name);
 
     // 对普通已登录用户调用方做严格授权边界校验：防止向无关用户越权推送
     let authorizedTargetUserIds = targetUserIds;
@@ -407,12 +425,16 @@ Deno.serve(async (req) => {
         if (senderPersonaId && uuidRegex.test(senderPersonaId) && remainingTargets.length > 0) {
           const { data: ownPersona } = await adminClient
             .from('personas')
-            .select('id, user_id')
+            .select('id, user_id, name, display_name')
             .eq('id', senderPersonaId)
             .eq('user_id', callerUserId)
             .maybeSingle();
 
           if (ownPersona) {
+            if (!resolvedSenderName) {
+              resolvedSenderName =
+                sanitizeText(ownPersona.display_name) || sanitizeText(ownPersona.name);
+            }
             // 检查目标用户是否已有私聊往来
             const { data: existingDms } = await adminClient
               .from('private_messages')
@@ -516,12 +538,35 @@ Deno.serve(async (req) => {
       }
     }
 
-    // 查询目标用户有效的 Android 推送 Token
+    // 兜底查询发送角色名称，并修复可能来自旧版客户端的 "null: ..." / "undefined: ..." 文本前缀
+    if (!resolvedSenderName && senderPersonaId && uuidRegex.test(senderPersonaId)) {
+      const { data: personaRow } = await adminClient
+        .from('personas')
+        .select('display_name, name')
+        .eq('id', senderPersonaId)
+        .maybeSingle();
+      resolvedSenderName =
+        sanitizeText(personaRow?.display_name) || sanitizeText(personaRow?.name);
+    }
+    const safeSenderName = resolvedSenderName || '群成员';
+    const brokenColonPrefix = /^(?:null|undefined)\s*[:：]\s*(.*)$/i;
+    const brokenSpacePrefix = /^(?:null|undefined)\s+(.+)$/i;
+    const colonMatch = messageBody.match(brokenColonPrefix);
+    if (colonMatch) {
+      messageBody = `${safeSenderName}: ${colonMatch[1].trim() || '发来一条新消息'}`.slice(0, 400);
+    } else {
+      const spaceMatch = messageBody.match(brokenSpacePrefix);
+      if (spaceMatch) {
+        messageBody = `${safeSenderName} ${spaceMatch[1].trim()}`.slice(0, 400);
+      }
+    }
+
+    // 查询目标用户有效的 Android 与 Web 推送 Token
     const { data: tokenRows, error: tokenErr } = await adminClient
       .from('push_tokens')
-      .select('id, user_id, token')
+      .select('id, user_id, token, platform')
       .in('user_id', authorizedTargetUserIds)
-      .eq('platform', 'android')
+      .in('platform', ['android', 'web'])
       .eq('is_active', true);
 
     if (tokenErr) {
@@ -536,10 +581,9 @@ Deno.serve(async (req) => {
     const accessToken = await getGoogleAccessToken(sa);
     const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
 
-    const extraData =
-      body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : {};
     const dataMap = toStringDataMap({
       ...extraData,
+      senderName: safeSenderName,
       url: safeUrl,
       type: msgType,
       tag,
@@ -552,11 +596,31 @@ Deno.serve(async (req) => {
       ...(messageId ? { messageId } : {}),
     });
 
+    console.info('[send-fcm-push] Dispatching FCM payload:', {
+      msgType,
+      roomId: roomId || null,
+      messageId: messageId || null,
+      senderPersonaId: senderPersonaId || null,
+      senderName: safeSenderName,
+      title,
+      bodyPreview: messageBody.slice(0, 120),
+      targetUsers: authorizedTargetUserIds.length,
+      tokenCount: tokenRows.length,
+      platforms: Array.from(new Set(tokenRows.map((r) => String(r.platform || 'android')))),
+      url: safeUrl,
+      tag,
+    });
+
     let sent = 0;
     let failed = 0;
     const staleTokenIds: string[] = [];
 
-    const sendSinglePush = async (row: { id: string; user_id: string; token: string }) => {
+    const sendSinglePush = async (row: {
+      id: string;
+      user_id: string;
+      token: string;
+      platform?: string | null;
+    }) => {
       const fcmBody = {
         message: {
           token: row.token,
@@ -569,11 +633,24 @@ Deno.serve(async (req) => {
             priority: 'HIGH',
             notification: {
               channel_id: 'omnige_chat_channel_v2',
-              icon: 'ic_stat_omnige',
+              icon: 'ic_stat_notify_white',
               color: '#0EA5E9',
               tag,
               default_sound: true,
               visibility: 'PRIVATE',
+            },
+          },
+          webpush: {
+            notification: {
+              title,
+              body: messageBody,
+              icon: '/icons/icon-192.png',
+              badge: '/icons/badge-96x96.png',
+              tag,
+              data: dataMap,
+            },
+            fcm_options: {
+              link: safeUrl,
             },
           },
         },

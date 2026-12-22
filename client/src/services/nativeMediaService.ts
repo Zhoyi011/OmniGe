@@ -102,7 +102,7 @@ export function normalizeNativeArtworkUrl(rawUrl?: string): string {
   }
   const withProtocol = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
   if (!/^https?:\/\//i.test(withProtocol)) {
-    // 相对路径（如 /pwa-192x192.png）或 capacitor:// 资源无法被 Java HttpURLConnection 直接拉取，交由原生应用图标兜底
+    // 相对路径（如 /icons/icon-192.png）或 capacitor:// 资源无法被 Java HttpURLConnection 直接拉取，交由原生应用图标兜底
     return '';
   }
   try {

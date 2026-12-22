@@ -154,6 +154,7 @@ describe('group chat FCM push helpers', () => {
       title: '星海酒馆',
       body: '白术: 今晚一起看流星吗？',
       roomId,
+      senderName: '白术',
       messageId: 'msg-1',
       senderPersonaId: personaId,
       type: 'chat',
@@ -190,6 +191,25 @@ describe('group chat FCM push helpers', () => {
       content: 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg',
     });
     assert.equal(imgPayload.body, '白术: [图片]');
+
+    const missingSenderPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: 'null',
+      content: '你好世界',
+    });
+    assert.equal(missingSenderPayload.senderName, '群成员');
+    assert.equal(missingSenderPayload.data.senderName, '群成员');
+    assert.equal(missingSenderPayload.body, '群成员: 你好世界');
+
+    const undefinedSenderPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: undefined,
+      content: '上线了吗',
+    });
+    assert.equal(undefinedSenderPayload.senderName, '群成员');
+    assert.equal(undefinedSenderPayload.body, '群成员: 上线了吗');
 
     const longPayload = buildRoomPushRequestBody({
       targetUserIds: [targetA],

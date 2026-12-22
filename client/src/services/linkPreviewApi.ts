@@ -39,11 +39,11 @@ const buildFallbackPreview = (url: string, hadError = false): LinkPreview => {
   const normalizedUrl = safeUrl === '#' ? url : safeUrl;
   const domain = getDomain(normalizedUrl) || 'external-link';
   const linkType = getLinkType(normalizedUrl);
-  let originFavicon = '/favicon.svg';
+  let originFavicon = '/icons/favicon.svg';
   try {
     originFavicon = `${new URL(normalizedUrl).origin}/favicon.ico`;
   } catch {
-    originFavicon = '/favicon.svg';
+    originFavicon = '/icons/favicon.svg';
   }
 
   return {

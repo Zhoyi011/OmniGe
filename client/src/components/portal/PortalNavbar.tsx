@@ -52,7 +52,7 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
           className="flex items-center gap-2.5 cursor-pointer group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-xl"
         >
           <div className="p-1.5 bg-sky-50 dark:bg-slate-800 rounded-xl border border-sky-200/70 dark:border-slate-700 transition-transform duration-200 group-hover:scale-105">
-            <img src="/favicon.svg" alt={t('common.appName')} className="w-6 h-6" />
+            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-6 h-6" />
           </div>
           <span className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap shrink-0">
             {t('common.appName')}

@@ -400,7 +400,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             className="flex items-center gap-2.5 text-left min-w-0"
             onClick={() => navigate('/chat')}
           >
-            <img src="/favicon.svg" alt={t('common.appName')} className="w-8 h-8 shrink-0 drop-shadow-sm" />
+            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-8 h-8 shrink-0 drop-shadow-sm" />
             <div className="min-w-0">
               <h1 className="text-base font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent truncate">
                 {t('common.appName')}

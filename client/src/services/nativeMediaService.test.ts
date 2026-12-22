@@ -28,8 +28,8 @@ test('clampMediaPositionState guards MediaSession setPositionState inputs', () =
 
 test('normalizeNativeArtworkUrl cleans protocol-relative, localhost, and data URLs safely', () => {
   assert.equal(normalizeNativeArtworkUrl('//i0.hdslb.com/bfs/archive/a.jpg'), 'https://i0.hdslb.com/bfs/archive/a.jpg');
-  assert.equal(normalizeNativeArtworkUrl('/pwa-192x192.png'), '');
-  assert.equal(normalizeNativeArtworkUrl('https://localhost/pwa-192x192.png'), '');
+  assert.equal(normalizeNativeArtworkUrl('/icons/icon-192.png'), '');
+  assert.equal(normalizeNativeArtworkUrl('https://localhost/icons/icon-192.png'), '');
   assert.equal(normalizeNativeArtworkUrl('data:image/png;base64,AAA='), 'data:image/png;base64,AAA=');
   assert.equal(normalizeNativeArtworkUrl('https://p1.music.126.net/cover.jpg'), 'https://p1.music.126.net/cover.jpg');
 });

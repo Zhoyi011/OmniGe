@@ -9,9 +9,11 @@ import {
   buildDirectMessageNotificationPayload,
   buildRoomNotificationPayload,
   computeSafeNotificationId,
+  getDefaultNotificationBadgeUrl,
   getDefaultNotificationIconUrl,
   mapCapacitorPermissionDisplay,
   parseNotificationNavigation,
+  sanitizeNotificationText,
   type NormalizedNotificationPermission,
   type NotificationNavigationTarget,
 } from './notificationHelpers';
@@ -586,6 +588,13 @@ class NotificationService {
       return false;
     }
 
+    const safeTitle = sanitizeNotificationText(title, '万物阁新消息');
+    let safeBody = sanitizeNotificationText(options?.body);
+    const brokenPrefix = safeBody.match(/^(?:null|undefined)\s*[:：]\s*(.*)$/i);
+    if (brokenPrefix) {
+      safeBody = `群成员: ${brokenPrefix[1].trim() || '发来一条新消息'}`;
+    }
+
     const target = parseNotificationNavigation(
       { url: options?.url, openMailbox: options?.openMailbox },
       '/chat'
@@ -603,7 +612,7 @@ class NotificationService {
       }
 
       const notifId = computeSafeNotificationId(
-        options?.tag ? `${options.tag}-${Date.now()}` : `${title}-${Date.now()}`
+        options?.tag ? `${options.tag}-${Date.now()}` : `${safeTitle}-${Date.now()}`
       );
 
       const plugin = await this.resolveNativePlugin();
@@ -627,8 +636,8 @@ class NotificationService {
         try {
           const res = await fallback.showChatNotification({
             id: notifId,
-            title,
-            body: options?.body || '',
+            title: safeTitle,
+            body: safeBody,
             group: options?.group || options?.tag,
             url: target.url,
             openMailbox: target.openMailbox,
@@ -654,10 +663,10 @@ class NotificationService {
             notifications: [
               {
                 id: notifId,
-                title,
-                body: options?.body || '',
+                title: safeTitle,
+                body: safeBody,
                 channelId: CHAT_CHANNEL_ID,
-                smallIcon: 'ic_stat_omnige',
+                smallIcon: 'ic_stat_notify_white',
                 iconColor: '#0EA5E9',
                 autoCancel: true,
                 extra: extraData,
@@ -686,15 +695,16 @@ class NotificationService {
     delete (nativeRest as SystemNotificationExtraOptions).openMailbox;
     delete (nativeRest as SystemNotificationExtraOptions).silentAlert;
     delete (nativeRest as SystemNotificationExtraOptions).group;
-    // 移除 badge 字段，避免缺失文件 404 或在部分安卓/浏览器端把彩色图标压成实心白块
-    delete nativeRest.badge;
-
     const defaultIcon = getDefaultNotificationIconUrl();
-    const requestedIcon = typeof nativeRest.icon === 'string' ? nativeRest.icon.trim() : '';
+    const defaultBadge = getDefaultNotificationBadgeUrl();
+    const requestedIcon = sanitizeNotificationText(nativeRest.icon);
+    const requestedBadge = sanitizeNotificationText(nativeRest.badge);
 
     const mergedOptions: NotificationOptions = {
       ...nativeRest,
+      body: safeBody,
       icon: requestedIcon || defaultIcon,
+      badge: requestedBadge || defaultBadge,
       data: {
         url: target.url,
         openMailbox: target.openMailbox,
@@ -719,7 +729,7 @@ class NotificationService {
           ]);
         }
         if (registration && typeof registration.showNotification === 'function') {
-          await registration.showNotification(title, mergedOptions);
+          await registration.showNotification(safeTitle, mergedOptions);
           triggerWebAlertFeedback();
           return true;
         }
@@ -730,7 +740,7 @@ class NotificationService {
 
     if (typeof window !== 'undefined' && typeof window.Notification === 'function') {
       try {
-        const notification = new window.Notification(title, mergedOptions);
+        const notification = new window.Notification(safeTitle, mergedOptions);
         notification.onclick = () => {
           notification.close();
           this.handleNotificationAction(target.url, target.openMailbox);
@@ -763,6 +773,7 @@ class NotificationService {
     return this.showSystemNotification(payload.title, {
       body: payload.body,
       icon: payload.icon,
+      badge: payload.badge,
       tag: payload.tag,
       group: payload.group,
       url: payload.url,
@@ -788,6 +799,7 @@ class NotificationService {
     return this.showSystemNotification(payload.title, {
       body: payload.body,
       icon: payload.icon,
+      badge: payload.badge,
       tag: payload.tag,
       group: payload.group,
       url: payload.url,
@@ -874,7 +886,10 @@ class NotificationService {
         roomName:
           typeof lastMsg.roomId === 'object' && lastMsg.roomId ? lastMsg.roomId.name : '聊天室',
         messages,
-        lastSender: lastMsg.personaId?.displayName || lastMsg.personaId?.name || '旅人',
+        lastSender:
+          sanitizeNotificationText(lastMsg.personaId?.displayName) ||
+          sanitizeNotificationText(lastMsg.personaId?.name) ||
+          '旅人',
         lastTime: new Date(lastMsg.createdAt || Date.now()),
         count: messages.length,
       });

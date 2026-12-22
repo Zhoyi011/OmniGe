@@ -479,7 +479,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
       <header className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 z-20 shadow-sm shadow-sky-900/5">
         <div className="flex items-center justify-between px-3 py-1.5 min-h-[48px]">
           <div className="flex items-center gap-1.5 min-w-0">
-            <img src="/favicon.svg" alt={t('common.appName')} className="w-6 h-6 shrink-0" />
+            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-6 h-6 shrink-0" />
             <h1 className="text-sm font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent whitespace-nowrap">
               {t('common.appName')}
             </h1>

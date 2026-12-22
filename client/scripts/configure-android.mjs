@@ -199,12 +199,16 @@ if (fs.existsSync(manifestPath)) {
         <!-- OMNIGE_NOTIFICATION_DEFAULT_ICON -->
         <meta-data
             android:name="com.capacitorjs.localnotifications.default_icon"
-            android:resource="@drawable/ic_stat_omnige" />`;
+            android:resource="@drawable/ic_stat_notify_white" />`;
     if (manifest.includes('</application>')) {
       manifest = manifest.replace(/(<\/application>)/, `${notifIconMeta}\n    $1`);
       manifestChanged = true;
-      console.log('✅ [configure-android] Added LocalNotifications default_icon meta-data to AndroidManifest.xml');
+      console.log('✅ [configure-android] Added LocalNotifications default_icon meta-data (@drawable/ic_stat_notify_white) to AndroidManifest.xml');
     }
+  } else if (manifest.includes('@drawable/ic_stat_omnige')) {
+    manifest = manifest.replace(/@drawable\/ic_stat_omnige/g, '@drawable/ic_stat_notify_white');
+    manifestChanged = true;
+    console.log('✅ [configure-android] Upgraded LocalNotifications default_icon to @drawable/ic_stat_notify_white');
   }
 
   const fcmManifestPatched = patchManifestForFcm(manifest);
@@ -2570,7 +2574,10 @@ public class MediaPlaybackPlugin extends Plugin {
         String url = call.getString("url", "/chat");
         boolean openMailbox = Boolean.TRUE.equals(call.getBoolean("openMailbox", false));
 
-        int iconResId = ctx.getResources().getIdentifier("ic_stat_omnige", "drawable", ctx.getPackageName());
+        int iconResId = ctx.getResources().getIdentifier("ic_stat_notify_white", "drawable", ctx.getPackageName());
+        if (iconResId == 0) {
+            iconResId = ctx.getResources().getIdentifier("ic_stat_omnige", "drawable", ctx.getPackageName());
+        }
         if (iconResId == 0) {
             iconResId = android.R.drawable.ic_dialog_info;
         }
@@ -2782,7 +2789,22 @@ public class MediaPlaybackPlugin extends Plugin {
 </vector>
 `;
   fs.writeFileSync(path.join(drawableDir, 'ic_stat_omnige.xml'), chatSmallIconXml, 'utf-8');
-  console.log('✅ [configure-android] Generated drawable/ic_omnige_media.xml & drawable/ic_stat_omnige.xml');
+  const notifySmallIconSrc = path.join(clientDir, 'public', 'icons', 'ic_stat_notify_white.png');
+  const notifySmallIconPngDest = path.join(drawableDir, 'ic_stat_notify_white.png');
+  const notifySmallIconXmlDest = path.join(drawableDir, 'ic_stat_notify_white.xml');
+  if (!fs.existsSync(notifySmallIconSrc) || !fs.statSync(notifySmallIconSrc).isFile() || fs.statSync(notifySmallIconSrc).size === 0) {
+    throw new Error(`Missing or empty Android notification icon: ${notifySmallIconSrc}`);
+  }
+  if (fs.existsSync(notifySmallIconXmlDest)) {
+    fs.unlinkSync(notifySmallIconXmlDest);
+  }
+  fs.mkdirSync(path.dirname(notifySmallIconPngDest), { recursive: true });
+  fs.copyFileSync(notifySmallIconSrc, notifySmallIconPngDest);
+  const copiedStats = fs.statSync(notifySmallIconPngDest);
+  if (!copiedStats.isFile() || copiedStats.size === 0) {
+    throw new Error(`Failed to copy Android notification icon to: ${notifySmallIconPngDest}`);
+  }
+  console.log(`✅ [configure-android] Copied client/public/icons/ic_stat_notify_white.png -> drawable/ic_stat_notify_white.png (${copiedStats.size} bytes)`);
 
   if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V9_NOTIFY')) {
     const patchedJava = `${packageDecl}
@@ -3150,30 +3172,24 @@ function resolveFirstExistingIcon(candidates) {
 }
 
 const highResCandidates = [
-  'pwa-512x512.png',
-  'icon-512.png',
-  'pwa-maskable-512x512.png',
-  'pwa-192x192.png',
-  'icon-192.png',
-  'apple-touch-icon.png',
+  'icons/icon-512.png',
+  'icons/pwa-maskable-512x512.png',
+  'icons/icon-192.png',
+  'icons/apple-touch-icon.png',
 ];
 
 const mediumResCandidates = [
-  'pwa-192x192.png',
-  'icon-192.png',
-  'pwa-512x512.png',
-  'icon-512.png',
-  'pwa-maskable-512x512.png',
-  'apple-touch-icon.png',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
+  'icons/pwa-maskable-512x512.png',
+  'icons/apple-touch-icon.png',
 ];
 
 const foregroundCandidates = [
-  'pwa-maskable-512x512.png',
-  'pwa-512x512.png',
-  'icon-512.png',
-  'pwa-192x192.png',
-  'icon-192.png',
-  'apple-touch-icon.png',
+  'icons/pwa-maskable-512x512.png',
+  'icons/icon-512.png',
+  'icons/icon-192.png',
+  'icons/apple-touch-icon.png',
 ];
 
 const highResIcon = resolveFirstExistingIcon(highResCandidates);
@@ -3315,7 +3331,7 @@ if (!googleWebClientId) {
       capConfig.plugins = capConfig.plugins || {};
       capConfig.plugins.LocalNotifications = {
         ...(capConfig.plugins.LocalNotifications || {}),
-        smallIcon: 'ic_stat_omnige',
+        smallIcon: 'ic_stat_notify_white',
         iconColor: '#0EA5E9',
       };
       capConfig.plugins.GoogleAuth = {
