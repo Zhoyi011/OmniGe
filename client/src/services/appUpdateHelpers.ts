@@ -282,6 +282,124 @@ export function sanitizeHttpUrl(raw: unknown): string | undefined {
   }
 }
 
+/**
+ * 解析 version.json 检查地址：兼容完整 HTTP(S) URL 与同源相对路径（如 /version.json）。
+ */
+export function resolveVersionCheckUrl(raw: unknown, baseOrigin?: string): string | undefined {
+  const direct = sanitizeHttpUrl(raw);
+  if (direct) return direct;
+  if (typeof raw !== 'string' || !baseOrigin) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || /[\s\r\n\0]/.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const resolved = new URL(trimmed, baseOrigin);
+    if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') {
+      return undefined;
+    }
+    return resolved.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+const RESERVED_GITHUB_OWNERS = new Set([
+  'settings',
+  'orgs',
+  'topics',
+  'explore',
+  'marketplace',
+  'sponsors',
+  'features',
+  'enterprise',
+  'login',
+  'signup',
+  'notifications',
+  'pulls',
+  'issues',
+  'about',
+  'pricing',
+]);
+
+/**
+ * 从 GitHub Release / 仓库 / API URL 中提取 owner/repo（例如 Zhoyi011/OmniGe）。
+ */
+export function extractGitHubRepoFromUrl(rawUrl: unknown): string {
+  const safe = sanitizeHttpUrl(rawUrl);
+  if (!safe) return '';
+  try {
+    const parsed = new URL(safe);
+    const host = parsed.hostname.toLowerCase();
+    const segments = parsed.pathname.split('/').filter(Boolean);
+
+    if (host === 'api.github.com') {
+      if (segments[0] === 'repos' && segments[1] && segments[2]) {
+        return `${segments[1]}/${segments[2].replace(/\.git$/i, '')}`;
+      }
+      return '';
+    }
+
+    if (host === 'github.com' || host === 'www.github.com') {
+      if (segments.length >= 2) {
+        const owner = segments[0];
+        const repo = segments[1].replace(/\.git$/i, '');
+        if (!RESERVED_GITHUB_OWNERS.has(owner.toLowerCase()) && owner && repo) {
+          return `${owner}/${repo}`;
+        }
+      }
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 判断目标 URL 是否为 GitHub Release 下载/重定向地址且属于跨域请求。
+ * github.com/.../releases/(latest/)?download/... 会 302 重定向到 release-assets.githubusercontent.com，
+ * 且响应缺少 CORS 头，浏览器 / WebView 中直接 fetch 必定触发 CORS 拦截与 ERR_FAILED 302 报错。
+ */
+export function isCrossOriginGitHubReleaseDownloadUrl(
+  rawUrl: unknown,
+  currentOrigin?: string
+): boolean {
+  const safe = sanitizeHttpUrl(rawUrl);
+  if (!safe) return false;
+  try {
+    const parsed = new URL(safe);
+    if (currentOrigin) {
+      try {
+        if (new URL(currentOrigin).origin === parsed.origin) {
+          return false;
+        }
+      } catch {
+        // ignore invalid currentOrigin
+      }
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+
+    if (
+      host === 'release-assets.githubusercontent.com' ||
+      host.endsWith('.release-assets.githubusercontent.com') ||
+      host === 'objects.githubusercontent.com'
+    ) {
+      return true;
+    }
+
+    if (host === 'github.com' || host === 'www.github.com') {
+      return /^\/[^/]+\/[^/]+\/releases\/(?:latest\/download|download|tag)\b/i.test(path) ||
+        /^\/[^/]+\/[^/]+\/releases\/?$/i.test(path);
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeReleaseNotes(raw: unknown): { text?: string; list: string[] } {
   if (Array.isArray(raw)) {
     const list = raw

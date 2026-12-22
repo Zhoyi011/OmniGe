@@ -455,7 +455,7 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
                   {!isLoading && !hasSearched && results.length === 0 && (
                     <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 space-y-1">
                       <Disc3 className="w-7 h-7 mx-auto text-sky-400/80 mb-2" />
-                      <p>输入歌名、歌词、歌手，或直接粘贴 YouTube / Bilibili / b23.tv 链接</p>
+                      <p>输入歌名、歌词、歌手，或直接粘贴 YouTube / Bilibili 链接</p>
                       <p className="text-[11px]">支持 AI 自动补全原唱与标准歌名</p>
                     </div>
                   )}
@@ -661,8 +661,8 @@ const MusicSearchModal: React.FC<MusicSearchModalProps> = ({
 
             <div className="px-4 py-2.5 border-t border-slate-200/70 dark:border-slate-800 text-center text-[11px] text-slate-400 dark:text-slate-500">
               {activeTab === 'music'
-                ? 'AI 自动识别原唱与标准歌名 · 全局悬浮播放与 LRCLIB 动态歌词'
-                : '支持 YouTube / youtu.be / Bilibili / b23.tv / 网易云 / Spotify 等链接'}
+                ? 'AI 自动识别原唱与标准歌名 · ⚠️ 歌词不一定完全对准'
+                : '支持 YouTube / Bilibili / Spotify 等链接'}
             </div>
           </motion.div>
         </motion.div>

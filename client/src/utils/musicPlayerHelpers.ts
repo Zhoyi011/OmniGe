@@ -332,7 +332,21 @@ export function resolveAdjacentTrackIndex(
   return (safeIdx - 1 + queueLength) % queueLength;
 }
 
-export function sortMusicSearchItemsByLyrics<T extends { hasSavedLyrics?: boolean }>(items: T[]): T[] {
+import {
+  scoreMusicCandidateForAudioPriority,
+  type AudioPriorityOptions,
+  type MusicRankingCandidate,
+} from './musicSearchHelpers';
+
+export function sortMusicSearchItemsByLyrics<
+  T extends {
+    hasSavedLyrics?: boolean;
+    title?: string;
+    artist?: string;
+    channelName?: string;
+    platform?: string;
+  }
+>(items: T[], options?: AudioPriorityOptions): T[] {
   if (items.length <= 1) return items;
   const withLyrics: T[] = [];
   const withoutLyrics: T[] = [];
@@ -343,6 +357,29 @@ export function sortMusicSearchItemsByLyrics<T extends { hasSavedLyrics?: boolea
       withoutLyrics.push(item);
     }
   }
-  return withLyrics.length > 0 ? [...withLyrics, ...withoutLyrics] : items;
+
+  const sortGroupByAudioPriority = (group: T[]): T[] => {
+    if (!options || group.length <= 1) return group;
+    return group
+      .map((item, idx) => ({
+        item,
+        idx,
+        audioScore: scoreMusicCandidateForAudioPriority(
+          item as MusicRankingCandidate,
+          options
+        ),
+      }))
+      .sort((a, b) => {
+        if (b.audioScore !== a.audioScore) {
+          return b.audioScore - a.audioScore;
+        }
+        return a.idx - b.idx;
+      })
+      .map((entry) => entry.item);
+  };
+
+  const sortedWithLyrics = sortGroupByAudioPriority(withLyrics);
+  const sortedWithoutLyrics = sortGroupByAudioPriority(withoutLyrics);
+  return [...sortedWithLyrics, ...sortedWithoutLyrics];
 }
 

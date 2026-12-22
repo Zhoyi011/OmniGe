@@ -4,6 +4,15 @@
 
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { cleanTrackMetadataFallback } from './musicAiService';
+import {
+  cleanArtistDisplayName,
+  doesLyricsRecordMatchTrack,
+  extractMatchSignals,
+  normalizeSimplifiedMetaToken,
+  rankMusicCandidatesForResolution,
+  toSimplifiedMusicText,
+} from '../utils/musicSearchHelpers';
+import type { MusicItem, MusicPlatform } from './musicApi';
 
 export interface TrackIdentityInput {
   id?: string;
@@ -12,12 +21,16 @@ export interface TrackIdentityInput {
   title?: string;
   artist?: string;
   channelName?: string;
+  normalizedTitle?: string;
+  normalizedArtist?: string;
+  cleanTitle?: string;
   durationSeconds?: number;
 }
 
 export interface TrackIdentity {
   trackKey: string;
   metaKey: string | null;
+  candidateMetaKeys: string[];
   canonicalUrl: string;
   normalizedTitle: string;
   normalizedArtist: string;
@@ -214,10 +227,7 @@ export function cleanTrackUrl(rawUrl?: string, platform?: string): string {
 }
 
 export function normalizeMetaToken(text?: string): string {
-  return (text || '')
-    .toLowerCase()
-    .replace(/[\s\-—–_·•()（）【】[\]《》「」『』'".,!?，。！？/／|｜:：~～]+/g, '')
-    .trim();
+  return normalizeSimplifiedMetaToken(text);
 }
 
 export function buildCanonicalTrackIdentity(input: TrackIdentityInput): TrackIdentity {
@@ -231,8 +241,9 @@ export function buildCanonicalTrackIdentity(input: TrackIdentityInput): TrackIde
     channelName: input.channelName,
     mode: 'lyrics',
   });
-  const normalizedTitle = cleanedMeta.standardTitle || (input.title || '').trim();
-  const normalizedArtist = cleanedMeta.originalArtist || '';
+  const normalizedTitle =
+    (input.normalizedTitle || input.cleanTitle || cleanedMeta.standardTitle || input.title || '').trim();
+  const normalizedArtist = (input.normalizedArtist || cleanedMeta.originalArtist || '').trim();
 
   const titleToken = normalizeMetaToken(normalizedTitle);
   const artistToken = normalizeMetaToken(normalizedArtist);
@@ -243,11 +254,24 @@ export function buildCanonicalTrackIdentity(input: TrackIdentityInput): TrackIde
     /^youtube视频/.test(titleToken) ||
     /^bilibili视频/.test(titleToken);
 
-  // 仅当歌名有效且非通用占位符、且歌手也明确时，生成跨链接复用的标准化 metaKey
-  const metaKey =
+  const signals = extractMatchSignals({
+    ...input,
+    normalizedTitle,
+    normalizedArtist,
+  });
+
+  // 仅当歌名有效且非通用占位符、且歌手也明确时，生成跨链接复用的标准化 metaKey（统一简繁）
+  const primaryMetaKey =
     !isGenericTitle && titleToken.length >= 2 && artistToken.length >= 1
-      ? `meta:${titleToken}::${artistToken}`
-      : null;
+      ? `meta:${titleToken}::${artistToken}`.slice(0, 320)
+      : signals.metaKeys[0] || null;
+
+  const candidateMetaKeys = Array.from(
+    new Set([
+      ...(primaryMetaKey ? [primaryMetaKey] : []),
+      ...signals.metaKeys,
+    ])
+  );
 
   let trackKey = '';
 
@@ -281,12 +305,13 @@ export function buildCanonicalTrackIdentity(input: TrackIdentityInput): TrackIde
   }
 
   if (!trackKey) {
-    trackKey = metaKey || `meta:${titleToken || 'unknown'}::${artistToken || 'unknown'}`;
+    trackKey = primaryMetaKey || `meta:${titleToken || 'unknown'}::${artistToken || 'unknown'}`;
   }
 
   return {
     trackKey: trackKey.slice(0, 320),
-    metaKey: metaKey ? metaKey.slice(0, 320) : null,
+    metaKey: primaryMetaKey ? primaryMetaKey.slice(0, 320) : null,
+    candidateMetaKeys,
     canonicalUrl,
     normalizedTitle,
     normalizedArtist,
@@ -388,14 +413,59 @@ function getLookupTrackKeys(trackKey: string): string[] {
   return keys;
 }
 
+async function readAllLocalLyricsRecords(): Promise<StoredLyricsRecord[]> {
+  const byKey = new Map<string, StoredLyricsRecord>();
+  for (const record of memoryByTrackKey.values()) {
+    if (hasRecordContent(record)) {
+      byKey.set(record.trackKey, { ...record, storageOrigin: record.storageOrigin || 'indexeddb' });
+    }
+  }
+  const db = await openLyricsDatabase();
+  if (db) {
+    try {
+      const rows = await new Promise<StoredLyricsRecord[]>((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => resolve((req.result as StoredLyricsRecord[] | undefined) || []);
+        req.onerror = () => resolve([]);
+      });
+      for (const row of rows) {
+        if (hasRecordContent(row)) {
+          const hydrated: StoredLyricsRecord = { ...row, storageOrigin: row.storageOrigin || 'indexeddb' };
+          byKey.set(hydrated.trackKey, hydrated);
+          cacheInMemory(hydrated);
+        }
+      }
+    } catch {
+      // ignore readAll error
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 export async function getLocalLyrics(
-  identity: TrackIdentity
+  identity: TrackIdentity,
+  rawInput?: TrackIdentityInput
 ): Promise<StoredLyricsRecord | null> {
   const candidateKeys = getLookupTrackKeys(identity.trackKey);
   for (const key of candidateKeys) {
     const memTrack = memoryByTrackKey.get(key);
     if (hasRecordContent(memTrack)) {
       return { ...memTrack, storageOrigin: memTrack.storageOrigin || 'indexeddb' };
+    }
+  }
+
+  const metaCandidates =
+    identity.candidateMetaKeys.length > 0
+      ? identity.candidateMetaKeys
+      : identity.metaKey
+      ? [identity.metaKey]
+      : [];
+
+  for (const mk of metaCandidates) {
+    const memMeta = memoryByMetaKey.get(mk);
+    if (hasRecordContent(memMeta)) {
+      return { ...memMeta, storageOrigin: memMeta.storageOrigin || 'indexeddb' };
     }
   }
 
@@ -418,12 +488,12 @@ export async function getLocalLyrics(
         }
       }
 
-      if (identity.metaKey) {
+      for (const mk of metaCandidates) {
         const byMeta = await new Promise<StoredLyricsRecord | null>((resolve) => {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const store = tx.objectStore(STORE_NAME);
           const idx = store.index('by_meta_key');
-          const req = idx.getAll(IDBKeyRange.only(identity.metaKey));
+          const req = idx.getAll(IDBKeyRange.only(mk));
           req.onsuccess = () => {
             const rows = (req.result as StoredLyricsRecord[] | undefined) || [];
             if (rows.length === 0) {
@@ -439,19 +509,31 @@ export async function getLocalLyrics(
         if (hasRecordContent(byMeta)) {
           const hydrated: StoredLyricsRecord = { ...byMeta, storageOrigin: 'indexeddb' };
           memoryByTrackKey.set(identity.trackKey, hydrated);
-          if (identity.metaKey) memoryByMetaKey.set(identity.metaKey, hydrated);
+          memoryByMetaKey.set(mk, hydrated);
           return hydrated;
         }
       }
     } catch {
-      // fall through to memory check
+      // fall through to fuzzy local match
     }
   }
 
-  if (identity.metaKey) {
-    const memMeta = memoryByMetaKey.get(identity.metaKey);
-    if (hasRecordContent(memMeta)) {
-      return { ...memMeta, storageOrigin: memMeta.storageOrigin || 'indexeddb' };
+  // 兜底：当标题繁简/副标题括号/频道名导致 metaKey 不完全一致时，基于本地记录做结构化曲目匹配
+  const queryShape = rawInput || {
+    title: identity.normalizedTitle,
+    artist: identity.normalizedArtist,
+    normalizedTitle: identity.normalizedTitle,
+    normalizedArtist: identity.normalizedArtist,
+    platform: identity.platform,
+    metaKey: identity.metaKey,
+  };
+  if (queryShape.title || identity.normalizedTitle) {
+    const allLocal = await readAllLocalLyricsRecords();
+    const matched = allLocal
+      .filter((rec) => doesLyricsRecordMatchTrack(queryShape, rec))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    if (matched[0]) {
+      return matched[0];
     }
   }
 
@@ -624,17 +706,65 @@ async function queryCloudLyricsTable(
     }
   }
 
-  if (identity.metaKey) {
+  const metaCandidates =
+    identity.candidateMetaKeys.length > 0
+      ? identity.candidateMetaKeys
+      : identity.metaKey
+      ? [identity.metaKey]
+      : [];
+
+  if (metaCandidates.length > 0) {
     const byMetaRes = await supabase
       .from(table)
       .select('*')
-      .eq('meta_key', identity.metaKey)
+      .in('meta_key', metaCandidates)
       .order('updated_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(5);
 
-    if (!byMetaRes.error && byMetaRes.data) {
-      return mapCloudRowToStoredRecord(byMetaRes.data as Record<string, unknown>);
+    if (!byMetaRes.error && Array.isArray(byMetaRes.data) && byMetaRes.data.length > 0) {
+      for (const row of byMetaRes.data as Array<Record<string, unknown>>) {
+        const mapped = mapCloudRowToStoredRecord(row);
+        if (mapped) return mapped;
+      }
+    }
+  }
+
+  // 兜底：当历史记录 meta_key 为繁体或因频道名污染未精准对齐时，按核心歌名候选拉取少数行并做精确校验
+  const queryTitle = identity.normalizedTitle.trim();
+  if (queryTitle.length >= 2) {
+    const simpTitle = toSimplifiedMusicText(queryTitle);
+    const titleQueries = Array.from(new Set([queryTitle, simpTitle])).slice(0, 2);
+    for (const tq of titleQueries) {
+      const sanitizedPattern = tq.replace(/[%_\\]/g, '').trim();
+      if (sanitizedPattern.length < 2) continue;
+      const byTitleRes = await supabase
+        .from(table)
+        .select('*')
+        .or(
+          `normalized_title.ilike.%${sanitizedPattern}%,title.ilike.%${sanitizedPattern}%,matched_track_name.ilike.%${sanitizedPattern}%`
+        )
+        .order('updated_at', { ascending: false })
+        .limit(8);
+
+      if (!byTitleRes.error && Array.isArray(byTitleRes.data)) {
+        for (const row of byTitleRes.data as Array<Record<string, unknown>>) {
+          const mapped = mapCloudRowToStoredRecord(row);
+          if (
+            mapped &&
+            doesLyricsRecordMatchTrack(
+              {
+                title: identity.normalizedTitle,
+                artist: identity.normalizedArtist,
+                normalizedTitle: identity.normalizedTitle,
+                normalizedArtist: identity.normalizedArtist,
+              },
+              mapped
+            )
+          ) {
+            return mapped;
+          }
+        }
+      }
     }
   }
 
@@ -822,7 +952,7 @@ export async function lookupCachedLyrics(
 ): Promise<LyricsCacheLookupResult> {
   const identity = buildCanonicalTrackIdentity(input);
 
-  const localHit = await getLocalLyrics(identity);
+  const localHit = await getLocalLyrics(identity, input);
   if (localHit) {
     return {
       hit: true,
@@ -920,39 +1050,79 @@ export interface BatchLyricsCheckHit {
   storageOrigin?: 'indexeddb' | 'cloud';
 }
 
+interface CloudSummaryRow {
+  trackKey: string;
+  metaKey: string | null;
+  title: string;
+  artist: string;
+  normalizedTitle?: string;
+  normalizedArtist?: string;
+  matchedTrackName?: string;
+  matchedArtistName?: string;
+}
+
+function mapSummaryRow(row: Record<string, unknown>): CloudSummaryRow | null {
+  const trackKey = typeof row.track_key === 'string' ? row.track_key : '';
+  if (!trackKey) return null;
+  return {
+    trackKey,
+    metaKey: typeof row.meta_key === 'string' ? row.meta_key : null,
+    title: typeof row.title === 'string' ? row.title : '',
+    artist: typeof row.artist === 'string' ? row.artist : '',
+    normalizedTitle: typeof row.normalized_title === 'string' ? row.normalized_title : undefined,
+    normalizedArtist: typeof row.normalized_artist === 'string' ? row.normalized_artist : undefined,
+    matchedTrackName: typeof row.matched_track_name === 'string' ? row.matched_track_name : undefined,
+    matchedArtistName: typeof row.matched_artist_name === 'string' ? row.matched_artist_name : undefined,
+  };
+}
+
 async function batchQueryCloudTrackKeys(
   table: 'shared_lyrics' | 'shared_music_lyrics',
   trackKeys: string[],
   metaKeys: string[],
+  titlePatterns: string[],
   tableUnavailable: boolean,
   markUnavailable: () => void
-): Promise<{ hitTrackKeys: Set<string>; hitMetaKeys: Set<string> }> {
+): Promise<{
+  hitTrackKeys: Set<string>;
+  hitMetaKeys: Set<string>;
+  cloudRows: CloudSummaryRow[];
+}> {
   const hitTrackKeys = new Set<string>();
   const hitMetaKeys = new Set<string>();
-  if (tableUnavailable || (!trackKeys.length && !metaKeys.length)) {
-    return { hitTrackKeys, hitMetaKeys };
+  const cloudRows: CloudSummaryRow[] = [];
+  if (
+    tableUnavailable ||
+    (!trackKeys.length && !metaKeys.length && !titlePatterns.length)
+  ) {
+    return { hitTrackKeys, hitMetaKeys, cloudRows };
   }
+
+  const summaryColumns =
+    'track_key,meta_key,title,artist,normalized_title,normalized_artist,matched_track_name,matched_artist_name';
+
+  const collectRows = (data: unknown) => {
+    if (!Array.isArray(data)) return;
+    for (const raw of data as Array<Record<string, unknown>>) {
+      const mapped = mapSummaryRow(raw);
+      if (!mapped) continue;
+      hitTrackKeys.add(mapped.trackKey);
+      if (mapped.metaKey) hitMetaKeys.add(mapped.metaKey);
+      cloudRows.push(mapped);
+    }
+  };
 
   const queries: Promise<void>[] = [];
   if (trackKeys.length > 0) {
     queries.push(
       Promise.resolve(
-        supabase.from(table).select('track_key,meta_key').in('track_key', trackKeys)
+        supabase.from(table).select(summaryColumns).in('track_key', trackKeys)
       ).then(({ data, error }) => {
         if (error) {
           if (isMissingRelationError(error)) markUnavailable();
           return;
         }
-        if (Array.isArray(data)) {
-          for (const row of data as Array<{ track_key?: string; meta_key?: string }>) {
-            if (typeof row.track_key === 'string' && row.track_key) {
-              hitTrackKeys.add(row.track_key);
-            }
-            if (typeof row.meta_key === 'string' && row.meta_key) {
-              hitMetaKeys.add(row.meta_key);
-            }
-          }
-        }
+        collectRows(data);
       })
     );
   }
@@ -960,28 +1130,44 @@ async function batchQueryCloudTrackKeys(
   if (metaKeys.length > 0) {
     queries.push(
       Promise.resolve(
-        supabase.from(table).select('track_key,meta_key').in('meta_key', metaKeys)
+        supabase.from(table).select(summaryColumns).in('meta_key', metaKeys)
       ).then(({ data, error }) => {
         if (error) {
           if (isMissingRelationError(error)) markUnavailable();
           return;
         }
-        if (Array.isArray(data)) {
-          for (const row of data as Array<{ track_key?: string; meta_key?: string }>) {
-            if (typeof row.track_key === 'string' && row.track_key) {
-              hitTrackKeys.add(row.track_key);
-            }
-            if (typeof row.meta_key === 'string' && row.meta_key) {
-              hitMetaKeys.add(row.meta_key);
-            }
-          }
-        }
+        collectRows(data);
       })
     );
   }
 
+  // 对核心歌名发起兜底检索：兼容历史繁体条目（如海嶼你 vs 海屿你）、副标题差异与搬运频道名覆盖艺人字段
+  if (titlePatterns.length > 0) {
+    const orClauses: string[] = [];
+    for (const pat of titlePatterns.slice(0, 4)) {
+      const cleanPat = pat.replace(/[%_\\,()]/g, '').trim();
+      if (cleanPat.length < 2) continue;
+      orClauses.push(`normalized_title.ilike.%${cleanPat}%`);
+      orClauses.push(`title.ilike.%${cleanPat}%`);
+      orClauses.push(`matched_track_name.ilike.%${cleanPat}%`);
+    }
+    if (orClauses.length > 0) {
+      queries.push(
+        Promise.resolve(
+          supabase.from(table).select(summaryColumns).or(orClauses.join(',')).limit(40)
+        ).then(({ data, error }) => {
+          if (error) {
+            if (isMissingRelationError(error)) markUnavailable();
+            return;
+          }
+          collectRows(data);
+        })
+      );
+    }
+  }
+
   await Promise.allSettled(queries);
-  return { hitTrackKeys, hitMetaKeys };
+  return { hitTrackKeys, hitMetaKeys, cloudRows };
 }
 
 /**
@@ -990,7 +1176,7 @@ async function batchQueryCloudTrackKeys(
  */
 export async function batchCheckSavedLyrics(
   items: TrackIdentityInput[],
-  timeoutMs = 1800
+  timeoutMs = 2400
 ): Promise<Map<number, BatchLyricsCheckHit>> {
   const resultMap = new Map<number, BatchLyricsCheckHit>();
   if (!Array.isArray(items) || items.length === 0) return resultMap;
@@ -998,11 +1184,11 @@ export async function batchCheckSavedLyrics(
   const identities = items.map((item) => buildCanonicalTrackIdentity(item));
   const pendingCloudIndices: number[] = [];
 
-  // 1. 先并发查内存 + 本地 IndexedDB（毫秒级）
+  // 1. 先并发查内存 + 本地 IndexedDB（毫秒级，含繁简与核心歌名兜底）
   await Promise.all(
     identities.map(async (identity, idx) => {
       try {
-        const local = await getLocalLyrics(identity);
+        const local = await getLocalLyrics(identity, items[idx]);
         if (local) {
           resultMap.set(idx, {
             hasSavedLyrics: true,
@@ -1017,26 +1203,41 @@ export async function batchCheckSavedLyrics(
     })
   );
 
-  // 2. 仅对本地未命中的候选曲目发起一次批量云端查表（带超时保护，不拖慢搜索体验）
+  // 2. 对本地未命中的候选曲目发起一次批量云端查表（带超时保护）
   if (pendingCloudIndices.length > 0 && isSupabaseConfigured) {
     const trackKeySet = new Set<string>();
     const metaKeySet = new Set<string>();
+    const titlePatternSet = new Set<string>();
+
     for (const idx of pendingCloudIndices) {
       const ident = identities[idx];
       for (const k of getLookupTrackKeys(ident.trackKey)) {
         trackKeySet.add(k);
       }
-      if (ident.metaKey) metaKeySet.add(ident.metaKey);
+      for (const mk of ident.candidateMetaKeys) {
+        metaKeySet.add(mk);
+      }
+      const signals = extractMatchSignals(items[idx]);
+      for (const tc of signals.titleCandidates) {
+        const cleanTc = tc.trim();
+        if (cleanTc.length >= 2) {
+          titlePatternSet.add(cleanTc);
+          const simpTc = toSimplifiedMusicText(cleanTc);
+          if (simpTc.length >= 2) titlePatternSet.add(simpTc);
+        }
+      }
     }
 
     const trackKeys = Array.from(trackKeySet);
-    const metaKeys = Array.from(metaKeySet);
+    const metaKeys = Array.from(metaKeySet).slice(0, 60);
+    const titlePatterns = Array.from(titlePatternSet).slice(0, 6);
 
     const cloudTask = Promise.all([
       batchQueryCloudTrackKeys(
         'shared_lyrics',
         trackKeys,
         metaKeys,
+        titlePatterns,
         primaryCloudTableUnavailable,
         () => {
           primaryCloudTableUnavailable = true;
@@ -1046,6 +1247,7 @@ export async function batchCheckSavedLyrics(
         'shared_music_lyrics',
         trackKeys,
         metaKeys,
+        titlePatterns,
         legacyCloudTableUnavailable,
         () => {
           legacyCloudTableUnavailable = true;
@@ -1068,14 +1270,26 @@ export async function batchCheckSavedLyrics(
           ...cloudRes[0].hitMetaKeys,
           ...cloudRes[1].hitMetaKeys,
         ]);
+        const combinedRows: CloudSummaryRow[] = [
+          ...cloudRes[0].cloudRows,
+          ...cloudRes[1].cloudRows,
+        ];
 
         for (const idx of pendingCloudIndices) {
           const ident = identities[idx];
+          const item = items[idx];
           const matchedByTrack = getLookupTrackKeys(ident.trackKey).some((k) =>
             combinedTrackKeys.has(k)
           );
-          const matchedByMeta = Boolean(ident.metaKey && combinedMetaKeys.has(ident.metaKey));
-          if (matchedByTrack || matchedByMeta) {
+          const matchedByMeta = ident.candidateMetaKeys.some((mk) =>
+            combinedMetaKeys.has(mk)
+          );
+          const matchedByRecord =
+            !matchedByTrack &&
+            !matchedByMeta &&
+            combinedRows.some((row) => doesLyricsRecordMatchTrack(item, row));
+
+          if (matchedByTrack || matchedByMeta || matchedByRecord) {
             resultMap.set(idx, {
               hasSavedLyrics: true,
               storageOrigin: 'cloud',
@@ -1089,5 +1303,271 @@ export async function batchCheckSavedLyrics(
   }
 
   return resultMap;
+}
+
+function buildPlayableMusicItemFromRecord(
+  record: StoredLyricsRecord
+): MusicItem | null {
+  const rawTrackKey = (record.trackKey || '').trim();
+  const canonicalUrl = (record.canonicalUrl || '').trim();
+  const rawPlatform = (record.platform || 'external').toLowerCase();
+
+  let id = '';
+  let platform: MusicPlatform = 'external';
+  let videoUrl = canonicalUrl;
+  let coverUrl = '';
+
+  const ytId =
+    extractYouTubeId(canonicalUrl) ||
+    (rawTrackKey.startsWith('yt:') ? rawTrackKey.slice(3) : null) ||
+    (rawTrackKey.startsWith('youtube:') ? rawTrackKey.slice(8) : null);
+  const biliId =
+    extractBilibiliId(canonicalUrl) ||
+    (rawTrackKey.startsWith('bili:') ? rawTrackKey.slice(5) : null) ||
+    (rawTrackKey.startsWith('bilibili:') ? rawTrackKey.slice(9) : null);
+  const neteaseId =
+    extractNeteaseSongId(canonicalUrl) ||
+    (rawTrackKey.startsWith('netease:') ? rawTrackKey.slice(8) : null);
+  const spotifyId =
+    extractSpotifyIdentity(canonicalUrl) ||
+    (rawTrackKey.startsWith('spotify:') ? rawTrackKey.slice(8) : null);
+
+  if (ytId) {
+    id = ytId;
+    platform = 'youtube';
+    videoUrl = `https://www.youtube.com/watch?v=${ytId}`;
+    coverUrl = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+  } else if (biliId) {
+    id = biliId;
+    platform = 'bilibili';
+    videoUrl = `https://www.bilibili.com/video/${biliId}`;
+  } else if (neteaseId) {
+    id = neteaseId;
+    platform = 'netease';
+    videoUrl = canonicalUrl || `https://music.163.com/song?id=${neteaseId}`;
+  } else if (spotifyId) {
+    id = spotifyId;
+    platform = 'spotify';
+    if (!videoUrl && spotifyId.includes(':')) {
+      const [spType, spCode] = spotifyId.split(':');
+      if (spType && spCode) {
+        videoUrl = `https://open.spotify.com/${spType}/${spCode}`;
+      }
+    }
+  } else if (canonicalUrl && /^https?:\/\//i.test(canonicalUrl)) {
+    id = canonicalUrl;
+    platform =
+      rawPlatform === 'audio' || /\.(mp3|m4a|wav|ogg|flac|aac)(\?.*)?$/i.test(canonicalUrl)
+        ? 'audio'
+        : rawPlatform === 'soundcloud'
+        ? 'soundcloud'
+        : rawPlatform === 'qqmusic'
+        ? 'qqmusic'
+        : 'external';
+  } else if (rawTrackKey.startsWith('url:http')) {
+    videoUrl = rawTrackKey.slice(4);
+    id = videoUrl;
+    platform = /\.(mp3|m4a|wav|ogg|flac|aac)(\?.*)?$/i.test(videoUrl) ? 'audio' : 'external';
+  }
+
+  if (!id || !videoUrl || !/^https?:\/\//i.test(videoUrl)) {
+    return null;
+  }
+
+  const displayTitle =
+    (record.title || record.matchedTrackName || record.normalizedTitle || '').trim() || id;
+  const displayArtist =
+    cleanArtistDisplayName(
+      record.matchedArtistName || record.normalizedArtist || record.artist
+    ) ||
+    record.artist ||
+    '未知歌手';
+
+  let duration: string | undefined;
+  if (typeof record.durationSeconds === 'number' && record.durationSeconds > 0) {
+    const mins = Math.floor(record.durationSeconds / 60);
+    const secs = Math.floor(record.durationSeconds % 60);
+    duration = `${mins}:${secs.toString().padStart(2, '0')}`;
+  }
+
+  return {
+    id,
+    title: displayTitle,
+    artist: displayArtist,
+    channelName: record.artist || displayArtist,
+    coverUrl,
+    videoUrl,
+    platform,
+    duration,
+    durationSeconds: record.durationSeconds,
+    normalizedTitle: record.normalizedTitle || record.matchedTrackName || displayTitle,
+    normalizedArtist: record.normalizedArtist || record.matchedArtistName || displayArtist,
+    cleanTitle: record.normalizedTitle || displayTitle,
+    hasSavedLyrics: true,
+    lyricsStorageOrigin: record.storageOrigin || 'indexeddb',
+  };
+}
+
+/**
+ * 问题一：AI 推荐歌曲时先查站内已存 / 共享歌词库，
+ * 若命中带有有效可播放音源（videoUrl / yt / bili 等）且已有歌词的曲目，直接复用，避免浪费 Token 与重复搜索。
+ */
+export async function findPlayableCachedTrackForRecommendation(params: {
+  title?: string;
+  artist?: string;
+  query?: string;
+  preferredPlatform?: 'youtube' | 'bilibili';
+}): Promise<MusicItem | null> {
+  const recTitle = (params.title || '').trim();
+  const recArtist = (params.artist || '').trim();
+  const recQuery = (params.query || [recTitle, recArtist].filter(Boolean).join(' ')).trim();
+  if (!recTitle && !recQuery) return null;
+
+  const queryTrack: TrackIdentityInput = {
+    title: recTitle || recQuery,
+    artist: recArtist,
+    normalizedTitle: recTitle || undefined,
+    normalizedArtist: recArtist || undefined,
+  };
+
+  const candidates: Array<{ record: StoredLyricsRecord; item: MusicItem }> = [];
+
+  // 1. 先查本地 IndexedDB + 内存热缓存
+  try {
+    const localRecords = await readAllLocalLyricsRecords();
+    for (const rec of localRecords) {
+      if (!doesLyricsRecordMatchTrack(queryTrack, rec)) continue;
+      const item = buildPlayableMusicItemFromRecord(rec);
+      if (item) {
+        candidates.push({ record: rec, item });
+      }
+    }
+  } catch {
+    // ignore local read failure
+  }
+
+  // 2. 若本地无可用曲目，再查 Supabase 共享歌词表（不调用任何 LLM / 外部搜歌 API）
+  if (candidates.length === 0 && isSupabaseConfigured) {
+    const identity = buildCanonicalTrackIdentity(queryTrack);
+    const metaKeys = identity.candidateMetaKeys.slice(0, 8);
+    const signals = extractMatchSignals(queryTrack);
+    const titlePatterns = Array.from(
+      new Set(
+        signals.titleCandidates
+          .flatMap((tc) => [tc.trim(), toSimplifiedMusicText(tc).trim()])
+          .filter((tc) => tc.length >= 2)
+      )
+    ).slice(0, 3);
+
+    const queryTableForPlayable = async (
+      table: 'shared_lyrics' | 'shared_music_lyrics',
+      tableUnavailable: boolean,
+      markUnavailable: () => void
+    ) => {
+      if (tableUnavailable) return;
+      const matchedRows: StoredLyricsRecord[] = [];
+      if (metaKeys.length > 0) {
+        const { data, error } = await supabase
+          .from(table)
+          .select('*')
+          .in('meta_key', metaKeys)
+          .order('updated_at', { ascending: false })
+          .limit(6);
+        if (error) {
+          if (isMissingRelationError(error)) markUnavailable();
+        } else if (Array.isArray(data)) {
+          for (const row of data as Array<Record<string, unknown>>) {
+            const mapped = mapCloudRowToStoredRecord(row);
+            if (mapped) matchedRows.push(mapped);
+          }
+        }
+      }
+
+      if (matchedRows.length === 0 && titlePatterns.length > 0) {
+        const orClauses: string[] = [];
+        for (const pat of titlePatterns) {
+          const cleanPat = pat.replace(/[%_\\,()]/g, '').trim();
+          if (cleanPat.length < 2) continue;
+          orClauses.push(`normalized_title.ilike.%${cleanPat}%`);
+          orClauses.push(`title.ilike.%${cleanPat}%`);
+          orClauses.push(`matched_track_name.ilike.%${cleanPat}%`);
+        }
+        if (orClauses.length > 0) {
+          const { data, error } = await supabase
+            .from(table)
+            .select('*')
+            .or(orClauses.join(','))
+            .order('updated_at', { ascending: false })
+            .limit(10);
+          if (error) {
+            if (isMissingRelationError(error)) markUnavailable();
+          } else if (Array.isArray(data)) {
+            for (const row of data as Array<Record<string, unknown>>) {
+              const mapped = mapCloudRowToStoredRecord(row);
+              if (mapped && doesLyricsRecordMatchTrack(queryTrack, mapped)) {
+                matchedRows.push(mapped);
+              }
+            }
+          }
+        }
+      }
+
+      for (const rec of matchedRows) {
+        const item = buildPlayableMusicItemFromRecord(rec);
+        if (item) {
+          candidates.push({ record: rec, item });
+        }
+      }
+    };
+
+    try {
+      await Promise.race([
+        (async () => {
+          await queryTableForPlayable('shared_lyrics', primaryCloudTableUnavailable, () => {
+            primaryCloudTableUnavailable = true;
+          });
+          if (candidates.length === 0) {
+            await queryTableForPlayable(
+              'shared_music_lyrics',
+              legacyCloudTableUnavailable,
+              () => {
+                legacyCloudTableUnavailable = true;
+              }
+            );
+          }
+        })(),
+        new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+      ]);
+    } catch {
+      // ignore cloud query failure
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  // 若多条缓存命中，同样按纯音频/避开 MV 排序并轻微倾向调用方指定平台
+  const rankedItems = rankMusicCandidatesForResolution(
+    candidates.map((c) => c.item),
+    {
+      query: recQuery,
+      preferredTitle: recTitle,
+      preferredArtist: recArtist,
+    }
+  );
+  const chosen =
+    (params.preferredPlatform
+      ? rankedItems.find((i) => i.platform === params.preferredPlatform)
+      : undefined) || rankedItems[0];
+
+  if (!chosen) return null;
+
+  const chosenRecord = candidates.find(
+    (c) => c.item.platform === chosen.platform && c.item.id === chosen.id
+  )?.record;
+  if (chosenRecord && chosenRecord.storageOrigin === 'cloud') {
+    void saveLocalLyrics(chosenRecord, { silent: true });
+  }
+
+  return chosen;
 }
 

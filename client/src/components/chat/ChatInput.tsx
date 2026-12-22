@@ -10,7 +10,6 @@ import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import toast from 'react-hot-toast';
 import { Gift, Music2, Send, Mic, Loader2, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon } from 'lucide-react';
-import EmojiPickerReact from 'emoji-picker-react';
 import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
 import { type RoomAiMember } from '../../services/groupAiService';
@@ -124,7 +123,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [inputValue, onTyping, roomId]);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [showTextEmojiPicker, setShowTextEmojiPicker] = useState(false);
+  const [emojiPickerTab, setEmojiPickerTab] = useState<'unicode' | 'stickers'>('unicode');
   const [isTranslating, setIsTranslating] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const [sendAnimation, setSendAnimation] = useState(false);
@@ -156,7 +155,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
   
   const inputRef = useRef<HTMLInputElement>(null);
   const emojiContainerRef = useRef<HTMLDivElement>(null);
-  const textEmojiContainerRef = useRef<HTMLDivElement>(null);
   const personaSwitchRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mentionPanelRef = useRef<HTMLDivElement>(null);
@@ -164,14 +162,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const { keyboardHeight, isKeyboardOpen } = useKeyboardHeight();
 
-  // 点击外部关闭标准表情选择器及自定义表情选择器
+  // 点击外部关闭统一表情面板及角色切换面板
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (emojiContainerRef.current && !emojiContainerRef.current.contains(e.target as Node)) {
         setShowEmojiPicker(false);
-      }
-      if (textEmojiContainerRef.current && !textEmojiContainerRef.current.contains(e.target as Node)) {
-        setShowTextEmojiPicker(false);
       }
       if (personaSwitchRef.current && !personaSwitchRef.current.contains(e.target as Node)) {
         setShowPersonaSwitch(false);
@@ -592,16 +587,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }, 50);
   };
 
-  // 选择标准 Unicode 表情并追加到输入框光标位置 (使用 emoji-picker-react)
-  const handleSelectTextEmoji = (emojiData: any) => {
-    const emoji = emojiData.emoji;
+  // 选择标准 Unicode 表情并追加到输入框光标位置
+  const handleSelectUnicodeEmoji = (emoji: string) => {
     const start = inputRef.current?.selectionStart ?? inputValue.length;
     const end = inputRef.current?.selectionEnd ?? inputValue.length;
     const nextValue = inputValue.slice(0, start) + emoji + inputValue.slice(end);
     setInputValue(nextValue);
-    
-    setShowTextEmojiPicker(false);
-    
+
+    setShowEmojiPicker(false);
+
     setTimeout(() => {
       if (inputRef.current) {
         inputRef.current.focus();
@@ -951,7 +945,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           <span className="text-[11px] font-medium">{t('chat.aiSuggest')}</span>
                         </button>
                         <button
-                          onClick={() => { setShowMoreMenu(false); setShowEmojiPicker(!showEmojiPicker); }}
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            setEmojiPickerTab('stickers');
+                            setShowEmojiPicker((prev) => !(prev && emojiPickerTab === 'stickers'));
+                          }}
                           className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 transition border border-indigo-200/50 dark:border-indigo-700/30"
                         >
                           <Smile className="w-5 h-5 text-indigo-500" />
@@ -1020,7 +1018,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
           {/* 💻 电脑端模式特有的快捷按钮（手机端收纳至“+”工具盘） */}
           {!isMobile && (
             <>
-              {/* 3. AI 建议按钮（💡） */}
+              {/* 3. 灵感回复按钮（✨） */}
               <motion.button
                 type="button"
                 onClick={handleGetSuggest}
@@ -1035,54 +1033,36 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 <Sparkles className="w-5 h-5" />
               </motion.button>
 
-              {/* 4. 标准 Unicode 表情按钮（😊） */}
-              <div className="relative flex-shrink-0" ref={textEmojiContainerRef}>
+              {/* 4. 统一表情包入口（Emoji + 我的表情包） */}
+              <div className="relative flex-shrink-0" ref={emojiContainerRef}>
                 <motion.button
                   type="button"
-                  onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
+                  onClick={() => {
+                    setEmojiPickerTab('unicode');
+                    setShowEmojiPicker((prev) => !prev);
+                  }}
                   whileTap={{ scale: 0.9 }}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${showTextEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-                  title={t('chat.stickers')}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition tour-emoji-standard-btn ${
+                    showEmojiPicker
+                      ? 'text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-900/30'
+                      : 'text-gray-400 hover:text-sky-500 hover:bg-gray-100 dark:hover:bg-gray-800'
+                  }`}
+                  title="表情与自定义表情包"
+                  aria-label="表情与自定义表情包"
                 >
                   <Smile className="w-5 h-5" />
                 </motion.button>
 
                 <AnimatePresence>
-                  {showTextEmojiPicker && (
-                    <motion.div 
-                      initial={{ opacity: 0, y: 20, scale: 0.95 }} 
-                      animate={{ opacity: 1, y: 0, scale: 1 }} 
-                      exit={{ opacity: 0, y: 20, scale: 0.95 }} 
-                      className="absolute bottom-full right-0 mb-2 z-50 shadow-2xl rounded-2xl overflow-hidden"
-                    >
-                      <EmojiPickerReact 
-                        onEmojiClick={handleSelectTextEmoji}
-                        theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
-                      />
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-
-              {/* 4.5. 角色专属贴纸包按钮 */}
-              <div className="relative flex-shrink-0 tour-emoji-custom-btn" ref={emojiContainerRef}>
-                <motion.button
-                  type="button"
-                  onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-                  whileTap={{ scale: 0.9 }}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition ${showEmojiPicker ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-                  title={t('chat.stickers')}
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                </motion.button>
-
-                <AnimatePresence>
                   {showEmojiPicker && (
-                    <motion.div initial={{ opacity: 0, y: 20, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 20, scale: 0.95 }} className="absolute bottom-full left-0 mb-2 z-50">
-                      <EmojiPicker onSelect={handleSelectEmoji} onClose={() => setShowEmojiPicker(false)} />
-                    </motion.div>
+                    <EmojiPicker
+                      key={emojiPickerTab}
+                      initialMode={emojiPickerTab}
+                      isMobile={false}
+                      onSelect={handleSelectEmoji}
+                      onSelectUnicodeEmoji={handleSelectUnicodeEmoji}
+                      onClose={() => setShowEmojiPicker(false)}
+                    />
                   )}
                 </AnimatePresence>
               </div>
@@ -1138,35 +1118,45 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 enterKeyHint="send"
               />
 
-              {/* 手机端输入框内部自带的快速 Emoji 按钮 */}
+              {/* 手机端输入框内部自带的快速统一表情按钮 */}
               {isMobile && (
                 <button
                   type="button"
-                  onClick={() => setShowTextEmojiPicker(!showTextEmojiPicker)}
-                  className="absolute right-2.5 text-gray-400 hover:text-yellow-500 transition p-1"
-                  title="选择表情"
+                  onClick={() => {
+                    if (showEmojiPicker && emojiPickerTab === 'unicode') {
+                      setShowEmojiPicker(false);
+                    } else {
+                      setEmojiPickerTab('unicode');
+                      setShowEmojiPicker(true);
+                    }
+                  }}
+                  className={`absolute right-2.5 transition p-1 ${
+                    showEmojiPicker
+                      ? 'text-sky-500'
+                      : 'text-gray-400 hover:text-sky-500'
+                  }`}
+                  title="表情与自定义表情包"
+                  aria-label="表情与自定义表情包"
                 >
                   <Smile className="w-4 h-4" />
                 </button>
               )}
               
-              {/* AI 建议按钮组（有建议时显示） */}
+              {/* 灵感回复建议按钮组（有建议时显示） */}
               {aiSuggestion && (
                 <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                  {/* 使用建议按钮 */}
                   <button
                     onClick={handleUseSuggestion}
                     className="text-[10px] bg-yellow-100 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300 px-2 py-1 rounded-full hover:bg-yellow-200 transition flex items-center gap-1"
-                    title="使用此建议"
+                    title="采用此灵感回复"
                   >
                     <Sparkles className="w-3 h-3" />
                     使用
                   </button>
-                  {/* 不采用建议按钮 */}
                   <button
                     onClick={handleDismissSuggestion}
                     className="text-[10px] bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 px-2 py-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-600 transition flex items-center gap-1"
-                    title="不采用"
+                    title="忽略"
                   >
                     <X className="w-3 h-3" />
                     忽略
@@ -1175,34 +1165,25 @@ const ChatInput: React.FC<ChatInputProps> = ({
               )}
             </div>
 
-            {/* 手机端下的 Emoji 弹出框 */}
-            {isMobile && showTextEmojiPicker && (
-              <div className="fixed inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-1rem)] max-h-[min(380px,calc(100dvh-5.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col z-[9999] shadow-2xl rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
-                <div className="shrink-0 px-3 py-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center text-xs font-semibold text-gray-500">
-                  <span>表情符号</span>
-                  <button
-                    type="button"
-                    aria-label="关闭表情面板"
-                    onClick={() => setShowTextEmojiPicker(false)}
-                    className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="flex-1 min-h-0 overflow-hidden">
-                  <EmojiPickerReact
-                    onEmojiClick={handleSelectTextEmoji}
-                    width="100%"
-                    height={
-                      typeof window !== 'undefined'
-                        ? Math.min(320, Math.max(180, window.innerHeight - 170))
-                        : 300
-                    }
-                    theme={document.documentElement.classList.contains('dark') ? 'dark' as any : 'light' as any}
+            {/* 手机端统一表情与贴纸弹出框 */}
+            <AnimatePresence>
+              {isMobile && showEmojiPicker && (
+                <>
+                  <div
+                    className="fixed inset-0 z-[9998] bg-slate-950/20"
+                    onClick={() => setShowEmojiPicker(false)}
                   />
-                </div>
-              </div>
-            )}
+                  <EmojiPicker
+                    key={emojiPickerTab}
+                    initialMode={emojiPickerTab}
+                    isMobile
+                    onSelect={handleSelectEmoji}
+                    onSelectUnicodeEmoji={handleSelectUnicodeEmoji}
+                    onClose={() => setShowEmojiPicker(false)}
+                  />
+                </>
+              )}
+            </AnimatePresence>
             
             {/* @ 提及面板 */}
             <AnimatePresence>

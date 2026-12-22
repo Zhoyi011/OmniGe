@@ -207,3 +207,188 @@ export function shouldSuppressForegroundSystemNotification(params: {
   if (params.visibilityState === undefined) return false;
   return params.visibilityState === 'visible';
 }
+
+export const FCM_PUSH_MAX_TARGETS_PER_REQUEST = 20;
+
+const PUSH_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidPushUuid(raw: unknown): raw is string {
+  return typeof raw === 'string' && PUSH_UUID_REGEX.test(raw.trim());
+}
+
+export interface RoomMemberPushRow {
+  user_id?: unknown;
+  status?: unknown;
+}
+
+/**
+ * 从群成员记录中提取需要接收 FCM 推送的目标用户 UUID 列表：
+ * 1) 若记录携带 status 字段，仅保留 active 成员；
+ * 2) 过滤无效 UUID 并自动去重（同一用户可能用多个角色入群）；
+ * 3) 严格排除发送者自身。
+ */
+export function extractRoomPushTargetUserIds(
+  memberRows: ReadonlyArray<RoomMemberPushRow> | null | undefined,
+  senderUserId: string
+): string[] {
+  if (!Array.isArray(memberRows) || memberRows.length === 0) {
+    return [];
+  }
+  const normalizedSender = isValidPushUuid(senderUserId)
+    ? senderUserId.trim().toLowerCase()
+    : '';
+  const uniqueIds = new Set<string>();
+
+  for (const row of memberRows) {
+    if (!row || typeof row !== 'object') continue;
+    if (row.status !== undefined && row.status !== null && String(row.status).trim() !== '') {
+      if (String(row.status).trim().toLowerCase() !== 'active') {
+        continue;
+      }
+    }
+    const rawUserId = typeof row.user_id === 'string' ? row.user_id.trim() : '';
+    if (!isValidPushUuid(rawUserId)) continue;
+    if (normalizedSender && rawUserId.toLowerCase() === normalizedSender) continue;
+    uniqueIds.add(rawUserId);
+  }
+
+  return Array.from(uniqueIds);
+}
+
+/**
+ * send-fcm-push Edge Function 对非 service_role 调用方限制单次最多 20 个 targetUserIds，
+ * 超出时按固定批大小切分，避免群人数 > 20 时触发 400 Too many targets。
+ */
+export function chunkPushTargetUserIds(
+  userIds: readonly string[],
+  maxBatchSize = FCM_PUSH_MAX_TARGETS_PER_REQUEST
+): string[][] {
+  const safeBatchSize =
+    Number.isFinite(maxBatchSize) && maxBatchSize >= 1
+      ? Math.floor(maxBatchSize)
+      : FCM_PUSH_MAX_TARGETS_PER_REQUEST;
+
+  const uniqueValid: string[] = [];
+  const seen = new Set<string>();
+  for (const id of userIds) {
+    const clean = typeof id === 'string' ? id.trim() : '';
+    if (!isValidPushUuid(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueValid.push(clean);
+  }
+
+  const batches: string[][] = [];
+  for (let i = 0; i < uniqueValid.length; i += safeBatchSize) {
+    batches.push(uniqueValid.slice(i, i + safeBatchSize));
+  }
+  return batches;
+}
+
+export interface RoomPushPayloadInput {
+  targetUserIds: string[];
+  roomId: string;
+  roomName?: string | null;
+  messageId?: string | null;
+  senderPersonaId?: string | null;
+  senderName?: string | null;
+  content?: string | null;
+  messageType?: string | null;
+  isAction?: boolean;
+  isAudio?: boolean;
+  audioDuration?: number | null;
+  isEmoji?: boolean;
+  isPat?: boolean;
+}
+
+export interface RoomPushRequestBody {
+  targetUserIds: string[];
+  title: string;
+  body: string;
+  roomId: string;
+  messageId?: string;
+  senderPersonaId?: string;
+  type: 'chat';
+  url: string;
+  tag: string;
+  data: Record<string, string>;
+}
+
+/**
+ * 构造符合 supabase/functions/send-fcm-push 协议的群聊离线推送请求体。
+ */
+export function buildRoomPushRequestBody(
+  input: RoomPushPayloadInput
+): RoomPushRequestBody {
+  const cleanRoomId = input.roomId.trim();
+  const title =
+    (typeof input.roomName === 'string' ? input.roomName.trim() : '').slice(0, 120) ||
+    '万物阁群聊';
+
+  const senderLabel =
+    typeof input.senderName === 'string' ? input.senderName.trim().slice(0, 48) : '';
+  const cleanContent =
+    typeof input.content === 'string' ? input.content.replace(/\s+/g, ' ').trim() : '';
+  const msgType =
+    typeof input.messageType === 'string' ? input.messageType.trim().toLowerCase() : 'text';
+
+  let preview = cleanContent;
+  if (input.isAudio) {
+    const dur =
+      typeof input.audioDuration === 'number' &&
+      Number.isFinite(input.audioDuration) &&
+      input.audioDuration > 0
+        ? ` ${Math.round(input.audioDuration)}″`
+        : '';
+    preview = `[语音消息${dur}]`;
+  } else if (input.isEmoji) {
+    preview = '[表情包]';
+  } else if (input.isPat) {
+    preview = cleanContent || '[拍了拍]';
+  } else if (msgType === 'image') {
+    preview = cleanContent && !cleanContent.startsWith('http') ? `[图片] ${cleanContent}` : '[图片]';
+  } else if (msgType === 'music_card' || msgType === 'music') {
+    preview = '[音乐分享]';
+  } else if (msgType === 'red_packet') {
+    preview = '[红包消息]';
+  } else if (!preview) {
+    preview = '发来一条新消息';
+  }
+
+  let composedBody = preview;
+  if (input.isPat && !senderLabel) {
+    composedBody = preview;
+  } else if (input.isAction && senderLabel) {
+    composedBody = `${senderLabel} ${preview}`;
+  } else if (senderLabel) {
+    composedBody = `${senderLabel}: ${preview}`;
+  }
+
+  const body = composedBody.slice(0, 400) || '点击查看新消息';
+  const messageId =
+    typeof input.messageId === 'string' && input.messageId.trim()
+      ? input.messageId.trim().slice(0, 128)
+      : undefined;
+  const senderPersonaId = isValidPushUuid(input.senderPersonaId)
+    ? input.senderPersonaId.trim()
+    : undefined;
+
+  return {
+    targetUserIds: input.targetUserIds,
+    title,
+    body,
+    roomId: cleanRoomId,
+    ...(messageId ? { messageId } : {}),
+    ...(senderPersonaId ? { senderPersonaId } : {}),
+    type: 'chat',
+    url: `/chat/${encodeURIComponent(cleanRoomId)}`,
+    tag: `room-${cleanRoomId}`,
+    data: {
+      messageType: msgType || 'text',
+      ...(senderLabel ? { senderName: senderLabel } : {}),
+    },
+  };
+}
+

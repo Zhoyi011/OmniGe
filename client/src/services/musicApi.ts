@@ -123,18 +123,22 @@ async function invokeSearchProxy(
 export const musicApi = {
   async searchMusic(
     query: string,
-    platform: 'youtube' | 'bilibili' = 'youtube'
+    platform: 'youtube' | 'bilibili' = 'youtube',
+    options?: { precomputedMeta?: NormalizedTrackMetadata }
   ): Promise<MusicItem[]> {
-    const res = await this.searchMusicWithAi(query, platform);
+    const res = await this.searchMusicWithAi(query, platform, options);
     return res.items;
   },
 
   async searchMusicWithAi(
     query: string,
-    platform: 'youtube' | 'bilibili' = 'youtube'
+    platform: 'youtube' | 'bilibili' = 'youtube',
+    options?: { precomputedMeta?: NormalizedTrackMetadata }
   ): Promise<MusicSearchResponse> {
     const cleanQuery = query.trim();
-    const fallbackMeta = cleanTrackMetadataFallback({ rawQuery: cleanQuery, mode: 'search' });
+    const fallbackMeta =
+      options?.precomputedMeta ||
+      cleanTrackMetadataFallback({ rawQuery: cleanQuery, mode: 'search' });
     if (!cleanQuery) {
       return { items: [], aiMeta: fallbackMeta };
     }
@@ -156,11 +160,10 @@ export const musicApi = {
       }
     }
 
-    // 同步触发 AI 识别标准歌名与原唱（超时或未配密钥无感降级）
-    const aiPromise = normalizeMusicMetadataWithAi(
-      { rawQuery: cleanQuery, mode: 'search' },
-      3200
-    );
+    // 同步触发 AI 识别标准歌名与原唱（若调用方已传入 precomputedMeta，如 AI 推荐曲目，直接跳过重复 AI 请求以节省 Token）
+    const aiPromise = options?.precomputedMeta
+      ? Promise.resolve(options.precomputedMeta)
+      : normalizeMusicMetadataWithAi({ rawQuery: cleanQuery, mode: 'search' }, 3200);
     const primarySearchPromise = invokeSearchProxy(cleanQuery, platform).catch((err) => {
       return { error: err } as { error: unknown };
     });
@@ -208,7 +211,7 @@ export const musicApi = {
       throw primaryErr instanceof Error ? primaryErr : new Error('音乐搜索服务暂不可用');
     }
 
-    // P3：优先排序已有本地/云端保存歌词的候选歌曲（纯缓存查询，绝不触发 AI）
+    // 优先匹配并置顶已有本地/云端保存歌词的候选歌曲（繁简归一化+频道兜底），组内原唱/纯音频优先于 MV
     const lyricsHits = await batchCheckSavedLyrics(merged);
     const enriched = merged.map((item, idx) => {
       const hit = lyricsHits.get(idx);
@@ -221,7 +224,14 @@ export const musicApi = {
         : item;
     });
 
-    return { items: sortMusicSearchItemsByLyrics(enriched), aiMeta };
+    return {
+      items: sortMusicSearchItemsByLyrics(enriched, {
+        query: cleanQuery,
+        preferredTitle: aiMeta.standardTitle,
+        preferredArtist: aiMeta.originalArtist,
+      }),
+      aiMeta,
+    };
   },
 
   async getBilibiliInfo(videoId: string): Promise<VideoInfoResponse> {

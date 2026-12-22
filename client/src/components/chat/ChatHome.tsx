@@ -39,6 +39,7 @@ import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/p
 import { smartConvert } from '../../services/translateApi';
 import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
 import { parseReplyPreview } from '../../utils/replyPreview';
+import { buildSpeakerAwareSuggestContext } from '../../utils/replySuggestHelpers';
 import MusicSearchModal from './MusicSearchModal';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
 import { musicApi } from '../../services/musicApi';
@@ -1852,10 +1853,10 @@ const ChatHome = () => {
       content: (
         <div className="text-left leading-relaxed">
           <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-1.5">
-            AI 台词灵感助手
+            灵感回复助手
           </h4>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            结合上文与人设一键生成台词建议；输入 @AI角色名 还能直接召唤群内 AI 伙伴读上下文接戏！
+            结合上文与当前身份（角色说 / 本人说）一键生成自然回复；输入 @AI角色名 还能直接召唤群内 AI 伙伴接戏！
           </p>
         </div>
       ),
@@ -2357,7 +2358,7 @@ const ChatHome = () => {
     }
   }, []);
 
-  // ========== 🧠 生成 AI 建议 ==========
+  // ========== 🧠 生成灵感回复 ==========
   const handleGenerateSuggest = useCallback(async () => {
     if (!selectedRoom || isGeneratingSuggest) {
       if (!selectedRoom) toast.error('请先选择一个聊天室');
@@ -2367,43 +2368,55 @@ const ChatHome = () => {
     const runSuggest = async () => {
       setIsGeneratingSuggest(true);
       try {
-        const recentMessages: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }> = 
-          messages.slice(-15).map(msg => ({
-            role: msg.personaId?._id === selectedPersona?._id ? ('user' as const) : ('other' as const),
-            content: msg.content,
-            personaName: msg.personaId?.displayName || msg.personaId?.name || '用户',
+        const styleProfile = buildSpeakerAwareSuggestContext({
+          messages,
+          speakerMode,
+          currentUserId: user?._id || user?.uid,
+          currentUserName: user?.displayName || user?.username,
+          selectedPersona,
+        });
+
+        const recentMessages: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }> =
+          styleProfile.transcript.map((entry) => ({
+            role: entry.isOwnIdentity ? ('user' as const) : ('other' as const),
+            content: entry.text,
+            personaName: entry.speakerLabel,
           }));
-        
-        const result = await aiApi.getSuggest(selectedRoom._id, recentMessages);
-        
+
+        const result = await aiApi.getSuggest(
+          selectedRoom._id,
+          recentMessages,
+          styleProfile
+        );
+
         if (result.success && result.suggestion) {
           setAiSuggestion(result.suggestion);
-          toast.success('AI 已生成建议，点击"使用建议"填入输入框', { duration: 3000 });
+          toast.success('灵感回复已生成，点击"使用"填入输入框', { duration: 3000 });
           setTimeout(() => {
             setAiSuggestion(null);
           }, 8000);
         } else {
-          toast.error('生成建议失败，请稍后再试');
+          toast.error('生成灵感回复失败，请稍后再试');
         }
       } catch (err: any) {
         if (err instanceof ByokRequiredError) {
           openQuickByok({
-            reason: '生成接戏灵感需先配置个人 AI API Key（仅消耗个人额度）',
+            reason: '生成灵感回复需先配置个人 AI API Key（仅消耗个人额度）',
             onSuccess: () => {
               void runSuggest();
             },
           });
           return;
         }
-        console.error('生成建议失败:', err);
-        toast.error(err?.message || '生成建议失败，请稍后再试');
+        console.error('生成灵感回复失败:', err);
+        toast.error(err?.message || '生成灵感回复失败，请稍后再试');
       } finally {
         setIsGeneratingSuggest(false);
       }
     };
 
     await runSuggest();
-  }, [selectedRoom, messages, selectedPersona, isGeneratingSuggest, openQuickByok]);
+  }, [selectedRoom, messages, speakerMode, user, selectedPersona, isGeneratingSuggest, openQuickByok]);
 
   const handleClearSuggestion = useCallback(() => {
     setAiSuggestion(null);

@@ -16,6 +16,9 @@ import {
   VERSION_JSON_FETCH_TIMEOUT_MS,
   buildCacheBustedUrl,
   compareSemver,
+  computeVersionCodeFromSemver,
+  extractGitHubRepoFromUrl,
+  isCrossOriginGitHubReleaseDownloadUrl,
   isUpdateAvailable,
   normalizeReleaseNotes,
   normalizeVersion,
@@ -24,6 +27,7 @@ import {
   parseSnoozedVersionsStorage,
   parseVersionJsonManifest,
   resolvePlatformUpdateAction,
+  resolveVersionCheckUrl,
   sanitizeHttpUrl,
   shouldAutoPresentUpdatePrompt,
   type NormalizedVersionManifest,
@@ -209,7 +213,8 @@ export function getConfiguredVersionJsonUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env.VITE_VERSION_JSON_URL as string | undefined) || ''
       : '';
-  return sanitizeHttpUrl(raw) || '';
+  const baseOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  return resolveVersionCheckUrl(raw, baseOrigin) || '';
 }
 
 function mapReleaseAssets(assets: GitHubReleaseAsset[] = []): ReleaseAssetMap {
@@ -439,11 +444,16 @@ export async function checkForAppUpdate(
   const runtimeVersion = await getRuntimeAppVersionInfo();
   const platform = getRuntimePlatform();
   const os = getOS();
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
   const customVersionJsonUrl = getConfiguredVersionJsonUrl();
-  const repo = getConfiguredGitHubRepo();
+  const repo = getConfiguredGitHubRepo() || extractGitHubRepoFromUrl(customVersionJsonUrl);
   const hasRepo = Boolean(repo && repo.includes('/'));
+  const skipCrossOriginGitHubVersionJson = Boolean(
+    customVersionJsonUrl &&
+      isCrossOriginGitHubReleaseDownloadUrl(customVersionJsonUrl, currentOrigin)
+  );
 
-  if (!customVersionJsonUrl && !hasRepo) {
+  if ((!customVersionJsonUrl || skipCrossOriginGitHubVersionJson) && !hasRepo) {
     return {
       status: 'unconfigured',
       source: 'none',
@@ -474,8 +484,9 @@ export async function checkForAppUpdate(
     };
   }
 
-  // 1. 若显式配置了独立的 version.json 镜像地址，优先直连拉取
-  if (customVersionJsonUrl) {
+  // 1. 仅对支持同源或非 GitHub 302 下载重定向的自定义 version.json 地址发起直连，
+  // 避免浏览器/WebView 裸请求 github.com/.../releases/.../version.json 触发 CORS + ERR_FAILED 302 报错
+  if (customVersionJsonUrl && !skipCrossOriginGitHubVersionJson) {
     try {
       const rawJson = await fetchJsonWithTimeout<unknown>(customVersionJsonUrl, {
         timeoutMs: UPDATE_CHECK_TIMEOUT_MS,
@@ -563,8 +574,12 @@ export async function checkForAppUpdate(
     const assets = mapReleaseAssets(release.assets);
     const releasePageUrl = sanitizeHttpUrl(release.html_url) || `https://github.com/${repo}/releases`;
 
-    // 2a. 若最新 Release 附带 version.json，进一步拉取以读取 versionCode / forceUpdate / urls 等完整字段
-    if (assets.versionJson) {
+    // 2a. 仅当 version.json 产物地址不属于跨域 GitHub Release 302 下载链接时才额外拉取，
+    // 否则直接使用 api.github.com 返回的权威 Release 元数据，彻底避免控制台 CORS / 302 报错
+    if (
+      assets.versionJson &&
+      !isCrossOriginGitHubReleaseDownloadUrl(assets.versionJson, currentOrigin)
+    ) {
       try {
         const rawVersionJson = await fetchJsonWithTimeout<unknown>(assets.versionJson, {
           timeoutMs: VERSION_JSON_FETCH_TIMEOUT_MS,
@@ -605,11 +620,12 @@ export async function checkForAppUpdate(
       }
     }
 
-    // 2b. 回退使用 GitHub Release API 自身的 tag_name / body / assets
+    // 2b. 使用 GitHub Release API 自身的 tag_name / body / assets（支持跨域且无 302 拦截）
     const fallbackVer = normalizeVersion(release.tag_name || release.name || runtimeVersion.version);
     const fallbackNotes = normalizeReleaseNotes(release.body);
     const fallbackManifest: NormalizedVersionManifest = {
       version: fallbackVer,
+      versionCode: computeVersionCodeFromSemver(fallbackVer) || undefined,
       tag: release.tag_name,
       publishedAt: release.published_at || undefined,
       releaseNotes: fallbackNotes.text,

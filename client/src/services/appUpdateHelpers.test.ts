@@ -4,6 +4,8 @@ import {
   buildCacheBustedUrl,
   compareSemver,
   computeVersionCodeFromSemver,
+  extractGitHubRepoFromUrl,
+  isCrossOriginGitHubReleaseDownloadUrl,
   isUpdateAvailable,
   normalizeReleaseNotes,
   parseSemver,
@@ -11,6 +13,7 @@ import {
   parseSnoozedVersionsStorage,
   parseVersionJsonManifest,
   resolvePlatformUpdateAction,
+  resolveVersionCheckUrl,
   shouldAutoPresentUpdatePrompt,
 } from './appUpdateHelpers.ts';
 
@@ -284,3 +287,70 @@ test('resolvePlatformUpdateAction selects platform-matched actions for Web, PWA,
   assert.equal(mac.kind, 'desktop-download');
   assert.equal(mac.primaryUrl, base.assets.dmg);
 });
+
+test('extractGitHubRepoFromUrl, resolveVersionCheckUrl, and isCrossOriginGitHubReleaseDownloadUrl prevent CORS 302 fetches', () => {
+  assert.equal(
+    extractGitHubRepoFromUrl('https://github.com/Zhoyi011/OmniGe/releases/latest/download/version.json'),
+    'Zhoyi011/OmniGe'
+  );
+  assert.equal(
+    extractGitHubRepoFromUrl('https://github.com/Zhoyi011/OmniGe/releases/download/v1.1.1/version.json'),
+    'Zhoyi011/OmniGe'
+  );
+  assert.equal(
+    extractGitHubRepoFromUrl('https://api.github.com/repos/Zhoyi011/OmniGe/releases/latest'),
+    'Zhoyi011/OmniGe'
+  );
+  assert.equal(extractGitHubRepoFromUrl('https://github.com/settings/tokens'), '');
+
+  assert.equal(
+    resolveVersionCheckUrl('/version.json', 'https://omnige.ai.studio'),
+    'https://omnige.ai.studio/version.json'
+  );
+  assert.equal(resolveVersionCheckUrl('//evil.example/version.json', 'https://omnige.ai.studio'), undefined);
+
+  assert.equal(
+    isCrossOriginGitHubReleaseDownloadUrl(
+      'https://github.com/Zhoyi011/OmniGe/releases/latest/download/version.json',
+      'https://omnige.ai.studio'
+    ),
+    true
+  );
+  assert.equal(
+    isCrossOriginGitHubReleaseDownloadUrl(
+      'https://github.com/Zhoyi011/OmniGe/releases/download/v1.1.1/version.json',
+      'http://localhost:3000'
+    ),
+    true
+  );
+  assert.equal(
+    isCrossOriginGitHubReleaseDownloadUrl(
+      'https://release-assets.githubusercontent.com/github-production-release-asset/123/version.json',
+      'https://omnige.ai.studio'
+    ),
+    true
+  );
+  // GitHub REST API、同源托管及自定义镜像支持跨域，不应拦截
+  assert.equal(
+    isCrossOriginGitHubReleaseDownloadUrl(
+      'https://api.github.com/repos/Zhoyi011/OmniGe/releases/latest',
+      'https://omnige.ai.studio'
+    ),
+    false
+  );
+  assert.equal(
+    isCrossOriginGitHubReleaseDownloadUrl(
+      'https://omnige.ai.studio/version.json',
+      'https://omnige.ai.studio'
+    ),
+    false
+  );
+  assert.equal(
+    isCrossOriginGitHubReleaseDownloadUrl(
+      'https://cdn.omnige.example/releases/version.json',
+      'https://omnige.ai.studio'
+    ),
+    false
+  );
+});
+

@@ -3,9 +3,13 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPushNavigationTarget,
+  buildRoomPushRequestBody,
+  chunkPushTargetUserIds,
   createNotificationDeduplicator,
   extractPushDedupeKey,
+  extractRoomPushTargetUserIds,
   isAndroidCapacitorPlatform,
+  isValidPushUuid,
   normalizeFcmToken,
   sanitizeDeviceId,
   shouldSuppressForegroundSystemNotification,
@@ -96,3 +100,104 @@ describe('deduplication and token hygiene', () => {
     );
   });
 });
+
+describe('group chat FCM push helpers', () => {
+  const senderId = '11111111-1111-4111-8111-111111111111';
+  const targetA = '22222222-2222-4222-8222-222222222222';
+  const targetB = '33333333-3333-4333-8333-333333333333';
+  const roomId = '44444444-4444-4444-8444-444444444444';
+  const personaId = '55555555-5555-4555-8555-555555555555';
+
+  test('extractRoomPushTargetUserIds excludes sender, deduplicates personas, and filters non-active rows', () => {
+    assert.equal(isValidPushUuid(senderId), true);
+    assert.equal(isValidPushUuid('not-a-uuid'), false);
+
+    const targets = extractRoomPushTargetUserIds(
+      [
+        { user_id: senderId.toUpperCase(), status: 'active' },
+        { user_id: targetA, status: 'active' },
+        { user_id: targetA, status: 'active' },
+        { user_id: targetB },
+        { user_id: '66666666-6666-4666-8666-666666666666', status: 'left' },
+        { user_id: 'bad-id', status: 'active' },
+      ],
+      senderId
+    );
+    assert.deepEqual(targets, [targetA, targetB]);
+  });
+
+  test('chunkPushTargetUserIds splits targets into max-20 batches for Edge Function limits', () => {
+    const ids = Array.from({ length: 45 }, (_, idx) => {
+      const suffix = String(idx + 1).padStart(12, '0');
+      return `aaaaaaaa-aaaa-4aaa-8aaa-${suffix}`;
+    });
+    const batches = chunkPushTargetUserIds(ids);
+    assert.deepEqual(
+      batches.map((b) => b.length),
+      [20, 20, 5]
+    );
+    assert.deepEqual(chunkPushTargetUserIds([]), []);
+  });
+
+  test('buildRoomPushRequestBody formats text, audio, emoji, image, action, and truncates body cleanly', () => {
+    const textPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      roomName: '星海酒馆',
+      messageId: 'msg-1',
+      senderPersonaId: personaId,
+      senderName: '白术',
+      content: '今晚一起看流星吗？',
+    });
+    assert.deepEqual(textPayload, {
+      targetUserIds: [targetA],
+      title: '星海酒馆',
+      body: '白术: 今晚一起看流星吗？',
+      roomId,
+      messageId: 'msg-1',
+      senderPersonaId: personaId,
+      type: 'chat',
+      url: `/chat/${roomId}`,
+      tag: `room-${roomId}`,
+      data: {
+        messageType: 'text',
+        senderName: '白术',
+      },
+    });
+
+    const audioPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: '白术',
+      isAudio: true,
+      audioDuration: 12.6,
+    });
+    assert.equal(audioPayload.body, '白术: [语音消息 13″]');
+
+    const emojiPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: '白术',
+      isEmoji: true,
+    });
+    assert.equal(emojiPayload.body, '白术: [表情包]');
+
+    const imgPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: '白术',
+      messageType: 'image',
+      content: 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg',
+    });
+    assert.equal(imgPayload.body, '白术: [图片]');
+
+    const longPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: '白术',
+      content: '字'.repeat(500),
+    });
+    assert.equal(longPayload.body.length, 400);
+  });
+});
+

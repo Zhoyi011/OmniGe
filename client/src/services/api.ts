@@ -35,6 +35,13 @@ import {
 } from '../utils/personaNumber';
 import type { MediaModerationStatus, ModeratedImageItem } from './moderationService';
 import type { SpeechStyleConfig } from '../types/ai';
+import { recordClientLog } from './clientLogService';
+import {
+  buildRoomPushRequestBody,
+  chunkPushTargetUserIds,
+  extractRoomPushTargetUserIds,
+  isValidPushUuid,
+} from './fcmPushHelpers';
 
 export type { SpeechStyleConfig };
 
@@ -894,6 +901,152 @@ export const postApi = {
 const MESSAGE_SELECT =
   '*, personas:persona_id(id, name, display_name, avatar_url, role_mode, category, ai_origin, instance_number, same_name_number, equipped, level, title)';
 
+async function dispatchGroupMessageFcmPush(params: {
+  roomId: string;
+  senderUserId: string;
+  senderPersonaId?: string | null;
+  senderName?: string | null;
+  messageId?: string | null;
+  content: string;
+  messageType?: string;
+  isAction?: boolean;
+  isAudio?: boolean;
+  audioDuration?: number;
+  isEmoji?: boolean;
+  isPat?: boolean;
+}): Promise<void> {
+  if (!isValidPushUuid(params.roomId) || !isValidPushUuid(params.senderUserId)) {
+    return;
+  }
+
+  try {
+    const [membersRes, roomRes] = await Promise.all([
+      supabase
+        .from('room_members')
+        .select('user_id, status')
+        .eq('room_id', params.roomId)
+        .eq('status', 'active'),
+      supabase
+        .from('rooms')
+        .select('name, title')
+        .eq('id', params.roomId)
+        .maybeSingle(),
+    ]);
+
+    if (membersRes.error) {
+      const msg = membersRes.error.message || '读取群成员失败';
+      console.warn('[FCM] 群聊推送读取活跃成员失败（不阻断消息发送）', {
+        roomId: params.roomId,
+        error: msg,
+      });
+      recordClientLog({
+        level: 'warn',
+        module: 'fcmPush',
+        message: `群聊推送读取活跃成员失败：${msg}`,
+        meta: { roomId: params.roomId, messageId: params.messageId },
+      });
+      return;
+    }
+
+    const targetUserIds = extractRoomPushTargetUserIds(
+      (membersRes.data as Array<{ user_id?: unknown; status?: unknown }> | null) || [],
+      params.senderUserId
+    );
+
+    if (targetUserIds.length === 0) {
+      console.info('[FCM] 群聊消息无其他活跃成员，跳过 send-fcm-push', {
+        roomId: params.roomId,
+        messageId: params.messageId,
+      });
+      return;
+    }
+
+    const roomRow = roomRes.data as { name?: string | null; title?: string | null } | null;
+    const roomName = (roomRow?.title || roomRow?.name || '').trim() || '万物阁群聊';
+    const batches = chunkPushTargetUserIds(targetUserIds);
+
+    const results = await Promise.allSettled(
+      batches.map((batchIds) =>
+        supabase.functions.invoke('send-fcm-push', {
+          body: buildRoomPushRequestBody({
+            ...params,
+            targetUserIds: batchIds,
+            roomName,
+          }),
+        })
+      )
+    );
+
+    const errors: string[] = [];
+    let totalSent = 0;
+    let totalFailed = 0;
+
+    for (const outcome of results) {
+      if (outcome.status === 'rejected') {
+        errors.push(
+          outcome.reason instanceof Error
+            ? outcome.reason.message
+            : String(outcome.reason || 'invoke rejected')
+        );
+        continue;
+      }
+      const { data, error } = outcome.value;
+      if (error) {
+        errors.push(error.message || 'send-fcm-push returned error');
+        continue;
+      }
+      const rec = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+      if (rec) {
+        totalSent += Number(rec.sent ?? 0) || 0;
+        totalFailed += Number(rec.failed ?? 0) || 0;
+      }
+    }
+
+    if (errors.length > 0) {
+      console.warn('[FCM] send-fcm-push 调用异常（不阻断消息发送）', {
+        roomId: params.roomId,
+        messageId: params.messageId,
+        targetCount: targetUserIds.length,
+        errors,
+      });
+      recordClientLog({
+        level: 'warn',
+        module: 'fcmPush',
+        message: '群聊消息触发 send-fcm-push 失败',
+        meta: {
+          roomId: params.roomId,
+          messageId: params.messageId,
+          targetCount: targetUserIds.length,
+          errors,
+        },
+      });
+      return;
+    }
+
+    console.info('[FCM] send-fcm-push 已触发', {
+      roomId: params.roomId,
+      messageId: params.messageId,
+      targetCount: targetUserIds.length,
+      batchCount: batches.length,
+      sent: totalSent,
+      failed: totalFailed,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn('[FCM] 群聊触发推送流程异常（已降级忽略）', {
+      roomId: params.roomId,
+      messageId: params.messageId,
+      error: message,
+    });
+    recordClientLog({
+      level: 'warn',
+      module: 'fcmPush',
+      message: `群聊触发推送异常：${message}`,
+      meta: { roomId: params.roomId, messageId: params.messageId },
+    });
+  }
+}
+
 export const roomApi = {
   getRooms: async (_signal?: AbortSignal) => {
     const user = await requireAuthUser();
@@ -1466,6 +1619,44 @@ export const roomApi = {
     if (typeof window !== 'undefined' && /^[0-9a-f-]{36}$/i.test(roomId)) {
       window.dispatchEvent(new CustomEvent('omnige:room-message-sent', { detail: msg }));
     }
+
+    if (isValidPushUuid(roomId)) {
+      const metaAiName =
+        typeof options?.metadata?.aiPersonaName === 'string'
+          ? options.metadata.aiPersonaName.trim()
+          : '';
+      const pushSenderName =
+        resolvedAiPersonaId && metaAiName
+          ? metaAiName
+          : resolvedSpeakMode === 'self'
+            ? String(
+                (user.user_metadata as Record<string, unknown> | undefined)?.username ||
+                  msg.sender?.username ||
+                  '群成员'
+              ).trim()
+            : personaDisplayName || personaName
+              ? formatPersonaNameWithNumber(
+                  String(personaDisplayName || personaName),
+                  typeof personaInstanceNumber === 'number' ? personaInstanceNumber : null
+                )
+              : '群成员';
+
+      void dispatchGroupMessageFcmPush({
+        roomId,
+        senderUserId: user.id,
+        senderPersonaId: validatedPersonaId,
+        senderName: pushSenderName,
+        messageId: msg._id,
+        content: cleanContent,
+        messageType: options?.type || 'text',
+        isAction: Boolean(options?.isAction),
+        isAudio: Boolean(options?.isAudio),
+        audioDuration: options?.audioDuration,
+        isEmoji: Boolean(options?.isEmoji),
+        isPat: Boolean(options?.isPat),
+      });
+    }
+
     return { success: true, message: msg };
   },
 
@@ -1957,29 +2148,52 @@ export interface AIStatusResponse {
 export const aiApi = {
   getSuggest: async (
     _roomId?: string,
-    recentMessages?: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }>
+    recentMessages?: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }>,
+    styleProfile?: import('../utils/replySuggestHelpers').SpeakerStyleProfile
   ): Promise<AISuggestResponse> => {
     await requireAuthUser();
-    const transcript = (recentMessages || [])
-      .slice(-12)
-      .map((m) => `${m.personaName || m.role}: ${m.content}`)
-      .join('\n');
+    const {
+      buildInspirationReplyPrompts,
+      sanitizeSuggestedReply,
+    } = await import('../utils/replySuggestHelpers');
 
-    const prompt = transcript
-      ? `以下是当前群聊的最近对话：\n${transcript}\n\n请以自然、有画面感的口吻（可附带简短 *动作描写*）为我提供一条 60 字以内的下一句接戏建议，只输出建议正文，不要附加解释。`
-      : '请结合当前角色扮演情境，生成一条自然简洁、可附带简短 *动作描写* 的 60 字以内开场建议，只输出建议正文。';
+    let systemPrompt =
+      '你是万物阁（OmniGe）的群聊「灵感回复」助手，请根据上下文给出简短、自然、像真人聊天的中文回复建议。';
+    let prompt = '';
+    const speakerMode = styleProfile?.speakerMode || 'character';
+
+    if (styleProfile) {
+      const built = buildInspirationReplyPrompts(styleProfile);
+      systemPrompt = built.systemPrompt;
+      prompt = built.userPrompt;
+    } else {
+      const transcript = (recentMessages || [])
+        .slice(-12)
+        .map((m) => `${m.personaName || m.role}: ${m.content}`)
+        .join('\n');
+      prompt = transcript
+        ? `以下是当前群聊的最近对话：\n${transcript}\n\n请紧接上下文给出一条简短、自然、像真人聊天的中文回复建议（25字以内，不要硬塞动作描写），只输出正文。`
+        : '请生成一条简短、自然、像真人刚进群打招呼或接话的中文开场回复（20字以内），只输出正文。';
+    }
 
     const { invokeAiProxy } = await import('../utils/aiProxyClient');
     const res = await invokeAiProxy({
       byokOnly: true,
-      systemPrompt: '你是万物阁（OmniGe）的群聊对戏灵感助手，请完全依据上下文提供自然贴合的中文接戏台词建议。',
+      temperature: 0.7,
+      systemPrompt,
       messages: [{ role: 'user', content: prompt }],
     });
 
+    const cleanReply = sanitizeSuggestedReply(
+      res.reply,
+      speakerMode,
+      styleProfile?.speakerName
+    );
+
     return {
       success: true,
-      suggestion: res.reply.trim(),
-      messageCount: recentMessages?.length || 0,
+      suggestion: cleanReply,
+      messageCount: styleProfile?.transcript.length || recentMessages?.length || 0,
       model: res.model,
       usedBYOK: res.usedByok,
     };
