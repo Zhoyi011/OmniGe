@@ -24,10 +24,19 @@ interface MaintenanceSchedule {
   isExecuted: boolean;
   repeatWeekly: boolean;
   repeatDays: number[];
+  timeZone?: string;
   note: string;
   createdBy: { username: string };
   createdAt: string;
 }
+
+const getLocalTimeZone = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  } catch {
+    return 'Asia/Shanghai';
+  }
+};
 
 const MaintenanceScheduler: React.FC = () => {
   const [schedules, setSchedules] = useState<MaintenanceSchedule[]>([]);
@@ -151,8 +160,14 @@ const MaintenanceScheduler: React.FC = () => {
       return;
     }
 
+    if (formData.repeatWeekly && formData.repeatDays.length === 0) {
+      toast.error('启用每周重复时请至少选择一个星期');
+      return;
+    }
+
     const startIso = formData.startTime.toISOString();
     const endIso = formData.endTime.toISOString();
+    const timeZone = getLocalTimeZone();
 
     try {
       let next: MaintenanceSchedule[];
@@ -167,6 +182,7 @@ const MaintenanceScheduler: React.FC = () => {
                 message: formData.message,
                 repeatWeekly: formData.repeatWeekly,
                 repeatDays: formData.repeatDays,
+                timeZone,
                 note: formData.note,
               }
             : s
@@ -176,7 +192,7 @@ const MaintenanceScheduler: React.FC = () => {
         toast.success('计划已更新并同步至云端');
       } else {
         const newSchedule: MaintenanceSchedule = {
-          _id: `sched-${Date.now()}`,
+          _id: `sched-${crypto.randomUUID?.() || Date.now()}`,
           name: formData.name,
           startTime: startIso,
           endTime: endIso,
@@ -185,6 +201,7 @@ const MaintenanceScheduler: React.FC = () => {
           isExecuted: false,
           repeatWeekly: formData.repeatWeekly,
           repeatDays: formData.repeatDays,
+          timeZone,
           note: formData.note,
           createdBy: { username: '管理员' },
           createdAt: new Date().toISOString(),

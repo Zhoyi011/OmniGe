@@ -37,9 +37,10 @@ DECLARE
   v_is_executed BOOLEAN;
   v_item_id TEXT;
 
-  v_now_utc TIMESTAMP;
-  v_start_utc TIMESTAMP;
-  v_end_utc TIMESTAMP;
+  v_now_local TIMESTAMP;
+  v_start_local TIMESTAMP;
+  v_end_local TIMESTAMP;
+  v_tz TEXT;
   v_now_dow INT;
   v_prev_dow INT;
   v_start_tod INTERVAL;
@@ -60,9 +61,10 @@ BEGIN
     v_items := v_schedules_raw -> 'items';
   END IF;
 
-  SELECT COALESCE(value, '{}'::jsonb) INTO v_maint
+  SELECT value INTO v_maint
   FROM public.system_settings
   WHERE key = 'maintenance';
+  v_maint := COALESCE(v_maint, '{}'::jsonb);
 
   v_maint_enabled := COALESCE((v_maint ->> 'enabled')::BOOLEAN, false);
   v_maint_source := COALESCE(v_maint ->> 'source', '');
@@ -72,11 +74,6 @@ BEGIN
     CASE WHEN v_maint ? 'exemptAdmin' THEN (v_maint ->> 'exemptAdmin')::BOOLEAN ELSE NULL END,
     true
   );
-
-  v_now_utc := p_now AT TIME ZONE 'UTC';
-  v_now_dow := EXTRACT(DOW FROM v_now_utc)::INT;
-  v_prev_dow := (v_now_dow + 6) % 7;
-  v_now_tod := v_now_utc - date_trunc('day', v_now_utc);
 
   FOR v_item IN SELECT value FROM jsonb_array_elements(v_items)
   LOOP
@@ -88,6 +85,17 @@ BEGIN
     v_repeat_weekly := COALESCE((v_item ->> 'repeatWeekly')::BOOLEAN, false);
     v_repeat_days := COALESCE(v_item -> 'repeatDays', '[]'::jsonb);
 
+    v_tz := NULLIF(BTRIM(COALESCE(v_item ->> 'timeZone', '')), '');
+    IF v_tz IS NOT NULL THEN
+      SELECT name INTO v_tz FROM pg_timezone_names WHERE name = v_tz LIMIT 1;
+    END IF;
+    v_tz := COALESCE(v_tz, 'Asia/Shanghai');
+
+    v_now_local := p_now AT TIME ZONE v_tz;
+    v_now_dow := EXTRACT(DOW FROM v_now_local)::INT;
+    v_prev_dow := (v_now_dow + 6) % 7;
+    v_now_tod := v_now_local - date_trunc('day', v_now_local);
+
     BEGIN
       v_start_ts := (v_item ->> 'startTime')::TIMESTAMPTZ;
       v_end_ts := (v_item ->> 'endTime')::TIMESTAMPTZ;
@@ -98,42 +106,42 @@ BEGIN
 
     IF v_is_active AND v_start_ts IS NOT NULL AND v_end_ts IS NOT NULL AND v_end_ts > v_start_ts THEN
       IF v_repeat_weekly AND jsonb_typeof(v_repeat_days) = 'array' AND jsonb_array_length(v_repeat_days) > 0 THEN
-        v_start_utc := v_start_ts AT TIME ZONE 'UTC';
-        v_end_utc := v_end_ts AT TIME ZONE 'UTC';
+        v_start_local := v_start_ts AT TIME ZONE v_tz;
+        v_end_local := v_end_ts AT TIME ZONE v_tz;
         v_duration := v_end_ts - v_start_ts;
-        v_start_tod := v_start_utc - date_trunc('day', v_start_utc);
-        v_end_tod := v_end_utc - date_trunc('day', v_end_utc);
+        v_start_tod := v_start_local - date_trunc('day', v_start_local);
+        v_end_tod := v_end_local - date_trunc('day', v_end_local);
         v_cross_midnight := v_duration < INTERVAL '24 hours' AND v_end_tod < v_start_tod;
 
         IF NOT v_cross_midnight THEN
           SELECT EXISTS (
             SELECT 1 FROM jsonb_array_elements_text(v_repeat_days) AS d(val)
-            WHERE d.val::INT = v_now_dow
+            WHERE d.val ~ '^[0-6]$' AND d.val::INT = v_now_dow
           ) INTO v_day_matches;
 
           IF v_day_matches AND v_now_tod >= v_start_tod AND v_now_tod <= (v_start_tod + LEAST(v_duration, INTERVAL '23 hours 59 minutes')) THEN
             v_in_window := true;
-            v_candidate_end := (date_trunc('day', v_now_utc) + v_start_tod + LEAST(v_duration, INTERVAL '23 hours 59 minutes')) AT TIME ZONE 'UTC';
+            v_candidate_end := (date_trunc('day', v_now_local) + v_start_tod + LEAST(v_duration, INTERVAL '23 hours 59 minutes')) AT TIME ZONE v_tz;
           END IF;
         ELSE
-          -- 跨零点窗口（例如 UTC 23:30 - 01:00）
+          -- 跨零点窗口（例如本地 23:30 - 次日 01:00）
           SELECT EXISTS (
             SELECT 1 FROM jsonb_array_elements_text(v_repeat_days) AS d(val)
-            WHERE d.val::INT = v_now_dow
+            WHERE d.val ~ '^[0-6]$' AND d.val::INT = v_now_dow
           ) INTO v_day_matches;
 
           IF v_day_matches AND v_now_tod >= v_start_tod THEN
             v_in_window := true;
-            v_candidate_end := (date_trunc('day', v_now_utc) + v_start_tod + v_duration) AT TIME ZONE 'UTC';
+            v_candidate_end := (date_trunc('day', v_now_local) + v_start_tod + v_duration) AT TIME ZONE v_tz;
           ELSE
             SELECT EXISTS (
               SELECT 1 FROM jsonb_array_elements_text(v_repeat_days) AS d(val)
-              WHERE d.val::INT = v_prev_dow
+              WHERE d.val ~ '^[0-6]$' AND d.val::INT = v_prev_dow
             ) INTO v_day_matches;
 
             IF v_day_matches AND v_now_tod <= v_end_tod THEN
               v_in_window := true;
-              v_candidate_end := (date_trunc('day', v_now_utc) + v_end_tod) AT TIME ZONE 'UTC';
+              v_candidate_end := (date_trunc('day', v_now_local) + v_end_tod) AT TIME ZONE v_tz;
             END IF;
           END IF;
         END IF;
@@ -163,7 +171,7 @@ BEGIN
       INSERT INTO public.system_settings (key, value, updated_at)
       VALUES (
         'maintenance',
-        v_maint || jsonb_build_object(
+        COALESCE(v_maint, '{}'::jsonb) || jsonb_build_object(
           'enabled', true,
           'message', COALESCE(NULLIF(BTRIM(v_matched_item ->> 'message'), ''), '系统正在按计划维护中，请稍后再试。'),
           'estimatedEnd', v_matched_end,

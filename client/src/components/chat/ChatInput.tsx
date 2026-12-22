@@ -8,9 +8,8 @@ import { useResponsive } from '../../hooks/useResponsive';
 import type { Persona } from '../../services/api';
 import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
-import { RedPacketModal } from '../redpacket/RedPacketModal';
 import toast from 'react-hot-toast';
-import { Gift, Music2, Send, Mic, Loader2, Coins, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon } from 'lucide-react';
+import { Gift, Music2, Send, Mic, Loader2, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon } from 'lucide-react';
 import EmojiPickerReact from 'emoji-picker-react';
 import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
@@ -138,9 +137,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
   // 更多菜单状态
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   
-  // 礼物/红包相关状态
+  // 礼物相关状态
   const [showGiftModal, setShowGiftModal] = useState(false);
-  const [showRedPacketModal, setShowRedPacketModal] = useState(false);
   const [selectedItemForGift, setSelectedItemForGift] = useState<{ id: string; name: string; image: string; price: number } | null>(null);
   const [userItems, setUserItems] = useState<any[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
@@ -623,12 +621,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
     setShowMoreMenu(false);
     loadUserItems();
     setShowGiftModal(true);
-  };
-
-  // 打开发红包弹窗
-  const handleOpenRedPacket = () => {
-    setShowMoreMenu(false);
-    setShowRedPacketModal(true);
   };
 
   // 打开音乐搜索
@@ -1325,16 +1317,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
           loadUserItems();
         }}
       />
-
-      {/* 红包弹窗 */}
-      {roomId && (
-        <RedPacketModal
-          isOpen={showRedPacketModal}
-          onClose={() => setShowRedPacketModal(false)}
-          roomId={roomId}
-          onSuccess={() => setShowRedPacketModal(false)}
-        />
-      )}
 
       {/* 隐藏的图片上传选择器 */}
       <input

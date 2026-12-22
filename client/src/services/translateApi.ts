@@ -190,7 +190,7 @@ export const translateApi = {
       byokOnly: true,
       temperature: 0.2,
       systemPrompt,
-      userPrompt: cleanText,
+      messages: [{ role: 'user', content: cleanText }],
     });
 
     const translated = (reply || '').trim();
