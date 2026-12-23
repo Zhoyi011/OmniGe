@@ -61,9 +61,9 @@ function buildCorsHeaders(req: Request): Record<string, string> {
 }
 //请勿更改以下模型
 const MODEL_FALLBACK_CHAIN = [
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
   'gemini-4-hydrogen',
 ] as const;
 
