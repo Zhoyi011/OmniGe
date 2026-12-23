@@ -1470,7 +1470,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ...raw,
           videoUrl: canonicalUrl || raw.videoUrl,
         };
-        nextQueue = upsertTrackIntoQueue(nextQueue, normalized, buildTrackKey).queue;
+        nextQueue = upsertTrackIntoQueue<GlobalMusicTrack>(nextQueue, normalized, buildTrackKey).queue;
       }
       return nextQueue;
     });
@@ -1917,7 +1917,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ytAutoplayGraceExtCountRef.current = 0;
       setHasConfirmedRemotePlay(false);
 
-      const queueResult = upsertTrackIntoQueue(trackQueueRef.current, track, buildTrackKey);
+      const queueResult = upsertTrackIntoQueue<GlobalMusicTrack>(trackQueueRef.current, track, buildTrackKey);
       trackQueueRef.current = queueResult.queue;
       currentQueueIndexRef.current = queueResult.index;
       setTrackQueue(queueResult.queue);

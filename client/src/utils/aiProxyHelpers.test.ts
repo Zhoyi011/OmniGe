@@ -4,9 +4,13 @@ import {
   classifyQuotaError,
   createSerializedRateLimitedRunner,
   extractConsumerProjectNumber,
+  extractUpstreamQuotaDetails,
   formatAiRateLimitMessage,
   maskKeyHint,
   parseRetryAfterMs,
+  parseRetryDelayStringMs,
+  sanitizeDiagnosticText,
+  shouldFallbackToNextModelOnRateLimit,
   shouldRetryGroupAiRateLimit,
 } from './aiProxyHelpers.ts';
 
@@ -163,3 +167,177 @@ test('createSerializedRateLimitedRunner runs first call immediately and spaces s
   assert.deepEqual(order, ['start-1', 'end-1', 'start-2', 'end-2']);
   assert.deepEqual(sleeps, [3500]);
 });
+
+test('parseRetryDelayStringMs parses Google RetryInfo durations and clamps values', () => {
+  assert.equal(parseRetryDelayStringMs('12s'), 12000);
+  assert.equal(parseRetryDelayStringMs('7.5s'), 7500);
+  assert.equal(parseRetryDelayStringMs('800ms'), 800);
+  assert.equal(parseRetryDelayStringMs('99s', 30000), 30000);
+  assert.equal(parseRetryDelayStringMs('invalid'), null);
+});
+
+test('extractUpstreamQuotaDetails and classifyQuotaError distinguish structured zero_limit and rpd from generic rpm', () => {
+  const dailyModelError = {
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'Resource has been exhausted (e.g. check quota).',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+              quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+              quotaDimensions: { model: 'gemini-3.6-flash', location: 'global' },
+              quotaValue: '20',
+            },
+          ],
+        },
+        {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '18s',
+        },
+      ],
+    },
+  };
+  const dailyDetails = extractUpstreamQuotaDetails(dailyModelError);
+  assert.equal(dailyDetails.upstreamStatus, 'RESOURCE_EXHAUSTED');
+  assert.equal(dailyDetails.quotaId, 'GenerateRequestsPerDayPerProjectPerModel-FreeTier');
+  assert.equal(dailyDetails.quotaValue, '20');
+  assert.equal(dailyDetails.retryDelayMs, 18000);
+  assert.equal(dailyDetails.isModelScoped, true);
+  assert.equal(dailyDetails.isProjectWideLimit, false);
+  assert.equal(classifyQuotaError(dailyModelError.error.message, dailyDetails), 'rpd');
+  assert.equal(
+    parseRetryAfterMs({ retryDelayMs: dailyDetails.retryDelayMs, message: dailyModelError.error.message }),
+    18000
+  );
+
+  const zeroLimitError = {
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'Quota exceeded.',
+      details: [
+        {
+          violations: [
+            {
+              quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+              quotaDimensions: { model: 'gemini-3.6-flash' },
+              quotaValue: '0',
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const zeroDetails = extractUpstreamQuotaDetails(zeroLimitError);
+  assert.equal(classifyQuotaError(zeroLimitError.error.message, zeroDetails), 'zero_limit');
+  assert.equal(
+    shouldFallbackToNextModelOnRateLimit({ status: 429, quotaKind: 'zero_limit', details: zeroDetails }),
+    true
+  );
+
+  const billingDisabledError = {
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'Resource exhausted',
+      details: [
+        {
+          reason: 'BILLING_DISABLED',
+          metadata: { consumer: 'projects/421319023723' },
+        },
+      ],
+    },
+  };
+  const billingDetails = extractUpstreamQuotaDetails(billingDisabledError);
+  assert.equal(billingDetails.projectNumber, '421319023723');
+  assert.equal(billingDetails.isBillingDisabled, true);
+  assert.equal(classifyQuotaError(billingDisabledError.error.message, billingDetails), 'zero_limit');
+  assert.equal(
+    shouldFallbackToNextModelOnRateLimit({ status: 429, quotaKind: 'zero_limit', details: billingDetails }),
+    false
+  );
+});
+
+test('shouldFallbackToNextModelOnRateLimit blocks explicit project-wide limits without model scope', () => {
+  const projectWide = extractUpstreamQuotaDetails({
+    error: {
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'Project quota exhausted',
+      details: [
+        {
+          violations: [
+            {
+              quotaId: 'TotalRequestsPerProjectPerMinute',
+              quotaValue: '100',
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(projectWide.isModelScoped, false);
+  assert.equal(projectWide.isProjectWideLimit, true);
+  assert.equal(
+    shouldFallbackToNextModelOnRateLimit({ status: 429, quotaKind: 'rpm', details: projectWide }),
+    false
+  );
+});
+
+test('sanitizeDiagnosticText redacts API keys and truncates oversized messages', () => {
+  const secret = 'AIzaSyFakeTestSecretKey987654321';
+  const raw = `Error calling https://example.com?key=${secret} with ${secret}`;
+  const cleaned = sanitizeDiagnosticText(raw, secret, 120);
+  assert.ok(!cleaned.includes(secret));
+  assert.ok(cleaned.includes('[REDACTED_KEY]'));
+});
+
+test('shouldRetryGroupAiRateLimit skips blind retry when server already fell back or retryAfterMs is absent', () => {
+  assert.deepEqual(
+    shouldRetryGroupAiRateLimit({
+      quotaKind: 'rpm',
+      attempt: 0,
+      maxRetries: 1,
+      retryAfterMs: 5000,
+      fallbackAttemptsCount: 2,
+      requireRetryAfter: true,
+    }),
+    { retry: false, waitMs: 0 }
+  );
+  assert.deepEqual(
+    shouldRetryGroupAiRateLimit({
+      quotaKind: 'rpm',
+      attempt: 0,
+      maxRetries: 1,
+      retryAfterMs: null,
+      fallbackAttemptsCount: 1,
+      requireRetryAfter: true,
+    }),
+    { retry: false, waitMs: 0 }
+  );
+  assert.deepEqual(
+    shouldRetryGroupAiRateLimit({
+      quotaKind: 'unknown',
+      attempt: 0,
+      maxRetries: 1,
+      retryAfterMs: null,
+    }),
+    { retry: false, waitMs: 0 }
+  );
+  assert.deepEqual(
+    shouldRetryGroupAiRateLimit({
+      quotaKind: 'rpm',
+      attempt: 0,
+      maxRetries: 1,
+      retryAfterMs: 4000,
+      fallbackAttemptsCount: 1,
+      requireRetryAfter: true,
+    }),
+    { retry: true, waitMs: 4000 }
+  );
+});
+
+

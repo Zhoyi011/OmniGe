@@ -58,6 +58,11 @@ import {
 } from '../../utils/userStatus';
 import { useAppData } from '../../contexts/AppDataContext';
 import PendingPersonaReviewPanel from '../persona/PendingPersonaReviewPanel';
+import PersonaAppealReviewPanel from '../persona/PersonaAppealReviewPanel';
+import { personaManagementApi } from '../../services/personaManagementApi';
+import { isPlatformSuperAdminOrOwner } from '../../utils/personaManagementHelpers';
+import { recordClientLog } from '../../services/clientLogService';
+import { extractSupabaseErrorInfo } from '../../utils/adminErrorHelpers';
 import MaintenanceControl from './MaintenanceControl';
 import MaintenanceScheduler from './MaintenanceScheduler';
 import ClientLogsPanel from './ClientLogsPanel';
@@ -123,7 +128,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const currentRole = userInfo?.role || 'user';
   const currentUserId = userInfo?._id || '';
   const isOwner = currentRole === 'owner';
-  const isSuperOrOwner = currentRole === 'owner' || currentRole === 'super_admin';
+  const isSuperOrOwner = isPlatformSuperAdminOrOwner(currentRole);
 
   const [activeTab, setActiveTab] = useState<AdminModuleTab>(initialTab);
 
@@ -156,9 +161,11 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const [freezing, setFreezing] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
 
-  // Pending Personas review
+  // Pending Personas review & Appeals
   const [pendingPersonas, setPendingPersonas] = useState<Persona[]>([]);
   const [pendingPersonasLoading, setPendingPersonasLoading] = useState(false);
+  const [personasSubTab, setPersonasSubTab] = useState<'pending' | 'appeals'>('pending');
+  const [pendingAppealsCount, setPendingAppealsCount] = useState<number>(0);
 
   // Reports review
   const [reports, setReports] = useState<ReportItem[]>([]);
@@ -382,7 +389,15 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     } finally {
       setPendingPersonasLoading(false);
     }
-  }, []);
+    if (isSuperOrOwner) {
+      try {
+        const appeals = await personaManagementApi.getPersonaAppeals('pending');
+        setPendingAppealsCount(appeals.length);
+      } catch {
+        // 迁移未执行时静默忽略，避免阻断原有角色审核列表
+      }
+    }
+  }, [isSuperOrOwner]);
 
   const loadReports = useCallback(async (status: 'pending' | 'resolved' | 'dismissed' | 'all') => {
     setReportsLoading(true);
@@ -433,12 +448,35 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     if (u.role === newRole) return;
     setUpdatingRoleId(u._id);
     try {
-      await adminApi.updateUserRole(u._id, newRole);
-      setUsers((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item)));
-      setAllUsersCache((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: newRole } : item)));
-      toast.success(`已将 ${u.username} 的身份更新为 ${getRoleDisplayMeta(newRole).label}`);
+      const res = await adminApi.updateUserRole(u._id, newRole);
+      const finalRole = res.user?.role || newRole;
+      setUsers((prev) => prev.map((item) => (item._id === u._id ? { ...item, role: finalRole } : item)));
+      setAllUsersCache((prev) =>
+        prev.map((item) => (item._id === u._id ? { ...item, role: finalRole } : item))
+      );
+      toast.success(`已将 ${u.username} 的身份更新为 ${getRoleDisplayMeta(finalRole).label}`);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '更新角色等级失败');
+      const info = extractSupabaseErrorInfo(err, '更新角色等级失败');
+      console.error('[AdminWorkbench.handleRoleChange] failed:', info);
+      recordClientLog({
+        level: 'error',
+        module: 'AdminWorkbench.handleRoleChange',
+        message: info.debugSummary,
+        meta: {
+          targetUserId: u._id,
+          targetUsername: u.username,
+          fromRole: u.role,
+          toRole: newRole,
+          code: info.code,
+          details: info.details,
+          hint: info.hint,
+        },
+      });
+      const userMessage =
+        info.code && !info.message.includes(info.code)
+          ? `${info.message} (${info.code})`
+          : info.message;
+      toast.error(userMessage);
     } finally {
       setUpdatingRoleId(null);
     }
@@ -675,7 +713,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   return (
     <div
       data-unified-ui="true"
-      className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row overflow-x-hidden"
+      className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row overflow-x-clip"
     >
       {/* 桌面端左侧固定侧边栏 */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-[100dvh] bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-r border-slate-200/80 dark:border-slate-800">
@@ -1278,13 +1316,59 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
             </div>
           )}
 
-          {/* ==================== 2.5 角色审核 ==================== */}
+          {/* ==================== 2.5 角色审核与角色申诉 ==================== */}
           {activeTab === 'personas' && (
-            <PendingPersonaReviewPanel
-              pendingPersonas={pendingPersonas}
-              loading={pendingPersonasLoading}
-              onReviewed={loadPendingPersonas}
-            />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2">
+                <button
+                  type="button"
+                  onClick={() => setPersonasSubTab('pending')}
+                  className={`min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    personasSubTab === 'pending'
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  待审角色（{pendingPersonas.length || stats?.pendingPersonas || 0}）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPersonasSubTab('appeals')}
+                  data-testid="admin-persona-appeals-tab"
+                  className={`min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                    personasSubTab === 'appeals'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>角色申诉</span>
+                  {pendingAppealsCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        personasSubTab === 'appeals'
+                          ? 'bg-white/25 text-white'
+                          : 'bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-200'
+                      }`}
+                    >
+                      {pendingAppealsCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {personasSubTab === 'pending' ? (
+                <PendingPersonaReviewPanel
+                  pendingPersonas={pendingPersonas}
+                  loading={pendingPersonasLoading}
+                  onReviewed={loadPendingPersonas}
+                />
+              ) : (
+                <PersonaAppealReviewPanel
+                  isSuperAdminOrOwner={isSuperOrOwner}
+                  onPendingCountChange={setPendingAppealsCount}
+                />
+              )}
+            </div>
           )}
 
           {/* ==================== 2.6 举报审核 ==================== */}

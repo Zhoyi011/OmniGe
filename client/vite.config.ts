@@ -129,9 +129,22 @@ export default defineConfig(({ mode }) => {
       outDir: 'dist',
       sourcemap: false,
       chunkSizeWarningLimit: 2000,
+      modulePreload: {
+        resolveDependencies: (_filename, deps) =>
+          deps.filter(
+            (dep) =>
+              !/(?:^|\/)(?:rtc-vendor|qrcode-vendor|tour-vendor|widgets-vendor)-/.test(
+                dep
+              )
+          ),
+      },
       rollupOptions: {
         output: {
           manualChunks(id) {
+            // 将 Vite 预加载运行时工具固定放入基础核心包，避免被 Rollup 塞进懒加载重包
+            if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) {
+              return 'react-vendor';
+            }
             if (!id.includes('node_modules')) return undefined;
             if (/[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) {
               return 'react-vendor';
@@ -139,25 +152,31 @@ export default defineConfig(({ mode }) => {
             if (id.includes('@supabase/')) {
               return 'supabase-vendor';
             }
-            if (id.includes('framer-motion')) {
+            if (/[\\/]node_modules[\\/]framer-motion[\\/]/.test(id)) {
               return 'motion-vendor';
             }
-            if (id.includes('three') || id.includes('@react-three/')) {
-              return 'three-vendor';
-            }
-            if (id.includes('livekit-client') || id.includes('@livekit/') || id.includes('agora-rtc-sdk-ng')) {
+            if (/[\\/]node_modules[\\/]agora-rtc-sdk-ng[\\/]/.test(id)) {
               return 'rtc-vendor';
             }
-            if (id.includes('firebase')) {
-              return 'firebase-vendor';
+            if (/[\\/]node_modules[\\/](?:html5-qrcode|qrcode\.react)[\\/]/.test(id)) {
+              return 'qrcode-vendor';
             }
-            if (id.includes('phaser')) {
-              return 'phaser-vendor';
+            if (/[\\/]node_modules[\\/](?:react-joyride|react-floater|popper\.js)[\\/]/.test(id)) {
+              return 'tour-vendor';
             }
-            if (id.includes('emoji-picker-react') || id.includes('react-datepicker') || id.includes('swiper')) {
+            if (id.includes('@tanstack/')) {
+              return 'query-vendor';
+            }
+            if (/[\\/]node_modules[\\/](?:opencc-js|markdown-it|bad-words)[\\/]/.test(id)) {
+              return 'text-vendor';
+            }
+            if (/[\\/]node_modules[\\/](?:emoji-picker-react|react-datepicker|swiper)[\\/]/.test(id)) {
               return 'widgets-vendor';
             }
-            if (id.includes('lucide-react') || id.includes('@radix-ui/') || id.includes('react-hot-toast')) {
+            if (
+              /[\\/]node_modules[\\/](?:lucide-react|react-hot-toast)[\\/]/.test(id) ||
+              id.includes('@radix-ui/')
+            ) {
               return 'ui-vendor';
             }
             return undefined;
@@ -185,8 +204,8 @@ export default defineConfig(({ mode }) => {
           name: '万物阁 - 角色扮演聊天室',
           short_name: '万物阁',
           description: '沉浸式二次元 AI 角色扮演聊天与陪伴社区，遇见无限可能的自己。',
-          theme_color: '#121212',
-          background_color: '#121212',
+          theme_color: '#0f172a',
+          background_color: '#0f172a',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -224,7 +243,15 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          globIgnores: [
+            'assets/rtc-vendor-*.js',
+            'assets/text-vendor-*.js',
+            'assets/qrcode-vendor-*.js',
+            'assets/widgets-vendor-*.js',
+            'assets/tour-vendor-*.js',
+            'screenshot/**',
+          ],
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           importScripts: ['/sw-notifications.js'],
@@ -234,6 +261,36 @@ export default defineConfig(({ mode }) => {
             {
               urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname === '/version.json',
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin &&
+                /^\/assets\/(?:rtc|text|qrcode|widgets|tour)-vendor-.*\.js$/.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'lazy-vendor-cache',
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/screenshot/'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'portal-screenshots-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

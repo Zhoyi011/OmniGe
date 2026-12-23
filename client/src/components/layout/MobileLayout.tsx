@@ -1,5 +1,5 @@
 // client/src/components/layout/MobileLayout.tsx
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { authApi, type User, type Persona } from '../../services/api';
@@ -12,13 +12,17 @@ import toast from 'react-hot-toast';
 import { useAFK } from '../../contexts/AFKContext';
 import { useFriend } from '../../contexts/FriendContext';
 import { useI18n } from '../../i18n/I18nContext';
-import AddFriendModal from '../friends/AddFriendModal';
-import FriendList from '../friends/FriendList';
-import FriendRequests from '../friends/FriendRequests';
-import MailboxModal from '../common/MailboxModal';
-import PrivateChat from '../chat/PrivateChat';
-import { QRCodeScannerModal } from '../qrcode/QRCodeScannerModal';
-import { QRCodeGeneratorModal } from '../qrcode/QRCodeGeneratorModal';
+import {
+  LazyAddFriendModal,
+  LazyFriendList,
+  LazyFriendRequests,
+  LazyPrivateChat,
+  LazyMailboxModal,
+  LazyQRCodeScannerModal,
+  LazyQRCodeGeneratorModal,
+  prefetchRoute,
+  qrScannerModule,
+} from '../../routes/lazyPages';
 import {
   Users,
   UserPlus,
@@ -342,12 +346,6 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             badgeText: MOXIANGGE_META.shortBadge,
           },
           {
-            icon: <Sparkles className="w-4 h-4" />,
-            label: t('nav.tianyige'),
-            action: 'tianyige',
-            color: 'from-sky-500 to-indigo-500',
-          },
-          {
             icon: <ShoppingBag className="w-4 h-4" />,
             label: t('nav.shopTitle'),
             action: 'shop',
@@ -440,9 +438,6 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         case 'novel':
           openMoXiangGe();
           break;
-        case 'tianyige':
-          navigate('/tianyige');
-          break;
         case 'voiceRooms':
           navigate('/voice-rooms');
           break;
@@ -477,14 +472,14 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
     >
       {/* 顶部弹性导航栏 (紧凑单排，不遮挡内容) */}
       <header className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 z-20 shadow-sm shadow-sky-900/5">
-        <div className="flex items-center justify-between px-3 py-1.5 min-h-[48px]">
+        <div className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 min-h-[48px]">
           <div className="flex items-center gap-1.5 min-w-0">
             <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-6 h-6 shrink-0" />
-            <h1 className="text-sm font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent whitespace-nowrap">
+            <h1 className="text-sm font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent whitespace-nowrap truncate">
               {t('common.appName')}
             </h1>
             {currentPersona && !isKeyboardOpen && (
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[84px] sm:max-w-[140px]">
+              <span className="hidden min-[420px]:inline text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[84px] sm:max-w-[140px]">
                 · {displayName}
               </span>
             )}
@@ -495,6 +490,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             <button
               type="button"
               onClick={() => setShowQRScanner(true)}
+              onTouchStart={() => void qrScannerModule.preload()}
+              onMouseEnter={() => void qrScannerModule.preload()}
               className="tour-qr-scanner min-w-[40px] min-h-[40px] flex items-center justify-center text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-slate-800 rounded-xl transition"
               title={t('nav.qrScanTitle')}
               aria-label={t('nav.qrScan')}
@@ -515,6 +512,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             <button
               type="button"
               onClick={() => navigate('/voice-rooms')}
+              onTouchStart={() => prefetchRoute('/voice-rooms')}
+              onMouseEnter={() => prefetchRoute('/voice-rooms')}
               className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition ${
                 location.pathname === '/voice-rooms' || location.pathname.startsWith('/voice-room/')
                   ? 'text-violet-500 bg-violet-100 dark:bg-violet-900/30'
@@ -529,6 +528,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             <button
               type="button"
               onClick={() => navigate('/music-pavilion')}
+              onTouchStart={() => prefetchRoute('/music-pavilion')}
+              onMouseEnter={() => prefetchRoute('/music-pavilion')}
               className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition ${
                 location.pathname === '/music-pavilion' || location.pathname.startsWith('/music-pavilion/')
                   ? 'text-indigo-500 bg-indigo-100 dark:bg-indigo-900/30'
@@ -622,6 +623,15 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
                   key={tab.id}
                   type="button"
                   onClick={() => handleTabChange(tab)}
+                  onTouchStart={() => {
+                    if (!tab.external) prefetchRoute(tab.path);
+                  }}
+                  onMouseEnter={() => {
+                    if (!tab.external) prefetchRoute(tab.path);
+                  }}
+                  onFocus={() => {
+                    if (!tab.external) prefetchRoute(tab.path);
+                  }}
                   title={tab.external ? `${tab.name} · ${MOXIANGGE_META.badge}` : tab.name}
                   className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition ${
                     active
@@ -770,12 +780,16 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         )}
       </AnimatePresence>
 
-      {/* 弹窗 */}
-      <AddFriendModal
-        isOpen={showAddFriendModal}
-        onClose={() => setShowAddFriendModal(false)}
-        availablePersonas={personasList}
-      />
+      {/* 按需懒加载弹窗（未打开时不拉取 html5-qrcode / qrcode.react 等重型分包） */}
+      {showAddFriendModal && (
+        <Suspense fallback={null}>
+          <LazyAddFriendModal
+            isOpen={showAddFriendModal}
+            onClose={() => setShowAddFriendModal(false)}
+            availablePersonas={personasList}
+          />
+        </Suspense>
+      )}
 
       <AnimatePresence>
         {showFriendList && (
@@ -790,13 +804,15 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md h-[84dvh] sm:h-[min(560px,85dvh)] flex flex-col bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom)]"
             >
-              <FriendList
-                onSelectFriend={(id) => {
-                  setShowFriendList(false);
-                  navigate(`/private-chat/${id}`);
-                }}
-                onClose={() => setShowFriendList(false)}
-              />
+              <Suspense fallback={null}>
+                <LazyFriendList
+                  onSelectFriend={(id) => {
+                    setShowFriendList(false);
+                    navigate(`/private-chat/${id}`);
+                  }}
+                  onClose={() => setShowFriendList(false)}
+                />
+              </Suspense>
             </motion.div>
           </div>
         )}
@@ -815,53 +831,71 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md h-[84dvh] sm:h-[min(540px,85dvh)] flex flex-col bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom)]"
             >
-              <FriendRequests
-                onClose={() => setShowFriendRequests(false)}
-                onAccept={(pid) => {
-                  setShowFriendRequests(false);
-                  if (pid) navigate(`/private-chat/${pid}`);
-                }}
-                onMessage={(pid) => {
-                  setShowFriendRequests(false);
-                  if (pid) navigate(`/private-chat/${pid}`);
-                }}
-              />
+              <Suspense fallback={null}>
+                <LazyFriendRequests
+                  onClose={() => setShowFriendRequests(false)}
+                  onAccept={(pid) => {
+                    setShowFriendRequests(false);
+                    if (pid) navigate(`/private-chat/${pid}`);
+                  }}
+                  onMessage={(pid) => {
+                    setShowFriendRequests(false);
+                    if (pid) navigate(`/private-chat/${pid}`);
+                  }}
+                />
+              </Suspense>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      <PrivateChat
-        isOpen={!!selectedPrivateChat}
-        onClose={() => setSelectedPrivateChat(null)}
-        targetPersonaId={selectedPrivateChat?.id || ''}
-        targetPersonaName={selectedPrivateChat?.name || ''}
-        targetPersonaAvatar={selectedPrivateChat?.avatar}
-        targetPersonaNumber={selectedPrivateChat?.number}
-      />
+      {selectedPrivateChat && (
+        <Suspense fallback={null}>
+          <LazyPrivateChat
+            isOpen={!!selectedPrivateChat}
+            onClose={() => setSelectedPrivateChat(null)}
+            targetPersonaId={selectedPrivateChat.id}
+            targetPersonaName={selectedPrivateChat.name}
+            targetPersonaAvatar={selectedPrivateChat.avatar}
+            targetPersonaNumber={selectedPrivateChat.number}
+          />
+        </Suspense>
+      )}
 
-      <MailboxModal isOpen={showMailboxModal} onClose={() => setShowMailboxModal(false)} />
+      {showMailboxModal && (
+        <Suspense fallback={null}>
+          <LazyMailboxModal isOpen={showMailboxModal} onClose={() => setShowMailboxModal(false)} />
+        </Suspense>
+      )}
 
-      <QRCodeScannerModal
-        isOpen={showQRScanner}
-        onClose={() => setShowQRScanner(false)}
-        currentUser={userData}
-        onScanSuccess={(result) => {
-          if (result.redirectUrl) {
-            navigate(result.redirectUrl);
-          }
-        }}
-        onRequireAuth={() => {
-          const redirectParam = encodeURIComponent(location.pathname + location.search);
-          navigate(`/login?redirect=${redirectParam}`);
-        }}
-      />
+      {showQRScanner && (
+        <Suspense fallback={null}>
+          <LazyQRCodeScannerModal
+            isOpen={showQRScanner}
+            onClose={() => setShowQRScanner(false)}
+            currentUser={userData}
+            onScanSuccess={(result) => {
+              if (result.redirectUrl) {
+                navigate(result.redirectUrl);
+              }
+            }}
+            onRequireAuth={() => {
+              const redirectParam = encodeURIComponent(location.pathname + location.search);
+              navigate(`/login?redirect=${redirectParam}`);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <QRCodeGeneratorModal
-        isOpen={showQRGenerator}
-        onClose={() => setShowQRGenerator(false)}
-        defaultType="APP_SHARE"
-      />
+      {showQRGenerator && (
+        <Suspense fallback={null}>
+          <LazyQRCodeGeneratorModal
+            isOpen={showQRGenerator}
+            onClose={() => setShowQRGenerator(false)}
+            defaultType="APP_SHARE"
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

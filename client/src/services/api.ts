@@ -4,24 +4,14 @@
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import {
   getFastAuthUser,
-  getSupabaseKeepaliveCredentials,
   isSupabaseConfigured,
-  mapSupabaseUserToAppUser,
   signInWithIdentifierPassword,
   supabase,
 } from '../lib/supabase';
 import {
-  getCloudinaryConfig,
-  uploadAvatarToCloudinary,
-  uploadPostImageToCloudinary,
-} from './cloudinaryUpload';
-import {
-  mapDbFeedback,
   mapDbMessage,
   mapDbPersona,
-  mapDbPost,
   mapDbRoom,
-  mapDbVoiceRoom,
 } from './mappers';
 import { personaApi } from './personaApi';
 import { translateApi } from './translateApi';
@@ -77,115 +67,8 @@ export async function request<T>(
   throw new Error('传统服务端 REST 接口已下线，请改用 Supabase 服务方法');
 }
 
-// ========== Cloudinary 无签名直传 API ==========
-export const uploadApi = {
-  uploadUserAvatar: async (
-    file: File | Blob | string
-  ): Promise<{ success: boolean; avatar: string; publicId?: string; message: string }> => {
-    const result = await uploadAvatarToCloudinary(file, 'user');
-    try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        await supabase.from('profiles').update({ avatar_url: result.url }).eq('id', user.id);
-      }
-    } catch {
-      // 允许单独预览上传
-    }
-    return {
-      success: true,
-      avatar: result.url,
-      publicId: result.publicId,
-      message: '头像已上传至云端',
-    };
-  },
-
-  deleteUserAvatar: async (): Promise<{ success: boolean; message: string }> => {
-    const user = await requireAuthUser();
-    const { error } = await supabase.from('profiles').update({ avatar_url: '' }).eq('id', user.id);
-    if (error) throw error;
-    return { success: true, message: '已恢复默认头像' };
-  },
-
-  uploadPersonaAvatar: async (
-    personaId: string,
-    file: File | Blob | string
-  ): Promise<{ success: boolean; avatar: string; publicId?: string; message: string }> => {
-    const result = await uploadAvatarToCloudinary(file, 'persona');
-    if (
-      personaId &&
-      personaId !== 'temp' &&
-      personaId !== 'room' &&
-      /^[0-9a-f-]{36}$/i.test(personaId)
-    ) {
-      await supabase.from('personas').update({ avatar_url: result.url }).eq('id', personaId);
-    }
-    return {
-      success: true,
-      avatar: result.url,
-      publicId: result.publicId,
-      message: '角色头像已上传至云端',
-    };
-  },
-
-  deletePersonaAvatar: async (personaId: string): Promise<{ success: boolean; message: string }> => {
-    if (/^[0-9a-f-]{36}$/i.test(personaId)) {
-      const { error } = await supabase
-        .from('personas')
-        .update({ avatar_url: '' })
-        .eq('id', personaId);
-      if (error) throw error;
-    }
-    return { success: true, message: '已重置角色头像' };
-  },
-
-  uploadPostImage: async (
-    file: File | Blob | string
-  ): Promise<{ success: boolean; url: string; publicId?: string; message: string }> => {
-    const result = await uploadPostImageToCloudinary(file);
-    return {
-      success: true,
-      url: result.url,
-      publicId: result.publicId,
-      message: '配图已上传至云端',
-    };
-  },
-
-  uploadAudio: async (
-    audioBlob: Blob
-  ): Promise<{ success: boolean; url: string; message: string }> => {
-    const { cloudName, uploadPreset } = getCloudinaryConfig();
-    const formData = new FormData();
-    formData.append('file', audioBlob, `voice-${Date.now()}.webm`);
-    formData.append('upload_preset', uploadPreset);
-    formData.append('folder', 'omnige/audio');
-
-    const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
-      method: 'POST',
-      body: formData,
-    });
-    const payload = (await response.json().catch(() => ({}))) as {
-      secure_url?: string;
-      url?: string;
-      error?: { message?: string };
-    };
-    const url = payload.secure_url || payload.url || '';
-    if (!response.ok || !url) {
-      throw new Error(payload.error?.message || '语音消息上传失败');
-    }
-    return {
-      success: true,
-      url,
-      message: '语音已上传至云端',
-    };
-  },
-
-  deleteAudio: async (_audioUrl: string): Promise<{ success: boolean; message: string }> => ({
-    success: true,
-    message: '已移除语音消息',
-  }),
-};
+// ========== Cloudinary 无签名直传 API（已拆分至 ./uploadApi） ==========
+export { uploadApi } from './uploadApi';
 
 // ========== 类型定义 ==========
 export interface ReferralRecord {
@@ -357,6 +240,9 @@ export interface ReplyToInfo {
   senderInstanceNumber?: number | null;
   senderSameNameNumber?: number;
   isAi?: boolean;
+  type?: string;
+  moderationStatus?: MediaModerationStatus;
+  metadata?: Record<string, unknown>;
 }
 
 export interface Message {
@@ -393,6 +279,8 @@ export interface Message {
     };
     level?: number;
     title?: string;
+    roomRole?: string;
+    roomTitle?: string;
   };
   userId: {
     _id: string;
@@ -424,6 +312,7 @@ export interface Persona {
   name: string;
   displayName?: string;
   description: string;
+  bio?: string;
   avatar?: string;
   tags: string[];
   status: 'pending' | 'approved' | 'rejected';
@@ -451,6 +340,14 @@ export interface Persona {
   };
   createdAt: string;
   reviewComment?: string;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  reviewer?: {
+    _id: string;
+    username: string;
+    displayName?: string;
+    avatar?: string;
+  } | null;
   homepage?: {
     background?: string;
     intro?: string;
@@ -514,59 +411,7 @@ export interface CreateInviteResponse {
   maxUses?: number;
 }
 
-export interface PostComment {
-  _id: string;
-  postId: string;
-  userId: string;
-  content: string;
-  createdAt: string;
-  personaId?: {
-    _id: string;
-    name: string;
-    displayName?: string;
-    avatar?: string;
-    avatarFrame?: string | null;
-    category?: 'public' | 'original' | 'ai';
-    roleMode?: 'normal' | 'oc';
-    aiOrigin?: 'public' | 'original' | null;
-    instanceNumber?: number | null;
-    sameNameNumber?: number;
-  };
-}
-
-export interface Post {
-  _id: string;
-  content: string;
-  images?: string[];
-  imageItems?: ModeratedImageItem[];
-  moderationStatus?: MediaModerationStatus;
-  moderationMeta?: Record<string, unknown>;
-  userId: {
-    _id: string;
-    username: string;
-    avatar?: string;
-  };
-  personaId?: {
-    _id: string;
-    name: string;
-    displayName?: string;
-    avatar?: string;
-    avatarFrame?: string;
-    equipped?: { avatarFrame?: string | { name?: string; image?: string } };
-    category?: 'public' | 'original' | 'ai';
-    roleMode?: 'normal' | 'oc';
-    aiOrigin?: 'public' | 'original' | null;
-    instanceNumber?: number | null;
-    sameNameNumber?: number | null;
-  };
-  likes: string[];
-  likeCount: number;
-  commentCount: number;
-  isLiked?: boolean;
-  createdAt: string;
-  updatedAt: string;
-  isDeleted?: boolean;
-}
+export type { PostComment, Post } from './postApi';
 
 // ========== Supabase 认证与资料 API ==========
 export const authApi = {
@@ -644,258 +489,8 @@ export const authApi = {
 
 export { personaApi, translateApi };
 
-// ========== 动态 / 广场帖子 API ==========
-export const postApi = {
-  createPost: async (personaId: string, content: string, images?: string[]) => {
-    const res = await personaApi.addPost(personaId, content, images);
-    return { success: true, post: res.posts?.[0] || null, posts: res.posts };
-  },
-
-  getSquarePosts: async (limit = 40, offset = 0) => {
-    const user = await getFastAuthUser();
-    const { data, error } = await supabase
-      .from('posts')
-      .select(
-        '*, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped), post_likes(user_id)'
-      )
-      .eq('is_deleted', false)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
-    if (error) throw error;
-    const posts = (data || []).map((row: any) => {
-      if (row.personas && typeof row.personas === 'object') {
-        socketService.cachePersonaSummary(row.personas as Record<string, any>);
-      }
-      return mapDbPost(row as Record<string, any>, user?.id || null);
-    });
-    return { success: true, posts };
-  },
-
-  createModeratedPost: async (
-    personaId: string,
-    content: string,
-    imageItems: ModeratedImageItem[] = []
-  ) => {
-    const user = await requireAuthUser();
-    const urls = imageItems.map((item) => item.url).filter(Boolean);
-    const initialStatus: MediaModerationStatus = imageItems.length > 0 ? 'pending' : 'safe';
-
-    const { data, error } = await supabase
-      .from('posts')
-      .insert({
-        user_id: user.id,
-        persona_id: personaId,
-        content: content.trim(),
-        images: urls,
-        image_items: imageItems,
-        moderation_status: initialStatus,
-      })
-      .select(
-        '*, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped), post_likes(user_id)'
-      )
-      .single();
-
-    if (error) throw error;
-    return {
-      success: true,
-      post: mapDbPost(data as Record<string, any>, user.id),
-    };
-  },
-
-  deletePost: async (postId: string) => {
-    const user = await requireAuthUser();
-    const { error } = await supabase
-      .from('posts')
-      .update({ is_deleted: true })
-      .eq('id', postId)
-      .eq('user_id', user.id);
-    if (error) throw error;
-    return { success: true };
-  },
-
-  getComments: async (postId: string): Promise<{ success: boolean; comments: PostComment[] }> => {
-    const { data, error } = await supabase
-      .from('post_comments')
-      .select('id, post_id, user_id, content, created_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped)')
-      .eq('post_id', postId)
-      .eq('is_deleted', false)
-      .order('created_at', { ascending: true })
-      .limit(100);
-    if (error) throw error;
-
-    const mapCommentPersona = (p: any) => {
-      if (!p) return undefined;
-      const frame = p?.equipped?.avatarFrame;
-      const pCategory: 'public' | 'original' | 'ai' =
-        p.category === 'ai' || p.category === 'original' || p.category === 'public'
-          ? p.category
-          : p.role_mode === 'oc'
-          ? 'original'
-          : 'public';
-      const pAiOrigin: 'public' | 'original' | null =
-        pCategory === 'ai' ? (p.ai_origin === 'public' ? 'public' : 'original') : null;
-      const resolvedNum = resolvePersonaNumber({
-        category: pCategory,
-        roleMode: p.role_mode,
-        aiOrigin: pAiOrigin,
-        instanceNumber: p.instance_number,
-        sameNameNumber: p.same_name_number,
-      });
-      return {
-        _id: String(p.id),
-        name: String(p.name || '旅人'),
-        displayName: String(p.display_name || p.name || '旅人'),
-        avatar: p.avatar_url || undefined,
-        avatarFrame: typeof frame === 'string' ? frame : frame?.image || frame?.name || null,
-        category: pCategory,
-        roleMode: (p.role_mode === 'oc' ? 'oc' : 'normal') as 'normal' | 'oc',
-        aiOrigin: pAiOrigin,
-        instanceNumber: resolvedNum,
-        sameNameNumber: resolvedNum ?? undefined,
-      };
-    };
-
-    const comments: PostComment[] = (data || []).map((row: any) => ({
-      _id: String(row.id),
-      postId: String(row.post_id),
-      userId: String(row.user_id),
-      content: String(row.content || ''),
-      createdAt: String(row.created_at),
-      personaId: mapCommentPersona(row.personas),
-    }));
-    return { success: true, comments };
-  },
-
-  addComment: async (
-    postId: string,
-    personaId: string | null,
-    content: string
-  ): Promise<{ success: boolean; comment: PostComment }> => {
-    const user = await requireAuthUser();
-    const trimmed = content.trim();
-    if (!trimmed) throw new Error('评论内容不能为空');
-
-    const { data, error } = await supabase
-      .from('post_comments')
-      .insert({
-        post_id: postId,
-        user_id: user.id,
-        persona_id: personaId || null,
-        content: trimmed,
-      })
-      .select('id, post_id, user_id, content, created_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped)')
-      .single();
-    if (error) throw error;
-
-    const row = data as any;
-    const p = row.personas;
-    const frame = p?.equipped?.avatarFrame;
-    const pCategory: 'public' | 'original' | 'ai' =
-      p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
-        ? p.category
-        : p?.role_mode === 'oc'
-        ? 'original'
-        : 'public';
-    const pAiOrigin: 'public' | 'original' | null =
-      pCategory === 'ai' ? (p?.ai_origin === 'public' ? 'public' : 'original') : null;
-    const resolvedNum = p
-      ? resolvePersonaNumber({
-          category: pCategory,
-          roleMode: p.role_mode,
-          aiOrigin: pAiOrigin,
-          instanceNumber: p.instance_number,
-          sameNameNumber: p.same_name_number,
-        })
-      : null;
-    return {
-      success: true,
-      comment: {
-        _id: String(row.id),
-        postId: String(row.post_id),
-        userId: String(row.user_id),
-        content: String(row.content || ''),
-        createdAt: String(row.created_at),
-        personaId: p
-          ? {
-              _id: String(p.id),
-              name: String(p.name || '旅人'),
-              displayName: String(p.display_name || p.name || '旅人'),
-              avatar: p.avatar_url || undefined,
-              avatarFrame:
-                typeof frame === 'string' ? frame : frame?.image || frame?.name || null,
-              category: pCategory,
-              roleMode: p.role_mode === 'oc' ? 'oc' : 'normal',
-              aiOrigin: pAiOrigin,
-              instanceNumber: resolvedNum,
-              sameNameNumber: resolvedNum ?? undefined,
-            }
-          : undefined,
-      },
-    };
-  },
-
-  deleteComment: async (commentId: string) => {
-    const user = await requireAuthUser();
-    const { error } = await supabase
-      .from('post_comments')
-      .update({ is_deleted: true })
-      .eq('id', commentId)
-      .eq('user_id', user.id);
-    if (error) throw error;
-    return { success: true };
-  },
-
-  getPopularTags: async () => {
-    const { data } = await supabase
-      .from('posts')
-      .select('content')
-      .eq('is_deleted', false)
-      .order('created_at', { ascending: false })
-      .limit(80);
-    const tagCounts = new Map<string, number>();
-    for (const p of data || []) {
-      const matches = (String((p as any).content || '')).match(/#([^\s#]{1,24})/g) || [];
-      for (const m of matches) {
-        const tag = m.slice(1);
-        tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
-      }
-    }
-    const tags = Array.from(tagCounts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 12);
-    return { success: true, tags };
-  },
-
-  getPostsByTag: async (tagName: string, page = 1, limit = 20) => {
-    const user = await requireAuthUser().catch(() => null);
-    let query = supabase
-      .from('posts')
-      .select(
-        '*, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number, equipped), post_likes(user_id)',
-        { count: 'exact' }
-      )
-      .eq('is_deleted', false)
-      .order('created_at', { ascending: false })
-      .range((page - 1) * limit, page * limit - 1);
-
-    if (tagName.trim()) {
-      query = query.ilike('content', `%#${tagName.trim()}%`);
-    }
-
-    const { data, count, error } = await query;
-    if (error) throw error;
-    const posts = (data || []).map((row) => mapDbPost(row as Record<string, any>, user?.id));
-    const total = count || posts.length;
-    return {
-      success: true,
-      posts,
-      total,
-      page,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
-    };
-  },
-};
+// ========== 动态 / 广场帖子 API（已拆分至 ./postApi） ==========
+export { postApi } from './postApi';
 
 // ========== 聊天室 & 消息 API ==========
 const MESSAGE_SELECT =
@@ -1980,119 +1575,8 @@ export const roomApi = {
   },
 };
 
-// ========== 管理员 API ==========
-export const adminApi = {
-  getUsers: async (): Promise<User[]> => {
-    await requireAuthUser();
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-    return (data || []).map((row) =>
-      mapSupabaseUserToAppUser({ id: row.id, email: row.email } as any, row as Record<string, unknown>)
-    );
-  },
-
-  updateUserStatus: async (
-    userId: string,
-    status: 'active' | 'banned' | 'muted',
-    options?: { freezeMinutes?: number | null; reason?: string }
-  ) => {
-    await requireAuthUser();
-    const { error } = await supabase.rpc('rpc_admin_update_user', {
-      p_target_user_id: userId,
-      p_status: status,
-      p_freeze_minutes: options?.freezeMinutes ?? null,
-      p_reason: options?.reason ?? null,
-    });
-    if (error) {
-      const msg = String(error.message || '').toLowerCase();
-      const missingNewArgs =
-        error.code === 'PGRST202' ||
-        error.code === '42883' ||
-        msg.includes('could not find the function');
-      if (missingNewArgs) {
-        const fallback = await supabase.rpc('rpc_admin_update_user', {
-          p_target_user_id: userId,
-          p_status: status,
-        });
-        if (fallback.error) throw fallback.error;
-      } else {
-        throw error;
-      }
-    }
-    const { data: row } = await supabase.from('profiles').select('*').eq('id', userId).single();
-    return {
-      message: '用户状态已更新',
-      user: mapSupabaseUserToAppUser({ id: userId, email: row?.email } as any, row || null),
-    };
-  },
-
-  updateUserRole: async (
-    userId: string,
-    role: 'user' | 'admin' | 'super_admin' | 'owner'
-  ) => {
-    await requireAuthUser();
-    const { error } = await supabase.rpc('rpc_admin_update_user', {
-      p_target_user_id: userId,
-      p_role: role,
-    });
-    if (error) throw error;
-    const { data: row } = await supabase.from('profiles').select('*').eq('id', userId).single();
-    return {
-      message: '用户权限已更新',
-      user: mapSupabaseUserToAppUser({ id: userId, email: row?.email } as any, row || null),
-    };
-  },
-
-  getInviteCodes: async (): Promise<InviteCode[]> => {
-    const items = await inviteApi.getAdminGrantCodes();
-    return items.map((c) => ({
-      _id: c._id,
-      code: c.code,
-      type: c.type as InviteCode['type'],
-      createdBy: c.createdBy,
-      usedBy: c.usedBy,
-      usedAt: c.usedAt,
-      isActive: c.isActive,
-      expiresAt: c.expiresAt,
-      createdAt: c.createdAt,
-      maxUses: c.maxUses,
-      usesCount: c.usesCount,
-    }));
-  },
-
-  getInviteQuota: async () => {
-    return inviteApi.getQuota();
-  },
-
-  generateInviteCode: async (
-    customCode?: string,
-    type: 'user' | 'admin' | 'super_admin' | 'owner' = 'user',
-    expiresInDays = 30,
-    maxUses = 1
-  ): Promise<CreateInviteResponse> => {
-    const res = await inviteApi.createAdminGrantCode({
-      customCode,
-      type,
-      expiresInDays,
-      maxUses,
-    });
-    return {
-      message: '邀请码已生成并写入云端',
-      code: res.code,
-      type: res.type || type,
-      expiresAt: new Date(Date.now() + expiresInDays * 86400000).toISOString(),
-      maxUses,
-    };
-  },
-
-  deleteInviteCode: async (codeId: string) => {
-    await inviteApi.deleteAdminGrantCode(codeId);
-    return { message: '邀请码已删除' };
-  },
-};
+// ========== 管理员 API（已拆分至 ./adminApi） ==========
+export { adminApi } from './adminApi';
 
 // ========== 兼容类型声明（无充值 UI） ==========
 export interface RedeemCode {
@@ -2173,413 +1657,21 @@ export interface CheckRedeemCodeResponse {
   data?: { diamondAmount: number; expiresAt: string };
 }
 
-// ========== AI 对话与对戏灵感 API（Supabase Edge Function: ai-proxy） ==========
-export interface AISuggestRequest {
-  roomId?: string;
-  messages?: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }>;
-  context?: Record<string, any>;
-}
-export interface AISuggestResponse {
-  success: boolean;
-  suggestion: string;
-  messageCount: number;
-  model?: string;
-  usedBYOK?: boolean;
-}
-export interface AIStatusResponse {
-  provider: string;
-  models: { primary: string; fallbacks: string[] };
-  limits: Record<string, { rpm: number; tpm: number }>;
-  status: 'ready' | 'missing_api_key';
-  message: string;
-}
+// ========== AI 对话与对戏灵感 API（已拆分至 ./aiApi） ==========
+export { aiApi } from './aiApi';
+export type {
+  AISuggestRequest,
+  AISuggestResponse,
+  AIStatusResponse,
+} from './aiApi';
 
-export const aiApi = {
-  getSuggest: async (
-    _roomId?: string,
-    recentMessages?: Array<{ role: 'user' | 'ai' | 'other'; content: string; personaName?: string }>,
-    styleProfile?: import('../utils/replySuggestHelpers').SpeakerStyleProfile
-  ): Promise<AISuggestResponse> => {
-    await requireAuthUser();
-    const {
-      buildInspirationReplyPrompts,
-      sanitizeSuggestedReply,
-    } = await import('../utils/replySuggestHelpers');
+// ========== 语音房 API（已拆分至 ./voiceApi） ==========
+export { voiceApi } from './voiceApi';
+export type { VoiceRoom, VoiceRoomStatePreview } from './voiceApi';
 
-    let systemPrompt =
-      '你是万物阁（OmniGe）的群聊「灵感回复」助手，请根据上下文给出简短、自然、像真人聊天的中文回复建议。';
-    let prompt = '';
-    const speakerMode = styleProfile?.speakerMode || 'character';
-
-    if (styleProfile) {
-      const built = buildInspirationReplyPrompts(styleProfile);
-      systemPrompt = built.systemPrompt;
-      prompt = built.userPrompt;
-    } else {
-      const transcript = (recentMessages || [])
-        .slice(-12)
-        .map((m) => `${m.personaName || m.role}: ${m.content}`)
-        .join('\n');
-      prompt = transcript
-        ? `以下是当前群聊的最近对话：\n${transcript}\n\n请紧接上下文给出一条简短、自然、像真人聊天的中文回复建议（25字以内，不要硬塞动作描写），只输出正文。`
-        : '请生成一条简短、自然、像真人刚进群打招呼或接话的中文开场回复（20字以内），只输出正文。';
-    }
-
-    const { invokeAiProxy } = await import('../utils/aiProxyClient');
-    const res = await invokeAiProxy({
-      byokOnly: true,
-      temperature: 0.7,
-      systemPrompt,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const cleanReply = sanitizeSuggestedReply(
-      res.reply,
-      speakerMode,
-      styleProfile?.speakerName
-    );
-
-    return {
-      success: true,
-      suggestion: cleanReply,
-      messageCount: styleProfile?.transcript.length || recentMessages?.length || 0,
-      model: res.model,
-      usedBYOK: res.usedByok,
-    };
-  },
-
-  getAIStatus: async (): Promise<AIStatusResponse> => {
-    const keyStatus = await userApi.getGeminiKeyStatus().catch(() => ({ hasKey: false, maskedKey: '' }));
-    return {
-      provider: 'Gemini Edge High-Availability Proxy',
-      models: {
-        primary: 'gemini-4-hydrogen',
-        fallbacks: [
-          'gemini-3.8-flash',
-          'gemini-3.5-flash-lite',
-          'gemini-3.6-flash',
-          'gemini-3.1-flash-lite',
-          'gemini-3.1-pro',
-          'gemini-3-flash',
-        ],
-      },
-      limits: {},
-      status: 'ready',
-      message: keyStatus.hasKey
-        ? `优先使用个人 BYOK Gemini 密钥 (${keyStatus.maskedKey}) + 多模型高可用容灾`
-        : '已启用云端系统池 + 7 级模型容灾降级（可在设置中绑定个人 BYOK 密钥）',
-    };
-  },
-};
-
-// ========== 语音房 API（Supabase + Edge Function voice-token） ==========
-export interface VoiceRoom {
-  _id: string;
-  name: string;
-  description: string;
-  category: 'chat' | 'music' | 'game' | 'study' | 'rp';
-  creatorId: string;
-  creatorPersonaId?: string;
-  creatorName: string;
-  creatorAvatar: string;
-  creatorAvatarFrame?: string;
-  isPublic: boolean;
-  isActive: boolean;
-  memberCount: number;
-  state?: Record<string, any>;
-  createdAt: string;
-}
-
-export const voiceApi = {
-  getRooms: async (): Promise<VoiceRoom[]> => {
-    await requireAuthUser();
-    const { data, error } = await supabase
-      .from('voice_rooms')
-      .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
-      .eq('is_active', true)
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-    return (data || []).map((row) => mapDbVoiceRoom(row as Record<string, any>));
-  },
-
-  createRoom: async (data: {
-    name: string;
-    description?: string;
-    category?: string;
-    isPublic?: boolean;
-    personaId?: string;
-    watchControlMode?: 'host_only' | 'host_and_admin' | 'host_admin_speaker';
-  }): Promise<VoiceRoom> => {
-    const user = await requireAuthUser();
-    let creatorPersonaId = data.personaId || null;
-    if (!creatorPersonaId) {
-      const { activePersona } = await roomApi.getActivePersona().catch(() => ({ activePersona: null }));
-      creatorPersonaId = activePersona?.personaId?._id || null;
-    }
-
-    const { data: row, error } = await supabase
-      .from('voice_rooms')
-      .insert({
-        name: data.name.trim(),
-        description: (data.description || '').trim(),
-        category: data.category || 'chat',
-        creator_user_id: user.id,
-        creator_persona_id: creatorPersonaId,
-        is_public: data.isPublic ?? true,
-        is_active: true,
-      })
-      .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
-      .single();
-    if (error) throw error;
-
-    const mapped = mapDbVoiceRoom(row as Record<string, any>);
-    try {
-      await supabase.rpc('rpc_voice_room_action', {
-        p_room_id: mapped._id,
-        p_action: 'init_state',
-        p_payload: {},
-      });
-    } catch {
-      // ignore optional init_state failure
-    }
-
-    if (data.watchControlMode && data.watchControlMode !== 'host_only') {
-      try {
-        await supabase.rpc('rpc_voice_room_action', {
-          p_room_id: mapped._id,
-          p_action: 'set_watch_control_mode',
-          p_payload: { controlMode: data.watchControlMode },
-        });
-      } catch {
-        // ignore optional watch_control_mode failure
-      }
-    }
-
-    return mapped;
-  },
-
-  getRoomDetails: async (roomId: string): Promise<VoiceRoom> => {
-    await requireAuthUser();
-    const { data, error } = await supabase
-      .from('voice_rooms')
-      .select('*, personas:creator_persona_id(id, name, display_name, avatar_url, equipped)')
-      .eq('id', roomId)
-      .single();
-    if (error) throw error;
-    return mapDbVoiceRoom(data as Record<string, any>);
-  },
-
-  closeRoom: async (roomId: string) => {
-    const user = await requireAuthUser();
-    const { error } = await supabase.rpc('rpc_voice_room_action', {
-      p_room_id: roomId,
-      p_action: 'close_room',
-      p_payload: {},
-    });
-    if (error) {
-      const msg = String(error.message || '');
-      const alreadyGone =
-        msg.includes('不存在') || msg.includes('已关闭') || error.code === 'PGRST116';
-      if (!alreadyGone) {
-        throw error;
-      }
-    }
-    // 兼容未执行新 SQL 迁移的旧库：额外按 creator_user_id 兜底直接删除该房间记录（如已由 RPC 删除则 0 行命中，幂等安全）
-    await supabase
-      .from('voice_rooms')
-      .delete()
-      .eq('id', roomId)
-      .eq('creator_user_id', user.id)
-      .then(() => undefined, () => undefined);
-    return { message: '语音房已销毁' };
-  },
-
-  closeRoomKeepalive: (roomId: string, creatorUserId?: string) => {
-    if (!roomId || typeof fetch !== 'function') return;
-    const creds = getSupabaseKeepaliveCredentials();
-    if (!creds.configured || !creds.accessToken) return;
-
-    const headers: Record<string, string> = {
-      apikey: creds.key,
-      Authorization: `Bearer ${creds.accessToken}`,
-      'Content-Type': 'application/json',
-      Prefer: 'return=minimal',
-    };
-
-    try {
-      void fetch(`${creds.url}/rest/v1/rpc/rpc_voice_room_action`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          p_room_id: roomId,
-          p_action: 'close_room',
-          p_payload: {},
-        }),
-        keepalive: true,
-      }).catch(() => {});
-
-      const creatorFilter = creatorUserId
-        ? `&creator_user_id=eq.${encodeURIComponent(creatorUserId)}`
-        : '';
-      void fetch(
-        `${creds.url}/rest/v1/voice_rooms?id=eq.${encodeURIComponent(roomId)}${creatorFilter}`,
-        {
-          method: 'DELETE',
-          headers,
-          keepalive: true,
-        }
-      ).catch(() => {});
-    } catch {
-      // ignore unload fetch failures
-    }
-  },
-
-  getConfig: async (roomId?: string, uid?: number) => {
-    await requireAuthUser();
-    const { data, error } = await supabase.functions.invoke('voice-token', {
-      body: { roomId, uid },
-    });
-    if (error) {
-      return {
-        configured: false,
-        appId: '',
-        token: null as string | null,
-        tokenMode: 'error',
-        message: error.message || '获取语音配置失败',
-      };
-    }
-    return {
-      configured: Boolean(data?.configured && data?.appId),
-      appId: String(data?.appId || ''),
-      token: (data?.token as string | null) ?? null,
-      tokenMode: String(data?.tokenMode || 'unconfigured'),
-      message: typeof data?.message === 'string' ? data.message : undefined,
-    };
-  },
-};
-
-// ========== 反馈 & Bug 接口（Supabase） ==========
-export interface Feedback {
-  _id: string;
-  userId?: string | null;
-  username: string;
-  type: 'bug' | 'suggestion' | 'complaint' | 'other';
-  title?: string;
-  content: string;
-  severity: 'low' | 'medium' | 'high';
-  contact?: string;
-  status: 'pending' | 'processing' | 'resolved' | 'rejected';
-  adminNotes?: string;
-  createdAt: string;
-}
-
-export const feedbackApi = {
-  submitFeedback: async (data: {
-    type: 'bug' | 'suggestion' | 'complaint' | 'other';
-    title?: string;
-    content: string;
-    severity?: 'low' | 'medium' | 'high';
-    contact?: string;
-  }) => {
-    const user = await requireAuthUser();
-    const { data: row, error } = await supabase
-      .from('feedbacks')
-      .insert({
-        user_id: user.id,
-        type: data.type,
-        title: data.title?.trim() || '',
-        content: data.content.trim(),
-        severity: data.severity || 'low',
-        contact: data.contact?.trim() || '',
-        status: 'pending',
-      })
-      .select('*, profiles:user_id(username, display_name)')
-      .single();
-    if (error) throw error;
-
-    return {
-      success: true,
-      message: '感谢你的宝贵反馈，已成功提交！',
-      feedback: mapDbFeedback(row as Record<string, any>),
-    };
-  },
-
-  getMyFeedbacks: async () => {
-    const user = await requireAuthUser();
-    const { data, error } = await supabase
-      .from('feedbacks')
-      .select('*, profiles:user_id(username, display_name)')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-    return {
-      success: true,
-      feedbacks: (data || []).map((r) => mapDbFeedback(r as Record<string, any>)),
-    };
-  },
-
-  adminGetFeedbacks: async (params?: {
-    status?: string;
-    type?: string;
-    page?: number;
-    limit?: number;
-  }) => {
-    await requireAuthUser();
-    const page = Math.max(1, params?.page || 1);
-    const limit = Math.max(1, params?.limit || 15);
-    let query = supabase
-      .from('feedbacks')
-      .select('*, profiles:user_id(username, display_name)', { count: 'exact' })
-      .order('created_at', { ascending: false })
-      .range((page - 1) * limit, page * limit - 1);
-
-    if (params?.status) query = query.eq('status', params.status);
-    if (params?.type) query = query.eq('type', params.type);
-
-    const { data, count, error } = await query;
-    if (error) throw error;
-
-    const total = count || 0;
-    return {
-      success: true,
-      feedbacks: (data || []).map((r) => mapDbFeedback(r as Record<string, any>)),
-      pagination: {
-        total,
-        page,
-        limit,
-        pages: Math.max(1, Math.ceil(total / limit)),
-      },
-    };
-  },
-
-  adminUpdateFeedback: async (id: string, data: Partial<Feedback>) => {
-    await requireAuthUser();
-    const updates: Record<string, unknown> = {};
-    if (data.status !== undefined) updates.status = data.status;
-    if (data.adminNotes !== undefined) updates.admin_notes = data.adminNotes;
-
-    const { data: row, error } = await supabase
-      .from('feedbacks')
-      .update(updates)
-      .eq('id', id)
-      .select('*, profiles:user_id(username, display_name)')
-      .single();
-    if (error) throw error;
-
-    return {
-      success: true,
-      message: '反馈记录已更新',
-      feedback: mapDbFeedback(row as Record<string, any>),
-    };
-  },
-
-  adminDeleteFeedback: async (id: string) => {
-    await requireAuthUser();
-    const { error } = await supabase.from('feedbacks').delete().eq('id', id);
-    if (error) throw error;
-    return { success: true, message: '反馈已删除' };
-  },
-};
+// ========== 反馈 & Bug 接口（已拆分至 ./feedbackApi） ==========
+export { feedbackApi } from './feedbackApi';
+export type { Feedback } from './feedbackApi';
 
 export { shopApi } from './shopApi';
 export type {

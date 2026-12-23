@@ -37,19 +37,19 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
       content: {
         'zh-CN': [
           '欢迎来到万物阁 (OmniGe)！本服务条款是您（用户）与万物阁平台之间关于使用万物阁服务所订立的法定契约。',
-          '【账号注册与安全】：用户须使用真实且有效的电子邮箱注册账号。全站密码在 MongoDB 数据库中采用强单向 Salt 散列存储，任何第三方无权获取明文。请妥善保管账号密码及 Token。',
+          '【账号注册与安全】：用户须使用真实且有效的电子邮箱注册账号。全站密码依托 Supabase（PostgreSQL + Auth）采用强单向加盐散列存储，任何第三方无权获取明文。请妥善保管账号密码及登录凭证。',
           '【社区规则与限制】：严禁传播违规违法言论、人身攻击、仇恨言论或未经授权的广告。违规账号将根据具体情节承受【精细化冻结】（包含禁言、冻结发帖、冻结评论）或【全站封禁】。',
           '【设备与多端互通】：万物阁支持 Web、PWA 以及 Capacitor Native Android 多端无缝互通，请确保从平台官方渠道获取客户端应用，防止遭遇恶意注入。'
         ],
         'zh-TW': [
           '歡迎來到萬物閣 (OmniGe)！本服務條款是您（使用者）與萬物閣平台之間關於使用萬物閣服務所訂立的法定契約。',
-          '【帳號註冊與安全】：使用者須使用真實且有效的電子郵箱註冊帳號。全站密碼在 MongoDB 資料庫中採用強單向 Salt 散列儲存，任何第三方無權獲取明文。請妥善保管帳號密碼及 Token。',
+          '【帳號註冊與安全】：使用者須使用真實且有效的電子郵箱註冊帳號。全站密碼依託 Supabase（PostgreSQL + Auth）採用強單向加鹽散列儲存，任何第三方無權獲取明文。請妥善保管帳號密碼及登入憑證。',
           '【社區規則與限制】：嚴禁傳播違規違法言論、人身攻擊、仇恨言論或未經授權的廣告。違規帳號將根據具體情節承受【精細化凍結】（包含禁言、凍結發帖、凍結評論）或【全站封禁】。',
           '【設備與多端互通】：萬物閣支援 Web、PWA 以及 Capacitor Native Android 多端無縫互通，請確保從平台官方渠道獲取用戶端應用，防止遭遇惡意注入。'
         ],
         'en-US': [
           'Welcome to OmniGe! These Terms of Service constitute a legally binding agreement between you (the user) and the OmniGe Platform.',
-          '【Account Registration & Security】: Users must register with valid email credentials. Passwords are salted and hashed in MongoDB. Users must keep their credentials safe.',
+          '【Account Registration & Security】: Users must register with valid email credentials. Passwords are salted and hashed securely via Supabase (PostgreSQL + Auth). Users must keep their credentials safe.',
           '【Community Rules & Enforcement】: Unlawful, hateful, or abusive content is strictly prohibited. Violators will face refined permission freezing (chat, post, or comment blocks) or full bans.',
           '【Multi-Device Compatibility】: OmniGe supports Web, PWA, and Capacitor Native Android platforms. Please download software exclusively from official domains.'
         ]
@@ -166,7 +166,7 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
         ],
         'en-US': [
           'OmniGe prioritizes privacy and personal data protection under security standards.',
-          '【Encryption Standards】: SSL/TLS HTTPS and WSS protocols encrypt all data in transit. Passwords are salted in MongoDB with strict privacy isolation.',
+          '【Encryption Standards】: SSL/TLS HTTPS and WSS protocols encrypt all data in transit. Passwords are salted and hashed via Supabase (PostgreSQL + Auth) with strict row-level security isolation.',
           '【No Third-Party Selling】: Personal chat logs, friend networks, and persona profiles are NEVER sold or unlawfully shared.',
           '【Right to Erasure】: Users retain complete control to request account deletion and data erasure from the Settings page.'
         ]
@@ -179,38 +179,56 @@ export const TermsAndPrivacyModal: React.FC<Props> = ({
   const modalContent = (
     <div className="relative w-full max-w-4xl max-h-[88dvh] md:max-h-[85dvh] flex flex-col rounded-3xl bg-white/90 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 backdrop-blur-xl shadow-2xl overflow-hidden">
       
-      {/* 顶栏 Header (固定浅色系 Header) */}
-      <div className="px-4 sm:px-5 py-4 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          {isStandalone && !onClose && (
-            <SmartBackButton
-              variant="ghost"
-              title={t('common.back', '返回')}
-              ariaLabel={t('common.back', '返回')}
-            />
-          )}
-          <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/20 text-purple-600 dark:text-purple-400 shrink-0">
-            <ShieldCheck className="w-6 h-6" />
+      {/* 顶栏 Header */}
+      <div className="px-4 sm:px-5 py-3.5 sm:py-4 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 shrink-0">
+        <div className="flex items-center justify-between gap-2 w-full sm:w-auto sm:justify-start shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {isStandalone && !onClose && (
+              <SmartBackButton
+                variant="ghost"
+                title={t('common.back', '返回')}
+                ariaLabel={t('common.back', '返回')}
+              />
+            )}
+            <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/20 text-purple-600 dark:text-purple-400 shrink-0">
+              <ShieldCheck className="w-5 h-5 sm:w-6 sm:h-6" />
+            </div>
           </div>
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              {t('legal.title', '服务条款与隐私政策')}
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 font-mono">
-                v2026.8
-              </span>
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {t('legal.subtitle', '万物阁合规协议、数据加密保护、行为规范与虚拟资产条款')}
-            </p>
+
+          <div className="flex items-center gap-1.5 shrink-0 sm:hidden">
+            <LanguageSelector variant="inline" className="scale-90 origin-right" />
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-2 rounded-full bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white transition cursor-pointer shrink-0"
+                title={t('common.close', '关闭')}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <LanguageSelector variant="inline" className="scale-90" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-x-2 gap-y-1 leading-snug">
+            <span className="min-w-0">{t('legal.title', '服务条款与隐私政策')}</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-500/30 font-mono shrink-0">
+              v2026.8
+            </span>
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mt-0.5">
+            {t('legal.subtitle', '万物阁合规协议、数据加密保护、行为规范与虚拟资产条款')}
+          </p>
+        </div>
+
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
+          <LanguageSelector variant="inline" className="scale-90 origin-right" />
           {onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 rounded-full bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white transition cursor-pointer"
+              className="p-2 rounded-full bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white transition cursor-pointer shrink-0"
               title={t('common.close', '关闭')}
             >
               <X className="w-5 h-5" />

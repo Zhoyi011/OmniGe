@@ -25,7 +25,8 @@ const NotificationSettings: React.FC = () => {
       const checked = await checkPermission('notifications');
       const nativeSynced = await notificationService.checkPermissionAsync();
       const finalStatus = checked.state === 'unsupported' ? 'unsupported' : nativeSynced || checked.state;
-      setPermissionStatus(finalStatus);
+      const normalizedStatus = finalStatus === 'prompt' ? 'default' : finalStatus;
+      setPermissionStatus(normalizedStatus);
       if (showToast) {
         if (finalStatus === 'granted') {
           toast.success('检测完成：系统通知权限已开启');
@@ -52,7 +53,8 @@ const NotificationSettings: React.FC = () => {
       ]).then(([checked, nativeSynced]) => {
         if (cancelled) return;
         const finalStatus = checked.state === 'unsupported' ? 'unsupported' : nativeSynced || checked.state;
-        setPermissionStatus(finalStatus);
+        const normalizedStatus = finalStatus === 'prompt' ? 'default' : finalStatus;
+        setPermissionStatus(normalizedStatus);
       });
     };
     const syncConfig = () => {

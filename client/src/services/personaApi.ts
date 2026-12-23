@@ -7,6 +7,11 @@ import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
 import { invokeAiProxy } from '../utils/aiProxyClient';
 import { mapDbPersona, mapDbPost } from './mappers';
+import {
+  buildDetailedAdminError,
+  extractSupabaseErrorInfo,
+} from '../utils/adminErrorHelpers';
+import { recordClientLog } from './clientLogService';
 
 export type { Persona };
 
@@ -118,8 +123,47 @@ export interface AiPersonaReviewResult {
 }
 
 const PERSONA_SELECT = '*';
-const ADMIN_PERSONA_SELECT =
+const ADMIN_PERSONA_SELECT_BASE =
   '*, profiles!personas_user_id_fkey(id, username, display_name, avatar_url)';
+const ADMIN_PERSONA_SELECT_WITH_REVIEWER =
+  '*, profiles!personas_user_id_fkey(id, username, display_name, avatar_url), reviewer:profiles!personas_reviewed_by_fkey(id, username, display_name, avatar_url)';
+
+async function hydratePersonaReviewers(
+  rows: Record<string, unknown>[]
+): Promise<Record<string, unknown>[]> {
+  const missingReviewerIds = Array.from(
+    new Set(
+      rows
+        .filter((row) => row.reviewed_by && (!row.reviewer || typeof row.reviewer !== 'object'))
+        .map((row) => String(row.reviewed_by))
+    )
+  );
+  if (missingReviewerIds.length === 0) return rows;
+
+  const { data: profilesData, error } = await supabase
+    .from('profiles')
+    .select('id, username, display_name, avatar_url')
+    .in('id', missingReviewerIds);
+
+  if (error || !Array.isArray(profilesData)) {
+    return rows;
+  }
+
+  const profileMap = new Map<string, Record<string, unknown>>();
+  for (const prof of profilesData) {
+    profileMap.set(String(prof.id), prof as Record<string, unknown>);
+  }
+
+  return rows.map((row) => {
+    if (row.reviewed_by && !row.reviewer) {
+      const matched = profileMap.get(String(row.reviewed_by));
+      if (matched) {
+        return { ...row, reviewer: matched };
+      }
+    }
+    return row;
+  });
+}
 
 async function getCurrentUserId(): Promise<string> {
   if (!isSupabaseConfigured) throw new Error('Supabase 未配置');
@@ -145,24 +189,42 @@ export const personaApi = {
     return (data || []).map((row) => mapDbPersona(row as Record<string, any>));
   },
 
-  checkDuplicatePersonas: async (name: string): Promise<DuplicatePersonaCheckResult> => {
+  checkDuplicatePersonas: async (
+    name: string,
+    excludePersonaId?: string
+  ): Promise<DuplicatePersonaCheckResult> => {
     const cleanName = name.trim();
     if (!cleanName) {
       return { exists: false, exactExists: false, matches: [] };
     }
     const targetKey = normalizeCharacterKey(cleanName);
-    const safeLike = cleanName.replace(/[%_,]/g, '');
+    const safeLike = cleanName.replace(/[%_,()"'\\.]/g, '').trim();
+    const safeKey = targetKey.replace(/[,()"'\\]/g, '').trim();
 
-    const { data, error } = await supabase
+    const orFilters: string[] = [];
+    if (safeKey) {
+      orFilters.push(`base_character_key.eq.${safeKey}`);
+    }
+    if (safeLike) {
+      orFilters.push(`name.ilike.%${safeLike}%`, `display_name.ilike.%${safeLike}%`);
+    }
+    if (orFilters.length === 0) {
+      return { exists: false, exactExists: false, matches: [] };
+    }
+
+    let builder = supabase
       .from('personas')
       .select('id, name, display_name, base_character_key, category, ai_origin, avatar_url, description, status')
       .in('status', ['approved', 'pending'])
-      .or(
-        `base_character_key.eq.${targetKey},name.ilike.%${safeLike}%,display_name.ilike.%${safeLike}%`
-      )
+      .or(orFilters.join(','))
       .order('created_at', { ascending: true })
       .limit(120);
 
+    if (excludePersonaId) {
+      builder = builder.neq('id', excludePersonaId);
+    }
+
+    const { data, error } = await builder;
     if (error) throw error;
 
     const grouped = new Map<string, DuplicatePersonaMatch>();
@@ -223,10 +285,12 @@ export const personaApi = {
       .limit(500);
 
     if (query) {
-      const safeLike = query.replace(/[%_,]/g, '');
-      builder = builder.or(
-        `name.ilike.%${safeLike}%,display_name.ilike.%${safeLike}%,description.ilike.%${safeLike}%`
-      );
+      const safeLike = query.replace(/[%_,()"'\\.]/g, '').trim();
+      if (safeLike) {
+        builder = builder.or(
+          `name.ilike.%${safeLike}%,display_name.ilike.%${safeLike}%,description.ilike.%${safeLike}%`
+        );
+      }
     }
 
     const { data, error } = await builder;
@@ -482,51 +546,138 @@ export const personaApi = {
 
   createRequest: async (data: PersonaRequestPayload) => personaApi.requestPersona(data),
 
-  getPending: async (_signal?: AbortSignal): Promise<Persona[]> => {
-    const { data, error } = await supabase
-      .from('personas')
-      .select(ADMIN_PERSONA_SELECT)
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false });
+  getPersonasForReview: async (
+    statusFilter: 'pending' | 'approved' | 'rejected' | 'all' = 'pending'
+  ): Promise<Persona[]> => {
+    const buildQuery = (selectClause: string) => {
+      let query = supabase
+        .from('personas')
+        .select(selectClause)
+        .order(statusFilter === 'pending' ? 'created_at' : 'reviewed_at', {
+          ascending: false,
+          nullsFirst: false,
+        })
+        .order('created_at', { ascending: false })
+        .limit(statusFilter === 'pending' ? 120 : 80);
 
-    if (error) throw error;
-    return (data || []).map((row) => mapDbPersona(row as Record<string, any>));
+      if (statusFilter !== 'all') {
+        query = query.eq('status', statusFilter);
+      }
+      return query;
+    };
+
+    const { data, error } = await buildQuery(ADMIN_PERSONA_SELECT_WITH_REVIEWER);
+    if (!error) {
+      const hydrated = await hydratePersonaReviewers((data || []) as unknown as Record<string, unknown>[]);
+      return hydrated.map((row) => mapDbPersona(row));
+    }
+
+    // 兼容尚未建立 personas_reviewed_by_fkey 外键约束的库：退回基础查询并批量补全审核人资料
+    const fallback = await buildQuery(ADMIN_PERSONA_SELECT_BASE);
+    if (fallback.error) {
+      throw buildDetailedAdminError(fallback.error, '加载角色审核列表失败');
+    }
+    const hydrated = await hydratePersonaReviewers(
+      (fallback.data || []) as unknown as Record<string, unknown>[]
+    );
+    return hydrated.map((row) => mapDbPersona(row));
+  },
+
+  getPending: async (_signal?: AbortSignal): Promise<Persona[]> => {
+    return personaApi.getPersonasForReview('pending');
   },
 
   reviewPersona: async (id: string, status: 'approved' | 'rejected', comment?: string) => {
     const reviewerId = await getCurrentUserId();
     const cleanComment = (comment || '').trim();
-    let updatedData: Record<string, any> | null = null;
+    let updatedData: Record<string, unknown> | null = null;
 
-    const fullPayload = {
-      status,
-      review_comment: cleanComment,
-      reviewed_by: reviewerId,
-      reviewed_at: new Date().toISOString(),
-    };
+    // 1. 优先通过原子 RPC 写入 reviewed_by / reviewed_at / review_comment
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_review_persona_application', {
+      p_persona_id: id,
+      p_status: status,
+      p_comment: cleanComment,
+    });
 
-    const { data, error } = await supabase
-      .from('personas')
-      .update(fullPayload)
-      .eq('id', id)
-      .select(ADMIN_PERSONA_SELECT)
-      .single();
-
-    if (error) {
-      // 兼容尚未执行新字段迁移的库
-      const fallback = await supabase
-        .from('personas')
-        .update({ status })
-        .eq('id', id)
-        .select(ADMIN_PERSONA_SELECT)
-        .single();
-      if (fallback.error) throw fallback.error;
-      updatedData = fallback.data as Record<string, any>;
+    if (!rpcErr && rpcRes && typeof rpcRes === 'object') {
+      const resObj = rpcRes as Record<string, unknown>;
+      if (resObj.persona && typeof resObj.persona === 'object') {
+        updatedData = {
+          ...(resObj.persona as Record<string, unknown>),
+          reviewer: resObj.reviewer && typeof resObj.reviewer === 'object' ? resObj.reviewer : null,
+        };
+      }
     } else {
-      updatedData = data as Record<string, any>;
+      const rpcInfo = rpcErr ? extractSupabaseErrorInfo(rpcErr, '') : null;
+      const rpcMissing =
+        rpcInfo &&
+        (rpcInfo.code === 'PGRST202' ||
+          rpcInfo.code === '42883' ||
+          rpcInfo.message.toLowerCase().includes('could not find the function') ||
+          rpcInfo.message.toLowerCase().includes('does not exist'));
+
+      if (rpcErr && !rpcMissing) {
+        console.error('[personaApi.reviewPersona] rpc failed:', rpcInfo);
+        recordClientLog({
+          level: 'error',
+          module: 'personaApi.reviewPersona',
+          message: rpcInfo?.debugSummary || '审核角色申请失败',
+          meta: { personaId: id, status, code: rpcInfo?.code },
+        });
+        throw buildDetailedAdminError(rpcErr, '审核提交失败');
+      }
+
+      // 2. 兼容尚未执行 20261234 迁移的库：直连 UPDATE（包含 reviewed_by & reviewed_at）
+      const fullPayload = {
+        status,
+        review_comment: cleanComment,
+        reviewed_by: reviewerId,
+        reviewed_at: new Date().toISOString(),
+      };
+
+      const { data, error } = await supabase
+        .from('personas')
+        .update(fullPayload)
+        .eq('id', id)
+        .select(ADMIN_PERSONA_SELECT_BASE)
+        .single();
+
+      if (error) {
+        const updateInfo = extractSupabaseErrorInfo(error, '审核提交失败');
+        console.warn('[personaApi.reviewPersona] full update failed, checking schema:', updateInfo);
+        const msgLower = updateInfo.message.toLowerCase();
+        const isMissingCol =
+          updateInfo.code === 'PGRST204' ||
+          updateInfo.code === '42703' ||
+          msgLower.includes('reviewed_by') ||
+          msgLower.includes('reviewed_at') ||
+          msgLower.includes('review_comment');
+
+        if (!isMissingCol) {
+          throw buildDetailedAdminError(error, '审核提交失败');
+        }
+
+        const fallback = await supabase
+          .from('personas')
+          .update({ status })
+          .eq('id', id)
+          .select(ADMIN_PERSONA_SELECT_BASE)
+          .single();
+        if (fallback.error) {
+          throw buildDetailedAdminError(fallback.error, '审核提交失败');
+        }
+        updatedData = fallback.data as unknown as Record<string, unknown>;
+      } else {
+        updatedData = data as unknown as Record<string, unknown>;
+      }
     }
 
-    const mapped = mapDbPersona(updatedData);
+    if (!updatedData) {
+      throw new Error('审核提交失败：未返回更新后的角色记录');
+    }
+
+    const [hydratedRow] = await hydratePersonaReviewers([updatedData]);
+    const mapped = mapDbPersona(hydratedRow || updatedData);
 
     // 若拒绝 AI 角色，将其关联 ai_personas 设为不公开
     if (status === 'rejected' && mapped.linkedAiPersonaId) {

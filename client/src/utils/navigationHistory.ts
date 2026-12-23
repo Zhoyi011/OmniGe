@@ -21,7 +21,6 @@ export const PUBLIC_PATHS = new Set([
   '/auth/reset-password',
   '/privacy',
   '/terms',
-  '/tianyige',
 ]);
 
 export const ERROR_ISOLATION_PATHS = new Set([
@@ -301,7 +300,7 @@ export function resolveFallbackRoute(
     return '/';
   }
 
-  if (clean === '/privacy' || clean === '/terms' || clean === '/tianyige' || clean === '/changelog' || clean === '/feedback') {
+  if (clean === '/privacy' || clean === '/terms' || clean === '/changelog' || clean === '/feedback') {
     return defaultHome;
   }
 

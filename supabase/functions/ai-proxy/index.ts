@@ -4,6 +4,14 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://omnige.ai.studio',
+  'https://moxiangge.ai.studio',
+  'capacitor://localhost',
+  'ionic://localhost',
+  'tauri://localhost',
+]);
+
 function isAllowedOrigin(origin: string | null): boolean {
   if (!origin) return false;
   const allowlistRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
@@ -14,14 +22,29 @@ function isAllowedOrigin(origin: string | null): boolean {
       .filter(Boolean);
     return allowed.includes(origin);
   }
-  return (
-    origin.startsWith('https://') ||
-    origin.startsWith('http://localhost') ||
-    origin.startsWith('http://127.0.0.1') ||
-    origin === 'capacitor://localhost' ||
-    origin === 'ionic://localhost' ||
-    origin === 'tauri://localhost'
-  );
+  if (DEFAULT_ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === 'https:' &&
+      (hostname === 'omnige.ai.studio' ||
+        hostname.endsWith('.omnige.ai.studio') ||
+        hostname === 'moxiangge.ai.studio' ||
+        hostname.endsWith('.run.app'))
+    ) {
+      return true;
+    }
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (hostname === 'localhost' || hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function buildCorsHeaders(req: Request): Record<string, string> {
@@ -57,11 +80,44 @@ type AiKeySource = 'byok' | 'system';
 type AiKeyField = 'gemini_api_key' | 'gemini_api_keys' | 'env' | 'none';
 type AiQuotaKind = 'rpm' | 'rpd' | 'zero_limit' | 'unknown';
 
+interface UpstreamQuotaDetails {
+  upstreamStatus: string | null;
+  upstreamCode: number | null;
+  quotaId: string | null;
+  quotaMetric: string | null;
+  quotaValue: string | null;
+  quotaDimensions: Record<string, string> | null;
+  retryDelayMs: number | null;
+  projectNumber: string | null;
+  isBillingDisabled: boolean;
+  isModelScoped: boolean;
+  isProjectWideLimit: boolean;
+}
+
 function maskKeyHint(rawKey?: string | null): string {
   const clean = typeof rawKey === 'string' ? rawKey.trim() : '';
   if (!clean) return '';
   if (clean.length <= 6) return '****';
   return `...${clean.slice(-4)}`;
+}
+
+function sanitizeDiagnosticText(
+  text?: string | null,
+  secretToRedact?: string | null,
+  maxLen = 320
+): string {
+  let clean = typeof text === 'string' ? text.trim() : '';
+  if (!clean) return '';
+  if (secretToRedact && secretToRedact.trim().length >= 8) {
+    clean = clean.split(secretToRedact.trim()).join('[REDACTED_KEY]');
+  }
+  clean = clean
+    .replace(/AIza[0-9A-Za-z\-_]{12,}/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED_KEY]');
+  if (clean.length > maxLen) {
+    return `${clean.slice(0, maxLen)}…`;
+  }
+  return clean;
 }
 
 function extractConsumerProjectNumber(message?: string | null): string | null {
@@ -72,7 +128,182 @@ function extractConsumerProjectNumber(message?: string | null): string | null {
   return altMatch?.[1] || null;
 }
 
-function classifyQuotaError(message?: string | null): AiQuotaKind {
+function parseRetryDelayStringMs(raw?: string | null, maxMs = 60_000): number | null {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return null;
+  const match = text.match(/^([\d.]+)\s*(ms|s|sec|seconds?)$/i);
+  if (!match?.[1]) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value < 0) return null;
+  const unit = match[2].toLowerCase();
+  const ms = unit === 'ms' ? value : value * 1000;
+  return Math.max(0, Math.min(Math.round(ms), maxMs));
+}
+
+function extractUpstreamQuotaDetails(
+  errorPayload: unknown,
+  maxRetryMs = 60_000
+): UpstreamQuotaDetails {
+  if (!errorPayload || typeof errorPayload !== 'object') {
+    return {
+      upstreamStatus: null,
+      upstreamCode: null,
+      quotaId: null,
+      quotaMetric: null,
+      quotaValue: null,
+      quotaDimensions: null,
+      retryDelayMs: null,
+      projectNumber: null,
+      isBillingDisabled: false,
+      isModelScoped: false,
+      isProjectWideLimit: false,
+    };
+  }
+  const root = errorPayload as Record<string, unknown>;
+  const errObj =
+    root.error && typeof root.error === 'object'
+      ? (root.error as Record<string, unknown>)
+      : root;
+
+  const upstreamStatus =
+    typeof errObj.status === 'string' && errObj.status.trim() ? errObj.status.trim() : null;
+  const upstreamCode =
+    typeof errObj.code === 'number' && Number.isFinite(errObj.code) ? errObj.code : null;
+  const message = typeof errObj.message === 'string' ? errObj.message : '';
+
+  let quotaId: string | null = null;
+  let quotaMetric: string | null = null;
+  let quotaValue: string | null = null;
+  let quotaDimensions: Record<string, string> | null = null;
+  let retryDelayMs: number | null = null;
+  let projectNumber = extractConsumerProjectNumber(message);
+  let isBillingDisabled = /billing.*disabled|disabled.*billing/i.test(message);
+
+  const details = Array.isArray(errObj.details) ? errObj.details : [];
+  for (const rawDetail of details) {
+    if (!rawDetail || typeof rawDetail !== 'object') continue;
+    const d = rawDetail as Record<string, unknown>;
+
+    if (typeof d.retryDelay === 'string' && retryDelayMs === null) {
+      retryDelayMs = parseRetryDelayStringMs(d.retryDelay, maxRetryMs);
+    }
+
+    if (typeof d.reason === 'string' && /billing.*disabled/i.test(d.reason)) {
+      isBillingDisabled = true;
+    }
+
+    if (d.metadata && typeof d.metadata === 'object') {
+      const meta = d.metadata as Record<string, unknown>;
+      if (!projectNumber) {
+        const consumer =
+          (typeof meta.consumer === 'string' && meta.consumer) ||
+          (typeof meta.project_number === 'string' && meta.project_number) ||
+          '';
+        if (consumer) {
+          projectNumber =
+            extractConsumerProjectNumber(consumer) || (/^\d+$/.test(consumer) ? consumer : null);
+        }
+      }
+      if (!quotaMetric && typeof meta.quota_metric === 'string' && meta.quota_metric.trim()) {
+        quotaMetric = meta.quota_metric.trim();
+      }
+      if (!quotaId && typeof meta.quota_limit === 'string' && meta.quota_limit.trim()) {
+        quotaId = meta.quota_limit.trim();
+      }
+      if (!quotaValue && typeof meta.quota_limit_value === 'string' && meta.quota_limit_value.trim()) {
+        quotaValue = meta.quota_limit_value.trim();
+      }
+    }
+
+    const violations = Array.isArray(d.violations) ? d.violations : [];
+    for (const rawV of violations) {
+      if (!rawV || typeof rawV !== 'object') continue;
+      const v = rawV as Record<string, unknown>;
+      if (!quotaId && typeof v.quotaId === 'string' && v.quotaId.trim()) {
+        quotaId = v.quotaId.trim();
+      }
+      if (!quotaMetric && typeof v.quotaMetric === 'string' && v.quotaMetric.trim()) {
+        quotaMetric = v.quotaMetric.trim();
+      }
+      if (!quotaValue && (typeof v.quotaValue === 'string' || typeof v.quotaValue === 'number')) {
+        const val = String(v.quotaValue).trim();
+        if (val) quotaValue = val;
+      }
+      if (!projectNumber && typeof v.subject === 'string') {
+        projectNumber = extractConsumerProjectNumber(v.subject);
+      }
+      if (!quotaDimensions && v.quotaDimensions && typeof v.quotaDimensions === 'object') {
+        const dims: Record<string, string> = {};
+        for (const [k, val] of Object.entries(v.quotaDimensions as Record<string, unknown>)) {
+          if (typeof val === 'string' && val.trim()) {
+            dims[k] = val.trim();
+          }
+        }
+        if (Object.keys(dims).length > 0) {
+          quotaDimensions = dims;
+        }
+      }
+    }
+  }
+
+  const combinedQuotaRef = `${quotaId || ''} ${quotaMetric || ''}`.toLowerCase();
+  const hasModelDim = Boolean(quotaDimensions && quotaDimensions.model);
+  const mentionsPerModel =
+    combinedQuotaRef.includes('permodel') ||
+    combinedQuotaRef.includes('per_model') ||
+    combinedQuotaRef.includes('model');
+  const mentionsPerProject =
+    combinedQuotaRef.includes('perproject') || combinedQuotaRef.includes('per_project');
+
+  const isModelScoped = hasModelDim || mentionsPerModel;
+  const isProjectWideLimit =
+    isBillingDisabled || (!isModelScoped && mentionsPerProject && quotaValue !== '0');
+
+  return {
+    upstreamStatus,
+    upstreamCode,
+    quotaId,
+    quotaMetric,
+    quotaValue,
+    quotaDimensions,
+    retryDelayMs,
+    projectNumber,
+    isBillingDisabled,
+    isModelScoped,
+    isProjectWideLimit,
+  };
+}
+
+function classifyQuotaError(
+  message?: string | null,
+  details?: UpstreamQuotaDetails | null
+): AiQuotaKind {
+  if (details?.isBillingDisabled) {
+    return 'zero_limit';
+  }
+  if (details?.quotaValue != null && Number(details.quotaValue) === 0) {
+    return 'zero_limit';
+  }
+
+  const structuredRef = `${details?.quotaId || ''} ${details?.quotaMetric || ''}`.toLowerCase();
+  if (structuredRef.trim()) {
+    if (
+      structuredRef.includes('perday') ||
+      structuredRef.includes('per_day') ||
+      structuredRef.includes('daily') ||
+      /\brpd\b/.test(structuredRef)
+    ) {
+      return 'rpd';
+    }
+    if (
+      structuredRef.includes('perminute') ||
+      structuredRef.includes('per_minute') ||
+      /\brpm\b/.test(structuredRef)
+    ) {
+      return 'rpm';
+    }
+  }
+
   const normalized = (message || '').toLowerCase();
   if (!normalized) return 'unknown';
   if (
@@ -102,9 +333,29 @@ function classifyQuotaError(message?: string | null): AiQuotaKind {
   return 'unknown';
 }
 
-function parseRetryAfterMs(retryAfterHeader?: string | null, message?: string | null): number | null {
+function shouldFallbackToNextModelOnRateLimit(params: {
+  status: number;
+  quotaKind: AiQuotaKind;
+  details?: UpstreamQuotaDetails | null;
+}): boolean {
+  if (params.status !== 429) return false;
+  if (params.details?.isBillingDisabled) return false;
+  if (params.details?.isProjectWideLimit) return false;
+  if (params.quotaKind === 'zero_limit') return true;
+  if (params.details?.isModelScoped) return true;
+  return true;
+}
+
+function parseRetryAfterMs(
+  retryAfterHeader?: string | null,
+  message?: string | null,
+  retryDelayMs?: number | null
+): number | null {
   const maxMs = 60_000;
   const clamp = (ms: number): number => Math.max(0, Math.min(Math.round(ms), maxMs));
+  if (typeof retryDelayMs === 'number' && Number.isFinite(retryDelayMs) && retryDelayMs >= 0) {
+    return clamp(retryDelayMs);
+  }
   const header = (retryAfterHeader || '').trim();
   if (header) {
     const seconds = Number(header);
@@ -134,6 +385,9 @@ function buildRateLimitErrorMessage(params: {
   model: string;
   projectNumber: string | null;
   quotaKind: AiQuotaKind;
+  quotaId?: string | null;
+  quotaMetric?: string | null;
+  quotaValue?: string | null;
   retryAfterMs: number | null;
   rawMessage: string;
 }): string {
@@ -144,6 +398,11 @@ function buildRateLimitErrorMessage(params: {
   const metaParts: string[] = [];
   if (params.model) metaParts.push(`模型：${params.model}`);
   if (params.projectNumber) metaParts.push(`项目编号：${params.projectNumber}`);
+  if (params.quotaId) metaParts.push(`配额项：${params.quotaId}`);
+  else if (params.quotaMetric) metaParts.push(`配额指标：${params.quotaMetric}`);
+  if (params.quotaValue != null && params.quotaValue !== '') {
+    metaParts.push(`限额：${params.quotaValue}`);
+  }
   const metaText = metaParts.length > 0 ? `（${metaParts.join('，')}）` : '';
   const waitSec =
     typeof params.retryAfterMs === 'number' && params.retryAfterMs > 0
@@ -154,7 +413,7 @@ function buildRateLimitErrorMessage(params: {
   if (params.quotaKind === 'rpd') {
     actionHint = '今日配额已用尽，请等待次日重置或更换密钥。';
   } else if (params.quotaKind === 'zero_limit') {
-    actionHint = '该密钥所在项目对应模型免费额度为 0，请在 AI Studio 核查密钥所属项目或切换模型。';
+    actionHint = '该密钥所在项目对应模型免费额度为 0（或计费未启用），请在 AI Studio 核查密钥所属项目或切换模型。';
   } else if (params.quotaKind === 'rpm') {
     actionHint = `${waitSec ? `建议约 ${waitSec} 秒后重试` : '请稍后重试'}；若使用免费层级，可在 BYOK 设置中改用配额更高的 Flash Lite 模型（如 gemini-3.5-flash-lite / gemini-3.1-flash-lite）。`;
   }
@@ -968,19 +1227,26 @@ Deno.serve(async (req) => {
         );
       }
 
-      const customErrMsg =
-        customRes.data?.error?.message || customRes.data?.message || `HTTP ${customRes.status}`;
+      const customErrMsg = sanitizeDiagnosticText(
+        customRes.data?.error?.message || customRes.data?.message || `HTTP ${customRes.status}`,
+        byokKey
+      );
+      const customDetails = extractUpstreamQuotaDetails(customRes.data);
       const isCustomAuthErr = customRes.status === 401 || customRes.status === 403;
       const customCode = isCustomAuthErr
         ? 'BYOK_INVALID'
         : customRes.status === 429
         ? 'AI_RATE_LIMITED'
         : 'AI_UPSTREAM_ERROR';
-      const customRetryAfterMs = parseRetryAfterMs(customRes.retryAfterHeader, customErrMsg);
-      const customProjectNumber = extractConsumerProjectNumber(customErrMsg);
-      const customQuotaKind = classifyQuotaError(customErrMsg);
+      const customRetryAfterMs = parseRetryAfterMs(
+        customRes.retryAfterHeader,
+        customErrMsg,
+        customDetails.retryDelayMs
+      );
+      const customProjectNumber = customDetails.projectNumber || extractConsumerProjectNumber(customErrMsg);
+      const customQuotaKind = classifyQuotaError(customErrMsg, customDetails);
       console.warn(
-        `[ai-proxy] Custom endpoint failed | source=byok | keyField=${byokKeyField} | keyHint=${byokKeyHint} | byokOnly=${byokOnly} | model=${targetModel} | status=${customRes.status} | project=${customProjectNumber || '-'} | quota=${customQuotaKind} | retryAfterMs=${customRetryAfterMs ?? '-'}`
+        `[ai-proxy] Custom endpoint failed | source=byok | keyField=${byokKeyField} | keyHint=${byokKeyHint} | byokOnly=${byokOnly} | model=${targetModel} | status=${customRes.status} | upstreamStatus=${customDetails.upstreamStatus || '-'} | project=${customProjectNumber || '-'} | quota=${customQuotaKind} | quotaId=${customDetails.quotaId || '-'} | quotaValue=${customDetails.quotaValue ?? '-'} | retryAfterMs=${customRetryAfterMs ?? '-'}`
       );
       return new Response(
         JSON.stringify({
@@ -994,11 +1260,19 @@ Deno.serve(async (req) => {
                 model: targetModel,
                 projectNumber: customProjectNumber,
                 quotaKind: customQuotaKind,
+                quotaId: customDetails.quotaId,
+                quotaMetric: customDetails.quotaMetric,
+                quotaValue: customDetails.quotaValue,
                 retryAfterMs: customRetryAfterMs,
                 rawMessage: customErrMsg,
               })
             : `自定义模型接口调用失败（尾号 ${byokKeyHint}，${customRes.status}）：${customErrMsg}`,
           detail: customErrMsg,
+          upstreamStatus: customDetails.upstreamStatus,
+          upstreamCode: customDetails.upstreamCode,
+          quotaId: customDetails.quotaId,
+          quotaMetric: customDetails.quotaMetric,
+          quotaValue: customDetails.quotaValue,
           keySource: 'byok',
           keyField: byokKeyField,
           keyHint: byokKeyHint,
@@ -1067,6 +1341,8 @@ Deno.serve(async (req) => {
     }
 
     const resolvedImageMap = await resolveTurnsImagesForGemini(turns);
+    const MAX_MODEL_ATTEMPTS_ON_429 = 2;
+    let rateLimitedModelCount = 0;
     let lastErrorMessage = 'All Gemini models and keys exhausted';
     let lastStatus = 503;
     let lastKeySource: AiKeySource = byokOnly ? 'byok' : 'system';
@@ -1074,8 +1350,18 @@ Deno.serve(async (req) => {
     let lastKeyHint = byokOnly ? byokKeyHint : '';
     let lastModel = modelChain[0] || '';
     let lastRetryAfterMs: number | null = null;
+    let lastQuotaKind: AiQuotaKind = 'unknown';
+    let lastQuotaDetails: UpstreamQuotaDetails | null = null;
+    const fallbackAttempts: Array<{
+      model: string;
+      status: number;
+      quotaKind: AiQuotaKind;
+      quotaId: string | null;
+      retryAfterMs: number | null;
+    }> = [];
 
     for (const keyItem of keyQueue) {
+      rateLimitedModelCount = 0;
       for (const model of modelChain) {
         let result = await callGeminiSingleAttempt(
           keyItem.key,
@@ -1122,6 +1408,7 @@ Deno.serve(async (req) => {
                 keyField: keyItem.field,
                 keyHint: keyItem.hint,
                 provider: 'gemini',
+                ...(fallbackAttempts.length > 0 ? { fallbackAttempts } : {}),
               },
             }),
             {
@@ -1131,32 +1418,85 @@ Deno.serve(async (req) => {
           );
         }
 
-        lastStatus = result.status;
-        lastErrorMessage = result.data?.error?.message || `HTTP ${result.status}`;
-        lastKeySource = keyItem.source;
-        lastKeyField = keyItem.field;
-        lastKeyHint = keyItem.hint;
-        lastModel = model;
-        lastRetryAfterMs = parseRetryAfterMs(result.retryAfterHeader, lastErrorMessage);
-        const attemptProjectNumber = extractConsumerProjectNumber(lastErrorMessage);
-        const attemptQuotaKind = classifyQuotaError(lastErrorMessage);
+        const attemptMessage = sanitizeDiagnosticText(
+          result.data?.error?.message || `HTTP ${result.status}`,
+          keyItem.key
+        );
+        const attemptDetails = extractUpstreamQuotaDetails(result.data);
+        const attemptRetryAfterMs = parseRetryAfterMs(
+          result.retryAfterHeader,
+          attemptMessage,
+          attemptDetails.retryDelayMs
+        );
+        const attemptProjectNumber =
+          attemptDetails.projectNumber || extractConsumerProjectNumber(attemptMessage);
+        const attemptQuotaKind =
+          result.status === 429 ? classifyQuotaError(attemptMessage, attemptDetails) : 'unknown';
+
+        if (result.status === 429) {
+          rateLimitedModelCount += 1;
+        }
+
+        fallbackAttempts.push({
+          model,
+          status: result.status,
+          quotaKind: attemptQuotaKind,
+          quotaId: attemptDetails.quotaId,
+          retryAfterMs: attemptRetryAfterMs,
+        });
+
+        const shouldFallback =
+          result.status === 429 &&
+          rateLimitedModelCount < MAX_MODEL_ATTEMPTS_ON_429 &&
+          shouldFallbackToNextModelOnRateLimit({
+            status: result.status,
+            quotaKind: attemptQuotaKind,
+            details: attemptDetails,
+          });
+
+        // 保留最具诊断价值的失败（如 401/403 鉴权失败，或含结构化配额详情的 429 优先不被后续通用 404/504 覆盖）
+        const preservePreviousRateLimit =
+          lastStatus === 429 &&
+          result.status !== 401 &&
+          result.status !== 403 &&
+          result.status !== 429;
+        const preserveStructuredPrimary =
+          lastStatus === 429 &&
+          result.status === 429 &&
+          Boolean(lastQuotaDetails?.quotaId) &&
+          !attemptDetails.quotaId;
+
+        if (!preservePreviousRateLimit && !preserveStructuredPrimary) {
+          lastStatus = result.status;
+          lastErrorMessage = attemptMessage;
+          lastKeySource = keyItem.source;
+          lastKeyField = keyItem.field;
+          lastKeyHint = keyItem.hint;
+          lastModel = model;
+          lastRetryAfterMs = attemptRetryAfterMs;
+          lastQuotaKind = attemptQuotaKind;
+          lastQuotaDetails = attemptDetails;
+        }
 
         console.warn(
-          `[ai-proxy] Attempt failed | source=${keyItem.source} | keyField=${keyItem.field} | keyHint=${keyItem.hint} | byokOnly=${byokOnly} | model=${model} | status=${result.status} | project=${attemptProjectNumber || '-'} | quota=${attemptQuotaKind} | retryAfterMs=${lastRetryAfterMs ?? '-'} | msg=${lastErrorMessage}`
+          `[ai-proxy] Attempt failed | source=${keyItem.source} | keyField=${keyItem.field} | keyHint=${keyItem.hint} | byokOnly=${byokOnly} | model=${model} | status=${result.status} | upstreamStatus=${attemptDetails.upstreamStatus || '-'} | project=${attemptProjectNumber || '-'} | quota=${attemptQuotaKind} | quotaId=${attemptDetails.quotaId || '-'} | quotaMetric=${attemptDetails.quotaMetric || '-'} | quotaValue=${attemptDetails.quotaValue ?? '-'} | modelScoped=${attemptDetails.isModelScoped} | retryAfterMs=${attemptRetryAfterMs ?? '-'} | rlCount=${rateLimitedModelCount}/${MAX_MODEL_ATTEMPTS_ON_429} | fallbackNext=${shouldFallback} | msg=${attemptMessage}`
         );
 
         if (result.status === 400) {
           return new Response(
             JSON.stringify({
               code: 'AI_BAD_REQUEST',
-              error: lastErrorMessage,
-              detail: lastErrorMessage,
-              keySource: lastKeySource,
-              keyField: lastKeyField,
-              keyHint: lastKeyHint,
-              usedByok: lastKeySource === 'byok',
+              error: attemptMessage,
+              detail: attemptMessage,
+              upstreamStatus: attemptDetails.upstreamStatus,
+              upstreamCode: attemptDetails.upstreamCode,
+              keySource: keyItem.source,
+              keyField: keyItem.field,
+              keyHint: keyItem.hint,
+              usedByok: keyItem.source === 'byok',
               byokOnly,
-              model: lastModel,
+              model,
+              fallbackAttempts,
             }),
             {
               status: 400,
@@ -1165,7 +1505,10 @@ Deno.serve(async (req) => {
           );
         }
 
-        if (result.status === 429 || result.status === 401 || result.status === 403) {
+        if (result.status === 401 || result.status === 403) {
+          break;
+        }
+        if (result.status === 429 && !shouldFallback) {
           break;
         }
       }
@@ -1173,8 +1516,9 @@ Deno.serve(async (req) => {
 
     const isGeminiAuthErr = lastStatus === 401 || lastStatus === 403;
     const isGeminiRateLimit = lastStatus === 429;
-    const lastProjectNumber = extractConsumerProjectNumber(lastErrorMessage);
-    const lastQuotaKind = isGeminiRateLimit ? classifyQuotaError(lastErrorMessage) : 'unknown';
+    const lastProjectNumber =
+      lastQuotaDetails?.projectNumber || extractConsumerProjectNumber(lastErrorMessage);
+    const resolvedFinalQuotaKind = isGeminiRateLimit ? lastQuotaKind : 'unknown';
 
     return new Response(
       JSON.stringify({
@@ -1190,7 +1534,10 @@ Deno.serve(async (req) => {
               keyHint: lastKeyHint,
               model: lastModel,
               projectNumber: lastProjectNumber,
-              quotaKind: lastQuotaKind,
+              quotaKind: resolvedFinalQuotaKind,
+              quotaId: lastQuotaDetails?.quotaId,
+              quotaMetric: lastQuotaDetails?.quotaMetric,
+              quotaValue: lastQuotaDetails?.quotaValue,
               retryAfterMs: lastRetryAfterMs,
               rawMessage: lastErrorMessage,
             })
@@ -1200,6 +1547,11 @@ Deno.serve(async (req) => {
             : `模型服务暂不可用（模型：${lastModel || '默认'}${lastKeyHint ? `，密钥尾号 ${lastKeyHint}` : ''}），请稍后重试或检查模型配置：${lastErrorMessage}`
           : 'AI 服务当前繁忙，已尝试所有备用线路仍未响应，请稍后再试',
         detail: lastErrorMessage,
+        upstreamStatus: lastQuotaDetails?.upstreamStatus ?? null,
+        upstreamCode: lastQuotaDetails?.upstreamCode ?? null,
+        quotaId: lastQuotaDetails?.quotaId ?? null,
+        quotaMetric: lastQuotaDetails?.quotaMetric ?? null,
+        quotaValue: lastQuotaDetails?.quotaValue ?? null,
         keySource: lastKeySource,
         keyField: lastKeyField,
         keyHint: lastKeyHint,
@@ -1208,7 +1560,8 @@ Deno.serve(async (req) => {
         model: lastModel,
         projectNumber: lastProjectNumber,
         retryAfterMs: lastRetryAfterMs,
-        quotaKind: lastQuotaKind,
+        quotaKind: resolvedFinalQuotaKind,
+        fallbackAttempts,
       }),
       {
         status: isGeminiRateLimit ? 429 : isGeminiAuthErr ? lastStatus : 503,

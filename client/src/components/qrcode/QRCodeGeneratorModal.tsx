@@ -16,7 +16,7 @@ import { generateQRUrl, type QRType } from '../../utils/qrProtocol';
 import { copyTextWithPermission } from '../../utils/clipboard';
 import toast from 'react-hot-toast';
 
-interface Props {
+export interface Props {
   isOpen: boolean;
   onClose: () => void;
   defaultType?: QRType;

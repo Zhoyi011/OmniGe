@@ -144,7 +144,7 @@ export function parseStoredSupabaseSession(
       refreshToken,
       expiresAt,
       user: {
-        ...(userObj as StoredSupabaseUserLike),
+        ...(userObj as unknown as StoredSupabaseUserLike),
         id: userId,
       },
       rawSession: candidate,

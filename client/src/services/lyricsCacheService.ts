@@ -650,6 +650,14 @@ function mapCloudRowToStoredRecord(row: Record<string, unknown>): StoredLyricsRe
   };
 }
 
+const SHARED_MUSIC_LYRICS_SELECT_COLS =
+  'track_key,meta_key,canonical_url,platform,title,artist,normalized_title,normalized_artist,synced_lyrics,plain_lyrics,matched_track_name,matched_artist_name,source,used_ai,duration_seconds,updated_at';
+const SHARED_LYRICS_SELECT_COLS = `${SHARED_MUSIC_LYRICS_SELECT_COLS},lyrics_text`;
+
+function getLyricsSelectCols(table: 'shared_lyrics' | 'shared_music_lyrics'): string {
+  return table === 'shared_lyrics' ? SHARED_LYRICS_SELECT_COLS : SHARED_MUSIC_LYRICS_SELECT_COLS;
+}
+
 async function queryCloudLyricsTable(
   table: 'shared_lyrics' | 'shared_music_lyrics',
   rpcName: 'rpc_get_shared_lyrics' | 'rpc_get_shared_music_lyrics',
@@ -689,7 +697,7 @@ async function queryCloudLyricsTable(
   for (const key of lookupKeys) {
     const byTrackRes = await supabase
       .from(table)
-      .select('*')
+      .select(getLyricsSelectCols(table))
       .eq('track_key', key)
       .maybeSingle();
 
@@ -702,7 +710,7 @@ async function queryCloudLyricsTable(
     }
 
     if (byTrackRes.data) {
-      return mapCloudRowToStoredRecord(byTrackRes.data as Record<string, unknown>);
+      return mapCloudRowToStoredRecord(byTrackRes.data as unknown as Record<string, unknown>);
     }
   }
 
@@ -716,13 +724,13 @@ async function queryCloudLyricsTable(
   if (metaCandidates.length > 0) {
     const byMetaRes = await supabase
       .from(table)
-      .select('*')
+      .select(getLyricsSelectCols(table))
       .in('meta_key', metaCandidates)
       .order('updated_at', { ascending: false })
       .limit(5);
 
     if (!byMetaRes.error && Array.isArray(byMetaRes.data) && byMetaRes.data.length > 0) {
-      for (const row of byMetaRes.data as Array<Record<string, unknown>>) {
+      for (const row of byMetaRes.data as unknown as Array<Record<string, unknown>>) {
         const mapped = mapCloudRowToStoredRecord(row);
         if (mapped) return mapped;
       }
@@ -739,7 +747,7 @@ async function queryCloudLyricsTable(
       if (sanitizedPattern.length < 2) continue;
       const byTitleRes = await supabase
         .from(table)
-        .select('*')
+        .select(getLyricsSelectCols(table))
         .or(
           `normalized_title.ilike.%${sanitizedPattern}%,title.ilike.%${sanitizedPattern}%,matched_track_name.ilike.%${sanitizedPattern}%`
         )
@@ -747,7 +755,7 @@ async function queryCloudLyricsTable(
         .limit(8);
 
       if (!byTitleRes.error && Array.isArray(byTitleRes.data)) {
-        for (const row of byTitleRes.data as Array<Record<string, unknown>>) {
+        for (const row of byTitleRes.data as unknown as Array<Record<string, unknown>>) {
           const mapped = mapCloudRowToStoredRecord(row);
           if (
             mapped &&
@@ -1469,14 +1477,14 @@ export async function findPlayableCachedTrackForRecommendation(params: {
       if (metaKeys.length > 0) {
         const { data, error } = await supabase
           .from(table)
-          .select('*')
+          .select(getLyricsSelectCols(table))
           .in('meta_key', metaKeys)
           .order('updated_at', { ascending: false })
           .limit(6);
         if (error) {
           if (isMissingRelationError(error)) markUnavailable();
         } else if (Array.isArray(data)) {
-          for (const row of data as Array<Record<string, unknown>>) {
+          for (const row of data as unknown as Array<Record<string, unknown>>) {
             const mapped = mapCloudRowToStoredRecord(row);
             if (mapped) matchedRows.push(mapped);
           }
@@ -1495,14 +1503,14 @@ export async function findPlayableCachedTrackForRecommendation(params: {
         if (orClauses.length > 0) {
           const { data, error } = await supabase
             .from(table)
-            .select('*')
+            .select(getLyricsSelectCols(table))
             .or(orClauses.join(','))
             .order('updated_at', { ascending: false })
             .limit(10);
           if (error) {
             if (isMissingRelationError(error)) markUnavailable();
           } else if (Array.isArray(data)) {
-            for (const row of data as Array<Record<string, unknown>>) {
+            for (const row of data as unknown as Array<Record<string, unknown>>) {
               const mapped = mapCloudRowToStoredRecord(row);
               if (mapped && doesLyricsRecordMatchTrack(queryTrack, mapped)) {
                 matchedRows.push(mapped);

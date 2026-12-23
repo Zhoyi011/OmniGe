@@ -52,6 +52,7 @@ export function mapDbPersona(row: Record<string, any>): Persona {
     name: String(row.name || '未命名角色'),
     displayName: String(row.display_name || row.name || '未命名角色'),
     description: String(row.description || ''),
+    bio: String(row.bio || ''),
     avatar: resolvePersonaAvatar({
       id: row.id ? String(row.id) : null,
       linkedId: row.linked_ai_persona_id ? String(row.linked_ai_persona_id) : null,
@@ -84,6 +85,25 @@ export function mapDbPersona(row: Record<string, any>): Persona {
     },
     createdAt: String(row.created_at || new Date().toISOString()),
     reviewComment: row.review_comment ? String(row.review_comment) : undefined,
+    reviewedBy: row.reviewed_by ? String(row.reviewed_by) : null,
+    reviewedAt: row.reviewed_at ? String(row.reviewed_at) : null,
+    reviewer:
+      row.reviewer && typeof row.reviewer === 'object'
+        ? {
+            _id: String((row.reviewer as Record<string, unknown>).id || row.reviewed_by || ''),
+            username: String(
+              (row.reviewer as Record<string, unknown>).username ||
+                (row.reviewer as Record<string, unknown>).display_name ||
+                ''
+            ),
+            displayName: (row.reviewer as Record<string, unknown>).display_name
+              ? String((row.reviewer as Record<string, unknown>).display_name)
+              : undefined,
+            avatar: (row.reviewer as Record<string, unknown>).avatar_url
+              ? String((row.reviewer as Record<string, unknown>).avatar_url)
+              : undefined,
+          }
+        : null,
     homepage:
       row.homepage && typeof row.homepage === 'object'
         ? (row.homepage as Persona['homepage'])

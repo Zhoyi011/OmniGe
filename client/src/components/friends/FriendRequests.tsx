@@ -7,7 +7,7 @@ import { RoleIdentityBadges } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/I18nContext';
 import { Check, X, Clock, UserPlus, MessageCircle, RefreshCw, Undo2 } from 'lucide-react';
 
-interface FriendRequestsProps {
+export interface FriendRequestsProps {
   isOpen?: boolean;
   onClose: () => void;
   onAccept?: (personaId: string, personaName: string, personaAvatar?: string) => void;

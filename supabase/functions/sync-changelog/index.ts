@@ -79,6 +79,14 @@ const CATEGORY_META: Record<ChangelogCategory, { label: string; emoji: string; c
 const DISCORD_EMBED_FOOTER = '万物阁OmniGe · 官方更新动态';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'; //请勿更改模型
 
+const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://omnige.ai.studio',
+  'https://moxiangge.ai.studio',
+  'capacitor://localhost',
+  'ionic://localhost',
+  'tauri://localhost',
+]);
+
 function isAllowedOrigin(origin: string | null): boolean {
   if (!origin) return false;
   const allowlistRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
@@ -89,14 +97,29 @@ function isAllowedOrigin(origin: string | null): boolean {
       .filter(Boolean);
     return allowed.includes(origin);
   }
-  return (
-    origin.startsWith('https://') ||
-    origin.startsWith('http://localhost') ||
-    origin.startsWith('http://127.0.0.1') ||
-    origin === 'capacitor://localhost' ||
-    origin === 'ionic://localhost' ||
-    origin === 'tauri://localhost'
-  );
+  if (DEFAULT_ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === 'https:' &&
+      (hostname === 'omnige.ai.studio' ||
+        hostname.endsWith('.omnige.ai.studio') ||
+        hostname === 'moxiangge.ai.studio' ||
+        hostname.endsWith('.run.app'))
+    ) {
+      return true;
+    }
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (hostname === 'localhost' || hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function buildCorsHeaders(req: Request): Record<string, string> {

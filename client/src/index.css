@@ -3,13 +3,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ========== 字体定义（优先加载子集化 WOFF2，体积减少 94%，弱网友好）========== */
+/* ========== 字体定义（仅加载子集化 WOFF2，体积仅 334KB，缺字由系统无衬线字体回退）========== */
 @font-face {
   font-family: 'MaokenZhuyuanTi';
   font-style: normal;
   font-weight: 400;
-  src: url('/fonts/MaokenZhuyuanTi-subset.woff2') format('woff2'),
-       url('/fonts/MaokenZhuyuanTi.ttf') format('truetype');
+  src: url('/fonts/MaokenZhuyuanTi-subset.woff2') format('woff2');
   font-display: swap;
 }
 
@@ -47,6 +46,7 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* 应用主滚动容器为 #root（html/body 保持 overflow: hidden 以保障固定顶栏与视口安全区行为一致） */
 #root {
   overflow-y: auto;
   overflow-x: hidden;
@@ -67,7 +67,7 @@ html,
 html.light,
 html.light body,
 html.light #root {
-  background-color: #f0f9ff;
+  background-color: #f8fafc;
   background-image: linear-gradient(135deg, #f8fafc 0%, #f0f9ff 50%, #eff6ff 100%);
   color-scheme: light;
   color: #1e293b;
@@ -123,13 +123,6 @@ html.dark #root {
   }
 }
 
-/* Toast 通知深色兼容 */
-html.dark .goober,
-html.dark [class*="goober"] {
-  background-color: #1e293b !important;
-  color: #e2e8f0 !important;
-  border: 1px solid #334155 !important;
-}
 
 /* 滚动条 */
 ::-webkit-scrollbar {
@@ -223,7 +216,6 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   animation: slideDown 0.3s ease-out;
 }
 
-/* （已移除重复的全局 !important 深色模式强覆盖规则，统一由上方低优先级兼容层管理） */
 
 @keyframes fadeSlideUp {
   from {
@@ -427,3 +419,90 @@ html.dark .persona-switch-panel .panel-item-name {
 .animate-scan-beam {
   animation: scan-beam 2.4s ease-in-out infinite;
 }
+
+/* ========== 全局路由过渡与骨架屏微光（仅合成层 transform/opacity）========== */
+@keyframes route-skeleton-shimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.route-skeleton-block {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(203, 213, 225, 0.55);
+}
+
+html.dark .route-skeleton-block {
+  background-color: rgba(51, 65, 85, 0.65);
+}
+
+.route-skeleton-block::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.65) 50%,
+    transparent 100%
+  );
+  animation: route-skeleton-shimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+html.dark .route-skeleton-block::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(148, 163, 184, 0.22) 50%,
+    transparent 100%
+  );
+}
+
+@layer components {
+  .avatar-frame-container img {
+    max-width: none;
+    max-height: none;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .avatar-frame-avatar {
+    width: var(--avatar-size);
+    height: var(--avatar-size);
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    object-fit: cover;
+    border: none;
+    padding: 0;
+  }
+
+  .avatar-frame-border {
+    width: var(--frame-size);
+    height: var(--frame-size);
+    border-radius: 0;
+    border: none;
+    padding: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .route-skeleton-block::after {
+    animation: none;
+    display: none;
+  }
+
+  .animate-fade-in,
+  .animate-slide-up,
+  .animate-slide-down,
+  .animate-fadeSlideUp,
+  .animate-scan-beam {
+    animation: none !important;
+  }
+}
+

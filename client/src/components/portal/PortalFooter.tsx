@@ -3,6 +3,8 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MessageSquare, Shield, FileText, ArrowUp } from 'lucide-react';
+import { getPrefetchHandlers } from '../../routes/lazyPages';
+import { scrollAppToTop } from '../../utils/scrollHelpers';
 
 interface PortalFooterProps {
   version?: string;
@@ -12,7 +14,7 @@ export const PortalFooter: React.FC<PortalFooterProps> = ({ version }) => {
   const navigate = useNavigate();
 
   const scrollToTop = () => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollAppToTop({ behavior: 'smooth' });
   };
 
   return (
@@ -41,6 +43,7 @@ export const PortalFooter: React.FC<PortalFooterProps> = ({ version }) => {
           <button
             type="button"
             onClick={() => navigate('/privacy')}
+            {...getPrefetchHandlers('/privacy')}
             className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors flex items-center gap-1.5 whitespace-nowrap"
           >
             <Shield className="w-3.5 h-3.5" />
@@ -49,6 +52,7 @@ export const PortalFooter: React.FC<PortalFooterProps> = ({ version }) => {
           <button
             type="button"
             onClick={() => navigate('/terms')}
+            {...getPrefetchHandlers('/terms')}
             className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors flex items-center gap-1.5 whitespace-nowrap"
           >
             <FileText className="w-3.5 h-3.5" />
@@ -57,6 +61,7 @@ export const PortalFooter: React.FC<PortalFooterProps> = ({ version }) => {
           <button
             type="button"
             onClick={() => navigate('/feedback')}
+            {...getPrefetchHandlers('/feedback')}
             className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors flex items-center gap-1.5 whitespace-nowrap"
           >
             <MessageSquare className="w-3.5 h-3.5 text-sky-500" />

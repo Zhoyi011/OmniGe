@@ -23,7 +23,7 @@ import {
   BellRing,
 } from 'lucide-react';
 
-interface FriendListProps {
+export interface FriendListProps {
   onSelectFriend: (
     personaId: string,
     personaName: string,

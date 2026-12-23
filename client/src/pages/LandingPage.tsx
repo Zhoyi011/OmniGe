@@ -134,12 +134,10 @@ export const LandingPage: React.FC = () => {
           publicPersonasRes,
           aiPersonasRes,
           publicStatsRes,
-          personasCountRes,
-          roomsCountRes,
         ] = await Promise.all([
           supabase
             .from('personas')
-            .select('id, name, display_name, avatar_url, description, personality, category, role_mode')
+            .select('id, name, display_name, avatar_url, description, category, role_mode')
             .eq('is_public', true)
             .eq('status', 'approved')
             .order('created_at', { ascending: false })
@@ -152,11 +150,19 @@ export const LandingPage: React.FC = () => {
             .order('created_at', { ascending: false })
             .limit(18),
           supabase.rpc('rpc_get_public_platform_stats'),
-          supabase.from('personas').select('id', { count: 'exact', head: true }),
-          supabase.from('rooms').select('id', { count: 'exact', head: true }),
         ]);
 
         if (cancelled) return;
+
+        if (publicPersonasRes.error) {
+          console.error('[LandingPage] 加载公开角色列表失败:', publicPersonasRes.error);
+        }
+        if (aiPersonasRes.error) {
+          console.error('[LandingPage] 加载 AI 伙伴列表失败:', aiPersonasRes.error);
+        }
+        if (publicStatsRes.error) {
+          console.error('[LandingPage] 获取公开平台统计失败:', publicStatsRes.error);
+        }
 
         const pool: LandingCharacterCard[] = [];
         const seenIds = new Set<string>();
@@ -204,7 +210,6 @@ export const LandingPage: React.FC = () => {
             categoryLabel:
               p.category === 'original' || p.role_mode === 'oc' ? '原创角色 OC' : '公开共享角色',
             description: String(p.description || ''),
-            personality: p.personality ? String(p.personality) : undefined,
           });
         }
 
@@ -232,26 +237,39 @@ export const LandingPage: React.FC = () => {
               })
             : null;
 
-        const hasCounts =
-          statsPayload !== null ||
-          typeof personasCountRes.count === 'number' ||
-          typeof roomsCountRes.count === 'number';
-
-        if (hasCounts) {
+        if (statsPayload !== null) {
           setLiveStats({
-            users: Number(statsPayload?.userCount ?? 0),
-            personas:
-              (typeof statsPayload?.personaCount === 'number'
-                ? statsPayload.personaCount
-                : personasCountRes.count ?? 0) + (aiPersonasRes.data?.length ?? 0),
-            rooms:
-              typeof statsPayload?.roomCount === 'number'
-                ? statsPayload.roomCount
-                : roomsCountRes.count ?? 0,
+            users: Number(statsPayload.userCount ?? 0),
+            personas: Number(statsPayload.personaCount ?? 0) + (aiPersonasRes.data?.length ?? 0),
+            rooms: Number(statsPayload.roomCount ?? 0),
           });
+        } else {
+          // 仅在公开统计 RPC 失败时回退，且严格保持公开/已审核口径
+          const [personasCountRes, roomsCountRes] = await Promise.all([
+            supabase
+              .from('personas')
+              .select('id', { count: 'exact', head: true })
+              .eq('is_public', true)
+              .eq('status', 'approved'),
+            supabase
+              .from('rooms')
+              .select('id', { count: 'exact', head: true })
+              .eq('is_public', true),
+          ]);
+          if (cancelled) return;
+          if (
+            typeof personasCountRes.count === 'number' ||
+            typeof roomsCountRes.count === 'number'
+          ) {
+            setLiveStats({
+              users: 0,
+              personas: (personasCountRes.count ?? 0) + (aiPersonasRes.data?.length ?? 0),
+              rooms: roomsCountRes.count ?? 0,
+            });
+          }
         }
       } catch (err) {
-        console.warn('Landing Page 实时角色加载失败:', err);
+        console.error('[LandingPage] 实时角色加载异常:', err);
       } finally {
         if (!cancelled) setLoadingCharacters(false);
       }

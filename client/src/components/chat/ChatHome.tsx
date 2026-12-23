@@ -4,8 +4,6 @@ import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Joyride, type Step as JoyrideStep, type EventData } from 'react-joyride';
 import { useResponsive } from '../../hooks/useResponsive';
-import { useLongPress } from '../../hooks/useLongPress';
-import { ContextMenu, type MenuItem } from '../common/ContextMenu';
 import DesktopLayout from '../layout/DesktopLayout';
 import TabletLayout from '../layout/TabletLayout';
 import MobileLayout from '../layout/MobileLayout';
@@ -13,10 +11,9 @@ import CreateRoom, { CREATE_ROOM_CROP_SCOPE, CREATE_ROOM_DRAFT_KEY } from './Cre
 import PrivateChat from './PrivateChat';
 import FriendList from '../friends/FriendList';
 import ChatInput from './ChatInput';
-import LinkPreviewContainer from './LinkPreviewContainer';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
-import { isGroupChatMessageSelf, isSelfAuthoredMessage } from '../../services/notificationHelpers';
+import { isSelfAuthoredMessage } from '../../services/notificationHelpers';
 import {
   getCachedRoomPersonas,
   getCachedRoomSpeakerId,
@@ -26,34 +23,24 @@ import {
 } from '../../services/identitySnapshot';
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
 import { socketService } from '../../services/socket';
-import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
-import { copyTextWithPermission } from '../../utils/clipboard';
+import { extractStandaloneMusicUrl } from '../../utils/linkParser';
 import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
-import { useMessageTranslation } from '../../hooks/useMessageTranslation';
-import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import PatPanel, { type PatSendPayload } from './PatPanel';
 import { buildAiPatPrompt } from '../../utils/patActions';
 import { buildMentionPayload, hasExactAtMention } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
-import { smartConvert } from '../../services/translateApi';
-import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Music2, Gift, Mic, Smile, Coins, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
-import { parseReplyPreview } from '../../utils/replyPreview';
+import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
 import { buildSpeakerAwareSuggestContext } from '../../utils/replySuggestHelpers';
 import MusicSearchModal from './MusicSearchModal';
 import CodeUploadModal from './CodeUploadModal';
-import CodeBundleCard from './CodeBundleCard';
 import {
-  parseCodeBundleContent,
   serializeCodeBundle,
   type CodeBundleFile,
   type SecurityScanResult,
 } from '../../utils/codeSandboxHelpers';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
 import { musicApi } from '../../services/musicApi';
-import { EmojiMessage } from '../emoji/EmojiMessage';
-import { GiftMessage } from '../gift/GiftMessage';
-import { RedPacketMessage } from '../redpacket/RedPacketMessage';
 import { RedPacketDetail } from '../redpacket/RedPacketDetail';
 import { RedPacketModal } from '../redpacket/RedPacketModal';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
@@ -66,7 +53,7 @@ import { useByokPrompt } from '../../contexts/ByokPromptContext';
 import { AiRateLimitError, ByokRequiredError } from '../../utils/aiProxyClient';
 import { supabase } from '../../lib/supabase';
 import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
-import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
+import { RoleIdentityBadges } from '../common/RoleBadge';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
 import { useI18n } from '../../i18n/I18nContext';
@@ -77,7 +64,6 @@ import {
   requestMediaModeration,
   type MediaModerationStatus,
 } from '../../services/moderationService';
-import SafeImage from '../common/SafeImage';
 import ImageLightbox, { type LightboxImage } from '../common/ImageLightbox';
 import FriendRequests from '../friends/FriendRequests';
 import {
@@ -95,1339 +81,15 @@ import { RoomArchiveModal } from './P2PHistorySyncModal';
 
 // [ChatHome] 组件模块加载
 
-// ========== 动画变体 ==========
-const pageVariants = {
-  initial: { opacity: 0 },
-  animate: { opacity: 1, transition: { duration: 0.3 } },
-  exit: { opacity: 0, transition: { duration: 0.2 } }
-};
-
-const messageVariants = {
-  hidden: { opacity: 0, y: 20, scale: 0.95 },
-  visible: { 
-    opacity: 1, 
-    y: 0, 
-    scale: 1, 
-    transition: { type: 'spring' as const, damping: 20, stiffness: 300 } 
-  },
-  exit: { opacity: 0, x: -20, transition: { duration: 0.2 } }
-};
-
-const patMessageVariants = {
-  hidden: { opacity: 0, scale: 0.8, y: 10 },
-  visible: { 
-    opacity: 1, 
-    scale: 1, 
-    y: 0, 
-    transition: { type: 'spring' as const, damping: 15, stiffness: 400 } 
-  },
-  exit: { opacity: 0, scale: 0.8, transition: { duration: 0.15 } }
-};
-
-// ========== 辅助函数 ==========
-const getFrameNameFromUrl = (url: any): string | null => {
-  if (!url) return null;
-  let urlStr = '';
-  if (typeof url === 'string') {
-    urlStr = url;
-  } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
-  }
-  if (!urlStr || typeof urlStr !== 'string') return null;
-  if (urlStr.includes('/') || urlStr.includes('http')) {
-    return urlStr;
-  }
-  return urlStr.toLowerCase();
-};
-
-// ========== 检查消息类型 ==========
-const isMusicMessage = (content: string): boolean => {
-  if (!content) return false;
-  try {
-    const parsed = JSON.parse(content);
-    return parsed?.type === 'music';
-  } catch {
-    return false;
-  }
-};
-
-const isGiftMessage = (content: string): boolean => {
-  if (!content) return false;
-  try {
-    const parsed = JSON.parse(content);
-    return parsed?.type === 'gift';
-  } catch {
-    return false;
-  }
-};
-
-const isRedPacketMessage = (content: string): boolean => {
-  if (!content) return false;
-  try {
-    const parsed = JSON.parse(content);
-    return parsed?.type === 'redpacket' || 
-           parsed?.type === 'random' || 
-           parsed?.type === 'fixed' || 
-           parsed?.type === 'personal';
-  } catch {
-    return false;
-  }
-};
-
-// ========== 时间分隔线 ==========
-const shouldShowTimeDivider = (prevMsg: Message | null, currentMsg: Message): boolean => {
-  if (!prevMsg) return true;
-  const prevTime = new Date(prevMsg.createdAt).getTime();
-  const currentTime = new Date(currentMsg.createdAt).getTime();
-  const diffMinutes = (currentTime - prevTime) / 1000 / 60;
-  return diffMinutes > 30;
-};
-
-const formatDividerTime = (date: Date): string => {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const msgDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  
-  if (msgDate.getTime() === today.getTime()) {
-    return `今天 ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-  } else if (msgDate.getTime() === today.getTime() - 86400000) {
-    return `昨天 ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-  } else {
-    return `${date.getFullYear()}/${(date.getMonth() + 1).toString().padStart(2, '0')}/${date.getDate().toString().padStart(2, '0')} ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-  }
-};
-
-// ========== 回复预览组件 ==========
-const ReplyPreviewBar: React.FC<{
-  replyTo: ReplyToInfo;
-  onCancel: () => void;
-}> = ({ replyTo, onCancel }) => {
-  const preview = useMemo(() => parseReplyPreview(replyTo), [replyTo]);
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 6 }}
-      className="flex items-center gap-2.5 px-3 py-2 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl border border-slate-200/80 dark:border-slate-700/80 border-l-[3px] border-l-sky-500 shadow-sm mb-1.5"
-    >
-      {preview.thumbUrl ? (
-        <img
-          src={preview.thumbUrl}
-          alt={preview.badge || '回复缩略图'}
-          className="w-8 h-8 rounded-lg object-cover shrink-0 border border-black/5 dark:border-white/10"
-        />
-      ) : preview.kind === 'music' ? (
-        <div className="w-8 h-8 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-          <Music2 className="w-4 h-4" />
-        </div>
-      ) : preview.kind === 'gift' ? (
-        <div className="w-8 h-8 rounded-lg bg-pink-500/10 text-pink-600 dark:text-pink-400 flex items-center justify-center shrink-0">
-          <Gift className="w-4 h-4" />
-        </div>
-      ) : preview.kind === 'redpacket' ? (
-        <div className="w-8 h-8 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
-          <Coins className="w-4 h-4" />
-        </div>
-      ) : preview.kind === 'audio' ? (
-        <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-          <Mic className="w-4 h-4" />
-        </div>
-      ) : preview.kind === 'emoji' ? (
-        <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-          <Smile className="w-4 h-4" />
-        </div>
-      ) : (
-        <svg className="w-4 h-4 text-sky-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-        </svg>
-      )}
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 truncate">
-            {replyTo.senderName ? `回复 ${replyTo.senderName}` : '回复消息'}
-          </span>
-          {preview.badge && (
-            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">· {preview.badge}</span>
-          )}
-        </div>
-        <p className="text-xs text-slate-600 dark:text-slate-300 truncate leading-snug">
-          {preview.text}
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={onCancel}
-        className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-700/60 transition shrink-0"
-        title="取消回复"
-      >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-        </svg>
-      </button>
-    </motion.div>
-  );
-};
-
-// ========== 消息气泡组件 ==========
-const MessageBubble: React.FC<{
-  message: Message;
-  isSelf: boolean;
-  isMobile: boolean;
-  navigate: (path: string) => void;
-  selectedPersona: Persona | null;
-  onTranslate: (content: string, msgId: string) => void;
-  translatingMsgId: string | null;
-  onLongPress: (message: Message, position: { x: number; y: number }) => void;
-  onReply: (message: Message) => void;
-  onRegisterTranslate?: (
-    msgId: string,
-    ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
-  ) => void;
-  roomBannedWords?: readonly string[];
-  onOpenImageLightbox?: (url: string, alt?: string) => void;
-  onOpenPat?: (target: {
-    id: string;
-    name: string;
-    userId?: string;
-    isAi?: boolean;
-    category?: string;
-    roleMode?: string;
-    aiOrigin?: string | null;
-    instanceNumber?: number | null;
-    sameNameNumber?: number | null;
-  }) => void;
-  onJumpToMessage?: (messageId: string) => void;
-}> = React.memo(({ message, isSelf, isMobile, navigate, selectedPersona, onLongPress, onReply, onRegisterTranslate, roomBannedWords, onOpenImageLightbox, onOpenPat, onJumpToMessage }) => {
-  const maskedContent = useMemo(
-    () => applyRoomWordFilter(message.content, roomBannedWords),
-    [message.content, roomBannedWords]
-  );
-  const urls = extractUrls(maskedContent);
-  const dragRef = useRef<HTMLDivElement>(null);
-  const swipeIconRef = useRef<HTMLDivElement>(null);
-  const swipeStateRef = useRef<{
-    active: boolean;
-    pointerId: number | null;
-    startX: number;
-    startY: number;
-    dx: number;
-    axis: 'none' | 'x' | 'y';
-  }>({ active: false, pointerId: null, startX: 0, startY: 0, dx: 0, axis: 'none' });
-  const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isDoubleClickRef = useRef(false);
-  const codeBundle = useMemo(() => {
-    if (message.type !== 'code_bundle' && !message.content.includes('"code_bundle"')) {
-      return null;
-    }
-    return parseCodeBundleContent(message.content);
-  }, [message.content, message.type]);
-
-  const { containerRef: translationContainerRef, controller: translation } =
-    useMessageTranslation({
-      content: maskedContent,
-      isAudio: message.isAudio,
-      disabled: Boolean(codeBundle),
-      isOwn: isSelf,
-    });
-
-  useEffect(() => {
-    if (!onRegisterTranslate || !message._id) return;
-    onRegisterTranslate(message._id, {
-      toggleTranslate: () => {
-        void translation.handleTranslate();
-      },
-      isTranslated: translation.isTranslated,
-      isTranslatable: translation.isTranslatable,
-    });
-    return () => {
-      onRegisterTranslate(message._id, null);
-    };
-  }, [
-    message._id,
-    onRegisterTranslate,
-    translation.handleTranslate,
-    translation.isTranslatable,
-    translation.isTranslated,
-  ]);
-  
-  const musicCheck = useMemo(() => {
-    if (codeBundle) return false;
-    try {
-      const parsed = JSON.parse(message.content);
-      return parsed?.type === 'music';
-    } catch {
-      return false;
-    }
-  }, [codeBundle, message.content]);
-  const isRichCard = musicCheck || Boolean(codeBundle);
-  
-  const longPressProps = useLongPress({
-    duration: 500,
-    enableMobile: true,
-    enableContextMenu: true,
-    onLongPress: (e, pos) => {
-      if (pos) onLongPress(message, pos);
-    },
-  });
-
-  const getSenderDisplayName = useCallback(() => {
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    return (
-      pObj?.displayName ||
-      pObj?.name ||
-      (message.metadata?.aiPersonaName as string) ||
-      '未知用户'
-    );
-  }, [message.personaId, message.metadata?.aiPersonaName]);
-  
-  const formatBubbleTime = useCallback((date: Date): string => {
-    return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-  }, []);
-
-  const replyPreview = useMemo(
-    () => (message.replyTo ? parseReplyPreview(message.replyTo) : null),
-    [message.replyTo]
-  );
-
-  const getFrameName = useCallback((): string | null => {
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    const frameUrl = pObj?.avatarFrame || pObj?.equipped?.avatarFrame;
-    return getFrameNameFromUrl(frameUrl);
-  }, [message.personaId]);
-
-  const isAiReply = Boolean(
-    message.metadata?.isAiReply ||
-    message.aiPersonaId ||
-    (typeof message.personaId === 'object' && message.personaId?.isAi)
-  );
-  const isSelfMode = message.speakMode === 'self' || message.metadata?.speakerMode === 'self';
-
-  const handleClick = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (isDoubleClickRef.current || isAiReply) return;
-    
-    clickTimeoutRef.current = setTimeout(() => {
-      if (!isDoubleClickRef.current && message.personaId?._id) {
-        navigate(`/persona/${message.personaId._id}`);
-      }
-      clickTimeoutRef.current = null;
-    }, 250);
-  }, [message.personaId, navigate, isAiReply]);
-
-  const handleDoubleClick = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    e.preventDefault();
-
-    if (clickTimeoutRef.current) {
-      clearTimeout(clickTimeoutRef.current);
-      clickTimeoutRef.current = null;
-    }
-
-    isDoubleClickRef.current = true;
-
-    if (message.isRecalled) {
-      setTimeout(() => { isDoubleClickRef.current = false; }, 300);
-      return;
-    }
-
-    const rId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
-    if (!rId) {
-      setTimeout(() => { isDoubleClickRef.current = false; }, 300);
-      return;
-    }
-
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    const targetId = String(
-      (isAiReply ? message.aiPersonaId || message.metadata?.aiPersonaId : null) ||
-        pObj?._id ||
-        ''
-    );
-    const targetUserId = typeof message.userId === 'object' ? message.userId?._id : undefined;
-
-    onOpenPat?.({
-      id: targetId,
-      name: getSenderDisplayName(),
-      userId: isAiReply ? undefined : targetUserId,
-      isAi: isAiReply,
-      category: isAiReply ? 'ai' : pObj?.category,
-      roleMode: pObj?.roleMode,
-      aiOrigin: pObj?.aiOrigin ?? (message.metadata?.personaAiOrigin as string | null) ?? null,
-      instanceNumber: pObj?.instanceNumber ?? (message.metadata?.personaInstanceNumber as number | null) ?? null,
-      sameNameNumber: pObj?.sameNameNumber ?? null,
-    });
-
-    setTimeout(() => { isDoubleClickRef.current = false; }, 400);
-  }, [message, getSenderDisplayName, isAiReply, onOpenPat]);
-
-  // ========== 轴锁定丝滑滑动回复（零 React 重渲染，不抢占纵向滚动，不回弹打架） ==========
-  const applySwipeVisual = useCallback((dx: number, animated: boolean) => {
-    const bubbleEl = dragRef.current;
-    const iconEl = swipeIconRef.current;
-    const transition = animated ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
-    if (bubbleEl) {
-      bubbleEl.style.transition = transition;
-      bubbleEl.style.transform = dx === 0 ? '' : `translate3d(${dx}px, 0, 0)`;
-    }
-    if (iconEl) {
-      const progress = Math.min(1, Math.abs(dx) / 52);
-      iconEl.style.transition = animated ? 'opacity 180ms ease, transform 180ms ease' : 'none';
-      iconEl.style.opacity = String(progress);
-      iconEl.style.transform = `translateY(-50%) scale(${0.65 + progress * 0.35})`;
-    }
-  }, []);
-
-  const handleTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1 || message.isRecalled) return;
-    const t0 = e.touches[0];
-    swipeStateRef.current = {
-      active: true,
-      pointerId: null,
-      startX: t0.clientX,
-      startY: t0.clientY,
-      dx: 0,
-      axis: 'none',
-    };
-  }, [message.isRecalled]);
-
-  const handleTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    const st = swipeStateRef.current;
-    if (!st.active || e.touches.length !== 1) return;
-    const t0 = e.touches[0];
-    const rawDx = t0.clientX - st.startX;
-    const rawDy = t0.clientY - st.startY;
-
-    if (st.axis === 'none') {
-      if (Math.abs(rawDy) > 10 && Math.abs(rawDy) >= Math.abs(rawDx)) {
-        // 判定为纵向滚动，立即放弃横向手势
-        st.axis = 'y';
-        st.active = false;
-        return;
-      }
-      if (Math.abs(rawDx) > 12 && Math.abs(rawDx) > Math.abs(rawDy) * 1.35) {
-        st.axis = 'x';
-      } else {
-        return;
-      }
-    }
-
-    if (st.axis !== 'x') return;
-
-    const maxDrag = 72;
-    const clampedDx = isSelf
-      ? Math.max(-maxDrag, Math.min(0, rawDx))
-      : Math.min(maxDrag, Math.max(0, rawDx));
-
-    if (clampedDx !== 0) {
-      st.dx = clampedDx;
-      applySwipeVisual(clampedDx, false);
-    }
-  }, [isSelf, applySwipeVisual]);
-
-  const finishSwipe = useCallback(() => {
-    const st = swipeStateRef.current;
-    const finalDx = st.dx;
-    const wasHorizontal = st.axis === 'x';
-    st.active = false;
-    st.axis = 'none';
-    st.dx = 0;
-
-    if (wasHorizontal) {
-      applySwipeVisual(0, true);
-      if (Math.abs(finalDx) >= 52) {
-        onReply(message);
-        if (typeof window !== 'undefined' && window.navigator?.vibrate) {
-          window.navigator.vibrate(30);
-        }
-      }
-    }
-  }, [applySwipeVisual, onReply, message]);
-
-  const getBubbleClasses = useCallback(() => {
-    if (isRichCard) {
-      return "relative p-0 rounded-xl max-w-full transition-shadow duration-200 select-text touch-pan-y";
-    }
-    const baseClasses = "relative px-4 py-2.5 rounded-2xl max-w-full transition-shadow duration-200 select-text touch-pan-y";
-    if (isSelf) {
-      return `${baseClasses} bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-br-md shadow-md`;
-    }
-    return `${baseClasses} bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-md shadow-sm hover:shadow-md`;
-  }, [isSelf, isRichCard]);
-
-  return (
-    <>
-      <motion.div 
-        variants={messageVariants}
-        initial="hidden"
-        animate="visible"
-        exit="exit"
-        className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''} group relative`}
-      >
-        {!isSelf && (
-          <AvatarFrame
-            avatarUrl={typeof message.personaId === 'object' ? (message.personaId?.avatar || DEFAULT_AVATAR_URL) : DEFAULT_AVATAR_URL}
-            frameName={getFrameName()}
-            size="sm"
-            className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
-            onClick={handleClick}
-            onDoubleClick={handleDoubleClick}
-          />
-        )}
-        
-        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[88%] sm:max-w-[75%]`}>
-          {!isSelf && (
-            <div 
-              onClick={() => {
-                if (isAiReply) return;
-                const pId = typeof message.personaId === 'object' ? message.personaId?._id : message.personaId;
-                if (pId) navigate(`/persona/${pId}`);
-              }}
-              className={`flex items-center flex-wrap gap-1.5 mb-1 ml-1 ${isAiReply ? '' : 'cursor-pointer hover:text-blue-600 transition'}`}
-            >
-              <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                {getSenderDisplayName()}
-              </span>
-              {typeof message.personaId === 'object' && message.personaId && (
-                <RoleIdentityBadges
-                  category={isAiReply ? 'ai' : message.personaId.category}
-                  roleMode={message.personaId.roleMode}
-                  aiOrigin={message.personaId.aiOrigin}
-                  instanceNumber={message.personaId.instanceNumber}
-                  sameNameNumber={message.personaId.sameNameNumber}
-                />
-              )}
-              {isAiReply && <SpeakModeTag isAi />}
-              {!isAiReply && isSelfMode && <SpeakModeTag mode="self" />}
-            </div>
-          )}
-          
-          {isSelf && (
-            <div className="flex items-center flex-wrap justify-end gap-1.5 mb-1 mr-1">
-              {isSelfMode && <SpeakModeTag mode="self" />}
-              {typeof message.personaId === 'object' && message.personaId && (
-                <RoleIdentityBadges
-                  category={message.personaId.category}
-                  roleMode={message.personaId.roleMode}
-                  aiOrigin={message.personaId.aiOrigin}
-                  instanceNumber={message.personaId.instanceNumber}
-                  sameNameNumber={message.personaId.sameNameNumber}
-                />
-              )}
-              <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
-                {getSenderDisplayName()}
-              </span>
-            </div>
-          )}
-          
-          <div
-            ref={translationContainerRef}
-            className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
-              isSelf ? 'flex-row-reverse' : 'flex-row'
-            }`}
-          >
-            {/* 滑动回复提示图标（直接由 ref 控制透明度和缩放） */}
-            <div
-              ref={swipeIconRef}
-              className="pointer-events-none absolute top-1/2 -translate-y-1/2 z-0 flex items-center justify-center"
-              style={{
-                opacity: 0,
-                left: isSelf ? undefined : '-32px',
-                right: isSelf ? '-32px' : undefined,
-              }}
-              aria-hidden="true"
-            >
-              <div className="w-7 h-7 rounded-full bg-blue-500/15 dark:bg-blue-400/20 text-blue-600 dark:text-blue-300 flex items-center justify-center border border-blue-500/20">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-                </svg>
-              </div>
-            </div>
-
-            <div
-              ref={dragRef}
-              onTouchStart={handleTouchStart}
-              onTouchMove={handleTouchMove}
-              onTouchEnd={finishSwipe}
-              onTouchCancel={finishSwipe}
-              className={getBubbleClasses()}
-              {...longPressProps}
-            >
-              {replyPreview && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (message.replyTo?._id) {
-                      onJumpToMessage?.(message.replyTo._id);
-                    }
-                  }}
-                  className={
-                    isRichCard
-                      ? 'w-full text-left mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:opacity-90 transition cursor-pointer'
-                      : `w-full text-left mb-2 pb-2 border-b hover:opacity-90 transition cursor-pointer ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
-                  }
-                  title="点击定位到被引用消息"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {replyPreview.thumbUrl && (
-                      <img
-                        src={replyPreview.thumbUrl}
-                        alt={replyPreview.badge || '引用'}
-                        className="w-6 h-6 rounded object-cover shrink-0"
-                      />
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1 mb-0.5">
-                        <svg
-                          className={`w-3 h-3 shrink-0 ${
-                            isRichCard || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
-                          }`}
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-                        </svg>
-                        <span
-                          className={`text-[10px] font-medium truncate ${
-                            isRichCard || !isSelf
-                              ? 'text-gray-500 dark:text-gray-400'
-                              : 'text-blue-100'
-                          }`}
-                        >
-                          {message.replyTo?.senderName ? `回复 ${message.replyTo.senderName}` : '回复'}
-                          {replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
-                        </span>
-                      </div>
-                      <p
-                        className={`text-xs truncate ${
-                          isRichCard || !isSelf
-                            ? 'text-gray-600 dark:text-gray-300'
-                            : 'text-blue-50/95'
-                        }`}
-                      >
-                        {applyRoomWordFilter(replyPreview.text, roomBannedWords)}
-                      </p>
-                    </div>
-                  </div>
-                </button>
-              )}
-
-              {codeBundle ? (
-                <CodeBundleCard
-                  bundle={codeBundle}
-                  instanceId={message._id}
-                  roomKey={
-                    typeof message.roomId === 'string'
-                      ? message.roomId
-                      : message.roomId?._id || ''
-                  }
-                />
-              ) : (message.type === 'image' || message.metadata?.imageUrl) ? (
-                <div className="w-[220px] sm:w-[260px]">
-                  <SafeImage
-                    src={
-                      message.moderationStatus === 'blocked'
-                        ? ''
-                        : String(message.metadata?.imageUrl || '')
-                    }
-                    alt="聊天图片"
-                    status={message.moderationStatus || 'safe'}
-                    reason={
-                      typeof message.moderationMeta?.reason === 'string'
-                        ? message.moderationMeta.reason
-                        : undefined
-                    }
-                    aspectClassName="aspect-[4/3]"
-                    onClick={
-                      message.moderationStatus === 'blocked' ||
-                      message.moderationStatus === 'pending' ||
-                      !message.metadata?.imageUrl
-                        ? undefined
-                        : () =>
-                            onOpenImageLightbox?.(
-                              String(message.metadata?.imageUrl),
-                              `${getSenderDisplayName()} 发送的图片`
-                            )
-                    }
-                  />
-                </div>
-              ) : (
-                <TranslatableMessage 
-                  content={maskedContent}
-                  isOwn={isSelf}
-                  isAudio={message.isAudio}
-                  audioUrl={message.audioUrl}
-                  audioDuration={message.audioDuration}
-                  controller={translation}
-                  className={`break-words whitespace-pre-wrap ${
-                    isSelf 
-                      ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
-                      : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
-                  }`}
-                />
-              )}
-              
-              {!isRichCard && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
-              
-              <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-                <span className={`text-[10px] ${isRichCard ? 'text-gray-400 dark:text-gray-500 px-1' : isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
-                  {formatBubbleTime(new Date(message.createdAt))}
-                </span>
-              </div>
-            </div>
-
-            <BubbleOuterActions
-              isOwn={isSelf}
-              translation={translation}
-              onReply={() => onReply(message)}
-            />
-          </div>
-        </div>
-
-        {isSelf && (
-          <AvatarFrame
-            avatarUrl={
-              (typeof message.personaId === 'object' && message.personaId?.avatar) ||
-              selectedPersona?.avatar ||
-              DEFAULT_AVATAR_URL
-            }
-            frameName={
-              getFrameName() ||
-              getFrameNameFromUrl(selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame)
-            }
-            size="sm"
-            className="flex-shrink-0 cursor-pointer"
-            onClick={handleClick}
-            onDoubleClick={handleDoubleClick}
-          />
-        )}
-      </motion.div>
-    </>
-  );
-});
-
-MessageBubble.displayName = 'MessageBubble';
-
-// ========== Message Item Wrapper ==========
-const VirtualMessageItem: React.FC<{
-  id: string;
-  children: React.ReactNode;
-  estimatedHeight?: number;
-  keepAlive?: boolean;
-}> = ({ id, children }) => {
-  return (
-    <div id={`msg-${id}`}>
-      {children}
-    </div>
-  );
-};
-
-// ========== 消息列表组件 ==========
-const MessageList: React.FC<{
-  messages: Message[];
-  user: any;
-  currentUserId?: string | null;
-  myPersonaIds?: ReadonlySet<string> | null;
-  selectedPersona: Persona | null;
-  isMobile: boolean;
-  navigate: (path: string) => void;
-  onMessagesChange?: (newMessages: Message[]) => void;
-  onReply: (message: Message) => void;
-  onRecall: (message: Message) => void;
-  onDeleteSelf: (message: Message) => void;
-  onOpenRedPacket?: (redPacketId: string) => void;
-  lastSeenAt?: string | null;
-  roomId?: string;
-  initialUnreadCount?: number;
-  messagesContainerRef: React.RefObject<HTMLDivElement | null>;
-  pinnedMessages?: any[];
-  onPinMessage?: (messageId: string) => void;
-  onUnpinMessage?: (messageId: string) => void;
-  isRoomAdmin?: boolean;
-  isRoomOwner?: boolean;
-  initialLoadEpoch?: number;
-  onInitialScrollSettled?: () => void;
-  roomBannedWords?: readonly string[];
-  onOpenImageLightbox?: (url: string, alt?: string) => void;
-  onOpenPat?: (target: {
-    id: string;
-    name: string;
-    userId?: string;
-    isAi?: boolean;
-    category?: string;
-    roleMode?: string;
-    aiOrigin?: string | null;
-    instanceNumber?: number | null;
-    sameNameNumber?: number | null;
-  }) => void;
-  onJumpToMessage?: (messageId: string) => void;
-}> = React.memo(({ messages, user, currentUserId, myPersonaIds, selectedPersona, isMobile, navigate, onMessagesChange, onReply, onRecall, onDeleteSelf, onOpenRedPacket, lastSeenAt, roomId, initialUnreadCount = 0, messagesContainerRef, pinnedMessages = [], onPinMessage, onUnpinMessage, isRoomAdmin = false, isRoomOwner = false, initialLoadEpoch = 0, onInitialScrollSettled, roomBannedWords, onOpenImageLightbox, onOpenPat, onJumpToMessage }) => {
-  const { t } = useI18n();
-  const effectiveIdentity = useMemo(
-    () =>
-      getEffectiveIdentityFallback({
-        currentUserId: currentUserId || user?.uid || user?._id || null,
-        activePersonaId: selectedPersona?._id || null,
-        myPersonaIds: myPersonaIds || null,
-      }),
-    [currentUserId, user?.uid, user?._id, selectedPersona?._id, myPersonaIds]
-  );
-  const checkIsSelfMessage = useCallback(
-    (msg: Message) =>
-      isGroupChatMessageSelf({
-        rawMsg: msg as unknown as Record<string, unknown>,
-        currentUserId: effectiveIdentity.currentUserId,
-        selectedPersonaId: effectiveIdentity.activePersonaId,
-        myPersonaIds: effectiveIdentity.myPersonaIds,
-      }),
-    [
-      effectiveIdentity.currentUserId,
-      effectiveIdentity.activePersonaId,
-      effectiveIdentity.myPersonaIds,
-    ]
-  );
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
-  const translateRegistryRef = useRef<
-    Map<string, { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean }>
-  >(new Map());
-  const registerTranslateControl = useCallback(
-    (
-      msgId: string,
-      ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
-    ) => {
-      if (ctrl) {
-        translateRegistryRef.current.set(msgId, ctrl);
-      } else {
-        translateRegistryRef.current.delete(msgId);
-      }
-    },
-    []
-  );
-  const [contextMenu, setContextMenu] = useState<{
-    visible: boolean;
-    x: number;
-    y: number;
-    message: Message | null;
-  }>({ visible: false, x: 0, y: 0, message: null });
-
-  const lastMessageIdRef = useRef<string | null>(null);
-  const prevRoomIdRef = useRef<string | undefined>(undefined);
-  const hasScrolledInitialRef = useRef<boolean>(false);
-  const handledEpochRef = useRef<number>(-1);
-
-  useEffect(() => {
-    // 切换聊天室时重置
-    if (prevRoomIdRef.current !== roomId) {
-      lastMessageIdRef.current = null;
-      prevRoomIdRef.current = roomId;
-      hasScrolledInitialRef.current = false;
-      handledEpochRef.current = -1;
-    }
-
-    if (messages.length === 0) {
-      lastMessageIdRef.current = null;
-      return;
-    }
-
-    const lastMsg = messages[messages.length - 1];
-    const prevLastMsgId = lastMessageIdRef.current;
-    let raf1 = 0;
-    let raf2 = 0;
-
-    const scrollToBottomInstant = () => {
-      const container = messagesContainerRef.current;
-      if (!container) return;
-      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
-      container.scrollTop = container.scrollHeight;
-    };
-
-    const isInitialOrServerRefresh =
-      !hasScrolledInitialRef.current || handledEpochRef.current !== initialLoadEpoch;
-
-    if (isInitialOrServerRefresh) {
-      const isVeryFirstForRoom = !hasScrolledInitialRef.current;
-      const container = messagesContainerRef.current;
-      const wasNearBottom =
-        isVeryFirstForRoom ||
-        !container ||
-        container.scrollHeight - container.scrollTop - container.clientHeight < 220;
-
-      hasScrolledInitialRef.current = true;
-      handledEpochRef.current = initialLoadEpoch;
-
-      if (wasNearBottom) {
-        raf1 = requestAnimationFrame(() => {
-          raf2 = requestAnimationFrame(() => {
-            if (isVeryFirstForRoom && initialUnreadCount > 0 && lastSeenAt) {
-              const firstUnread = messages.find(
-                (m) => new Date(m.createdAt) > new Date(lastSeenAt)
-              );
-              const element = firstUnread
-                ? document.getElementById(`msg-${firstUnread._id}`)
-                : null;
-              if (element) {
-                element.scrollIntoView({ behavior: 'auto', block: 'center' });
-              } else {
-                scrollToBottomInstant();
-              }
-            } else {
-              scrollToBottomInstant();
-            }
-            onInitialScrollSettled?.();
-          });
-        });
-      } else {
-        onInitialScrollSettled?.();
-      }
-    } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
-      // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
-      const isSelf = checkIsSelfMessage(lastMsg);
-      const container = messagesContainerRef.current;
-      const isNearBottom =
-        !container ||
-        container.scrollHeight - container.scrollTop - container.clientHeight < 180;
-
-      if (isSelf || isNearBottom) {
-        raf1 = requestAnimationFrame(() => {
-          raf2 = requestAnimationFrame(() => {
-            scrollToBottomInstant();
-          });
-        });
-      }
-    }
-
-    if (lastMsg) {
-      lastMessageIdRef.current = lastMsg._id;
-    }
-
-    return () => {
-      if (raf1) cancelAnimationFrame(raf1);
-      if (raf2) cancelAnimationFrame(raf2);
-    };
-  }, [
-    messages,
-    checkIsSelfMessage,
-    roomId,
-    initialUnreadCount,
-    lastSeenAt,
-    messagesContainerRef,
-    initialLoadEpoch,
-    onInitialScrollSettled,
-  ]);
-
-  const handleShare = useCallback(async (message: Message) => {
-    const ok = await copyTextWithPermission(message.content);
-    if (ok) {
-      toast.success(t('chat.copied'));
-    } else {
-      toast.error(t('common.error'));
-    }
-  }, [t]);
-
-  const handleMessageLongPress = useCallback((message: Message, position: { x: number; y: number }) => {
-    setContextMenu({ visible: true, x: position.x, y: position.y, message });
-  }, []);
-
-  const getMenuItems = useCallback((message: Message): MenuItem[] => {
-    const isSelf = checkIsSelfMessage(message);
-    const canRecall = isSelf && !message.isRecalled && (Date.now() - new Date(message.createdAt).getTime()) <= 5 * 60 * 1000;
-    const canDelete = isSelf && !message.isDeleted;
-    
-    const items: MenuItem[] = [
-      { key: 'reply', label: t('chat.reply'), onClick: () => onReply(message) },
-      { key: 'share', label: t('chat.share'), onClick: () => handleShare(message) },
-    ];
-
-    if (!message.isRecalled && onOpenPat) {
-      const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-      const isAiMsg = Boolean(message.metadata?.isAiReply || message.aiPersonaId || pObj?.isAi);
-      const targetName =
-        pObj?.displayName ||
-        pObj?.name ||
-        (message.metadata?.aiPersonaName as string) ||
-        '对方';
-      const targetId = String(
-        (isAiMsg ? message.aiPersonaId || message.metadata?.aiPersonaId : null) || pObj?._id || ''
-      );
-      const targetUserId = typeof message.userId === 'object' ? message.userId?._id : undefined;
-      items.splice(1, 0, {
-        key: 'pat',
-        label: '拍一拍',
-        onClick: () =>
-          onOpenPat({
-            id: targetId,
-            name: targetName,
-            userId: isAiMsg ? undefined : targetUserId,
-            isAi: isAiMsg,
-            category: isAiMsg ? 'ai' : pObj?.category,
-            roleMode: pObj?.roleMode,
-            aiOrigin: pObj?.aiOrigin ?? (message.metadata?.personaAiOrigin as string | null) ?? null,
-            instanceNumber: pObj?.instanceNumber ?? (message.metadata?.personaInstanceNumber as number | null) ?? null,
-            sameNameNumber: pObj?.sameNameNumber ?? null,
-          }),
-      });
-    }
-
-    const translateCtrl = message._id ? translateRegistryRef.current.get(message._id) : undefined;
-    if (translateCtrl?.isTranslatable) {
-      items.splice(1, 0, {
-        key: 'translate',
-        label: translateCtrl.isTranslated
-          ? t('translate.restore', '还原原文')
-          : t('translate.action', '智能翻译'),
-        onClick: () => translateCtrl.toggleTranslate(),
-      });
-    }
-    
-    if (roomId && (isRoomAdmin || isRoomOwner)) {
-      const isPinned = pinnedMessages.some(pm => pm.messageId?.toString() === message._id?.toString());
-      if (isPinned) {
-        items.push({ key: 'unpin', label: t('chat.unpin'), onClick: () => onUnpinMessage?.(message._id) });
-      } else {
-        items.push({ key: 'pin', label: t('chat.pin'), onClick: () => onPinMessage?.(message._id) });
-      }
-    }
-    
-    if (canRecall) {
-      items.push({ key: 'recall', label: t('chat.recall'), onClick: () => onRecall(message) });
-    }
-    
-    if (canDelete) {
-      items.push({ key: 'delete', label: t('chat.deleteSelf'), danger: true, onClick: () => onDeleteSelf(message) });
-    }
-    
-    return items;
-  }, [checkIsSelfMessage, onReply, onOpenPat, handleShare, onRecall, onDeleteSelf, roomId, isRoomAdmin, isRoomOwner, pinnedMessages, onPinMessage, onUnpinMessage, t]);
-
-  const handleTranslate = useCallback(async (content: string, msgId: string) => {
-    if (translatingMsgId === msgId) return;
-    setTranslatingMsgId(msgId);
-    try {
-      const translated = await smartConvert(content);
-      toast.success(translated, { duration: 5000 });
-    } catch { 
-      toast.error(t('translate.failed')); 
-    } finally { 
-      setTranslatingMsgId(null); 
-    }
-  }, [translatingMsgId, t]);
-
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return <div className="text-center text-gray-400 dark:text-gray-500 py-8">{t('chat.noMessages')}</div>;
-  }
-
-  const safeMessages = Array.isArray(messages) ? messages : [];
-
-  return (
-    <motion.div
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      variants={pageVariants}
-    >
-      {safeMessages.map((msg, index) => {
-        const prevMsg = index > 0 ? safeMessages[index - 1] : null;
-        const showDivider = shouldShowTimeDivider(prevMsg, msg);
-        
-        // 渲染未读分割线
-        const showLastReadDivider = initialUnreadCount > 0 && lastSeenAt && 
-          new Date(msg.createdAt) > new Date(lastSeenAt) && 
-          (!prevMsg || new Date(prevMsg.createdAt) <= new Date(lastSeenAt));
-
-        return (
-          <VirtualMessageItem 
-            key={msg._id} 
-            id={msg._id} 
-            keepAlive={isMusicMessage(msg.content) || msg.isAudio}
-          >
-            {showLastReadDivider && (
-              <div className="flex items-center my-6 py-1 select-none">
-                <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
-                <span className="mx-4 text-[11px] font-bold tracking-wider text-red-500 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm border border-red-200/50 dark:border-red-900/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
-                  上次阅读到这里
-                </span>
-                <div className="flex-1 border-t border-dashed border-red-300 dark:border-red-900/50"></div>
-              </div>
-            )}
-
-            <div className="scroll-mt-10 py-1 message-item-contain">
-              {showDivider && (
-                <motion.div 
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="flex justify-center my-4"
-                >
-                  <span className="text-[10px] text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full">
-                    {formatDividerTime(new Date(msg.createdAt))}
-                  </span>
-                </motion.div>
-              )}
-              
-              {(() => {
-                if (msg.isRecalled) {
-                  return (
-                    <motion.div 
-                      variants={messageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      className="flex justify-center my-1"
-                    >
-                      <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full italic">
-                        {msg.content}
-                      </span>
-                    </motion.div>
-                  );
-                }
-                
-                if (msg.userId?._id === 'system') {
-                  return (
-                    <motion.div 
-                      variants={messageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      className="flex justify-center my-1"
-                    >
-                      <span className="text-xs text-gray-400 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full">
-                        {msg.content}
-                      </span>
-                    </motion.div>
-                  );
-                }
-                
-                if (msg.isPat === true) {
-                  const patIcon = typeof msg.patData?.icon === 'string' && msg.patData.icon ? msg.patData.icon : '✨';
-                  return (
-                    <motion.div 
-                      variants={patMessageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      exit="exit"
-                      className="flex justify-center my-1.5 px-4"
-                    >
-                      <span className="max-w-full text-center text-xs text-purple-700 dark:text-purple-300 bg-purple-50/90 dark:bg-purple-900/35 border border-purple-200/70 dark:border-purple-700/40 px-3.5 py-1 rounded-full cursor-default shadow-sm break-words">
-                        <span className="mr-1">{patIcon}</span>
-                        <span>{applyRoomWordFilter(msg.content, roomBannedWords)}</span>
-                      </span>
-                    </motion.div>
-                  );
-                }
-                
-                if (msg.isAction) {
-                  const pObj = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId : null;
-                  const isActionAi = Boolean(msg.metadata?.isAiReply || msg.aiPersonaId || pObj?.isAi);
-                  const senderName = formatPersonaNameWithNumber(
-                    {
-                      name: pObj?.name || (msg.metadata?.aiPersonaName as string) || undefined,
-                      displayName: pObj?.displayName || (msg.metadata?.personaDisplayName as string) || undefined,
-                      category: isActionAi ? 'ai' : pObj?.category ?? (msg.metadata?.personaCategory as string | undefined),
-                      roleMode: pObj?.roleMode ?? (msg.metadata?.personaRoleMode as string | undefined),
-                      aiOrigin: pObj?.aiOrigin ?? (msg.metadata?.personaAiOrigin as string | null | undefined),
-                      isAi: isActionAi,
-                      instanceNumber: pObj?.instanceNumber ?? (msg.metadata?.personaInstanceNumber as number | null | undefined),
-                      sameNameNumber: pObj?.sameNameNumber,
-                    },
-                    '未知用户'
-                  );
-                  return (
-                    <motion.div 
-                      variants={messageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      className="flex justify-center my-1"
-                    >
-                      <span className="text-xs text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-3 py-1 rounded-full">
-                        * {senderName} {applyRoomWordFilter(msg.content, roomBannedWords)} *
-                      </span>
-                    </motion.div>
-                  );
-                }
-                
-                // 🎨 表情消息
-                if ((msg as any).isEmoji && (msg as any).emojiUrl) {
-                  const pObj = typeof msg.personaId === 'object' && msg.personaId !== null ? msg.personaId : null;
-                  const pId = pObj?._id || (typeof msg.personaId === 'string' ? msg.personaId : undefined);
-                  const isSelf = checkIsSelfMessage(msg);
-                  const senderName = pObj?.displayName || pObj?.name || '未知用户';
-                  const avatarUrl = pObj?.avatar || DEFAULT_AVATAR_URL;
-                  const frameName = getFrameNameFromUrl(pObj?.avatarFrame || pObj?.equipped?.avatarFrame);
-
-                  return (
-                    <motion.div
-                      key={msg._id}
-                      variants={messageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      exit="exit"
-                      className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''}`}
-                    >
-                      {!isSelf && (
-                        <AvatarFrame
-                          avatarUrl={avatarUrl}
-                          frameName={frameName}
-                          size="sm"
-                          className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
-                          onClick={() => pId && navigate(`/persona/${pId}`)}
-                        />
-                      )}
-                      
-                      <div className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
-                        <div className={`flex items-center flex-wrap gap-1.5 mb-1 ${isSelf ? 'justify-end' : ''}`}>
-                          <span className="text-xs font-medium text-gray-600 dark:text-gray-400">
-                            {senderName}
-                          </span>
-                          {pObj && (
-                            <RoleIdentityBadges
-                              category={pObj.category}
-                              roleMode={pObj.roleMode}
-                              aiOrigin={pObj.aiOrigin}
-                              instanceNumber={pObj.instanceNumber}
-                              sameNameNumber={pObj.sameNameNumber}
-                            />
-                          )}
-                          {(msg.speakMode === 'self' || msg.metadata?.speakerMode === 'self') && (
-                            <SpeakModeTag mode="self" />
-                          )}
-                          <span className="text-[10px] text-gray-400">
-                            {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                        </div>
-                        <EmojiMessage
-                          url={(msg as any).emojiUrl}
-                          isGif={(msg as any).emojiUrl?.includes('.gif')}
-                          size="md"
-                        />
-                      </div>
-                      
-                      {isSelf && (pObj || selectedPersona) && (
-                        <AvatarFrame
-                          avatarUrl={pObj?.avatar || selectedPersona?.avatar || DEFAULT_AVATAR_URL}
-                          frameName={getFrameNameFromUrl(
-                            pObj?.avatarFrame ||
-                              pObj?.equipped?.avatarFrame ||
-                              selectedPersona?.avatarFrame ||
-                              selectedPersona?.equipped?.avatarFrame
-                          )}
-                          size="sm"
-                          className="flex-shrink-0 cursor-pointer"
-                        />
-                      )}
-                    </motion.div>
-                  );
-                }
-                
-                // 🎁 礼物消息
-                if (isGiftMessage(msg.content)) {
-                  let giftData;
-                  try {
-                    giftData = JSON.parse(msg.content);
-                  } catch { return null; }
-                  const isSelf = checkIsSelfMessage(msg);
-                  return (
-                    <motion.div
-                      key={msg._id}
-                      variants={messageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      exit="exit"
-                      className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <GiftMessage
-                        fromPersonaName={giftData.fromPersonaName}
-                        fromPersonaAvatar={giftData.fromPersonaAvatar}
-                        itemName={giftData.itemName}
-                        itemImage={giftData.itemImage}
-                        guardValue={giftData.guardValue}
-                        message={giftData.message}
-                        timestamp={msg.createdAt}
-                      />
-                    </motion.div>
-                  );
-                }
-                
-                // 🧧 红包消息
-                if (isRedPacketMessage(msg.content)) {
-                  let redpacketData;
-                  try {
-                    redpacketData = JSON.parse(msg.content);
-                  } catch { return null; }
-                  const isSelf = checkIsSelfMessage(msg);
-                  const expiresAt = redpacketData.expiresAt || redpacketData.expiresAt;
-                  const isExpired = new Date() > new Date(expiresAt);
-                  const isFinished = redpacketData.status === 'finished';
-                  const hasClaimed = redpacketData.hasClaimed || false;
-                  const packetType = redpacketData.redPacketType || redpacketData.type;
-                  return (
-                    <motion.div
-                      key={msg._id}
-                      variants={messageVariants}
-                      initial="hidden"
-                      animate="visible"
-                      exit="exit"
-                      className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <RedPacketMessage
-                        redPacketId={redpacketData.redPacketId}
-                        senderName={redpacketData.senderName}
-                        senderAvatar={redpacketData.senderAvatar}
-                        type={packetType === 'random' ? 'random' : packetType === 'fixed' ? 'fixed' : packetType === 'personal' ? 'personal' : 'random'}
-                        totalAmount={redpacketData.totalAmount}
-                        count={redpacketData.count}
-                        remainingCount={redpacketData.remainingCount}
-                        message={redpacketData.message}
-                        targetPersonaName={redpacketData.targetPersonaName}
-                        isExpired={isExpired}
-                        isFinished={isFinished}
-                        hasClaimed={hasClaimed}
-                        onClick={() => onOpenRedPacket?.(redpacketData.redPacketId)}
-                      />
-                    </motion.div>
-                  );
-                }
-                
-                const isSelf = checkIsSelfMessage(msg);
-                
-                return (
-                  <MessageBubble
-                    key={msg._id}
-                    message={msg}
-                    isSelf={isSelf}
-                    isMobile={isMobile}
-                    navigate={navigate}
-                    selectedPersona={selectedPersona}
-                    onTranslate={handleTranslate}
-                    translatingMsgId={translatingMsgId}
-                    onLongPress={handleMessageLongPress}
-                    onReply={onReply}
-                    onRegisterTranslate={registerTranslateControl}
-                    roomBannedWords={roomBannedWords}
-                    onOpenImageLightbox={onOpenImageLightbox}
-                    onOpenPat={onOpenPat}
-                    onJumpToMessage={onJumpToMessage}
-                  />
-                );
-              })()}
-            </div>
-          </VirtualMessageItem>
-        );
-      })}
-      <div ref={messagesEndRef} />
-      
-      <ContextMenu
-        visible={contextMenu.visible}
-        x={contextMenu.x}
-        y={contextMenu.y}
-        items={contextMenu.message ? getMenuItems(contextMenu.message) : []}
-        onClose={() => setContextMenu({ ...contextMenu, visible: false })}
-        theme="dark"
-      />
-    </motion.div>
-  );
-});
-
-MessageList.displayName = 'MessageList';
+import {
+  getFrameNameFromUrl,
+  isGiftMessage,
+  isRedPacketMessage,
+} from './chatHomeHelpers';
+
+import { ReplyPreviewBar } from './ReplyPreviewBar';
+
+import { MessageList } from './MessageList';
 
 // ========== 主组件 ==========
 const ChatHome = () => {
@@ -1517,6 +179,8 @@ const ChatHome = () => {
   const [aiThinkingNames, setAiThinkingNames] = useState<string[]>([]);
   const inFlightAiTriggerKeysRef = useRef<Set<string>>(new Set());
   const lastAiTriggerAtRef = useRef<Map<string, number>>(new Map());
+  const triggeredMessageKeysRef = useRef<Set<string>>(new Set());
+  const roomAiRateLimitUntilRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     selectedRoomRef.current = selectedRoom;
@@ -1626,7 +290,7 @@ const ChatHome = () => {
                 顶部系统抽屉
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                点击此处可管理角色卡、好友、背包、墨香阁、天仪阁及系统设置。
+                点击此处可管理角色卡、好友、背包、墨香阁及系统设置。
               </p>
             </div>
           ),
@@ -1702,7 +366,7 @@ const ChatHome = () => {
                 侧滑多功能菜单
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                点击打开全功能抽屉，直达角色中心、墨香阁、天仪阁、商城与设置。
+                点击打开全功能抽屉，直达角色中心、墨香阁、商城与设置。
               </p>
             </div>
           ),
@@ -1780,7 +444,7 @@ const ChatHome = () => {
               左侧全功能导航栏
             </h4>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              快速访问聊天大厅、动态广场、角色中心、商城、墨香阁、天仪阁及系统设置。
+              快速访问聊天大厅、动态广场、角色中心、商城、墨香阁及系统设置。
             </p>
           </div>
         ),
@@ -2722,17 +1386,35 @@ const ChatHome = () => {
         callerSpeakerMode,
         userMessageText,
         reasonLabel,
-        cooldownMs = 2000,
+        cooldownMs = 4500,
         replyToMessage: quotedMsg,
         triggerMessage,
       } = params;
-      const guardKey = `${selectedRoom._id}:${member.aiPersona._id}`;
+      const roomId = selectedRoom._id;
+      const guardKey = `${roomId}:${member.aiPersona._id}`;
+      const msgDedupKey = triggerMessage?._id ? `${guardKey}:${triggerMessage._id}` : null;
       const now = Date.now();
+      const rateLimitUntil = roomAiRateLimitUntilRef.current.get(roomId) || 0;
+      if (now < rateLimitUntil) {
+        const remainSec = Math.max(1, Math.ceil((rateLimitUntil - now) / 1000));
+        toast(`AI 当前处于限流冷却中，请约 ${remainSec} 秒后再试`, { icon: '⏳' });
+        return 'rate_limited';
+      }
+      if (msgDedupKey && triggeredMessageKeysRef.current.has(msgDedupKey)) {
+        return 'skipped';
+      }
       const lastAt = lastAiTriggerAtRef.current.get(guardKey) || 0;
       if (inFlightAiTriggerKeysRef.current.has(guardKey) || now - lastAt < cooldownMs) {
         return 'skipped';
       }
 
+      if (msgDedupKey) {
+        triggeredMessageKeysRef.current.add(msgDedupKey);
+        if (triggeredMessageKeysRef.current.size > 200) {
+          const oldest = triggeredMessageKeysRef.current.values().next().value;
+          if (oldest) triggeredMessageKeysRef.current.delete(oldest);
+        }
+      }
       inFlightAiTriggerKeysRef.current.add(guardKey);
       lastAiTriggerAtRef.current.set(guardKey, now);
       setAiThinkingNames((prev) => Array.from(new Set([...prev, member.aiPersona.name])));
@@ -2766,12 +1448,16 @@ const ChatHome = () => {
             onSuccess: () => {
               inFlightAiTriggerKeysRef.current.delete(guardKey);
               lastAiTriggerAtRef.current.delete(guardKey);
+              roomAiRateLimitUntilRef.current.delete(roomId);
+              if (msgDedupKey) triggeredMessageKeysRef.current.delete(msgDedupKey);
               void triggerAiMemberSafely(params);
             },
           });
           return 'byok_required';
         }
         if (aiErr instanceof AiRateLimitError) {
+          const cooldownDuration = Math.min(Math.max(aiErr.retryAfterMs ?? 12_000, 8_000), 30_000);
+          roomAiRateLimitUntilRef.current.set(roomId, Date.now() + cooldownDuration);
           console.warn('群聊 AI 共演触发限流（已脱敏）:', {
             keySource: aiErr.keySource,
             keyField: aiErr.keyField,
@@ -2779,7 +1465,12 @@ const ChatHome = () => {
             model: aiErr.model || null,
             projectNumber: aiErr.projectNumber,
             quotaKind: aiErr.quotaKind,
+            quotaId: aiErr.quotaId,
+            quotaMetric: aiErr.quotaMetric,
+            quotaValue: aiErr.quotaValue,
             retryAfterMs: aiErr.retryAfterMs,
+            fallbackAttemptsCount: aiErr.fallbackAttempts?.length ?? 0,
+            roomCooldownMs: cooldownDuration,
           });
           toast.error(aiErr.message, { duration: 6500 });
           return 'rate_limited';
@@ -2910,7 +1601,7 @@ const ChatHome = () => {
               patText,
             }),
             reasonLabel: '拍一拍召唤',
-            cooldownMs: 2500,
+            cooldownMs: 4500,
           });
         }
       }
@@ -3183,7 +1874,14 @@ const ChatHome = () => {
           }
         }
 
-        const triggeredAis = Array.from(triggeredMap.values()).slice(0, 2);
+        const allTriggeredAis = Array.from(triggeredMap.values());
+        const triggeredAis = allTriggeredAis.slice(0, 1);
+
+        if (allTriggeredAis.length > 1) {
+          toast(`为避免触发配额限制，单条消息优先回应 @${triggeredAis[0].aiPersona.name}`, {
+            duration: 3500,
+          });
+        }
 
         if (triggeredAis.length > 0) {
           const callerDisplayName = selectedPersona
@@ -3203,7 +1901,7 @@ const ChatHome = () => {
               callerSpeakerMode: effectiveMode,
               userMessageText: contextText,
               reasonLabel: currentReplyMsg ? '引用回复召唤' : '召唤',
-              cooldownMs: 2500,
+              cooldownMs: 4500,
               replyToMessage: currentReplyMsg,
               triggerMessage: message,
             });

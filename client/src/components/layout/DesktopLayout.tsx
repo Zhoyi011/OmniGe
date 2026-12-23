@@ -1,5 +1,5 @@
 // client/src/components/layout/DesktopLayout.tsx
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { authApi, type User, type Persona } from '../../services/api';
@@ -12,13 +12,18 @@ import { useFriend } from '../../contexts/FriendContext';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useLogout } from '../../contexts/LogoutContext';
 import { useI18n } from '../../i18n/I18nContext';
-import AddFriendModal from '../friends/AddFriendModal';
-import FriendList from '../friends/FriendList';
-import FriendRequests from '../friends/FriendRequests';
-import PrivateChat from '../chat/PrivateChat';
-import MailboxModal from '../common/MailboxModal';
-import { QRCodeGeneratorModal } from '../qrcode/QRCodeGeneratorModal';
-import { QRCodeScannerModal } from '../qrcode/QRCodeScannerModal';
+import {
+  LazyAddFriendModal,
+  LazyFriendList,
+  LazyFriendRequests,
+  LazyPrivateChat,
+  LazyMailboxModal,
+  LazyQRCodeGeneratorModal,
+  LazyQRCodeScannerModal,
+  prefetchRoute,
+  qrScannerModule,
+  qrGeneratorModule,
+} from '../../routes/lazyPages';
 import {
   Users,
   UserPlus,
@@ -242,20 +247,6 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         badgeText: MOXIANGGE_META.shortBadge,
       },
       {
-        name: t('nav.tianyige'),
-        path: '/tianyige',
-        icon: (
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={1.6}
-              d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"
-            />
-          </svg>
-        ),
-      },
-      {
         name: t('nav.voiceRooms'),
         path: '/voice-rooms',
         icon: <Mic className="w-5 h-5" />,
@@ -423,7 +414,16 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                 key={item.path}
                 type="button"
                 onClick={() => (item.external ? openMoXiangGe() : navigate(item.path))}
-                onMouseEnter={() => setHoveredItem(item.name)}
+                onMouseEnter={() => {
+                  setHoveredItem(item.name);
+                  if (!item.external) prefetchRoute(item.path);
+                }}
+                onFocus={() => {
+                  if (!item.external) prefetchRoute(item.path);
+                }}
+                onTouchStart={() => {
+                  if (!item.external) prefetchRoute(item.path);
+                }}
                 onMouseLeave={() => setHoveredItem(null)}
                 title={item.external ? `${item.name} · ${MOXIANGGE_META.badge}` : item.name}
                 className={`w-full shrink-0 flex items-center ${
@@ -720,8 +720,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
       {/* 右侧弹性主内容区 */}
       <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <header
-          className={`shrink-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 flex items-center justify-between gap-4 z-10 ${
-            isChatRoute ? 'px-5 py-1.5' : 'px-6 py-2.5'
+          className={`shrink-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 flex items-center justify-between gap-2 xl:gap-4 z-10 ${
+            isChatRoute ? 'px-3.5 xl:px-5 py-1.5' : 'px-4 xl:px-6 py-2.5'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -762,6 +762,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => navigate('/voice-rooms')}
+              onMouseEnter={() => prefetchRoute('/voice-rooms')}
+              onFocus={() => prefetchRoute('/voice-rooms')}
               className={`flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
                 isChatRoute ? 'py-1' : 'py-1.5'
               } ${
@@ -778,6 +780,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => navigate('/music-pavilion')}
+              onMouseEnter={() => prefetchRoute('/music-pavilion')}
+              onFocus={() => prefetchRoute('/music-pavilion')}
               className={`flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition ${
                 isChatRoute ? 'py-1' : 'py-1.5'
               } ${
@@ -794,6 +798,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => setShowQRScanner(true)}
+              onMouseEnter={() => void qrScannerModule.preload()}
+              onFocus={() => void qrScannerModule.preload()}
               className={`tour-qr-scanner flex items-center gap-1.5 px-2.5 rounded-xl bg-sky-50 dark:bg-slate-800 text-sky-600 dark:text-sky-400 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-100 dark:border-slate-700 text-xs font-medium whitespace-nowrap transition ${
                 isChatRoute ? 'py-1' : 'py-1.5'
               }`}
@@ -806,6 +812,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             <button
               type="button"
               onClick={() => setShowQRGenerator(true)}
+              onMouseEnter={() => void qrGeneratorModule.preload()}
+              onFocus={() => void qrGeneratorModule.preload()}
               className={`rounded-xl bg-sky-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-sky-100 dark:hover:bg-slate-700 transition ${
                 isChatRoute ? 'p-1.5' : 'p-2'
               }`}
@@ -832,12 +840,16 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</div>
       </main>
 
-      {/* 弹窗 */}
-      <AddFriendModal
-        isOpen={showAddFriendModal}
-        onClose={() => setShowAddFriendModal(false)}
-        availablePersonas={personasList}
-      />
+      {/* 按需懒加载弹窗（未打开时不拉取 html5-qrcode / qrcode.react 等重型分包） */}
+      {showAddFriendModal && (
+        <Suspense fallback={null}>
+          <LazyAddFriendModal
+            isOpen={showAddFriendModal}
+            onClose={() => setShowAddFriendModal(false)}
+            availablePersonas={personasList}
+          />
+        </Suspense>
+      )}
 
       <AnimatePresence>
         {showFriendList && (
@@ -852,13 +864,15 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md sm:max-w-lg h-[min(580px,86dvh)] flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-800"
             >
-              <FriendList
-                onSelectFriend={(id) => {
-                  setShowFriendList(false);
-                  navigate(`/private-chat/${id}`);
-                }}
-                onClose={() => setShowFriendList(false)}
-              />
+              <Suspense fallback={null}>
+                <LazyFriendList
+                  onSelectFriend={(id) => {
+                    setShowFriendList(false);
+                    navigate(`/private-chat/${id}`);
+                  }}
+                  onClose={() => setShowFriendList(false)}
+                />
+              </Suspense>
             </motion.div>
           </div>
         )}
@@ -877,53 +891,71 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md sm:max-w-lg h-[min(560px,86dvh)] flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-800"
             >
-              <FriendRequests
-                onClose={() => setShowFriendRequests(false)}
-                onAccept={(pid) => {
-                  setShowFriendRequests(false);
-                  if (pid) navigate(`/private-chat/${pid}`);
-                }}
-                onMessage={(pid) => {
-                  setShowFriendRequests(false);
-                  if (pid) navigate(`/private-chat/${pid}`);
-                }}
-              />
+              <Suspense fallback={null}>
+                <LazyFriendRequests
+                  onClose={() => setShowFriendRequests(false)}
+                  onAccept={(pid) => {
+                    setShowFriendRequests(false);
+                    if (pid) navigate(`/private-chat/${pid}`);
+                  }}
+                  onMessage={(pid) => {
+                    setShowFriendRequests(false);
+                    if (pid) navigate(`/private-chat/${pid}`);
+                  }}
+                />
+              </Suspense>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      <PrivateChat
-        isOpen={!!selectedPrivateChat}
-        onClose={() => setSelectedPrivateChat(null)}
-        targetPersonaId={selectedPrivateChat?.id || ''}
-        targetPersonaName={selectedPrivateChat?.name || ''}
-        targetPersonaAvatar={selectedPrivateChat?.avatar}
-        targetPersonaNumber={selectedPrivateChat?.number}
-      />
+      {selectedPrivateChat && (
+        <Suspense fallback={null}>
+          <LazyPrivateChat
+            isOpen={!!selectedPrivateChat}
+            onClose={() => setSelectedPrivateChat(null)}
+            targetPersonaId={selectedPrivateChat.id}
+            targetPersonaName={selectedPrivateChat.name}
+            targetPersonaAvatar={selectedPrivateChat.avatar}
+            targetPersonaNumber={selectedPrivateChat.number}
+          />
+        </Suspense>
+      )}
 
-      <MailboxModal isOpen={showMailboxModal} onClose={() => setShowMailboxModal(false)} />
+      {showMailboxModal && (
+        <Suspense fallback={null}>
+          <LazyMailboxModal isOpen={showMailboxModal} onClose={() => setShowMailboxModal(false)} />
+        </Suspense>
+      )}
 
-      <QRCodeScannerModal
-        isOpen={showQRScanner}
-        onClose={() => setShowQRScanner(false)}
-        currentUser={userData}
-        onScanSuccess={(result) => {
-          if (result.redirectUrl) {
-            navigate(result.redirectUrl);
-          }
-        }}
-        onRequireAuth={() => {
-          const redirectParam = encodeURIComponent(location.pathname + location.search);
-          navigate(`/login?redirect=${redirectParam}`);
-        }}
-      />
+      {showQRScanner && (
+        <Suspense fallback={null}>
+          <LazyQRCodeScannerModal
+            isOpen={showQRScanner}
+            onClose={() => setShowQRScanner(false)}
+            currentUser={userData}
+            onScanSuccess={(result) => {
+              if (result.redirectUrl) {
+                navigate(result.redirectUrl);
+              }
+            }}
+            onRequireAuth={() => {
+              const redirectParam = encodeURIComponent(location.pathname + location.search);
+              navigate(`/login?redirect=${redirectParam}`);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <QRCodeGeneratorModal
-        isOpen={showQRGenerator}
-        onClose={() => setShowQRGenerator(false)}
-        defaultType="APP_SHARE"
-      />
+      {showQRGenerator && (
+        <Suspense fallback={null}>
+          <LazyQRCodeGeneratorModal
+            isOpen={showQRGenerator}
+            onClose={() => setShowQRGenerator(false)}
+            defaultType="APP_SHARE"
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

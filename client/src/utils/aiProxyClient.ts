@@ -28,6 +28,11 @@ export class AiRateLimitError extends Error {
   readonly projectNumber: string | null;
   readonly retryAfterMs: number | null;
   readonly quotaKind: AiQuotaKind;
+  readonly quotaId: string | null;
+  readonly quotaMetric: string | null;
+  readonly quotaValue: string | null;
+  readonly upstreamStatus: string | null;
+  readonly fallbackAttempts: AiDiagnosticMeta['fallbackAttempts'];
   readonly rawMessage: string;
 
   constructor(message: string, meta: AiDiagnosticMeta & { rawMessage?: string } = {}) {
@@ -40,6 +45,11 @@ export class AiRateLimitError extends Error {
     this.projectNumber = meta.projectNumber ?? null;
     this.retryAfterMs = meta.retryAfterMs ?? null;
     this.quotaKind = meta.quotaKind || 'unknown';
+    this.quotaId = meta.quotaId ?? null;
+    this.quotaMetric = meta.quotaMetric ?? null;
+    this.quotaValue = meta.quotaValue ?? null;
+    this.upstreamStatus = meta.upstreamStatus ?? null;
+    this.fallbackAttempts = meta.fallbackAttempts;
     this.rawMessage = meta.rawMessage || '';
   }
 }
@@ -230,6 +240,11 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
       projectNumber?: string | null;
       retryAfterMs?: number | null;
       quotaKind?: AiQuotaKind;
+      quotaId?: string | null;
+      quotaMetric?: string | null;
+      quotaValue?: string | null;
+      upstreamStatus?: string | null;
+      fallbackAttempts?: AiDiagnosticMeta['fallbackAttempts'];
     } | null = null;
     let httpStatus: number | undefined;
     let retryAfterHeader: string | null = null;
@@ -287,19 +302,35 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
     const resolvedProjectNumber =
       parsedBody?.projectNumber ??
       extractConsumerProjectNumber(rawDetail || msg);
+    const resolvedQuotaId =
+      typeof parsedBody?.quotaId === 'string' ? parsedBody.quotaId : null;
+    const resolvedQuotaMetric =
+      typeof parsedBody?.quotaMetric === 'string' ? parsedBody.quotaMetric : null;
+    const resolvedQuotaValue =
+      typeof parsedBody?.quotaValue === 'string' ? parsedBody.quotaValue : null;
+    const resolvedUpstreamStatus =
+      typeof parsedBody?.upstreamStatus === 'string' ? parsedBody.upstreamStatus : null;
+    const resolvedFallbackAttempts = Array.isArray(parsedBody?.fallbackAttempts)
+      ? parsedBody.fallbackAttempts
+      : undefined;
     const resolvedQuotaKind: AiQuotaKind =
       parsedBody?.quotaKind && parsedBody.quotaKind !== 'unknown'
         ? parsedBody.quotaKind
-        : classifyQuotaError(rawDetail || msg);
+        : classifyQuotaError(rawDetail || msg, {
+            quotaId: resolvedQuotaId,
+            quotaMetric: resolvedQuotaMetric,
+            quotaValue: resolvedQuotaValue,
+          });
     const resolvedRetryAfterMs =
       typeof parsedBody?.retryAfterMs === 'number'
         ? parsedBody.retryAfterMs
         : parseRetryAfterMs({ retryAfterHeader, message: rawDetail || msg });
 
-    // 脱敏诊断日志：仅输出密钥来源、末尾 4 位标识、模型与 project_number，严禁输出完整 Key
+    // 脱敏诊断日志：仅输出密钥来源、末尾 4 位标识、模型、配额项与 project_number，严禁输出完整 Key
     console.warn('[ai-proxy] invoke failed', {
       status: httpStatus ?? null,
       code: resolvedCode || null,
+      upstreamStatus: resolvedUpstreamStatus,
       byokOnly,
       keySource: resolvedKeySource,
       keyField: resolvedKeyField,
@@ -307,7 +338,11 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
       model: resolvedModel || null,
       projectNumber: resolvedProjectNumber,
       quotaKind: resolvedQuotaKind,
+      quotaId: resolvedQuotaId,
+      quotaMetric: resolvedQuotaMetric,
+      quotaValue: resolvedQuotaValue,
       retryAfterMs: resolvedRetryAfterMs,
+      ...(resolvedFallbackAttempts ? { fallbackAttempts: resolvedFallbackAttempts } : {}),
     });
 
     if (isByokConfigurationError(msg, resolvedCode, httpStatus)) {
@@ -330,6 +365,9 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
               model: resolvedModel,
               projectNumber: resolvedProjectNumber,
               quotaKind: resolvedQuotaKind,
+              quotaId: resolvedQuotaId,
+              quotaMetric: resolvedQuotaMetric,
+              quotaValue: resolvedQuotaValue,
               retryAfterMs: resolvedRetryAfterMs,
               rawMessage: rawDetail || msg,
               byokOnly,
@@ -344,6 +382,11 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
         projectNumber: resolvedProjectNumber,
         retryAfterMs: resolvedRetryAfterMs,
         quotaKind: resolvedQuotaKind,
+        quotaId: resolvedQuotaId,
+        quotaMetric: resolvedQuotaMetric,
+        quotaValue: resolvedQuotaValue,
+        upstreamStatus: resolvedUpstreamStatus,
+        fallbackAttempts: resolvedFallbackAttempts,
         rawMessage: rawDetail || msg,
         byokOnly,
       });

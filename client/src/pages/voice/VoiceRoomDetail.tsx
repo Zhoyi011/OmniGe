@@ -1128,7 +1128,7 @@ export const VoiceRoomDetail: React.FC = () => {
     };
 
     const addCheck = addOrKeepPersonaInRoom(currentJoined, entry, MAX_ROOM_PERSONAS_PER_ACCOUNT);
-    if (!addCheck.ok) {
+    if ('reason' in addCheck) {
       toast.error(addCheck.reason);
       return;
     }

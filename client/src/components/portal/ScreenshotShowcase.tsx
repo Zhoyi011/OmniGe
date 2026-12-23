@@ -64,7 +64,7 @@ export const ScreenshotShowcase: React.FC = () => {
   };
 
   return (
-    <section id="showcase" className="py-16 sm:py-20 px-4 relative bg-gradient-to-b from-transparent via-sky-50/40 dark:via-slate-900/40 to-transparent">
+    <section id="showcase" className="py-16 sm:py-20 px-4 relative scroll-mt-24 bg-gradient-to-b from-transparent via-sky-50/40 dark:via-slate-900/40 to-transparent">
       <div className="max-w-6xl mx-auto space-y-10 sm:space-y-12">
         {/* Section Header */}
         <div className="text-center space-y-3">

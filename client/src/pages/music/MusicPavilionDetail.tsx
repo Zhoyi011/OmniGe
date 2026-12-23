@@ -458,7 +458,7 @@ export const MusicPavilionDetail: React.FC = () => {
       return;
     }
     const parsed = await resolveWatchPartyUrl(raw);
-    if (!parsed.ok) {
+    if ('error' in parsed) {
       toast.error(parsed.error);
       return;
     }

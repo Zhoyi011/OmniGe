@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg" />
-  <meta name="theme-color" content="#f9fafb" />
+  <meta name="theme-color" content="#f8fafc" />
   <meta name="description" content="万物阁 OmniGe - 沉浸式二次元 AI 角色扮演聊天与陪伴社区，支持 Web、PWA、Android、Windows 与 Linux 多端畅玩。" />
   <meta property="og:title" content="万物阁 - 角色扮演聊天室" />
   <meta property="og:description" content="沉浸式二次元 AI 角色扮演聊天与陪伴社区，遇见无限可能的自己。" />
@@ -22,12 +22,13 @@
     (function() {
       try {
         var saved = localStorage.getItem('theme');
-        var isDark = saved === 'dark';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var isDark = saved === 'dark' || (!saved && prefersDark);
         var html = document.documentElement;
         html.classList.remove('light', 'dark');
         html.classList.add(isDark ? 'dark' : 'light');
         var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute('content', isDark ? '#111827' : '#f9fafb');
+        if (meta) meta.setAttribute('content', isDark ? '#0f172a' : '#f8fafc');
       } catch (e) {}
     })();
   </script>

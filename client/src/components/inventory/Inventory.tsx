@@ -15,7 +15,7 @@ import { GiftModal } from '../gift/GiftModal';
 interface ShopItemDetails {
   _id: string;
   name: string;
-  type: 'avatarFrame' | 'relationshipCard' | 'badge';
+  type: 'avatarFrame' | 'relationshipCard' | 'badge' | (string & {});
   price: number;
   currency: 'diamonds' | 'coins';
   rarity: 'common' | 'rare' | 'epic' | 'legendary';

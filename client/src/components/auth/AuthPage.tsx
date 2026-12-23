@@ -85,7 +85,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
   });
 }
 
-interface AuthPageProps {
+export interface AuthPageProps {
   initialMode?: 'login' | 'register';
 }
 

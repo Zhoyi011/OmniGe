@@ -1,7 +1,7 @@
 // client/src/App.tsx
-import React, { useEffect, lazy, Suspense } from 'react';
+import React, { useEffect, useState, Suspense } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { MotionConfig } from 'framer-motion';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AFKProvider, useAFK } from './contexts/AFKContext';
 import { FriendProvider } from './contexts/FriendContext';
@@ -10,8 +10,6 @@ import { LogoutProvider, useLogout } from './contexts/LogoutContext';
 import { WaveTransitionProvider } from './components/common/WaveTransition';
 import { AFKScreen } from './components/common/AFKScreen';
 import NavigationTracker from './components/common/NavigationTracker';
-import { PWAStatusPrompt } from './components/common/PWAStatusPrompt';
-import { AppUpdateManager } from './components/common/AppUpdateModal';
 import toast, { Toaster, resolveValue } from 'react-hot-toast';
 import { AppDataProvider, useAppData } from './contexts/AppDataContext';
 import { CropDraftProvider } from './contexts/CropDraftContext';
@@ -24,15 +22,56 @@ import { MaintenanceProvider, useMaintenance } from './contexts/MaintenanceConte
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import GlobalMinimizedRoomCard from './components/common/GlobalMinimizedRoomCard';
 import MaintenancePage from './components/common/MaintenancePage';
-import MailboxModal from './components/common/MailboxModal';
+import { RouteSkeleton } from './components/common/RouteSkeleton';
+import { RouteProgressBar } from './components/common/RouteProgressBar';
+import { RouteTransition } from './components/common/RouteTransition';
 import { notificationService } from './services/Notification';
 import { fcmPushService } from './services/fcmPushService';
 import { attachCrossPlatformDeepLinkListeners } from './utils/deepLinkDispatcher';
 import { sanitizeRouteSegment } from './utils/qrProtocol';
 import { savePostAuthRedirect } from './lib/authRedirect';
 import { isTauriDesktop } from './utils/platform';
-import { useI18n } from './i18n/I18nContext';
-import { P2PIncomingFeedOverlay } from './components/chat/P2PHistorySyncModal';
+import { getRouteTransitionKey } from './utils/routeLoading';
+import LandingPage from './pages/LandingPage';
+import {
+  Login,
+  AuthPage,
+  AuthCallback,
+  ResetPasswordPage,
+  InviteCode,
+  PrivacyPolicy,
+  TermsOfService,
+  CropStudioPage,
+  ChatHome,
+  PersonaManager,
+  PersonaDetail,
+  PersonaCreate,
+  Settings,
+  SearchPage,
+  Changelog,
+  FeedbackPage,
+  MobileFeed,
+  MobileHome,
+  Shop,
+  Inventory,
+  OnboardingWizard,
+  EmojiManager,
+  GroupDetail,
+  GroupSettings,
+  RoomMembers,
+  PendingRequests,
+  JoinRoom,
+  AdminDashboard,
+  VoiceRooms,
+  VoiceRoomDetail,
+  MusicPavilionRooms,
+  MusicPavilionDetail,
+  LazyPWAStatusPrompt,
+  LazyAppUpdateManager,
+  LazyMailboxModal,
+  LazyP2PIncomingFeedOverlay,
+  scheduleIdleRoutePrefetch,
+} from './routes/lazyPages';
 
 const Router = isTauriDesktop() ? HashRouter : BrowserRouter;
 
@@ -54,73 +93,6 @@ const LegacyRoomRedirect: React.FC = () => {
   return <Navigate to={safeId ? `/chat/${safeId}` : '/chat'} replace />;
 };
 
-// ============================================================
-// ✅ 公开页面（直接导入）
-// ============================================================
-import LandingPage from './pages/LandingPage';
-import Login from './components/auth/Login';
-import { AuthPage } from './components/auth/AuthPage';
-import AuthCallback from './components/auth/AuthCallback';
-
-// ============================================================
-// ✅ 其余公开与受保护业务页面（按路由懒加载，降低首屏体积）
-// ============================================================
-const ResetPasswordPage = lazy(() => import('./components/auth/ResetPasswordPage'));
-const InviteCode = lazy(() => import('./components/auth/InviteCode'));
-const PrivacyPolicy = lazy(() => import('./components/legal/PrivacyPolicy'));
-const TermsOfService = lazy(() => import('./components/legal/TermsOfService'));
-const CropStudioPage = lazy(() => import('./pages/CropStudioPage'));
-
-const ChatHome = lazy(() => import('./components/chat/ChatHome'));
-const PersonaManager = lazy(() => import('./components/persona/PersonaManager'));
-const PersonaDetail = lazy(() => import('./components/persona/PersonaDetail'));
-const PersonaCreate = lazy(() => import('./components/persona/PersonaCreate'));
-const Settings = lazy(() => import('./components/settings/Settings'));
-const SearchPage = lazy(() => import('./components/common/SearchPage'));
-const Changelog = lazy(() => import('./components/common/Changelog'));
-const FeedbackPage = lazy(() => import('./components/feedback/FeedbackPage'));
-const MobileFeed = lazy(() => import('./components/feed/MobileFeed'));
-const MobileHome = lazy(() => import('./components/home/MobileHome'));
-const Shop = lazy(() => import('./components/shop/Shop'));
-const Inventory = lazy(() => import('./components/inventory/Inventory'));
-const OnboardingWizard = lazy(() => import('./components/onboarding/OnboardingWizard'));
-const EmojiManager = lazy(() =>
-  import('./components/emoji/EmojiManager').then((m) => ({ default: m.EmojiManager }))
-);
-const GroupDetail = lazy(() => import('./components/chat/GroupDetail'));
-const GroupSettings = lazy(() => import('./components/chat/GroupSettings'));
-const RoomMembers = lazy(() => import('./components/chat/RoomMembers'));
-const PendingRequests = lazy(() => import('./components/chat/PendingRequests'));
-const JoinRoom = lazy(() => import('./components/chat/JoinRoom'));
-const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
-
-const VoiceRooms = lazy(() =>
-  import('./pages/voice/VoiceRooms').then((m) => ({ default: m.VoiceRooms }))
-);
-const VoiceRoomDetail = lazy(() =>
-  import('./pages/voice/VoiceRoomDetail').then((m) => ({ default: m.VoiceRoomDetail }))
-);
-const MusicPavilionRooms = lazy(() =>
-  import('./pages/music/MusicPavilionRooms').then((m) => ({ default: m.MusicPavilionRooms }))
-);
-const MusicPavilionDetail = lazy(() =>
-  import('./pages/music/MusicPavilionDetail').then((m) => ({ default: m.MusicPavilionDetail }))
-);
-
-const TianyiGe = lazy(() => import('./pages/tianyige/TianyiGe'));
-
-const LazyLoadingFallback: React.FC = () => {
-  const { t } = useI18n();
-  return (
-    <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex items-center justify-center overflow-x-hidden transition-colors duration-200">
-      <div className="text-center">
-        <div className="w-11 h-11 border-4 border-sky-500 border-t-transparent rounded-full animate-spin mx-auto mb-3.5" />
-        <p className="text-slate-500 dark:text-slate-400 text-sm font-medium">{t('nav.connecting')}</p>
-      </div>
-    </div>
-  );
-};
-
 // 严格路由守卫：未登录自动携带 redirect 参数跳转至 /login；封禁账号拦截展示；未完成新手引导强制跳转至 /onboarding
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isInitialized, isAuthenticated, userInfo } = useAppData();
@@ -128,7 +100,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   const location = useLocation();
 
   if (!isInitialized || (isAuthenticated && !userInfo)) {
-    return <LazyLoadingFallback />;
+    return <RouteSkeleton pathname={location.pathname} />;
   }
 
   if (!isAuthenticated) {
@@ -203,7 +175,20 @@ function AppContent() {
     setPipSuppressed(isPipMode);
   }, [isPipMode, setPipSuppressed]);
 
-  const [globalMailboxOpen, setGlobalMailboxOpen] = React.useState(false);
+  const [globalMailboxOpen, setGlobalMailboxOpen] = useState(false);
+  const [mailboxMounted, setMailboxMounted] = useState(false);
+
+  useEffect(() => {
+    if (globalMailboxOpen) {
+      setMailboxMounted(true);
+    }
+  }, [globalMailboxOpen]);
+
+  // 在浏览器空闲时段按登录态预加载高频页面模块
+  useEffect(() => {
+    if (!isInitialized || isMaintenanceBlocked) return undefined;
+    return scheduleIdleRoutePrefetch(isAuthenticated);
+  }, [isInitialized, isAuthenticated, isMaintenanceBlocked]);
 
   useEffect(() => {
     notificationService.initNotification();
@@ -278,21 +263,33 @@ function AppContent() {
 
   const showMaintenanceGate = !isLandingRoute && isMaintenanceBlocked;
   const showMaintenanceBootLoader = !isLandingRoute && !maintenanceLoaded;
+  const routeTransitionKey = getRouteTransitionKey(location.pathname);
 
   return (
     <AFKScreen enabled={isAppReadyForAFK && !isPipMode}>
+      <RouteProgressBar routeKey={routeTransitionKey} />
       <NavigationTracker />
-      {!showMaintenanceGate && <PWAStatusPrompt />}
-      {!showMaintenanceGate && <AppUpdateManager />}
+      {!showMaintenanceGate && (
+        <Suspense fallback={null}>
+          <LazyPWAStatusPrompt />
+          <LazyAppUpdateManager />
+        </Suspense>
+      )}
       {!showMaintenanceGate && <GlobalMusicPlayerBar />}
       {!showMaintenanceGate && <GlobalMinimizedRoomCard />}
-      {!showMaintenanceGate && (
-        <MailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
+      {!showMaintenanceGate && mailboxMounted && (
+        <Suspense fallback={null}>
+          <LazyMailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
+        </Suspense>
       )}
-      {!showMaintenanceGate && isAppReadyForAFK && <P2PIncomingFeedOverlay />}
+      {!showMaintenanceGate && isAppReadyForAFK && (
+        <Suspense fallback={null}>
+          <LazyP2PIncomingFeedOverlay />
+        </Suspense>
+      )}
 
       {showMaintenanceBootLoader ? (
-        <LazyLoadingFallback />
+        <RouteSkeleton pathname={location.pathname} />
       ) : showMaintenanceGate ? (
         <MaintenancePage
           message={maintenanceConfig.message}
@@ -303,16 +300,8 @@ function AppContent() {
           }}
         />
       ) : (
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={location.pathname}
-            initial={{ opacity: 0, y: 6, scale: 0.995 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.995 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased selection:bg-sky-500 selection:text-white"
-          >
-          <Suspense fallback={<LazyLoadingFallback />}>
+        <RouteTransition transitionKey={routeTransitionKey}>
+          <Suspense fallback={<RouteSkeleton pathname={location.pathname} />}>
           <Routes location={location}>
             {/* 公开与门户页面 */}
             <Route path="/" element={<LandingPage />} />
@@ -323,9 +312,6 @@ function AppContent() {
             <Route path="/invite" element={<ProtectedRoute><InviteCode /></ProtectedRoute>} />
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfService />} />
-
-            {/* 天仪阁（公开观星展示） */}
-            <Route path="/tianyige" element={<TianyiGe />} />
 
             <Route path="/admin/dashboard" element={<ProtectedRoute><AdminDashboard /></ProtectedRoute>} />
 
@@ -368,8 +354,7 @@ function AppContent() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </Suspense>
-        </motion.div>
-      </AnimatePresence>
+        </RouteTransition>
       )}
 
       <Toaster
@@ -425,37 +410,39 @@ function AppContent() {
 
 function App() {
   return (
-    <ThemeProvider>
-      <AFKProvider>
-        <AppDataProvider>
-          <CropDraftProvider>
-            <ByokPromptProvider>
-              <FriendProvider>
-                <AIChatProvider>
-                  <Router>
-                    <WaveTransitionProvider>
-                      <LogoutProvider>
-                        <MaintenanceProvider>
-                          <MusicPlayerProvider>
-                            <ActiveRoomProvider>
-                              <MusicPavilionPlaybackProvider>
-                                <PermissionProvider>
-                                  <AppContent />
-                                </PermissionProvider>
-                              </MusicPavilionPlaybackProvider>
-                            </ActiveRoomProvider>
-                          </MusicPlayerProvider>
-                        </MaintenanceProvider>
-                      </LogoutProvider>
-                    </WaveTransitionProvider>
-                  </Router>
-                </AIChatProvider>
-              </FriendProvider>
-            </ByokPromptProvider>
-          </CropDraftProvider>
-        </AppDataProvider>
-      </AFKProvider>
-    </ThemeProvider>
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider>
+        <AFKProvider>
+          <AppDataProvider>
+            <CropDraftProvider>
+              <ByokPromptProvider>
+                <FriendProvider>
+                  <AIChatProvider>
+                    <Router>
+                      <WaveTransitionProvider>
+                        <LogoutProvider>
+                          <MaintenanceProvider>
+                            <MusicPlayerProvider>
+                              <ActiveRoomProvider>
+                                <MusicPavilionPlaybackProvider>
+                                  <PermissionProvider>
+                                    <AppContent />
+                                  </PermissionProvider>
+                                </MusicPavilionPlaybackProvider>
+                              </ActiveRoomProvider>
+                            </MusicPlayerProvider>
+                          </MaintenanceProvider>
+                        </LogoutProvider>
+                      </WaveTransitionProvider>
+                    </Router>
+                  </AIChatProvider>
+                </FriendProvider>
+              </ByokPromptProvider>
+            </CropDraftProvider>
+          </AppDataProvider>
+        </AFKProvider>
+      </ThemeProvider>
+    </MotionConfig>
   );
 }
 

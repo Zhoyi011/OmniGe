@@ -468,7 +468,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
     try {
       setResolving(true);
       const parsed = await resolveWatchPartyUrl(urlInput);
-      if (!parsed.ok) {
+      if ('error' in parsed) {
         if (urlInput.toLowerCase().includes('bili') || urlInput.toLowerCase().includes('b23')) {
           safeTeardownBilibiliAndNotify(parsed.error);
         } else {

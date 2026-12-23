@@ -12,8 +12,19 @@ import {
   Clock,
   Sparkles,
   AlertCircle,
+  Pencil,
+  Trash2,
+  FileEdit,
+  UserX,
 } from 'lucide-react';
 import { ReportModal } from '../common/ReportModal';
+import PersonaManageModal from './PersonaManageModal';
+import PersonaDeleteConfirmModal from './PersonaDeleteConfirmModal';
+import PersonaAppealModal from './PersonaAppealModal';
+import {
+  canManagePersona,
+  isPlatformSuperAdminOrOwner,
+} from '../../utils/personaManagementHelpers';
 import { personaApi, roomApi, type Persona, type SpeechStyleConfig } from '../../services/api';
 import toast from 'react-hot-toast';
 import AvatarUpload from '../common/AvatarUpload';
@@ -62,9 +73,13 @@ const PersonaDetail = () => {
   const { personaId } = useParams<{ personaId: string }>();
   const navigate = useNavigate();
   const [persona, setPersona] = useState<Persona | null>(null);
+  const [personaDeleted, setPersonaDeleted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'info' | 'guardians' | 'relationships' | 'posts'>('info');
   const [showReportModal, setShowReportModal] = useState(false);
+  const [showManageModal, setShowManageModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showAppealModal, setShowAppealModal] = useState(false);
   const [showAvatarUpload, setShowAvatarUpload] = useState(false);
   const [showCardPreview, setShowCardPreview] = useState(false);
   const [showSwitchPanel, setShowSwitchPanel] = useState(false);
@@ -128,6 +143,20 @@ const PersonaDetail = () => {
     [userInfo?._id, persona?.userId]
   );
 
+  const isSuperAdminOrOwner = useMemo(
+    () => isPlatformSuperAdminOrOwner(userInfo?.role),
+    [userInfo?.role]
+  );
+  const canManage = useMemo(
+    () =>
+      canManagePersona({
+        userRole: userInfo?.role,
+        currentUserId: userInfo?._id,
+        personaUserId: persona?.userId,
+      }),
+    [userInfo?.role, userInfo?._id, persona?.userId]
+  );
+
   const mergedAvailablePersonas = useMemo(() => {
     const source = availablePersonas.length > 0 ? availablePersonas : appPersonas || [];
     const approved = source.filter((p: Persona) => !p.status || p.status === 'approved');
@@ -137,19 +166,27 @@ const PersonaDetail = () => {
   const loadPersona = async () => {
     try {
       setLoading(true);
+      setPersonaDeleted(false);
       const data = await personaApi.getPersonaDetail(personaId!);
       if (isMountedRef.current) {
-        setPersona(data);
+        if (!data) {
+          setPersona(null);
+          setPersonaDeleted(true);
+        } else {
+          setPersona(data);
+        }
       }
     } catch (err) {
       recordClientLog({
         level: 'error',
         module: 'PersonaDetail.loadPersona',
-        message: classifyFriendErrorMessage(err, '角色不存在或已被删除'),
+        message: classifyFriendErrorMessage(err, '当前角色已被删除'),
         meta: { personaId },
       });
-      toast.error('角色不存在或已被删除');
-      navigate('/persona');
+      if (isMountedRef.current) {
+        setPersona(null);
+        setPersonaDeleted(true);
+      }
     } finally {
       if (isMountedRef.current) {
         setLoading(false);
@@ -544,10 +581,41 @@ const PersonaDetail = () => {
     );
   }
 
-  if (!persona) {
+  if (personaDeleted || !persona) {
     return (
-      <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-900 flex items-center justify-center">
-        <div className="text-slate-400 dark:text-slate-500">角色不存在</div>
+      <div
+        data-testid="persona-deleted-fallback"
+        className="min-h-[100dvh] bg-slate-50 dark:bg-slate-900 flex items-center justify-center p-4"
+      >
+        <div className="max-w-md w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-7 text-center space-y-4">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-100 dark:bg-slate-700/70 text-slate-400 dark:text-slate-300 flex items-center justify-center">
+            <UserX className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+              当前角色已被删除
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              该角色主页已失效或已被移除，相关互动入口已关闭。你可以返回角色列表或首页继续浏览。
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => navigate('/persona')}
+              className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-600 text-white text-sm font-semibold hover:opacity-95 transition"
+            >
+              返回角色列表
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="flex-1 min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/50 text-slate-700 dark:text-slate-200 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+            >
+              返回首页
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -680,6 +748,31 @@ const PersonaDetail = () => {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
               </svg>
             </button>
+
+            {canManage && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowManageModal(true)}
+                  data-testid="persona-header-edit-btn"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-white/20 rounded-full transition"
+                  title="编辑角色信息"
+                  aria-label="编辑角色信息"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteModal(true)}
+                  data-testid="persona-header-delete-btn"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center hover:bg-rose-500/35 text-rose-100 hover:text-white rounded-full transition"
+                  title="删除角色"
+                  aria-label="删除角色"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </>
+            )}
 
             {!isCurrentUserPersona && (
               <button
@@ -1226,6 +1319,41 @@ const PersonaDetail = () => {
                     {adoptingTemplate ? '正在领号...' : '领用同款公开角色（自动分配 #序号）'}
                   </motion.button>
                 )}
+
+              {canManage && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowManageModal(true)}
+                    data-testid="persona-manage-edit-btn"
+                    className="min-h-[44px] py-2.5 px-4 rounded-xl bg-white dark:bg-slate-800 border border-sky-200 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 text-sm font-semibold hover:bg-sky-50 dark:hover:bg-sky-950/30 transition flex items-center justify-center gap-2"
+                  >
+                    <Pencil className="w-4 h-4 shrink-0" />
+                    <span>{isSuperAdminOrOwner ? '编辑角色（超管）' : '编辑角色信息'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteModal(true)}
+                    data-testid="persona-manage-delete-btn"
+                    className="min-h-[44px] py-2.5 px-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-sm font-semibold hover:bg-rose-100 dark:hover:bg-rose-900/40 transition flex items-center justify-center gap-2"
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>删除角色</span>
+                  </button>
+                </div>
+              )}
+
+              {userInfo?._id && (
+                <button
+                  type="button"
+                  onClick={() => setShowAppealModal(true)}
+                  data-testid="persona-appeal-open-btn"
+                  className="min-h-[42px] py-2.5 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium hover:bg-slate-200 dark:hover:bg-slate-700 transition flex items-center justify-center gap-2"
+                >
+                  <FileEdit className="w-4 h-4 shrink-0" />
+                  <span>角色申诉（信息纠错 · 不改动个性签名）</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1417,6 +1545,34 @@ const PersonaDetail = () => {
         targetType="persona"
         targetId={personaId!}
         targetName={persona?.displayName || persona?.name || '未知角色'}
+      />
+
+      <PersonaManageModal
+        isOpen={showManageModal}
+        persona={persona}
+        isSuperAdminOrOwner={isSuperAdminOrOwner}
+        onClose={() => setShowManageModal(false)}
+        onSaved={(updated) => {
+          setPersona(updated);
+          window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));
+          void loadPersona();
+        }}
+      />
+
+      <PersonaDeleteConfirmModal
+        isOpen={showDeleteModal}
+        persona={persona}
+        onClose={() => setShowDeleteModal(false)}
+        onDeleted={() => {
+          setPersona(null);
+          setPersonaDeleted(true);
+        }}
+      />
+
+      <PersonaAppealModal
+        isOpen={showAppealModal}
+        persona={persona}
+        onClose={() => setShowAppealModal(false)}
       />
     </div>
   );

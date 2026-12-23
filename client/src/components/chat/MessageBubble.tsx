@@ -1,156 +1,25 @@
 // client/src/components/chat/MessageBubble.tsx
-import React, { useState, useRef, useMemo } from 'react';
-import { motion, type PanInfo } from 'framer-motion';
-import { useNavigate } from 'react-router-dom';
+// 聊天消息气泡组件（React.memo 隔离重渲染，支持左/右滑回复、长按菜单、翻译、富媒体卡片与引用定位）
+
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import { motion } from 'framer-motion';
 import { useLongPress } from '../../hooks/useLongPress';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
-import AvatarFrame from '../common/AvatarFrame';
-import { LevelBadge } from '../common/LevelBadge';
-import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
-import LinkPreviewContainer from './LinkPreviewContainer';
-import PatPanel from './PatPanel';
-import { type Message, type Persona, type ReplyToInfo } from '../../services/api';
+import type { Message, Persona } from '../../services/api';
 import { extractUrls } from '../../utils/linkParser';
 import { parseReplyPreview } from '../../utils/replyPreview';
-import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
-import toast from 'react-hot-toast';
+import { parseCodeBundleContent } from '../../utils/codeSandboxHelpers';
+import { applyRoomWordFilter } from '../../utils/bannedWordFilter';
+import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import AvatarFrame from '../common/AvatarFrame';
+import SafeImage from '../common/SafeImage';
+import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
+import LinkPreviewContainer from './LinkPreviewContainer';
+import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
+import CodeBundleCard from './CodeBundleCard';
+import { getFrameNameFromUrl, messageVariants } from './chatHomeHelpers';
 
-// ========== 辅助函数 ==========
-const getFrameNameFromUrl = (url: any): string | null => {
-  if (!url) return null;
-  let urlStr = '';
-  if (typeof url === 'string') {
-    urlStr = url;
-  } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
-  }
-  if (!urlStr || typeof urlStr !== 'string') return null;
-  if (urlStr.includes('/') || urlStr.includes('http')) {
-    return urlStr;
-  }
-  return urlStr.toLowerCase();
-};
-
-// ========== 检查消息类型 ==========
-const isMusicMessage = (content: string): boolean => {
-  if (!content) return false;
-  try {
-    const parsed = JSON.parse(content);
-    return parsed?.type === 'music';
-  } catch {
-    return false;
-  }
-};
-
-const isGiftMessage = (content: string): boolean => {
-  if (!content) return false;
-  try {
-    const parsed = JSON.parse(content);
-    return parsed?.type === 'gift';
-  } catch {
-    return false;
-  }
-};
-
-const isRedPacketMessage = (content: string): boolean => {
-  if (!content) return false;
-  try {
-    const parsed = JSON.parse(content);
-    return parsed?.type === 'redpacket' || 
-           parsed?.type === 'random' || 
-           parsed?.type === 'fixed' || 
-           parsed?.type === 'personal';
-  } catch {
-    return false;
-  }
-};
-
-// ========== 动画变体 ==========
-const messageVariants = {
-  hidden: { opacity: 0, scale: 0.8, y: 15 },
-  visible: { 
-    opacity: 1, 
-    scale: 1, 
-    y: 0, 
-    transition: { 
-      type: 'spring' as const, 
-      damping: 18, 
-      stiffness: 350,
-      mass: 0.8
-    } 
-  },
-  exit: { opacity: 0, scale: 0.8, transition: { duration: 0.15 } }
-};
-
-const patMessageVariants = {
-  hidden: { opacity: 0, scale: 0.8, y: 10 },
-  visible: { 
-    opacity: 1, 
-    scale: 1, 
-    y: 0, 
-    transition: { type: 'spring' as const, damping: 15, stiffness: 400 } 
-  },
-  exit: { opacity: 0, scale: 0.8, transition: { duration: 0.15 } }
-};
-
-// ========== 子组件：回复预览 ==========
-const ReplyPreview: React.FC<{
-  replyTo: ReplyToInfo;
-  isSelf: boolean;
-  isMusicCard?: boolean;
-}> = ({ replyTo, isSelf, isMusicCard = false }) => {
-  const preview = useMemo(() => parseReplyPreview(replyTo), [replyTo]);
-  return (
-    <div
-      className={
-        isMusicCard
-          ? 'mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm'
-          : `mb-2 pb-2 border-b ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
-      }
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        {preview.thumbUrl && (
-          <img
-            src={preview.thumbUrl}
-            alt={preview.badge || '引用'}
-            className="w-6 h-6 rounded object-cover shrink-0"
-          />
-        )}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1 mb-0.5">
-            <svg
-              className={`w-3 h-3 shrink-0 ${
-                isMusicCard || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
-              }`}
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-            </svg>
-            <span
-              className={`text-[10px] font-medium ${
-                isMusicCard || !isSelf ? 'text-gray-500 dark:text-gray-400' : 'text-blue-100'
-              }`}
-            >
-              回复{preview.badge ? ` · ${preview.badge}` : ''}
-            </span>
-          </div>
-          <p
-            className={`text-xs truncate ${
-              isMusicCard || !isSelf ? 'text-gray-600 dark:text-gray-300' : 'text-blue-50/95'
-            }`}
-          >
-            {preview.text}
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// ========== 主组件 ==========
-interface MessageBubbleProps {
+export interface MessageBubbleProps {
   message: Message;
   isSelf: boolean;
   isMobile: boolean;
@@ -160,373 +29,598 @@ interface MessageBubbleProps {
   translatingMsgId: string | null;
   onLongPress: (message: Message, position: { x: number; y: number }) => void;
   onReply: (message: Message) => void;
+  onRegisterTranslate?: (
+    msgId: string,
+    ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
+  ) => void;
+  roomBannedWords?: readonly string[];
+  onOpenImageLightbox?: (url: string, alt?: string) => void;
+  onOpenPat?: (target: {
+    id: string;
+    name: string;
+    userId?: string;
+    isAi?: boolean;
+    category?: string;
+    roleMode?: string;
+    aiOrigin?: string | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number | null;
+  }) => void;
+  onJumpToMessage?: (messageId: string) => void;
 }
 
-const MessageBubble: React.FC<MessageBubbleProps> = ({
+const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
   message,
   isSelf,
-  isMobile,
   navigate,
   selectedPersona,
-  onTranslate,
-  translatingMsgId,
   onLongPress,
   onReply,
+  onRegisterTranslate,
+  roomBannedWords,
+  onOpenImageLightbox,
+  onOpenPat,
+  onJumpToMessage,
 }) => {
-  const urls = extractUrls(message.content);
-  const [swipeOffset, setSwipeOffset] = useState(0);
+  const maskedContent = useMemo(
+    () => applyRoomWordFilter(message.content, roomBannedWords),
+    [message.content, roomBannedWords]
+  );
+  const urls = extractUrls(maskedContent);
   const dragRef = useRef<HTMLDivElement>(null);
-  
-  const [showPatPanel, setShowPatPanel] = useState(false);
-  const [patTarget, setPatTarget] = useState<{ id: string; name: string } | null>(null);
+  const swipeIconRef = useRef<HTMLDivElement>(null);
+  const swipeStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    dx: number;
+    axis: 'none' | 'x' | 'y';
+  }>({ active: false, pointerId: null, startX: 0, startY: 0, dx: 0, axis: 'none' });
   const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDoubleClickRef = useRef(false);
+  const codeBundle = useMemo(() => {
+    if (message.type !== 'code_bundle' && !message.content.includes('"code_bundle"')) {
+      return null;
+    }
+    return parseCodeBundleContent(message.content);
+  }, [message.content, message.type]);
+
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({
-      content: message.content,
+      content: maskedContent,
       isAudio: message.isAudio,
+      disabled: Boolean(codeBundle),
       isOwn: isSelf,
     });
 
-  // ========== 长按 ==========
+  const {
+    handleTranslate: toggleTranslateMessage,
+    isTranslated,
+    isTranslatable,
+  } = translation;
+
+  useEffect(() => {
+    if (!onRegisterTranslate || !message._id) return;
+    onRegisterTranslate(message._id, {
+      toggleTranslate: () => {
+        void toggleTranslateMessage();
+      },
+      isTranslated,
+      isTranslatable,
+    });
+    return () => {
+      onRegisterTranslate(message._id, null);
+    };
+  }, [message._id, onRegisterTranslate, toggleTranslateMessage, isTranslatable, isTranslated]);
+
+  const musicCheck = useMemo(() => {
+    if (codeBundle) return false;
+    try {
+      const parsed = JSON.parse(message.content);
+      return parsed?.type === 'music';
+    } catch {
+      return false;
+    }
+  }, [codeBundle, message.content]);
+  const isRichCard = musicCheck || Boolean(codeBundle);
+
   const longPressProps = useLongPress({
     duration: 500,
     enableMobile: true,
     enableContextMenu: true,
-    onLongPress: (e, pos) => {
+    onLongPress: (_e, pos) => {
       if (pos) onLongPress(message, pos);
     },
   });
 
-  // ========== 获取发送者名称 ==========
-  const getSenderDisplayName = (): string => {
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    if (!pObj) return '未知用户';
-    return formatPersonaNameWithNumber(pObj, '未知用户');
-  };
+  const getSenderDisplayName = useCallback(() => {
+    const pObj =
+      typeof message.personaId === 'object' && message.personaId !== null
+        ? message.personaId
+        : null;
+    return (
+      pObj?.displayName ||
+      pObj?.name ||
+      (message.metadata?.aiPersonaName as string) ||
+      '未知用户'
+    );
+  }, [message.personaId, message.metadata?.aiPersonaName]);
 
-  // ========== 格式化时间 ==========
-  const formatBubbleTime = (date: Date): string => {
+  const formatBubbleTime = useCallback((date: Date): string => {
     return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-  };
+  }, []);
 
-  // ========== 获取头像框名称 ==========
-  const getFrameName = (): string | null => {
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
+  const replyPreview = useMemo(
+    () => (message.replyTo ? parseReplyPreview(message.replyTo) : null),
+    [message.replyTo]
+  );
+
+  const getFrameName = useCallback((): string | null => {
+    const pObj =
+      typeof message.personaId === 'object' && message.personaId !== null
+        ? message.personaId
+        : null;
     const frameUrl = pObj?.avatarFrame || pObj?.equipped?.avatarFrame;
     return getFrameNameFromUrl(frameUrl);
-  };
+  }, [message.personaId]);
 
-  // ========== 获取等级 ==========
-  const getSenderLevel = (): number => {
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    return pObj?.level || 1;
-  };
+  const isAiReply = Boolean(
+    message.metadata?.isAiReply ||
+      message.aiPersonaId ||
+      (typeof message.personaId === 'object' && message.personaId?.isAi)
+  );
+  const isSelfMode = message.speakMode === 'self' || message.metadata?.speakerMode === 'self';
 
-  const getSenderTitle = (): string => {
-    const pObj = typeof message.personaId === 'object' && message.personaId !== null ? message.personaId : null;
-    return pObj?.title || '🌱 初入万物';
-  };
+  const handleClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (isDoubleClickRef.current || isAiReply) return;
 
-  const renderRoomTitle = () => {
-    const role = message.personaId?.roomRole;
-    const rTitle = message.personaId?.roomTitle;
-    if (!rTitle) return null;
+      clickTimeoutRef.current = setTimeout(() => {
+        if (!isDoubleClickRef.current && message.personaId?._id) {
+          navigate(`/persona/${message.personaId._id}`);
+        }
+        clickTimeoutRef.current = null;
+      }, 250);
+    },
+    [message.personaId, navigate, isAiReply]
+  );
 
-    let badgeClass = '';
-    if (role === 'owner') {
-      badgeClass = 'bg-amber-500/15 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border border-amber-500/30';
-    } else if (role === 'admin') {
-      badgeClass = 'bg-blue-500/15 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 border border-blue-500/30';
-    } else {
-      badgeClass = 'bg-teal-500/10 text-teal-600 dark:bg-teal-500/20 dark:text-teal-400 border border-teal-500/20';
-    }
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
 
-    return (
-      <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-bold tracking-tight uppercase ${badgeClass} shadow-sm`}>
-        {rTitle}
-      </span>
-    );
-  };
-
-  // ========== 点击事件（单击跳转角色页，双击拍一拍） ==========
-  const handleClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (isDoubleClickRef.current) return;
-    
-    clickTimeoutRef.current = setTimeout(() => {
-      if (!isDoubleClickRef.current && message.personaId?._id) {
-        navigate(`/persona/${message.personaId._id}`);
+      if (clickTimeoutRef.current) {
+        clearTimeout(clickTimeoutRef.current);
+        clickTimeoutRef.current = null;
       }
-      clickTimeoutRef.current = null;
-    }, 250);
-  };
 
-  const handleDoubleClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    e.preventDefault();
-    
-    if (clickTimeoutRef.current) {
-      clearTimeout(clickTimeoutRef.current);
-      clickTimeoutRef.current = null;
-    }
-    
-    isDoubleClickRef.current = true;
-    
-    if (message.isRecalled) {
-      setTimeout(() => { isDoubleClickRef.current = false; }, 300);
-      return;
-    }
-    
-    const roomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
-    if (!roomId) {
-      setTimeout(() => { isDoubleClickRef.current = false; }, 300);
-      return;
-    }
-    
-    setPatTarget({
-      id: message.personaId?._id || '',
-      name: getSenderDisplayName()
-    });
-    setShowPatPanel(true);
-    
-    setTimeout(() => { isDoubleClickRef.current = false; }, 500);
-  };
+      isDoubleClickRef.current = true;
 
-  // ========== 滑动回复 ==========
-  const handleDrag = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    // 跟踪并限制滑动偏移量，防止拉动过长
-    const offset = info.offset.x;
-    const maxDrag = 80;
-    if (isSelf) {
-      // 自己的消息只能向左滑回复 (負值)
-      setSwipeOffset(offset < 0 ? Math.max(-maxDrag, offset) : 0);
-    } else {
-      // 别人的消息只能向右滑回复 (正值)
-      setSwipeOffset(offset > 0 ? Math.min(maxDrag, offset) : 0);
-    }
-  };
-
-  const handleDragEnd = () => {
-    const threshold = 60; // 60px threshold
-    if (isSelf && swipeOffset <= -threshold) {
-      onReply(message);
-      if (window.navigator && window.navigator.vibrate) {
-        window.navigator.vibrate(50);
+      if (message.isRecalled) {
+        setTimeout(() => {
+          isDoubleClickRef.current = false;
+        }, 300);
+        return;
       }
-      toast.success(`回复 ${getSenderDisplayName()}`, { icon: '💬', duration: 1500 });
-    } else if (!isSelf && swipeOffset >= threshold) {
-      onReply(message);
-      if (window.navigator && window.navigator.vibrate) {
-        window.navigator.vibrate(50);
-      }
-      toast.success(`回复 ${getSenderDisplayName()}`, { icon: '💬', duration: 1500 });
-    }
-    setSwipeOffset(0);
-  };
 
-  // ========== 气泡样式 ==========
-  const getBubbleClasses = (): string => {
-    const isAudio = message.isAudio;
-    const isMusic = isMusicMessage(message.content);
-    
-    if (isMusic) {
-      return "relative p-0 rounded-xl max-w-full transition-all duration-200 select-text";
+      const rId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
+      if (!rId) {
+        setTimeout(() => {
+          isDoubleClickRef.current = false;
+        }, 300);
+        return;
+      }
+
+      const pObj =
+        typeof message.personaId === 'object' && message.personaId !== null
+          ? message.personaId
+          : null;
+      const targetId = String(
+        (isAiReply ? message.aiPersonaId || message.metadata?.aiPersonaId : null) ||
+          pObj?._id ||
+          ''
+      );
+      const targetUserId = typeof message.userId === 'object' ? message.userId?._id : undefined;
+
+      onOpenPat?.({
+        id: targetId,
+        name: getSenderDisplayName(),
+        userId: isAiReply ? undefined : targetUserId,
+        isAi: isAiReply,
+        category: isAiReply ? 'ai' : pObj?.category,
+        roleMode: pObj?.roleMode,
+        aiOrigin: pObj?.aiOrigin ?? (message.metadata?.personaAiOrigin as string | null) ?? null,
+        instanceNumber:
+          pObj?.instanceNumber ?? (message.metadata?.personaInstanceNumber as number | null) ?? null,
+        sameNameNumber: pObj?.sameNameNumber ?? null,
+      });
+
+      setTimeout(() => {
+        isDoubleClickRef.current = false;
+      }, 400);
+    },
+    [message, getSenderDisplayName, isAiReply, onOpenPat]
+  );
+
+  // ========== 轴锁定丝滑滑动回复（零 React 重渲染，不抢占纵向滚动，不回弹打架） ==========
+  const applySwipeVisual = useCallback((dx: number, animated: boolean) => {
+    const bubbleEl = dragRef.current;
+    const iconEl = swipeIconRef.current;
+    const transition = animated ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    if (bubbleEl) {
+      bubbleEl.style.transition = transition;
+      bubbleEl.style.transform = dx === 0 ? '' : `translate3d(${dx}px, 0, 0)`;
     }
-    
-    const baseClasses = isAudio 
-      ? "relative p-1 rounded-xl max-w-full transition-all duration-200 select-text" 
-      : "relative px-4 py-2.5 rounded-2xl max-w-full transition-all duration-200 select-text";
-    
+    if (iconEl) {
+      const progress = Math.min(1, Math.abs(dx) / 52);
+      iconEl.style.transition = animated ? 'opacity 180ms ease, transform 180ms ease' : 'none';
+      iconEl.style.opacity = String(progress);
+      iconEl.style.transform = `translateY(-50%) scale(${0.65 + progress * 0.35})`;
+    }
+  }, []);
+
+  const handleTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (e.touches.length !== 1 || message.isRecalled) return;
+      const t0 = e.touches[0];
+      swipeStateRef.current = {
+        active: true,
+        pointerId: null,
+        startX: t0.clientX,
+        startY: t0.clientY,
+        dx: 0,
+        axis: 'none',
+      };
+    },
+    [message.isRecalled]
+  );
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const st = swipeStateRef.current;
+      if (!st.active || e.touches.length !== 1) return;
+      const t0 = e.touches[0];
+      const rawDx = t0.clientX - st.startX;
+      const rawDy = t0.clientY - st.startY;
+
+      if (st.axis === 'none') {
+        if (Math.abs(rawDy) > 10 && Math.abs(rawDy) >= Math.abs(rawDx)) {
+          // 判定为纵向滚动，立即放弃横向手势
+          st.axis = 'y';
+          st.active = false;
+          return;
+        }
+        if (Math.abs(rawDx) > 12 && Math.abs(rawDx) > Math.abs(rawDy) * 1.35) {
+          st.axis = 'x';
+        } else {
+          return;
+        }
+      }
+
+      if (st.axis !== 'x') return;
+
+      const maxDrag = 72;
+      const clampedDx = isSelf
+        ? Math.max(-maxDrag, Math.min(0, rawDx))
+        : Math.min(maxDrag, Math.max(0, rawDx));
+
+      if (clampedDx !== 0) {
+        st.dx = clampedDx;
+        applySwipeVisual(clampedDx, false);
+      }
+    },
+    [isSelf, applySwipeVisual]
+  );
+
+  const finishSwipe = useCallback(() => {
+    const st = swipeStateRef.current;
+    const finalDx = st.dx;
+    const wasHorizontal = st.axis === 'x';
+    st.active = false;
+    st.axis = 'none';
+    st.dx = 0;
+
+    if (wasHorizontal) {
+      applySwipeVisual(0, true);
+      if (Math.abs(finalDx) >= 52) {
+        onReply(message);
+        if (typeof window !== 'undefined' && window.navigator?.vibrate) {
+          window.navigator.vibrate(30);
+        }
+      }
+    }
+  }, [applySwipeVisual, onReply, message]);
+
+  const getBubbleClasses = useCallback(() => {
+    if (isRichCard) {
+      return 'relative p-0 rounded-xl max-w-full transition-shadow duration-200 select-text touch-pan-y';
+    }
+    const baseClasses =
+      'relative px-4 py-2.5 rounded-2xl max-w-full transition-shadow duration-200 select-text touch-pan-y';
     if (isSelf) {
       return `${baseClasses} bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-br-md shadow-md`;
     }
     return `${baseClasses} bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-md shadow-sm hover:shadow-md`;
-  };
+  }, [isSelf, isRichCard]);
 
-  const getBubbleStyle = (): React.CSSProperties => {
-    return {
-      transformOrigin: isSelf ? 'bottom right' : 'bottom left',
-    };
-  };
-
-  const roomId = typeof message.roomId === 'string' ? message.roomId : message.roomId?._id;
-
-  // ========== 渲染 ==========
   return (
-    <>
-      <motion.div 
-        variants={messageVariants}
-        initial="hidden"
-        animate="visible"
-        exit="exit"
-        style={{ transformOrigin: isSelf ? 'right bottom' : 'left bottom' }}
-        className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''} group relative`}
-      >
-        {/* 对方头像 */}
-        {!isSelf && (
-          <AvatarFrame
-            avatarUrl={message.personaId?.avatar || ''}
-            frameName={getFrameName()}
-            size="sm"
-            className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
-            onClick={handleClick}
-            onDoubleClick={handleDoubleClick}
-          />
-        )}
-        
-        {/* 消息内容容器 */}
-        <div className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[88%] sm:max-w-[75%]`}>
-          {/* 发送者名称 + 等级 + 头衔 */}
-          {!isSelf && (
-            <div 
-              onClick={() => { if (message.personaId?._id) navigate(`/persona/${message.personaId._id}`); }}
-              className="flex items-center gap-1.5 mb-1 ml-1 cursor-pointer hover:text-blue-600 transition flex-wrap"
-            >
-              <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                {getSenderDisplayName()}
-              </span>
-              {renderRoomTitle()}
-              {/* 🆕 等级徽章 */}
-              <LevelBadge level={getSenderLevel()} size="sm" />
-              {/* 🆕 头衔 */}
-              <span className="text-[10px] text-gray-400 dark:text-gray-500">
-                {getSenderTitle()}
-              </span>
-            </div>
-          )}
-          
-          {/* 自己的名称 */}
-          {isSelf && (
-            <div className="flex items-center justify-end gap-1.5 mb-1 mr-1 flex-wrap">
-              <span className="text-[10px] text-gray-400 dark:text-gray-500">
-                {getSenderTitle()}
-              </span>
-              <LevelBadge level={getSenderLevel()} size="sm" />
-              {renderRoomTitle()}
-              <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
-                {getSenderDisplayName()}
-              </span>
-            </div>
-          )}
-          
-          {/* 滑动回复指示器 (揭示效果) */}
-          {swipeOffset !== 0 && (
-            <div 
-              className="absolute top-1/2 -translate-y-1/2 flex items-center justify-center pointer-events-none z-0"
-              style={{
-                left: isSelf ? undefined : '-40px',
-                right: isSelf ? '-40px' : undefined,
-                opacity: Math.min(1, Math.abs(swipeOffset) / 50),
-                transform: `scale(${Math.min(1.1, 0.5 + Math.abs(swipeOffset) / 100)})`,
-              }}
-            >
-              <div className="w-8 h-8 rounded-full bg-blue-500/10 dark:bg-blue-400/20 flex items-center justify-center text-blue-500 dark:text-blue-400 shadow-sm border border-blue-500/20">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-                </svg>
-              </div>
-            </div>
-          )}
+    <motion.div
+      variants={messageVariants}
+      initial="hidden"
+      animate="visible"
+      exit="exit"
+      className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''} group relative`}
+    >
+      {!isSelf && (
+        <AvatarFrame
+          avatarUrl={
+            typeof message.personaId === 'object'
+              ? message.personaId?.avatar || DEFAULT_AVATAR_URL
+              : DEFAULT_AVATAR_URL
+          }
+          frameName={getFrameName()}
+          size="sm"
+          className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
+          onClick={handleClick}
+          onDoubleClick={handleDoubleClick}
+        />
+      )}
 
-          {/* 气泡与外侧操作栏容器：操作栏始终位于气泡外侧，绝不遮挡正文 */}
+      <div
+        className={`relative flex flex-col min-w-0 ${isSelf ? 'items-end' : 'items-start'} max-w-[88%] sm:max-w-[75%]`}
+      >
+        {!isSelf && (
           <div
-            ref={translationContainerRef}
-            className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
-              isSelf ? 'flex-row-reverse' : 'flex-row'
-            }`}
+            onClick={() => {
+              if (isAiReply) return;
+              const pId =
+                typeof message.personaId === 'object' ? message.personaId?._id : message.personaId;
+              if (pId) navigate(`/persona/${pId}`);
+            }}
+            className={`flex items-center flex-wrap gap-1.5 mb-1 ml-1 ${isAiReply ? '' : 'cursor-pointer hover:text-blue-600 transition'}`}
           >
-            {/* 消息气泡 */}
-            <motion.div
-              ref={dragRef}
-              drag={isMobile ? "x" : false}
-              dragConstraints={{ left: 0, right: 0 }}
-              dragElastic={0.15}
-              dragMomentum={false}
-              onDrag={handleDrag}
-              onDragEnd={handleDragEnd}
-              style={getBubbleStyle()}
-              className={getBubbleClasses()}
-              {...longPressProps}
-              whileHover={{ scale: 1.01 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-            >
-              {/* 回复引用 */}
-              {message.replyTo && (
-                <ReplyPreview 
-                  replyTo={message.replyTo} 
-                  isSelf={isSelf}
-                  isMusicCard={isMusicMessage(message.content)}
+            <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
+              {getSenderDisplayName()}
+            </span>
+            {typeof message.personaId === 'object' && message.personaId && (
+              <RoleIdentityBadges
+                category={isAiReply ? 'ai' : message.personaId.category}
+                roleMode={message.personaId.roleMode}
+                aiOrigin={message.personaId.aiOrigin}
+                instanceNumber={message.personaId.instanceNumber}
+                sameNameNumber={message.personaId.sameNameNumber}
+              />
+            )}
+            {isAiReply && <SpeakModeTag isAi />}
+            {!isAiReply && isSelfMode && <SpeakModeTag mode="self" />}
+          </div>
+        )}
+
+        {isSelf && (
+          <div className="flex items-center flex-wrap justify-end gap-1.5 mb-1 mr-1">
+            {isSelfMode && <SpeakModeTag mode="self" />}
+            {typeof message.personaId === 'object' && message.personaId && (
+              <RoleIdentityBadges
+                category={message.personaId.category}
+                roleMode={message.personaId.roleMode}
+                aiOrigin={message.personaId.aiOrigin}
+                instanceNumber={message.personaId.instanceNumber}
+                sameNameNumber={message.personaId.sameNameNumber}
+              />
+            )}
+            <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
+              {getSenderDisplayName()}
+            </span>
+          </div>
+        )}
+
+        <div
+          ref={translationContainerRef}
+          className={`relative group/bubble flex items-center gap-1.5 max-w-full min-w-0 ${
+            isSelf ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          {/* 滑动回复提示图标（直接由 ref 控制透明度和缩放） */}
+          <div
+            ref={swipeIconRef}
+            className="pointer-events-none absolute top-1/2 -translate-y-1/2 z-0 flex items-center justify-center"
+            style={{
+              opacity: 0,
+              left: isSelf ? undefined : '-32px',
+              right: isSelf ? '-32px' : undefined,
+            }}
+            aria-hidden="true"
+          >
+            <div className="w-7 h-7 rounded-full bg-blue-500/15 dark:bg-blue-400/20 text-blue-600 dark:text-blue-300 flex items-center justify-center border border-blue-500/20">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2.2}
+                  d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"
                 />
-              )}
-              
-              {/* 消息内容 */}
-              <TranslatableMessage 
-                content={message.content}
+              </svg>
+            </div>
+          </div>
+
+          <div
+            ref={dragRef}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={finishSwipe}
+            onTouchCancel={finishSwipe}
+            className={getBubbleClasses()}
+            {...longPressProps}
+          >
+            {replyPreview && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (message.replyTo?._id) {
+                    onJumpToMessage?.(message.replyTo._id);
+                  }
+                }}
+                className={
+                  isRichCard
+                    ? 'w-full text-left mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:opacity-90 transition cursor-pointer'
+                    : `w-full text-left mb-2 pb-2 border-b hover:opacity-90 transition cursor-pointer ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
+                }
+                title="点击定位到被引用消息"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {replyPreview.thumbUrl && (
+                    <img
+                      src={replyPreview.thumbUrl}
+                      alt={replyPreview.badge || '引用'}
+                      className="w-6 h-6 rounded object-cover shrink-0"
+                    />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1 mb-0.5">
+                      <svg
+                        className={`w-3 h-3 shrink-0 ${
+                          isRichCard || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
+                        }`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth={2}
+                          d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"
+                        />
+                      </svg>
+                      <span
+                        className={`text-[10px] font-medium truncate ${
+                          isRichCard || !isSelf
+                            ? 'text-gray-500 dark:text-gray-400'
+                            : 'text-blue-100'
+                        }`}
+                      >
+                        {message.replyTo?.senderName ? `回复 ${message.replyTo.senderName}` : '回复'}
+                        {replyPreview.badge ? ` · ${replyPreview.badge}` : ''}
+                      </span>
+                    </div>
+                    <p
+                      className={`text-xs truncate ${
+                        isRichCard || !isSelf
+                          ? 'text-gray-600 dark:text-gray-300'
+                          : 'text-blue-50/95'
+                      }`}
+                    >
+                      {applyRoomWordFilter(replyPreview.text, roomBannedWords)}
+                    </p>
+                  </div>
+                </div>
+              </button>
+            )}
+
+            {codeBundle ? (
+              <CodeBundleCard
+                bundle={codeBundle}
+                instanceId={message._id}
+                roomKey={
+                  typeof message.roomId === 'string' ? message.roomId : message.roomId?._id || ''
+                }
+              />
+            ) : message.type === 'image' || message.metadata?.imageUrl ? (
+              <div className="w-[220px] sm:w-[260px]">
+                <SafeImage
+                  src={
+                    message.moderationStatus === 'blocked'
+                      ? ''
+                      : String(message.metadata?.imageUrl || '')
+                  }
+                  alt="聊天图片"
+                  status={message.moderationStatus || 'safe'}
+                  reason={
+                    typeof message.moderationMeta?.reason === 'string'
+                      ? message.moderationMeta.reason
+                      : undefined
+                  }
+                  aspectClassName="aspect-[4/3]"
+                  onClick={
+                    message.moderationStatus === 'blocked' ||
+                    message.moderationStatus === 'pending' ||
+                    !message.metadata?.imageUrl
+                      ? undefined
+                      : () =>
+                          onOpenImageLightbox?.(
+                            String(message.metadata?.imageUrl),
+                            `${getSenderDisplayName()} 发送的图片`
+                          )
+                  }
+                />
+              </div>
+            ) : (
+              <TranslatableMessage
+                content={maskedContent}
                 isOwn={isSelf}
                 isAudio={message.isAudio}
                 audioUrl={message.audioUrl}
                 audioDuration={message.audioDuration}
                 controller={translation}
                 className={`break-words whitespace-pre-wrap ${
-                  isSelf 
-                    ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all' 
+                  isSelf
+                    ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all'
                     : '[&_a]:text-blue-600 [&_a]:underline [&_a]:hover:text-blue-800 dark:[&_a]:text-blue-400 [&_a]:break-all'
                 }`}
               />
-              
-              {/* 链接预览 */}
-              {!isMusicMessage(message.content) && urls.length > 0 && (
-                <LinkPreviewContainer urls={urls} isSelf={isSelf} />
-              )}
-              
-              {/* 时间戳 */}
-              <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-                <span className={`text-[10px] ${isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
-                  {formatBubbleTime(new Date(message.createdAt))}
-                </span>
-              </div>
-            </motion.div>
+            )}
 
-            {/* 气泡外侧操作栏（翻译、切换语言、回复） */}
-            <BubbleOuterActions
-              isOwn={isSelf}
-              translation={translation}
-              onReply={() => onReply(message)}
-            />
+            {!isRichCard && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
+
+            <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+              <span
+                className={`text-[10px] ${
+                  isRichCard
+                    ? 'text-gray-400 dark:text-gray-500 px-1'
+                    : isSelf
+                    ? 'text-blue-200'
+                    : 'text-gray-400'
+                }`}
+              >
+                {formatBubbleTime(new Date(message.createdAt))}
+              </span>
+            </div>
           </div>
-        </div>
 
-        {/* 自己的头像 */}
-        {isSelf && selectedPersona && (
-          <AvatarFrame
-            avatarUrl={selectedPersona.avatar || ''}
-            frameName={getFrameNameFromUrl(selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame)}
-            size="sm"
-            className="flex-shrink-0 cursor-pointer"
-            onClick={handleClick}
-            onDoubleClick={handleDoubleClick}
+          <BubbleOuterActions
+            isOwn={isSelf}
+            translation={translation}
+            onReply={() => onReply(message)}
           />
-        )}
-      </motion.div>
+        </div>
+      </div>
 
-      {/* 拍一拍面板 */}
-      {patTarget && roomId && (
-        <PatPanel
-          isOpen={showPatPanel}
-          onClose={() => {
-            setShowPatPanel(false);
-            setPatTarget(null);
-          }}
-          targetPersonaId={patTarget.id}
-          targetPersonaName={patTarget.name}
-          roomId={roomId}
-          onSuccess={() => {}}
+      {isSelf && (
+        <AvatarFrame
+          avatarUrl={
+            (typeof message.personaId === 'object' && message.personaId?.avatar) ||
+            selectedPersona?.avatar ||
+            DEFAULT_AVATAR_URL
+          }
+          frameName={
+            getFrameName() ||
+            getFrameNameFromUrl(
+              selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame
+            )
+          }
+          size="sm"
+          className="flex-shrink-0 cursor-pointer"
+          onClick={handleClick}
+          onDoubleClick={handleDoubleClick}
         />
       )}
-    </>
+    </motion.div>
   );
 };
 
-// ========== 导出 ==========
-export default MessageBubble;
+export const MessageBubble = React.memo(MessageBubbleBase);
+MessageBubble.displayName = 'MessageBubble';

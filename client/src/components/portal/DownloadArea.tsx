@@ -88,7 +88,7 @@ export const DownloadArea: React.FC<DownloadAreaProps> = ({
   return (
     <section
       id="download"
-      className="py-16 sm:py-20 px-4 relative bg-gradient-to-b from-transparent via-sky-50/50 dark:via-slate-900/50 to-transparent"
+      className="py-16 sm:py-20 px-4 relative scroll-mt-24 bg-gradient-to-b from-transparent via-sky-50/50 dark:via-slate-900/50 to-transparent"
     >
       <div className="max-w-6xl mx-auto space-y-10 sm:space-y-12">
         {/* Header */}

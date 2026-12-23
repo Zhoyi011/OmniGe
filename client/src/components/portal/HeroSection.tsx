@@ -84,12 +84,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
       <div className="max-w-6xl mx-auto flex flex-col lg:flex-row items-center justify-between gap-12">
         {/* Left Column: Brand Positioning & CTAs */}
-        <div className="flex-1 text-center lg:text-left space-y-6">
+        <div className="flex-1 min-w-0 text-center lg:text-left space-y-6">
           <div className="inline-flex items-center justify-center lg:justify-start flex-wrap gap-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 tracking-wide">
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>{displayBadge}</span>
             {version && (
-              <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300 tabular-nums opacity-90">
+              <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300 tabular-nums whitespace-nowrap opacity-90">
                 · {version}
               </span>
             )}
@@ -217,7 +217,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 </div>
 
                 <div className="p-3.5 bg-slate-50/90 dark:bg-slate-800/70 rounded-2xl border border-slate-200/70 dark:border-slate-700/70 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  “{recentPersona.description || recentPersona.personality || '随时携带你的专属角色进入大厅或 1v1 演绎对戏。'}”
+                  “{recentPersona.description || '随时携带你的专属角色进入大厅或 1v1 演绎对戏。'}”
                 </div>
 
                 <button

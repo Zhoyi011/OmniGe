@@ -10,7 +10,7 @@ import { useFriend } from '../../contexts/FriendContext';
 import AvatarFrame from './AvatarFrame';
 import toast from 'react-hot-toast';
 
-interface Props {
+export interface Props {
   isOpen: boolean;
   onClose: () => void;
 }

@@ -688,7 +688,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
     const { data } = await supabase
       .from('transactions')
-      .select('*')
+      .select('id,type,amount,currency,balance_after,description,created_at')
       .eq('user_id', authSession.user.id)
       .order('created_at', { ascending: false })
       .limit(50);
@@ -713,7 +713,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
     const { data } = await supabase
       .from('notifications')
-      .select('*')
+      .select('id,type,message,is_read,created_at,metadata')
       .eq('user_id', authSession.user.id)
       .order('created_at', { ascending: false })
       .limit(50);
@@ -858,7 +858,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
           statsApi.getMyStats().then(setUserStats).catch(() => setUserStats(null)),
           supabase
             .from('notifications')
-            .select('*')
+            .select('id,type,message,is_read,created_at')
             .eq('user_id', uid)
             .order('created_at', { ascending: false })
             .limit(50)
@@ -875,7 +875,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             }),
           supabase
             .from('transactions')
-            .select('*')
+            .select('id,type,amount,description,created_at')
             .eq('user_id', uid)
             .order('created_at', { ascending: false })
             .limit(50)

@@ -217,66 +217,24 @@ const AvatarFrame: React.FC<Props> = ({
       onClick={onClick}
       onDoubleClick={onDoubleClick}
     >
-      <style>{`
-        .avatar-frame-container img {
-          max-width: none !important;
-          max-height: none !important;
-          background: transparent !important;
-          box-shadow: none !important;
-        }
-        .avatar-frame-avatar {
-          width: var(--avatar-size) !important;
-          height: var(--avatar-size) !important;
-          aspect-ratio: 1 / 1 !important;
-          border-radius: 50% !important;
-          object-fit: cover !important;
-          border: none !important;
-          padding: 0 !important;
-        }
-        .avatar-frame-border {
-          width: var(--frame-size) !important;
-          height: var(--frame-size) !important;
-          border-radius: 0 !important;
-          border: none !important;
-          padding: 0 !important;
-        }
-      `}</style>
       <img
         src={normalizedAvatarUrl || defaultAvatar}
         alt="头像"
-        className="absolute object-cover avatar-frame-avatar"
+        className="absolute top-1/2 left-1/2 z-[1] object-cover avatar-frame-avatar"
         style={{
-          top: '50%',
-          left: '50%',
           transform: `translate(calc(-50% + ${offsetX}px), calc(-50% + ${offsetY}px))`,
-          zIndex: 1,
         }}
       />
       {useSprite ? (
         <div
-          className="absolute avatar-frame-border"
-          style={{
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 2,
-            pointerEvents: 'none',
-            ...spriteStyle
-          }}
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[2] pointer-events-none avatar-frame-border"
+          style={spriteStyle}
         />
       ) : frameUrl ? (
         <img
           src={frameUrl}
           alt="头像框"
-          className="absolute avatar-frame-border"
-          style={{
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 2,
-            pointerEvents: 'none',
-            objectFit: 'contain',
-          }}
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[2] pointer-events-none object-contain avatar-frame-border"
         />
       ) : null}
     </div>

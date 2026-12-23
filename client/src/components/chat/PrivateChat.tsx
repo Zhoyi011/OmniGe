@@ -95,7 +95,7 @@ import {
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
 
-interface Props {
+export interface Props {
   isOpen: boolean;
   targetPersonaId: string;
   targetPersonaName: string;

@@ -232,7 +232,7 @@ export const PatPanel: React.FC<PatPanelProps> = ({
         name: draftName,
         pattern: draftPattern,
       });
-      if (!res.ok) {
+      if ('error' in res) {
         setEditorError(res.error);
         return;
       }
@@ -244,7 +244,7 @@ export const PatPanel: React.FC<PatPanelProps> = ({
         name: draftName,
         pattern: draftPattern,
       });
-      if (!res.ok) {
+      if ('error' in res) {
         setEditorError(res.error);
         toast.error(res.error);
         return;

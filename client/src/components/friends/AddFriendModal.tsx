@@ -11,7 +11,7 @@ import toast from 'react-hot-toast';
 import { type SearchPersonaResult } from '../../services/friendApi';
 import { useI18n } from '../../i18n/I18nContext';
 
-interface AddFriendModalProps {
+export interface AddFriendModalProps {
   isOpen: boolean;
   onClose: () => void;
   availablePersonas?: any[];

@@ -22,7 +22,7 @@ import { ensurePermission } from '../../services/permissionService';
 import { copyTextWithPermission } from '../../utils/clipboard';
 import toast from 'react-hot-toast';
 
-interface Props {
+export interface Props {
   isOpen: boolean;
   onClose: () => void;
   currentUser?: any;

@@ -56,13 +56,17 @@ export interface UploadEmojiResponse {
 export type Emoji = EmojiType;
 export type EmojiCategory = EmojiCategoryType;
 
-function mapDbEmoji(row: Record<string, any>): EmojiType {
+const EMOJI_SELECT_COLS =
+  'id,user_id,url,public_id,keywords,category_id,file_size,width,height,mime_type,is_gif,use_count,is_favorite,is_banned,created_at';
+const EMOJI_CATEGORY_SELECT_COLS = 'id,user_id,name,sort_order,created_at';
+
+function mapDbEmoji(row: Record<string, unknown>): EmojiType {
   return {
     _id: String(row.id),
     userId: String(row.user_id),
     url: String(row.url),
     publicId: String(row.public_id || ''),
-    keywords: Array.isArray(row.keywords) ? row.keywords : [],
+    keywords: Array.isArray(row.keywords) ? (row.keywords as string[]) : [],
     categoryId: row.category_id ? String(row.category_id) : null,
     fileSize: Number(row.file_size ?? 0),
     width: Number(row.width ?? 128),
@@ -76,7 +80,7 @@ function mapDbEmoji(row: Record<string, any>): EmojiType {
   };
 }
 
-function mapDbCategory(row: Record<string, any>): EmojiCategoryType {
+function mapDbCategory(row: Record<string, unknown>): EmojiCategoryType {
   return {
     _id: String(row.id),
     userId: String(row.user_id),
@@ -100,7 +104,7 @@ export const getCategories = async (): Promise<GetCategoriesResponse> => {
   const [{ data: cats, error }, { count: uncatCount }] = await Promise.all([
     supabase
       .from('emoji_categories')
-      .select('*')
+      .select(EMOJI_CATEGORY_SELECT_COLS)
       .eq('user_id', userId)
       .order('sort_order', { ascending: true }),
     supabase
@@ -113,7 +117,7 @@ export const getCategories = async (): Promise<GetCategoriesResponse> => {
 
   if (error) throw error;
   return {
-    categories: (cats || []).map((c) => mapDbCategory(c as Record<string, any>)),
+    categories: (cats || []).map((c) => mapDbCategory(c as unknown as Record<string, unknown>)),
     uncategorizedCount: uncatCount || 0,
   };
 };
@@ -132,11 +136,11 @@ export const createCategory = async (name: string): Promise<EmojiCategoryType> =
       name: name.trim(),
       sort_order: (count || 0) + 1,
     })
-    .select('*')
+    .select(EMOJI_CATEGORY_SELECT_COLS)
     .single();
 
   if (error) throw error;
-  return mapDbCategory(data as Record<string, any>);
+  return mapDbCategory(data as unknown as Record<string, unknown>);
 };
 
 export const updateCategory = async (
@@ -149,11 +153,11 @@ export const updateCategory = async (
     .update({ name: name.trim() })
     .eq('id', categoryId)
     .eq('user_id', userId)
-    .select('*')
+    .select(EMOJI_CATEGORY_SELECT_COLS)
     .single();
 
   if (error) throw error;
-  return mapDbCategory(data as Record<string, any>);
+  return mapDbCategory(data as unknown as Record<string, unknown>);
 };
 
 export const deleteCategory = async (categoryId?: string): Promise<{ message: string }> => {
@@ -191,11 +195,11 @@ export const uploadEmoji = async (
       height: uploaded.height || 128,
       is_gif: uploaded.isGif || file.type.includes('gif'),
     })
-    .select('*')
+    .select(EMOJI_SELECT_COLS)
     .single();
 
   if (error) throw error;
-  const mapped = mapDbEmoji(data as Record<string, any>);
+  const mapped = mapDbEmoji(data as unknown as Record<string, unknown>);
   return {
     id: mapped._id,
     url: mapped.url,
@@ -232,7 +236,7 @@ export const getMyEmojis = async (params: {
 
   let query = supabase
     .from('emojis')
-    .select('*', { count: 'exact' })
+    .select(EMOJI_SELECT_COLS, { count: 'exact' })
     .eq('user_id', userId)
     .eq('is_banned', false);
 
@@ -255,7 +259,7 @@ export const getMyEmojis = async (params: {
 
   const total = count || 0;
   return {
-    emojis: (data || []).map((row) => mapDbEmoji(row as Record<string, any>)),
+    emojis: (data || []).map((row) => mapDbEmoji(row as unknown as Record<string, unknown>)),
     total,
     page,
     totalPages: Math.max(1, Math.ceil(total / limit)),
@@ -266,26 +270,26 @@ export const getFrequentEmojis = async (): Promise<{ emojis: EmojiType[] }> => {
   const userId = await requireUserId();
   const { data, error } = await supabase
     .from('emojis')
-    .select('*')
+    .select(EMOJI_SELECT_COLS)
     .eq('user_id', userId)
     .eq('is_banned', false)
     .order('use_count', { ascending: false })
     .limit(24);
   if (error) throw error;
-  return { emojis: (data || []).map((r) => mapDbEmoji(r as Record<string, any>)) };
+  return { emojis: (data || []).map((r) => mapDbEmoji(r as unknown as Record<string, unknown>)) };
 };
 
 export const getFavoriteEmojis = async (): Promise<{ emojis: EmojiType[] }> => {
   const userId = await requireUserId();
   const { data, error } = await supabase
     .from('emojis')
-    .select('*')
+    .select(EMOJI_SELECT_COLS)
     .eq('user_id', userId)
     .eq('is_favorite', true)
     .eq('is_banned', false)
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return { emojis: (data || []).map((r) => mapDbEmoji(r as Record<string, any>)) };
+  return { emojis: (data || []).map((r) => mapDbEmoji(r as unknown as Record<string, unknown>)) };
 };
 
 export const updateEmoji = async (
@@ -303,10 +307,10 @@ export const updateEmoji = async (
     .update(payload)
     .eq('id', emojiId)
     .eq('user_id', userId)
-    .select('*')
+    .select(EMOJI_SELECT_COLS)
     .single();
   if (error) throw error;
-  return mapDbEmoji(data as Record<string, any>);
+  return mapDbEmoji(data as unknown as Record<string, unknown>);
 };
 
 export const deleteEmoji = async (emojiId?: string): Promise<{ message: string }> => {
@@ -338,13 +342,13 @@ export const searchEmojis = async (q: string): Promise<{ emojis: EmojiType[] }> 
   const queryText = q.trim().toLowerCase();
   const { data, error } = await supabase
     .from('emojis')
-    .select('*')
+    .select(EMOJI_SELECT_COLS)
     .eq('user_id', userId)
     .eq('is_banned', false)
     .order('use_count', { ascending: false });
   if (error) throw error;
 
-  const list = (data || []).map((r) => mapDbEmoji(r as Record<string, any>));
+  const list = (data || []).map((r) => mapDbEmoji(r as unknown as Record<string, unknown>));
   return {
     emojis: queryText
       ? list.filter((e) => e.keywords.some((k) => k.toLowerCase().includes(queryText)))

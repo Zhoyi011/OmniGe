@@ -11,29 +11,41 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
-export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setTheme] = useState<Theme>(() => {
-    try {
-      const saved = localStorage.getItem('theme');
-      if (saved === 'dark' || saved === 'light') {
-        return saved as Theme;
-      }
-    } catch {
-      // ignore restricted storage errors
+const THEME_BG_COLORS: Record<Theme, string> = {
+  light: '#f8fafc',
+  dark: '#0f172a',
+};
+
+function readStoredTheme(): Theme | null {
+  try {
+    const saved = localStorage.getItem('theme');
+    if (saved === 'dark' || saved === 'light') {
+      return saved;
     }
-    return 'light';
-  });
+  } catch {
+    // ignore restricted storage errors
+  }
+  return null;
+}
+
+function getSystemTheme(): Theme {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
+export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [hasExplicitPreference, setHasExplicitPreference] = useState<boolean>(
+    () => readStoredTheme() !== null
+  );
+  const [theme, setTheme] = useState<Theme>(() => readStoredTheme() ?? getSystemTheme());
 
   useEffect(() => {
     const html = document.documentElement;
     html.classList.remove('light', 'dark');
     html.classList.add(theme);
-    try {
-      localStorage.setItem('theme', theme);
-    } catch {
-      // ignore restricted storage errors
-    }
-    const bgColor = theme === 'dark' ? '#111827' : '#f9fafb';
+    const bgColor = THEME_BG_COLORS[theme];
     document.body.style.backgroundColor = bgColor;
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
@@ -41,13 +53,40 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [theme]);
 
-  const handleSetTheme = useCallback((newTheme: Theme) => {
-    setTheme(newTheme);
+  useEffect(() => {
+    if (hasExplicitPreference || typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (event: MediaQueryListEvent) => {
+      setTheme(event.matches ? 'dark' : 'light');
+    };
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [hasExplicitPreference]);
+
+  const persistTheme = useCallback((nextTheme: Theme) => {
+    setHasExplicitPreference(true);
+    try {
+      localStorage.setItem('theme', nextTheme);
+    } catch {
+      // ignore restricted storage errors
+    }
   }, []);
 
+  const handleSetTheme = useCallback(
+    (newTheme: Theme) => {
+      persistTheme(newTheme);
+      setTheme(newTheme);
+    },
+    [persistTheme]
+  );
+
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  }, []);
+    setTheme((prev) => {
+      const next: Theme = prev === 'light' ? 'dark' : 'light';
+      persistTheme(next);
+      return next;
+    });
+  }, [persistTheme]);
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme: handleSetTheme, toggleTheme }}>

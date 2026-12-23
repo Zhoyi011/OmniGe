@@ -19,7 +19,6 @@ import {
   setMinimizedRoomPath,
 } from '../utils/navigationHistory';
 import { MAINTENANCE_ACTIVATED_EVENT } from '../utils/maintenanceHelpers';
-import { agoraService } from '../services/agoraService';
 import { voiceRealtimeService } from '../services/voiceRealtimeService';
 import { musicPavilionService } from '../services/musicPavilionService';
 
@@ -331,7 +330,11 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       minimizingRoomIdRef.current = null;
       setMinimizedRoomPath(null);
 
-      void agoraService.destroy().catch(() => {});
+      if (current) {
+        void import('../services/agoraService')
+          .then(({ agoraService }) => agoraService.destroy())
+          .catch(() => {});
+      }
       voiceRealtimeService.unsubscribeAll();
       musicPavilionService.unsubscribeAll();
 

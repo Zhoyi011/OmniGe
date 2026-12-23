@@ -665,6 +665,8 @@ export const groupAiService = {
               attempt,
               maxRetries: GROUP_AI_MAX_RATE_LIMIT_RETRIES,
               retryAfterMs: err.retryAfterMs,
+              fallbackAttemptsCount: err.fallbackAttempts?.length ?? 0,
+              requireRetryAfter: true,
               defaultWaitMs: 6_000,
               maxWaitMs: 15_000,
             });
@@ -676,10 +678,23 @@ export const groupAiService = {
                 keyHint: err.keyHint || null,
                 model: err.model || null,
                 projectNumber: err.projectNumber,
+                quotaKind: err.quotaKind,
+                quotaId: err.quotaId,
+                quotaMetric: err.quotaMetric,
+                quotaValue: err.quotaValue,
+                upstreamStatus: err.upstreamStatus,
+                fallbackAttemptsCount: err.fallbackAttempts?.length ?? 0,
               });
               await new Promise((resolve) => setTimeout(resolve, decision.waitMs));
               continue;
             }
+            console.warn('[groupAiService] Skipping retry for 429 to avoid amplifying requests', {
+              quotaKind: err.quotaKind,
+              retryAfterMs: err.retryAfterMs,
+              fallbackAttemptsCount: err.fallbackAttempts?.length ?? 0,
+              model: err.model || null,
+              quotaId: err.quotaId,
+            });
           }
           throw err;
         }
