@@ -33,6 +33,7 @@ export interface VersionJsonPayload {
   publishedAt?: string;
   releaseNotes?: string | string[];
   notes?: string | string[];
+  devNote?: string;
   forceUpdate?: boolean;
   webUrl?: string;
   releasePageUrl?: string;
@@ -58,6 +59,7 @@ export interface NormalizedVersionManifest {
   publishedAt?: string;
   releaseNotes?: string;
   releaseNotesList: string[];
+  devNote?: string;
   forceUpdate: boolean;
   webUrl?: string;
   releasePageUrl?: string;
@@ -84,6 +86,7 @@ export interface UpdateCheckResult {
   releaseUrl?: string;
   releaseNotes?: string;
   releaseNotesList?: string[];
+  devNote?: string;
   publishedAt?: string;
   forceUpdate?: boolean;
   platform: RuntimePlatform;
@@ -480,6 +483,10 @@ export function parseVersionJsonManifest(raw: unknown): NormalizedVersionManifes
   const { text: releaseNotes, list: releaseNotesList } = normalizeReleaseNotes(
     obj.releaseNotes ?? obj.notes
   );
+  const devNote =
+    typeof obj.devNote === 'string' && obj.devNote.trim()
+      ? obj.devNote.trim()
+      : undefined;
 
   const forceUpdate = obj.forceUpdate === true;
   const webUrl = sanitizeHttpUrl(obj.webUrl);
@@ -521,6 +528,7 @@ export function parseVersionJsonManifest(raw: unknown): NormalizedVersionManifes
     publishedAt,
     releaseNotes,
     releaseNotesList,
+    devNote,
     forceUpdate,
     webUrl,
     releasePageUrl,
@@ -805,6 +813,173 @@ export function isSameOriginBuildNewer(params: {
   const curId = (params.currentBuildId || '').trim();
   const nextId = (params.manifest.buildId || '').trim();
   return Boolean(curId && nextId && curId !== nextId);
+}
+
+export const WHATS_NEW_SEEN_STORAGE_KEY = 'omnige_seen_whats_new_version';
+
+export interface WhatsNewPayload {
+  version: string;
+  releaseNotes?: string;
+  releaseNotesList: string[];
+  devNote?: string;
+  publishedAt?: string;
+  source: 'build' | 'same-origin' | 'remote';
+}
+
+/**
+ * 解析 GitHub Release Markdown 正文中的「更新说明」与「程序员的话」（自动剔除 Web 在线版尾注与引用符号 `>`）
+ */
+export function parseReleaseBodySections(rawBody?: string | null): {
+  releaseNotes?: string;
+  releaseNotesList: string[];
+  devNote?: string;
+} {
+  const body = String(rawBody || '').trim();
+  if (!body) return { releaseNotes: undefined, releaseNotesList: [], devNote: undefined };
+
+  const withoutFooter = body.replace(/\n*#{2,3}\s*(?:🌐\s*)?Web\s*\/\s*PWA\s*在线版[\s\S]*$/i, '').trim();
+  const devNoteMatch = withoutFooter.match(
+    /(?:^|\n)#{2,3}\s*(?:💬\s*)?程序员的话\s*\r?\n([\s\S]*?)(?=\r?\n#{2,3}\s+|$)/
+  );
+
+  let devNote: string | undefined;
+  let notesPart = withoutFooter;
+
+  if (devNoteMatch) {
+    const cleanedDev = devNoteMatch[1]
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*>\s?/, '').trim())
+      .join('\n')
+      .trim();
+    if (cleanedDev) {
+      devNote = cleanedDev;
+    }
+    notesPart = (
+      withoutFooter.slice(0, devNoteMatch.index ?? 0) +
+      '\n' +
+      withoutFooter.slice((devNoteMatch.index ?? 0) + devNoteMatch[0].length)
+    ).trim();
+  }
+
+  notesPart = notesPart.replace(/^#{2,3}\s*更新说明\s*\r?\n?/i, '').trim();
+  const normalized = normalizeReleaseNotes(notesPart);
+  return {
+    releaseNotes: normalized.text,
+    releaseNotesList: normalized.list,
+    devNote,
+  };
+}
+
+function hasDisplayableWhatsNewContent(
+  payload: Pick<WhatsNewPayload, 'releaseNotes' | 'releaseNotesList' | 'devNote'> | null | undefined
+): boolean {
+  if (!payload) return false;
+  return Boolean(
+    payload.releaseNotesList.length > 0 ||
+      payload.releaseNotes?.trim() ||
+      payload.devNote?.trim()
+  );
+}
+
+/**
+ * 严格按当前实际运行版本 currentVersion 匹配可展示的更新内容（严禁将旧版/未生效新版说明错位弹给用户）
+ * 优先级：同源 /version.json（版本一致） -> 构建注入常量 -> 远端发布信息（版本一致），缺失 devNote 时允许从同版本来源互补。
+ */
+export function resolveMatchingWhatsNewPayload(params: {
+  currentVersion: string;
+  buildNotes?: string | null;
+  buildDevNote?: string | null;
+  buildTime?: string | null;
+  sameOriginManifest?: NormalizedVersionManifest | null;
+  remoteResult?: Pick<
+    UpdateCheckResult,
+    'latestVersion' | 'releaseNotes' | 'releaseNotesList' | 'devNote' | 'publishedAt'
+  > | null;
+}): WhatsNewPayload | null {
+  const cleanCurrent = normalizeVersion(params.currentVersion);
+  if (!cleanCurrent) return null;
+
+  const sameMatches = Boolean(
+    params.sameOriginManifest &&
+      compareSemver(params.sameOriginManifest.version, cleanCurrent) === 0
+  );
+  const remoteMatches = Boolean(
+    params.remoteResult?.latestVersion &&
+      compareSemver(params.remoteResult.latestVersion, cleanCurrent) === 0
+  );
+
+  const normalizedBuildNotes = normalizeReleaseNotes(params.buildNotes || '');
+  const cleanBuildDevNote = String(params.buildDevNote || '').trim() || undefined;
+
+  const mergedDevNote =
+    (sameMatches ? params.sameOriginManifest?.devNote?.trim() : undefined) ||
+    cleanBuildDevNote ||
+    (remoteMatches ? params.remoteResult?.devNote?.trim() : undefined) ||
+    undefined;
+
+  if (sameMatches && params.sameOriginManifest) {
+    const candidate: WhatsNewPayload = {
+      version: cleanCurrent,
+      releaseNotes: params.sameOriginManifest.releaseNotes || normalizedBuildNotes.text,
+      releaseNotesList:
+        params.sameOriginManifest.releaseNotesList.length > 0
+          ? params.sameOriginManifest.releaseNotesList
+          : normalizedBuildNotes.list,
+      devNote: mergedDevNote,
+      publishedAt: params.sameOriginManifest.publishedAt || params.buildTime || undefined,
+      source: 'same-origin',
+    };
+    if (hasDisplayableWhatsNewContent(candidate)) return candidate;
+  }
+
+  const buildHasOwnContent = Boolean(
+    normalizedBuildNotes.list.length > 0 ||
+      normalizedBuildNotes.text?.trim() ||
+      cleanBuildDevNote
+  );
+  if (buildHasOwnContent) {
+    return {
+      version: cleanCurrent,
+      releaseNotes: normalizedBuildNotes.text,
+      releaseNotesList: normalizedBuildNotes.list,
+      devNote: mergedDevNote,
+      publishedAt: params.buildTime || undefined,
+      source: 'build',
+    };
+  }
+
+  if (remoteMatches && params.remoteResult) {
+    const remoteCandidate: WhatsNewPayload = {
+      version: cleanCurrent,
+      releaseNotes: params.remoteResult.releaseNotes,
+      releaseNotesList: params.remoteResult.releaseNotesList || [],
+      devNote: params.remoteResult.devNote?.trim() || undefined,
+      publishedAt: params.remoteResult.publishedAt,
+      source: 'remote',
+    };
+    if (hasDisplayableWhatsNewContent(remoteCandidate)) return remoteCandidate;
+  }
+
+  return null;
+}
+
+/**
+ * 判定是否需要弹出「已更新至 vX.Y.Z」一次性说明弹窗：
+ * - currentVersion !== seenVersion
+ * - payload.version 严格等于 currentVersion（防旧版/错位日志）
+ * - releaseNotes 或 devNote 至少一项非空
+ */
+export function shouldShowWhatsNewModal(params: {
+  currentVersion: string;
+  seenVersion: string | null | undefined;
+  payload: WhatsNewPayload | null;
+}): boolean {
+  const cleanCurrent = normalizeVersion(params.currentVersion);
+  const cleanSeen = normalizeVersion(params.seenVersion || '');
+  if (!cleanCurrent || !params.payload) return false;
+  if (cleanSeen && compareSemver(cleanSeen, cleanCurrent) === 0) return false;
+  if (compareSemver(params.payload.version, cleanCurrent) !== 0) return false;
+  return hasDisplayableWhatsNewContent(params.payload);
 }
 
 /**

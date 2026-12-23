@@ -38,8 +38,6 @@ function buildCorsHeaders(req: Request): Record<string, string> {
 }
 //请勿更改以下模型
 const MODEL_FALLBACK_CHAIN = [
-  'gemini-3-flash',
-  'gemini-3.1-flash-lite',
   'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
@@ -53,6 +51,118 @@ function shuffleArray<T>(array: T[]): T[] {
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+type AiKeySource = 'byok' | 'system';
+type AiKeyField = 'gemini_api_key' | 'gemini_api_keys' | 'env' | 'none';
+type AiQuotaKind = 'rpm' | 'rpd' | 'zero_limit' | 'unknown';
+
+function maskKeyHint(rawKey?: string | null): string {
+  const clean = typeof rawKey === 'string' ? rawKey.trim() : '';
+  if (!clean) return '';
+  if (clean.length <= 6) return '****';
+  return `...${clean.slice(-4)}`;
+}
+
+function extractConsumerProjectNumber(message?: string | null): string | null {
+  if (!message || typeof message !== 'string') return null;
+  const match = message.match(/project_number\s*:\s*(\d+)/i);
+  if (match?.[1]) return match[1];
+  const altMatch = message.match(/projects\/(\d+)/i);
+  return altMatch?.[1] || null;
+}
+
+function classifyQuotaError(message?: string | null): AiQuotaKind {
+  const normalized = (message || '').toLowerCase();
+  if (!normalized) return 'unknown';
+  if (
+    /limit\s*[:=]?\s*0\b/.test(normalized) ||
+    (normalized.includes('billing') && normalized.includes('disabled'))
+  ) {
+    return 'zero_limit';
+  }
+  if (
+    normalized.includes('per day') ||
+    normalized.includes('daily') ||
+    normalized.includes('perday') ||
+    normalized.includes('rpd')
+  ) {
+    return 'rpd';
+  }
+  if (
+    normalized.includes('per minute') ||
+    normalized.includes('perminute') ||
+    normalized.includes('rpm') ||
+    normalized.includes('rate limit') ||
+    normalized.includes('too many requests') ||
+    normalized.includes('resource_exhausted')
+  ) {
+    return 'rpm';
+  }
+  return 'unknown';
+}
+
+function parseRetryAfterMs(retryAfterHeader?: string | null, message?: string | null): number | null {
+  const maxMs = 60_000;
+  const clamp = (ms: number): number => Math.max(0, Math.min(Math.round(ms), maxMs));
+  const header = (retryAfterHeader || '').trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return clamp(seconds * 1000);
+    }
+    const targetTs = Date.parse(header);
+    if (!Number.isNaN(targetTs)) {
+      return clamp(targetTs - Date.now());
+    }
+  }
+  const msg = message || '';
+  const match = msg.match(/(?:retry in|please retry in|try again in)\s+([\d.]+)\s*(ms|s|sec|seconds?)?/i);
+  if (match?.[1]) {
+    const val = Number(match[1]);
+    if (Number.isFinite(val) && val >= 0) {
+      const unit = (match[2] || 's').toLowerCase();
+      return clamp(unit === 'ms' ? val : val * 1000);
+    }
+  }
+  return null;
+}
+
+function buildRateLimitErrorMessage(params: {
+  keySource: AiKeySource;
+  keyHint: string;
+  model: string;
+  projectNumber: string | null;
+  quotaKind: AiQuotaKind;
+  retryAfterMs: number | null;
+  rawMessage: string;
+}): string {
+  const sourceLabel =
+    params.keySource === 'byok'
+      ? `个人 API 密钥${params.keyHint ? `（尾号 ${params.keyHint}）` : ''}`
+      : `系统默认密钥${params.keyHint ? `（尾号 ${params.keyHint}）` : ''}`;
+  const metaParts: string[] = [];
+  if (params.model) metaParts.push(`模型：${params.model}`);
+  if (params.projectNumber) metaParts.push(`项目编号：${params.projectNumber}`);
+  const metaText = metaParts.length > 0 ? `（${metaParts.join('，')}）` : '';
+  const waitSec =
+    typeof params.retryAfterMs === 'number' && params.retryAfterMs > 0
+      ? Math.max(1, Math.ceil(params.retryAfterMs / 1000))
+      : null;
+
+  let actionHint = waitSec ? `建议约 ${waitSec} 秒后重试。` : '请稍后重试。';
+  if (params.quotaKind === 'rpd') {
+    actionHint = '今日配额已用尽，请等待次日重置或更换密钥。';
+  } else if (params.quotaKind === 'zero_limit') {
+    actionHint = '该密钥所在项目对应模型免费额度为 0，请在 AI Studio 核查密钥所属项目或切换模型。';
+  } else if (params.quotaKind === 'rpm') {
+    actionHint = `${waitSec ? `建议约 ${waitSec} 秒后重试` : '请稍后重试'}；若使用免费层级，可在 BYOK 设置中改用配额更高的 Flash Lite 模型（如 gemini-3.5-flash-lite / gemini-3.1-flash-lite）。`;
+  }
+  const mismatchHint =
+    params.keySource === 'byok' && params.projectNumber
+      ? '请核对“设置 → 个人 API Key”中保存的密钥是否与上述项目编号一致。'
+      : '';
+  return `${sourceLabel}${metaText}触发速率或配额限制。${actionHint}${mismatchHint}\n详情：${params.rawMessage}`;
 }
 
 interface ImageAttachment {
@@ -467,13 +577,19 @@ async function callGeminiSingleAttempt(
     );
 
     const data = await resp.json().catch(() => ({}));
-    return { ok: resp.ok, status: resp.status, data };
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data,
+      retryAfterHeader: resp.headers.get('retry-after'),
+    };
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'AbortError';
     return {
       ok: false,
       status: isTimeout ? 504 : 502,
       data: { error: { message: isTimeout ? 'Upstream request timeout' : 'Network error' } },
+      retryAfterHeader: null,
     };
   } finally {
     clearTimeout(timeoutId);
@@ -562,7 +678,12 @@ async function callOpenAiCompatibleEndpoint(
       signal: controller.signal,
     });
     const data = await resp.json().catch(() => ({}));
-    return { ok: resp.ok, status: resp.status, data };
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data,
+      retryAfterHeader: resp.headers.get('retry-after'),
+    };
   };
 
   try {
@@ -585,6 +706,7 @@ async function callOpenAiCompatibleEndpoint(
       ok: false,
       status: isTimeout ? 504 : 502,
       data: { error: { message: isTimeout ? 'Upstream request timeout' : 'Network error' } },
+      retryAfterHeader: null,
     };
   } finally {
     clearTimeout(timeoutId);
@@ -765,6 +887,12 @@ Deno.serve(async (req) => {
         )?.trim() || ''
       : '';
     const byokKey = primaryKey || arrayKey;
+    const byokKeyField: AiKeyField = primaryKey
+      ? 'gemini_api_key'
+      : arrayKey
+      ? 'gemini_api_keys'
+      : 'none';
+    const byokKeyHint = maskKeyHint(byokKey);
     const byokBaseUrl = typeof secretRow?.ai_base_url === 'string' ? secretRow.ai_base_url.trim() : '';
     const byokModel = typeof secretRow?.ai_model === 'string' ? secretRow.ai_model.trim() : '';
     const byokProvider =
@@ -828,6 +956,8 @@ Deno.serve(async (req) => {
             meta: {
               modelUsed: targetModel,
               keySource: 'byok',
+              keyField: byokKeyField,
+              keyHint: byokKeyHint,
               provider: byokProvider,
             },
           }),
@@ -846,12 +976,38 @@ Deno.serve(async (req) => {
         : customRes.status === 429
         ? 'AI_RATE_LIMITED'
         : 'AI_UPSTREAM_ERROR';
+      const customRetryAfterMs = parseRetryAfterMs(customRes.retryAfterHeader, customErrMsg);
+      const customProjectNumber = extractConsumerProjectNumber(customErrMsg);
+      const customQuotaKind = classifyQuotaError(customErrMsg);
+      console.warn(
+        `[ai-proxy] Custom endpoint failed | source=byok | keyField=${byokKeyField} | keyHint=${byokKeyHint} | byokOnly=${byokOnly} | model=${targetModel} | status=${customRes.status} | project=${customProjectNumber || '-'} | quota=${customQuotaKind} | retryAfterMs=${customRetryAfterMs ?? '-'}`
+      );
       return new Response(
         JSON.stringify({
           code: customCode,
           error: isCustomAuthErr
-            ? `您的个人密钥鉴权失败 (${customRes.status})：${customErrMsg}`
-            : `自定义模型接口调用失败 (${customRes.status})：${customErrMsg}`,
+            ? `您的个人密钥鉴权失败（尾号 ${byokKeyHint}，${customRes.status}）：${customErrMsg}`
+            : customRes.status === 429
+            ? buildRateLimitErrorMessage({
+                keySource: 'byok',
+                keyHint: byokKeyHint,
+                model: targetModel,
+                projectNumber: customProjectNumber,
+                quotaKind: customQuotaKind,
+                retryAfterMs: customRetryAfterMs,
+                rawMessage: customErrMsg,
+              })
+            : `自定义模型接口调用失败（尾号 ${byokKeyHint}，${customRes.status}）：${customErrMsg}`,
+          detail: customErrMsg,
+          keySource: 'byok',
+          keyField: byokKeyField,
+          keyHint: byokKeyHint,
+          usedByok: true,
+          byokOnly,
+          model: targetModel,
+          projectNumber: customProjectNumber,
+          retryAfterMs: customRetryAfterMs,
+          quotaKind: customQuotaKind,
         }),
         {
           status: customRes.status >= 400 ? customRes.status : 502,
@@ -861,9 +1017,14 @@ Deno.serve(async (req) => {
     }
 
     // Gemini 模式（byokOnly 时严禁放入系统 Key）
-    const keyQueue: Array<{ key: string; source: 'byok' | 'system' }> = [];
+    const keyQueue: Array<{ key: string; source: AiKeySource; field: AiKeyField; hint: string }> = [];
     if (byokKey) {
-      keyQueue.push({ key: byokKey, source: 'byok' });
+      keyQueue.push({
+        key: byokKey,
+        source: 'byok',
+        field: byokKeyField,
+        hint: byokKeyHint,
+      });
     }
 
     if (!byokOnly) {
@@ -875,7 +1036,12 @@ Deno.serve(async (req) => {
         .filter((k) => k.length > 10 && k !== byokKey);
 
       for (const sysKey of shuffleArray(Array.from(new Set(rawSystemKeys)))) {
-        keyQueue.push({ key: sysKey, source: 'system' });
+        keyQueue.push({
+          key: sysKey,
+          source: 'system',
+          field: 'env',
+          hint: maskKeyHint(sysKey),
+        });
       }
     }
 
@@ -903,6 +1069,11 @@ Deno.serve(async (req) => {
     const resolvedImageMap = await resolveTurnsImagesForGemini(turns);
     let lastErrorMessage = 'All Gemini models and keys exhausted';
     let lastStatus = 503;
+    let lastKeySource: AiKeySource = byokOnly ? 'byok' : 'system';
+    let lastKeyField: AiKeyField = byokOnly ? byokKeyField : 'none';
+    let lastKeyHint = byokOnly ? byokKeyHint : '';
+    let lastModel = modelChain[0] || '';
+    let lastRetryAfterMs: number | null = null;
 
     for (const keyItem of keyQueue) {
       for (const model of modelChain) {
@@ -948,6 +1119,8 @@ Deno.serve(async (req) => {
               meta: {
                 modelUsed: model,
                 keySource: keyItem.source,
+                keyField: keyItem.field,
+                keyHint: keyItem.hint,
                 provider: 'gemini',
               },
             }),
@@ -960,15 +1133,36 @@ Deno.serve(async (req) => {
 
         lastStatus = result.status;
         lastErrorMessage = result.data?.error?.message || `HTTP ${result.status}`;
+        lastKeySource = keyItem.source;
+        lastKeyField = keyItem.field;
+        lastKeyHint = keyItem.hint;
+        lastModel = model;
+        lastRetryAfterMs = parseRetryAfterMs(result.retryAfterHeader, lastErrorMessage);
+        const attemptProjectNumber = extractConsumerProjectNumber(lastErrorMessage);
+        const attemptQuotaKind = classifyQuotaError(lastErrorMessage);
+
         console.warn(
-          `[ai-proxy] Attempt failed | source=${keyItem.source} | byokOnly=${byokOnly} | model=${model} | status=${result.status} | msg=${lastErrorMessage}`
+          `[ai-proxy] Attempt failed | source=${keyItem.source} | keyField=${keyItem.field} | keyHint=${keyItem.hint} | byokOnly=${byokOnly} | model=${model} | status=${result.status} | project=${attemptProjectNumber || '-'} | quota=${attemptQuotaKind} | retryAfterMs=${lastRetryAfterMs ?? '-'} | msg=${lastErrorMessage}`
         );
 
         if (result.status === 400) {
-          return new Response(JSON.stringify({ error: lastErrorMessage }), {
-            status: 400,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          });
+          return new Response(
+            JSON.stringify({
+              code: 'AI_BAD_REQUEST',
+              error: lastErrorMessage,
+              detail: lastErrorMessage,
+              keySource: lastKeySource,
+              keyField: lastKeyField,
+              keyHint: lastKeyHint,
+              usedByok: lastKeySource === 'byok',
+              byokOnly,
+              model: lastModel,
+            }),
+            {
+              status: 400,
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            }
+          );
         }
 
         if (result.status === 429 || result.status === 401 || result.status === 403) {
@@ -979,22 +1173,42 @@ Deno.serve(async (req) => {
 
     const isGeminiAuthErr = lastStatus === 401 || lastStatus === 403;
     const isGeminiRateLimit = lastStatus === 429;
+    const lastProjectNumber = extractConsumerProjectNumber(lastErrorMessage);
+    const lastQuotaKind = isGeminiRateLimit ? classifyQuotaError(lastErrorMessage) : 'unknown';
+
     return new Response(
       JSON.stringify({
         code:
-          byokOnly && isGeminiAuthErr
+          lastKeySource === 'byok' && isGeminiAuthErr
             ? 'BYOK_INVALID'
             : isGeminiRateLimit
             ? 'AI_RATE_LIMITED'
             : 'AI_UNAVAILABLE',
-        error: byokOnly
+        error: isGeminiRateLimit
+          ? buildRateLimitErrorMessage({
+              keySource: lastKeySource,
+              keyHint: lastKeyHint,
+              model: lastModel,
+              projectNumber: lastProjectNumber,
+              quotaKind: lastQuotaKind,
+              retryAfterMs: lastRetryAfterMs,
+              rawMessage: lastErrorMessage,
+            })
+          : byokOnly
           ? isGeminiAuthErr
-            ? `个人 API 密钥无效或无权限：${lastErrorMessage}`
-            : isGeminiRateLimit
-            ? `个人 API 密钥触发速率或配额限制，请稍后重试：${lastErrorMessage}`
-            : `模型服务暂不可用，请稍后重试或检查模型配置：${lastErrorMessage}`
+            ? `个人 API 密钥${lastKeyHint ? `（尾号 ${lastKeyHint}）` : ''}无效或无权限：${lastErrorMessage}`
+            : `模型服务暂不可用（模型：${lastModel || '默认'}${lastKeyHint ? `，密钥尾号 ${lastKeyHint}` : ''}），请稍后重试或检查模型配置：${lastErrorMessage}`
           : 'AI 服务当前繁忙，已尝试所有备用线路仍未响应，请稍后再试',
         detail: lastErrorMessage,
+        keySource: lastKeySource,
+        keyField: lastKeyField,
+        keyHint: lastKeyHint,
+        usedByok: lastKeySource === 'byok',
+        byokOnly,
+        model: lastModel,
+        projectNumber: lastProjectNumber,
+        retryAfterMs: lastRetryAfterMs,
+        quotaKind: lastQuotaKind,
       }),
       {
         status: isGeminiRateLimit ? 429 : isGeminiAuthErr ? lastStatus : 503,

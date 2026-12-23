@@ -8,7 +8,12 @@ import {
 } from '../data/omnigeKnowledgeBase';
 import { getFastAuthUser, supabase } from '../lib/supabase';
 import { type AIPersona, type SpeechStyleConfig } from '../types/ai';
-import { invokeAiProxy } from '../utils/aiProxyClient';
+import { AiRateLimitError, invokeAiProxy } from '../utils/aiProxyClient';
+import {
+  createSerializedRateLimitedRunner,
+  shouldRetryGroupAiRateLimit,
+} from '../utils/aiProxyHelpers';
+
 import {
   AI_MUSIC_INTENT_INSTRUCTION,
   parseStructuredAiReply as parseRichStructuredAiReply,
@@ -20,6 +25,13 @@ import {
 } from '../utils/aiVisionContext';
 import { resolveAiMusicRecommendations } from './aiMusicResolver';
 import { roomApi, type Message } from './api';
+
+// 群聊 AI 串行限流队列：空闲时零延迟，连续/并发 @AI 时保持最小间隔以防触发免费层级 RPM 限流
+const GROUP_AI_MIN_INTERVAL_MS = 4_500;
+const GROUP_AI_MAX_RATE_LIMIT_RETRIES = 1;
+const runGroupAiSerialized = createSerializedRateLimitedRunner({
+  minIntervalMs: GROUP_AI_MIN_INTERVAL_MS,
+});
 
 export interface CreateAiPersonaPayload {
   name: string;
@@ -629,18 +641,52 @@ export const groupAiService = {
       .filter(Boolean)
       .join('\n');
 
-    const res = await invokeAiProxy({
-      byokOnly: true,
-      systemPrompt,
-      messages: [
-        {
-          role: 'user',
-          content: prompt,
-          ...(visionImages.length > 0 ? { images: visionImages } : {}),
-        },
-      ],
-      responseMimeType: 'application/json',
-    });
+    const invokeWithQueueAndRetry = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await runGroupAiSerialized(() =>
+            invokeAiProxy({
+              byokOnly: true,
+              systemPrompt,
+              messages: [
+                {
+                  role: 'user',
+                  content: prompt,
+                  ...(visionImages.length > 0 ? { images: visionImages } : {}),
+                },
+              ],
+              responseMimeType: 'application/json',
+            })
+          );
+        } catch (err) {
+          if (err instanceof AiRateLimitError) {
+            const decision = shouldRetryGroupAiRateLimit({
+              quotaKind: err.quotaKind,
+              attempt,
+              maxRetries: GROUP_AI_MAX_RATE_LIMIT_RETRIES,
+              retryAfterMs: err.retryAfterMs,
+              defaultWaitMs: 6_000,
+              maxWaitMs: 15_000,
+            });
+            if (decision.retry) {
+              console.warn('[groupAiService] RPM rate limited, retrying after backoff', {
+                attempt: attempt + 1,
+                waitMs: decision.waitMs,
+                keySource: err.keySource,
+                keyHint: err.keyHint || null,
+                model: err.model || null,
+                projectNumber: err.projectNumber,
+              });
+              await new Promise((resolve) => setTimeout(resolve, decision.waitMs));
+              continue;
+            }
+          }
+          throw err;
+        }
+      }
+    };
+
+    const res = await invokeWithQueueAndRetry();
 
     const parsed = parseStructuredAiReply(res.reply, 'character');
     return {

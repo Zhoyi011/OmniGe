@@ -16,6 +16,7 @@ import {
   DEFAULT_UPDATE_SNOOZE_MS,
   UPDATE_CHECK_TIMEOUT_MS,
   VERSION_JSON_FETCH_TIMEOUT_MS,
+  WHATS_NEW_SEEN_STORAGE_KEY,
   buildCacheBustedUrl,
   compareSemver,
   computeVersionCodeFromSemver,
@@ -24,20 +25,22 @@ import {
   isCrossOriginGitHubReleaseDownloadUrl,
   isSameOriginBuildNewer,
   isUpdateAvailable,
-  normalizeReleaseNotes,
   normalizeVersion,
   parsePendingWebReloadStorage,
   parsePositiveInt,
+  parseReleaseBodySections,
   parseSameBuildReloadAck,
   parseSkippedVersionsStorage,
   parseSnoozedVersionsStorage,
   parseVersionJsonManifest,
   pruneObsoleteSkippedVersions,
   pruneObsoleteSnoozedVersions,
+  resolveMatchingWhatsNewPayload,
   resolvePlatformUpdateAction,
   resolveVersionCheckUrl,
   sanitizeHttpUrl,
   shouldAutoPresentUpdatePrompt,
+  shouldShowWhatsNewModal,
   shouldSuppressSameBuildReload,
   stripRefreshParamFromUrl,
   type NormalizedVersionManifest,
@@ -47,6 +50,7 @@ import {
   type UpdateCheckResult,
   type UpdateCheckStatus,
   type VersionUrlMap,
+  type WhatsNewPayload,
 } from './appUpdateHelpers';
 
 export {
@@ -54,6 +58,7 @@ export {
   DEFAULT_UPDATE_SNOOZE_MS,
   UPDATE_CHECK_TIMEOUT_MS,
   VERSION_JSON_FETCH_TIMEOUT_MS,
+  WHATS_NEW_SEEN_STORAGE_KEY,
   buildCacheBustedUrl,
   compareSemver,
   computeVersionCodeFromSemver,
@@ -61,12 +66,15 @@ export {
   isUpdateAvailable,
   normalizeReleaseNotes,
   normalizeVersion,
+  parseReleaseBodySections,
   parseSemver,
   parseSkippedVersionsStorage,
   parseSnoozedVersionsStorage,
   parseVersionJsonManifest,
+  resolveMatchingWhatsNewPayload,
   resolvePlatformUpdateAction,
   shouldAutoPresentUpdatePrompt,
+  shouldShowWhatsNewModal,
   type NormalizedVersionManifest,
   type PlatformUpdateAction,
   type ReleaseAssetMap,
@@ -74,6 +82,7 @@ export {
   type UpdateCheckSource,
   type VersionJsonPayload,
   type VersionUrlMap,
+  type WhatsNewPayload,
 } from './appUpdateHelpers';
 
 export interface RuntimeAppVersionInfo {
@@ -142,6 +151,49 @@ export function getBuildTime(): string | undefined {
   if (typeof __APP_BUILD_TIME__ === 'undefined') return undefined;
   const clean = String(__APP_BUILD_TIME__ || '').trim();
   return clean || undefined;
+}
+
+export function getBuildReleaseNotes(): string | undefined {
+  if (typeof __APP_RELEASE_NOTES__ === 'undefined') return undefined;
+  const clean = String(__APP_RELEASE_NOTES__ || '').trim();
+  return clean || undefined;
+}
+
+export function getBuildDevNote(): string | undefined {
+  if (typeof __APP_DEV_NOTE__ === 'undefined') return undefined;
+  const clean = String(__APP_DEV_NOTE__ || '').trim();
+  return clean || undefined;
+}
+
+let memorySeenWhatsNewVersion: string | null = null;
+
+export function getSeenWhatsNewVersion(): string | null {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = localStorage.getItem(WHATS_NEW_SEEN_STORAGE_KEY);
+      if (stored && stored.trim()) {
+        const clean = normalizeVersion(stored);
+        memorySeenWhatsNewVersion = clean;
+        return clean;
+      }
+    }
+  } catch {
+    // ignore restricted storage
+  }
+  return memorySeenWhatsNewVersion;
+}
+
+export function markWhatsNewVersionSeen(version: string): void {
+  const clean = normalizeVersion(version);
+  if (!clean) return;
+  memorySeenWhatsNewVersion = clean;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WHATS_NEW_SEEN_STORAGE_KEY, clean);
+    }
+  } catch {
+    // ignore restricted storage
+  }
 }
 
 export function getCurrentAppVersion(): string {
@@ -575,17 +627,15 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
-export async function fetchSameOriginVersionManifest(
+export async function fetchBundledVersionManifest(
   signal?: AbortSignal
 ): Promise<NormalizedVersionManifest | null> {
-  if (typeof window === 'undefined' || isCapacitorApp() || isTauriDesktop()) {
-    return null;
-  }
-  const sameOriginUrl = resolveVersionCheckUrl('/version.json', window.location.origin);
-  if (!sameOriginUrl) return null;
+  if (typeof window === 'undefined') return null;
+  const url = resolveVersionCheckUrl('/version.json', window.location.origin);
+  if (!url) return null;
   try {
-    const raw = await fetchJsonWithTimeout<unknown>(sameOriginUrl, {
-      timeoutMs: Math.min(4000, VERSION_JSON_FETCH_TIMEOUT_MS),
+    const raw = await fetchJsonWithTimeout<unknown>(url, {
+      timeoutMs: Math.min(3500, VERSION_JSON_FETCH_TIMEOUT_MS),
       accept: 'application/json',
       externalSignal: signal,
       sendNoCacheHeaders: true,
@@ -594,6 +644,54 @@ export async function fetchSameOriginVersionManifest(
   } catch {
     return null;
   }
+}
+
+export async function fetchSameOriginVersionManifest(
+  signal?: AbortSignal
+): Promise<NormalizedVersionManifest | null> {
+  if (typeof window === 'undefined' || isCapacitorApp() || isTauriDesktop()) {
+    return null;
+  }
+  return fetchBundledVersionManifest(signal);
+}
+
+/**
+ * 解析当前已运行版本对应的「更新后一次性弹窗」内容：
+ * 严格匹配 currentVersion，杜绝旧版本/未生效新版本的日志错位弹出。
+ */
+export async function resolveWhatsNewForCurrentVersion(params?: {
+  signal?: AbortSignal;
+  remoteResult?: UpdateCheckResult | null;
+}): Promise<WhatsNewPayload | null> {
+  const runtime = await getRuntimeAppVersionInfo();
+  const seenVersion = getSeenWhatsNewVersion();
+  const currentVersion = normalizeVersion(runtime.version);
+  if (!currentVersion) return null;
+  if (seenVersion && compareSemver(seenVersion, currentVersion) === 0) {
+    return null;
+  }
+
+  const localManifest = await fetchBundledVersionManifest(params?.signal);
+  const candidate = resolveMatchingWhatsNewPayload({
+    currentVersion,
+    buildNotes: getBuildReleaseNotes(),
+    buildDevNote: getBuildDevNote(),
+    buildTime: runtime.builtAt || getBuildTime(),
+    sameOriginManifest: localManifest,
+    remoteResult: params?.remoteResult || null,
+  });
+
+  if (
+    !shouldShowWhatsNewModal({
+      currentVersion,
+      seenVersion,
+      payload: candidate,
+    })
+  ) {
+    return null;
+  }
+
+  return candidate;
 }
 
 /**
@@ -678,6 +776,7 @@ function buildResultFromManifest(params: {
     releaseUrl: params.manifest.releasePageUrl || params.fallbackReleaseUrl,
     releaseNotes: params.manifest.releaseNotes,
     releaseNotesList: params.manifest.releaseNotesList,
+    devNote: params.manifest.devNote,
     publishedAt: params.manifest.publishedAt,
     forceUpdate: params.manifest.forceUpdate,
     platform: params.platform,
@@ -882,16 +981,18 @@ export async function checkForAppUpdate(
         });
         const manifest = parseVersionJsonManifest(rawVersionJson);
         if (manifest) {
+          const parsedBody = parseReleaseBodySections(release.body);
           return buildResultFromManifest({
             manifest: {
               ...manifest,
               publishedAt: manifest.publishedAt || release.published_at || undefined,
               releasePageUrl: manifest.releasePageUrl || releasePageUrl,
-              releaseNotes: manifest.releaseNotes || normalizeReleaseNotes(release.body).text,
+              releaseNotes: manifest.releaseNotes || parsedBody.releaseNotes,
               releaseNotesList:
                 manifest.releaseNotesList.length > 0
                   ? manifest.releaseNotesList
-                  : normalizeReleaseNotes(release.body).list,
+                  : parsedBody.releaseNotesList,
+              devNote: manifest.devNote || parsedBody.devNote,
             },
             runtimeVersion,
             platform,
@@ -915,14 +1016,15 @@ export async function checkForAppUpdate(
 
     // 2b. 使用 GitHub Release API 自身的 tag_name / body / assets（支持跨域且无 302 拦截）
     const fallbackVer = normalizeVersion(release.tag_name || release.name || runtimeVersion.version);
-    const fallbackNotes = normalizeReleaseNotes(release.body);
+    const fallbackSections = parseReleaseBodySections(release.body);
     const fallbackManifest: NormalizedVersionManifest = {
       version: fallbackVer,
       versionCode: computeVersionCodeFromSemver(fallbackVer) || undefined,
       tag: release.tag_name,
       publishedAt: release.published_at || undefined,
-      releaseNotes: fallbackNotes.text,
-      releaseNotesList: fallbackNotes.list,
+      releaseNotes: fallbackSections.releaseNotes,
+      releaseNotesList: fallbackSections.releaseNotesList,
+      devNote: fallbackSections.devNote,
       forceUpdate: false,
       webUrl: PUBLIC_WEB_ORIGIN,
       releasePageUrl,

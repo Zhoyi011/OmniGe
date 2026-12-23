@@ -376,7 +376,7 @@ const Settings: React.FC = () => {
       setLoading(true);
       const [userData, keyStatus] = await Promise.all([
         authApi.getCurrentUser(),
-        userApi.getByokConfig().catch(() => ({
+        userApi.getByokConfig({ forceRefresh: true }).catch(() => ({
           hasKey: false,
           maskedKey: '',
           provider: 'gemini',

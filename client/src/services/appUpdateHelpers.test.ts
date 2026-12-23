@@ -14,6 +14,7 @@ import {
   isUpdateAvailable,
   normalizeReleaseNotes,
   parsePendingWebReloadStorage,
+  parseReleaseBodySections,
   parseSameBuildReloadAck,
   parseSemver,
   parseSkippedVersionsStorage,
@@ -21,9 +22,11 @@ import {
   parseVersionJsonManifest,
   pruneObsoleteSkippedVersions,
   pruneObsoleteSnoozedVersions,
+  resolveMatchingWhatsNewPayload,
   resolvePlatformUpdateAction,
   resolveVersionCheckUrl,
   shouldAutoPresentUpdatePrompt,
+  shouldShowWhatsNewModal,
   shouldSuppressSameBuildReload,
   stripRefreshParamFromUrl,
 } from './appUpdateHelpers.ts';
@@ -555,5 +558,124 @@ test('pruneObsoleteSkippedVersions, pruneObsoleteSnoozedVersions, and stripRefre
     'https://omnige.ai.studio/chat?room=1'
   );
 });
+
+test('parseVersionJsonManifest and parseReleaseBodySections extract devNote and strip web footer cleanly', () => {
+  const manifest = parseVersionJsonManifest({
+    version: '1.1.3',
+    releaseNotes: '新增更新后弹窗\n修复缓存残留',
+    devNote: '  感谢陪伴，继续打磨！  ',
+  });
+  assert.ok(manifest);
+  assert.equal(manifest.devNote, '感谢陪伴，继续打磨！');
+
+  const parsedWithDev = parseReleaseBodySections(
+    [
+      '### 更新说明',
+      '- 新增更新说明弹窗',
+      '- 修复版本显示问题',
+      '',
+      '### 程序员的话',
+      '> 感谢大家一路反馈',
+      '> 下个版本见！',
+      '',
+      '### 🌐 Web / PWA 在线版',
+      '- AI Studio Publish: https://omnige.ai.studio',
+    ].join('\n')
+  );
+  assert.deepEqual(parsedWithDev.releaseNotesList, ['新增更新说明弹窗', '修复版本显示问题']);
+  assert.equal(parsedWithDev.devNote, '感谢大家一路反馈\n下个版本见！');
+  assert.ok(!parsedWithDev.releaseNotes?.includes('AI Studio Publish'));
+
+  const parsedWithoutDev = parseReleaseBodySections(
+    '### 更新说明\n仅常规优化\n\n### 🌐 Web / PWA 在线版\n- AI Studio Publish: https://omnige.ai.studio'
+  );
+  assert.equal(parsedWithoutDev.devNote, undefined);
+  assert.equal(parsedWithoutDev.releaseNotes, '仅常规优化');
+});
+
+test('resolveMatchingWhatsNewPayload and shouldShowWhatsNewModal strictly match currentVersion and dedupe by seenVersion', () => {
+  // 远端 1.1.3 与本地运行 1.0.0 不匹配 -> 严禁错弹
+  const mismatched = resolveMatchingWhatsNewPayload({
+    currentVersion: '1.0.0',
+    remoteResult: {
+      latestVersion: '1.1.3',
+      releaseNotes: '新版本说明',
+      releaseNotesList: ['新版本说明'],
+      devNote: '开发者寄语',
+    },
+  });
+  assert.equal(mismatched, null);
+
+  // 同源 /version.json 版本与 currentVersion 完全一致且携带 devNote -> 正常弹出
+  const matched = resolveMatchingWhatsNewPayload({
+    currentVersion: '1.1.3',
+    sameOriginManifest: parseVersionJsonManifest({
+      version: '1.1.3',
+      releaseNotes: '- 优化启动速度\n- 修复弹窗重复',
+      devNote: '辛苦啦，一起变得更好。',
+    }),
+  });
+  assert.ok(matched);
+  assert.equal(matched.version, '1.1.3');
+  assert.equal(matched.source, 'same-origin');
+  assert.equal(matched.devNote, '辛苦啦，一起变得更好。');
+
+  // 未读（旧版本升级用户） -> 弹出
+  assert.equal(
+    shouldShowWhatsNewModal({
+      currentVersion: '1.1.3',
+      seenVersion: '1.1.2',
+      payload: matched,
+    }),
+    true
+  );
+
+  // 首次新装（seenVersion 为 null）且有有效内容 -> 仅弹一次
+  assert.equal(
+    shouldShowWhatsNewModal({
+      currentVersion: '1.1.3',
+      seenVersion: null,
+      payload: matched,
+    }),
+    true
+  );
+
+  // 已读（seenVersion === currentVersion） -> 不再重复弹出
+  assert.equal(
+    shouldShowWhatsNewModal({
+      currentVersion: '1.1.3',
+      seenVersion: 'v1.1.3',
+      payload: matched,
+    }),
+    false
+  );
+
+  // 无任何可展示内容 -> 不弹出
+  assert.equal(
+    shouldShowWhatsNewModal({
+      currentVersion: '1.1.3',
+      seenVersion: '1.1.2',
+      payload: { version: '1.1.3', releaseNotesList: [], source: 'build' },
+    }),
+    false
+  );
+
+  // build 常量为空时可回退至版本一致的 remoteResult
+  const remoteMatched = resolveMatchingWhatsNewPayload({
+    currentVersion: '1.1.3',
+    buildNotes: '',
+    buildDevNote: '',
+    remoteResult: {
+      latestVersion: '1.1.3',
+      releaseNotes: '修复已知问题',
+      releaseNotesList: [],
+      devNote: '谢谢支持！',
+    },
+  });
+  assert.ok(remoteMatched);
+  assert.equal(remoteMatched.source, 'remote');
+  assert.equal(remoteMatched.devNote, '谢谢支持！');
+});
+
 
 

@@ -44,6 +44,31 @@ export default defineConfig(({ mode }) => {
       clientPkg.version ||
       '1.0.0'
   );
+  const appReleaseNotes = String(
+    process.env.VITE_RELEASE_NOTES ||
+      clientEnv.VITE_RELEASE_NOTES ||
+      rootEnv.VITE_RELEASE_NOTES ||
+      process.env.RELEASE_NOTES ||
+      ''
+  ).trim();
+  const appDevNote = String(
+    process.env.VITE_DEV_NOTE ||
+      clientEnv.VITE_DEV_NOTE ||
+      rootEnv.VITE_DEV_NOTE ||
+      process.env.RELEASE_DEV_NOTE ||
+      ''
+  ).trim();
+  const appForceUpdate = ['1', 'true', 'yes'].includes(
+    String(
+      process.env.VITE_FORCE_UPDATE ||
+        clientEnv.VITE_FORCE_UPDATE ||
+        rootEnv.VITE_FORCE_UPDATE ||
+        process.env.RELEASE_FORCE_UPDATE ||
+        ''
+    )
+      .trim()
+      .toLowerCase()
+  );
   const appBuiltAt = new Date().toISOString();
   const appBuildId = `${appVersion}-${Date.now().toString(36)}`;
   const versionManifestPayload = JSON.stringify(
@@ -54,6 +79,9 @@ export default defineConfig(({ mode }) => {
       buildId: appBuildId,
       builtAt: appBuiltAt,
       publishedAt: appBuiltAt,
+      releaseNotes: appReleaseNotes,
+      devNote: appDevNote,
+      forceUpdate: appForceUpdate,
     },
     null,
     2
@@ -94,6 +122,8 @@ export default defineConfig(({ mode }) => {
       __APP_VERSION__: JSON.stringify(appVersion),
       __APP_BUILD_ID__: JSON.stringify(appBuildId),
       __APP_BUILD_TIME__: JSON.stringify(appBuiltAt),
+      __APP_RELEASE_NOTES__: JSON.stringify(appReleaseNotes),
+      __APP_DEV_NOTE__: JSON.stringify(appDevNote),
     },
     build: {
       outDir: 'dist',

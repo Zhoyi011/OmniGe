@@ -25,13 +25,17 @@ import {
   getCurrentAppVersion,
   getPwaRegistrationUpdateState,
   markPendingWebReload,
+  markWhatsNewVersionSeen,
   resolvePlatformUpdateAction,
+  resolveWhatsNewForCurrentVersion,
   skipUpdateVersion,
   snoozeUpdateVersion,
   type UpdateCheckResult,
+  type WhatsNewPayload,
 } from '../../services/appUpdateService';
 import { openLink } from '../../utils/openLink';
 import { copyTextWithPermission } from '../../utils/clipboard';
+import { WhatsNewModal } from './WhatsNewModal';
 
 interface AppUpdateModalProps {
   isOpen: boolean;
@@ -379,6 +383,8 @@ export const AppUpdateManager: React.FC = () => {
   const location = useLocation();
   const [modalOpen, setModalOpen] = useState(false);
   const [activeUpdate, setActiveUpdate] = useState<UpdateCheckResult | null>(null);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [activeWhatsNew, setActiveWhatsNew] = useState<WhatsNewPayload | null>(null);
   const hasAutoCheckedRef = useRef(false);
   const pathnameRef = useRef(location.pathname);
 
@@ -394,6 +400,7 @@ export const AppUpdateManager: React.FC = () => {
       const result = detail?.result;
       if (!result || result.status !== 'update-available') return;
       if (canAutoShowUpdate(result, Boolean(detail?.isManual))) {
+        setWhatsNewOpen(false);
         setActiveUpdate(result);
         setModalOpen(true);
       }
@@ -415,6 +422,22 @@ export const AppUpdateManager: React.FC = () => {
     const timerId = window.setTimeout(() => {
       if (isAuthCallbackRoute(pathnameRef.current)) return;
 
+      const maybeShowWhatsNew = (remoteResult?: UpdateCheckResult | null) => {
+        void resolveWhatsNewForCurrentVersion({
+          signal: controller.signal,
+          remoteResult,
+        })
+          .then((payload) => {
+            if (controller.signal.aborted || !payload) return;
+            if (isAuthCallbackRoute(pathnameRef.current)) return;
+            setActiveWhatsNew(payload);
+            setWhatsNewOpen(true);
+          })
+          .catch(() => {
+            // 静默失败，不影响启动流程
+          });
+      };
+
       void checkForAppUpdate(controller.signal, { silent: true })
         .then((res) => {
           if (controller.signal.aborted) return;
@@ -422,10 +445,15 @@ export const AppUpdateManager: React.FC = () => {
           if (canAutoShowUpdate(res, false)) {
             setActiveUpdate(res);
             setModalOpen(true);
+            return;
           }
+          maybeShowWhatsNew(res);
         })
         .catch(() => {
-          // 静默失败，绝不打扰用户
+          // 远端检查失败时仍尝试读取本地构建/打包内的 version.json 说明
+          if (!controller.signal.aborted && !isAuthCallbackRoute(pathnameRef.current)) {
+            maybeShowWhatsNew(null);
+          }
         });
     }, AUTO_UPDATE_CHECK_DELAY_MS);
 
@@ -435,14 +463,26 @@ export const AppUpdateManager: React.FC = () => {
     };
   }, []);
 
+  const handleAcknowledgeWhatsNew = useCallback((version: string) => {
+    markWhatsNewVersionSeen(version);
+    setWhatsNewOpen(false);
+  }, []);
+
   return (
-    <AppUpdateModal
-      isOpen={modalOpen}
-      updateInfo={activeUpdate}
-      onClose={() => setModalOpen(false)}
-      onSkipVersion={(ver) => skipUpdateVersion(ver)}
-      onSnoozeVersion={(ver) => snoozeUpdateVersion(ver)}
-    />
+    <>
+      <AppUpdateModal
+        isOpen={modalOpen}
+        updateInfo={activeUpdate}
+        onClose={() => setModalOpen(false)}
+        onSkipVersion={(ver) => skipUpdateVersion(ver)}
+        onSnoozeVersion={(ver) => snoozeUpdateVersion(ver)}
+      />
+      <WhatsNewModal
+        isOpen={whatsNewOpen && !modalOpen}
+        payload={activeWhatsNew}
+        onAcknowledge={handleAcknowledgeWhatsNew}
+      />
+    </>
   );
 };
 

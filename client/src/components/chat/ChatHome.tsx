@@ -63,7 +63,7 @@ import { useAppData } from '../../contexts/AppDataContext';
 import { useFriend } from '../../contexts/FriendContext';
 import { useCropDraft } from '../../contexts/CropDraftContext';
 import { useByokPrompt } from '../../contexts/ByokPromptContext';
-import { ByokRequiredError } from '../../utils/aiProxyClient';
+import { AiRateLimitError, ByokRequiredError } from '../../utils/aiProxyClient';
 import { supabase } from '../../lib/supabase';
 import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
 import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
@@ -2714,15 +2714,15 @@ const ChatHome = () => {
       cooldownMs?: number;
       replyToMessage?: Message | null;
       triggerMessage?: Message | null;
-    }) => {
-      if (!selectedRoom) return;
+    }): Promise<'ok' | 'byok_required' | 'rate_limited' | 'error' | 'skipped'> => {
+      if (!selectedRoom) return 'skipped';
       const {
         member,
         callerDisplayName,
         callerSpeakerMode,
         userMessageText,
         reasonLabel,
-        cooldownMs = 1500,
+        cooldownMs = 2000,
         replyToMessage: quotedMsg,
         triggerMessage,
       } = params;
@@ -2730,7 +2730,7 @@ const ChatHome = () => {
       const now = Date.now();
       const lastAt = lastAiTriggerAtRef.current.get(guardKey) || 0;
       if (inFlightAiTriggerKeysRef.current.has(guardKey) || now - lastAt < cooldownMs) {
-        return;
+        return 'skipped';
       }
 
       inFlightAiTriggerKeysRef.current.add(guardKey);
@@ -2758,6 +2758,7 @@ const ChatHome = () => {
             return next.length > 0 ? [...prev, ...next] : prev;
           });
         }
+        return 'ok';
       } catch (aiErr: any) {
         if (aiErr instanceof ByokRequiredError) {
           openQuickByok({
@@ -2768,10 +2769,24 @@ const ChatHome = () => {
               void triggerAiMemberSafely(params);
             },
           });
-          return;
+          return 'byok_required';
+        }
+        if (aiErr instanceof AiRateLimitError) {
+          console.warn('群聊 AI 共演触发限流（已脱敏）:', {
+            keySource: aiErr.keySource,
+            keyField: aiErr.keyField,
+            keyHint: aiErr.keyHint || null,
+            model: aiErr.model || null,
+            projectNumber: aiErr.projectNumber,
+            quotaKind: aiErr.quotaKind,
+            retryAfterMs: aiErr.retryAfterMs,
+          });
+          toast.error(aiErr.message, { duration: 6500 });
+          return 'rate_limited';
         }
         console.error('群聊 AI 共演回复失败:', aiErr);
         toast.error(aiErr?.message || `${member.aiPersona.name} 暂时无法回应`);
+        return 'error';
       } finally {
         inFlightAiTriggerKeysRef.current.delete(guardKey);
         setAiThinkingNames((prev) => prev.filter((n) => n !== member.aiPersona.name));
@@ -3182,16 +3197,20 @@ const ChatHome = () => {
             : messageContent;
 
           for (const member of triggeredAis) {
-            await triggerAiMemberSafely({
+            const outcome = await triggerAiMemberSafely({
               member,
               callerDisplayName,
               callerSpeakerMode: effectiveMode,
               userMessageText: contextText,
               reasonLabel: currentReplyMsg ? '引用回复召唤' : '召唤',
-              cooldownMs: 1200,
+              cooldownMs: 2500,
               replyToMessage: currentReplyMsg,
               triggerMessage: message,
             });
+            // 若第一位 AI 已触发缺失密钥或限流，立即停止同一条消息下的后续 AI 调用以免放大 429
+            if (outcome === 'byok_required' || outcome === 'rate_limited') {
+              break;
+            }
           }
         }
       }

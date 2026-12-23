@@ -17,6 +17,11 @@ on:
         required: false
         default: '跨平台常规更新与体验优化'
         type: string
+      dev_note:
+        description: '程序员的话（将随 version.json 下发，更新后一次性弹窗展示）'
+        required: false
+        default: '感谢陪伴万物阁成长，本次更新已完成多项体验打磨，欢迎随时反馈建议。'
+        type: string
       build_android:
         description: '是否打包 Android Release APK (.apk)'
         required: true
@@ -133,6 +138,10 @@ jobs:
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
+          RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
         run: npm run build
 
       - name: Package Web dist archive
@@ -187,6 +196,10 @@ jobs:
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
+          RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
         run: npm run build
 
       - name: Prepare Capacitor Android project
@@ -346,6 +359,10 @@ jobs:
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID || '40732289282-aun1bipor3mpmgl7s5kaki6080q2id59.apps.googleusercontent.com' }}
           VITE_GITHUB_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
+          RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npx tauri build
 
@@ -409,6 +426,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
           RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PUBLIC_WEB_ORIGIN: 'https://omnige.ai.studio'
@@ -416,15 +434,40 @@ jobs:
           node client/scripts/generate-version-json.mjs release-assets
           cat release-assets/version.json
 
+      - name: Compose GitHub Release body
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const notes = (process.env.RELEASE_NOTES || "").trim() || "跨平台常规更新与体验优化";
+            const devNote = (process.env.RELEASE_DEV_NOTE || "").trim();
+            const sections = [
+              "### 更新说明",
+              notes,
+            ];
+            if (devNote) {
+              const quoted = devNote
+                .split(/\r?\n/)
+                .map((line) => (line.trim() ? `> ${line.trim()}` : ">"))
+                .join("\n");
+              sections.push("", "### 程序员的话", quoted);
+            }
+            sections.push(
+              "",
+              "### 🌐 Web / PWA 在线版",
+              "- AI Studio Publish: https://omnige.ai.studio"
+            );
+            fs.writeFileSync("/tmp/release-body.md", sections.join("\n") + "\n", "utf-8");
+          '
+          cat /tmp/release-body.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: OmniGe ${{ needs.prepare.outputs.tag }}
-          body: |
-            ${{ inputs.release_notes }}
-
-            ### 🌐 Web / PWA 在线版
-            - AI Studio Publish: https://omnige.ai.studio
+          body_path: /tmp/release-body.md
           prerelease: ${{ inputs.prerelease }}
           files: release-assets/*

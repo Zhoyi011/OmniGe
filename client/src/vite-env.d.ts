@@ -4,3 +4,5 @@
 declare const __APP_VERSION__: string;
 declare const __APP_BUILD_ID__: string;
 declare const __APP_BUILD_TIME__: string;
+declare const __APP_RELEASE_NOTES__: string;
+declare const __APP_DEV_NOTE__: string;

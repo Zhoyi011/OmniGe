@@ -10,6 +10,7 @@ const version = (process.env.RELEASE_VERSION || '1.0.0').replace(/^v/i, '').trim
 const tag = process.env.RELEASE_TAG || `v${version}`;
 const repo = (process.env.GITHUB_REPOSITORY || '').trim();
 const notes = (process.env.RELEASE_NOTES || '').trim();
+const devNote = (process.env.RELEASE_DEV_NOTE || '').trim();
 const webUrl = process.env.PUBLIC_WEB_ORIGIN || 'https://omnige.ai.studio';
 const forceUpdate = ['1', 'true', 'yes'].includes(
   String(process.env.RELEASE_FORCE_UPDATE || '').trim().toLowerCase()
@@ -82,6 +83,7 @@ const payload = {
   publishedAt: new Date().toISOString(),
   notes,
   releaseNotes: notes,
+  devNote,
   forceUpdate,
   webUrl,
   releasePageUrl,
@@ -92,4 +94,4 @@ const payload = {
 
 const outPath = path.join(assetsDir, 'version.json');
 fs.writeFileSync(outPath, JSON.stringify(payload, null, 2) + '\n', 'utf-8');
-console.log(`✅ [generate-version-json] Generated ${outPath} (v${version}, code ${versionCode}, forceUpdate=${forceUpdate}) with ${files.length} artifacts`);
+console.log(`✅ [generate-version-json] Generated ${outPath} (v${version}, code ${versionCode}, forceUpdate=${forceUpdate}, hasDevNote=${Boolean(devNote)}) with ${files.length} artifacts`);

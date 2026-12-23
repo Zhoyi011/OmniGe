@@ -1,11 +1,46 @@
 // client/src/utils/aiProxyClient.ts
 import { supabase } from '../lib/supabase';
+import {
+  type AiDiagnosticMeta,
+  type AiKeyField,
+  type AiKeySource,
+  type AiQuotaKind,
+  classifyQuotaError,
+  extractConsumerProjectNumber,
+  formatAiRateLimitMessage,
+  parseRetryAfterMs,
+} from './aiProxyHelpers';
 
 export class ByokRequiredError extends Error {
   readonly code = 'BYOK_REQUIRED';
   constructor(message = '使用 AI 功能前请先配置您自己的 AI API Key（仅消耗个人额度）') {
     super(message);
     this.name = 'ByokRequiredError';
+  }
+}
+
+export class AiRateLimitError extends Error {
+  readonly code = 'AI_RATE_LIMITED';
+  readonly keySource: AiKeySource;
+  readonly keyHint: string;
+  readonly keyField: AiKeyField;
+  readonly model: string;
+  readonly projectNumber: string | null;
+  readonly retryAfterMs: number | null;
+  readonly quotaKind: AiQuotaKind;
+  readonly rawMessage: string;
+
+  constructor(message: string, meta: AiDiagnosticMeta & { rawMessage?: string } = {}) {
+    super(message);
+    this.name = 'AiRateLimitError';
+    this.keySource = meta.keySource || 'unknown';
+    this.keyHint = meta.keyHint || '';
+    this.keyField = meta.keyField || 'none';
+    this.model = meta.model || '';
+    this.projectNumber = meta.projectNumber ?? null;
+    this.retryAfterMs = meta.retryAfterMs ?? null;
+    this.quotaKind = meta.quotaKind || 'unknown';
+    this.rawMessage = meta.rawMessage || '';
   }
 }
 
@@ -67,6 +102,8 @@ export interface InvokeAiProxyResponse {
   provider: string;
   model: string;
   usedByok: boolean;
+  keySource?: AiKeySource;
+  keyHint?: string;
 }
 
 const MAX_CLIENT_PROMPT_CHARS = 23500;
@@ -180,33 +217,138 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
   });
 
   if (error) {
-    let parsedBody: { code?: string; error?: string } | null = null;
+    let parsedBody: {
+      code?: string;
+      error?: string;
+      detail?: string;
+      keySource?: AiKeySource;
+      keyField?: AiKeyField;
+      keyHint?: string;
+      usedByok?: boolean;
+      byokOnly?: boolean;
+      model?: string;
+      projectNumber?: string | null;
+      retryAfterMs?: number | null;
+      quotaKind?: AiQuotaKind;
+    } | null = null;
     let httpStatus: number | undefined;
+    let retryAfterHeader: string | null = null;
     try {
       const ctx = (
         error as {
           context?: {
             status?: number;
-            json?: () => Promise<{ code?: string; error?: string }>;
+            headers?: { get?: (name: string) => string | null };
+            json?: () => Promise<Record<string, unknown>>;
           };
         }
       ).context;
       if (typeof ctx?.status === 'number') {
         httpStatus = ctx.status;
       }
+      if (ctx?.headers && typeof ctx.headers.get === 'function') {
+        retryAfterHeader = ctx.headers.get('retry-after');
+      }
       if (ctx && typeof ctx.json === 'function') {
-        parsedBody = await ctx.json();
+        parsedBody = (await ctx.json()) as typeof parsedBody;
       }
     } catch {
       // ignore json parse failure
     }
 
+    const byokOnly = options.byokOnly ?? true;
     const resolvedCode = parsedBody?.code || data?.code;
+    const rawDetail =
+      (typeof parsedBody?.detail === 'string' && parsedBody.detail) ||
+      (typeof data?.detail === 'string' && data.detail) ||
+      '';
     const msg = parsedBody?.error || data?.error || error.message || 'AI 服务调用失败';
+    const resolvedKeySource: AiKeySource =
+      parsedBody?.keySource === 'byok' || parsedBody?.keySource === 'system'
+        ? parsedBody.keySource
+        : parsedBody?.usedByok === true
+        ? 'byok'
+        : parsedBody?.usedByok === false
+        ? 'system'
+        : data?.keySource === 'byok' || data?.keySource === 'system'
+        ? data.keySource
+        : byokOnly
+        ? 'byok'
+        : 'unknown';
+    const resolvedKeyHint =
+      (typeof parsedBody?.keyHint === 'string' && parsedBody.keyHint) ||
+      (typeof data?.keyHint === 'string' && data.keyHint) ||
+      '';
+    const resolvedKeyField: AiKeyField = parsedBody?.keyField || data?.keyField || 'none';
+    const resolvedModel =
+      (typeof parsedBody?.model === 'string' && parsedBody.model) ||
+      (typeof data?.model === 'string' && data.model) ||
+      '';
+    const resolvedProjectNumber =
+      parsedBody?.projectNumber ??
+      extractConsumerProjectNumber(rawDetail || msg);
+    const resolvedQuotaKind: AiQuotaKind =
+      parsedBody?.quotaKind && parsedBody.quotaKind !== 'unknown'
+        ? parsedBody.quotaKind
+        : classifyQuotaError(rawDetail || msg);
+    const resolvedRetryAfterMs =
+      typeof parsedBody?.retryAfterMs === 'number'
+        ? parsedBody.retryAfterMs
+        : parseRetryAfterMs({ retryAfterHeader, message: rawDetail || msg });
+
+    // 脱敏诊断日志：仅输出密钥来源、末尾 4 位标识、模型与 project_number，严禁输出完整 Key
+    console.warn('[ai-proxy] invoke failed', {
+      status: httpStatus ?? null,
+      code: resolvedCode || null,
+      byokOnly,
+      keySource: resolvedKeySource,
+      keyField: resolvedKeyField,
+      keyHint: resolvedKeyHint || null,
+      model: resolvedModel || null,
+      projectNumber: resolvedProjectNumber,
+      quotaKind: resolvedQuotaKind,
+      retryAfterMs: resolvedRetryAfterMs,
+    });
 
     if (isByokConfigurationError(msg, resolvedCode, httpStatus)) {
       throw new ByokRequiredError(msg);
     }
+
+    const isRateLimit =
+      httpStatus === 429 ||
+      resolvedCode === 'AI_RATE_LIMITED' ||
+      /quota exceeded|rate limit|too many requests|resource_exhausted/i.test(rawDetail || msg);
+
+    if (isRateLimit) {
+      const formattedMessage =
+        parsedBody?.error && parsedBody?.keySource
+          ? parsedBody.error
+          : formatAiRateLimitMessage({
+              keySource: resolvedKeySource,
+              keyField: resolvedKeyField,
+              keyHint: resolvedKeyHint,
+              model: resolvedModel,
+              projectNumber: resolvedProjectNumber,
+              quotaKind: resolvedQuotaKind,
+              retryAfterMs: resolvedRetryAfterMs,
+              rawMessage: rawDetail || msg,
+              byokOnly,
+            });
+      throw new AiRateLimitError(formattedMessage, {
+        code: 'AI_RATE_LIMITED',
+        status: httpStatus ?? 429,
+        keySource: resolvedKeySource,
+        keyField: resolvedKeyField,
+        keyHint: resolvedKeyHint,
+        model: resolvedModel,
+        projectNumber: resolvedProjectNumber,
+        retryAfterMs: resolvedRetryAfterMs,
+        quotaKind: resolvedQuotaKind,
+        rawMessage: rawDetail || msg,
+        byokOnly,
+      });
+    }
+
     throw new Error(msg);
   }
 
@@ -225,10 +367,23 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
     throw new Error(data?.error || 'AI 未返回有效内容');
   }
 
+  const resolvedKeySource: AiKeySource | undefined =
+    data?.meta?.keySource === 'byok' || data?.meta?.keySource === 'system'
+      ? data.meta.keySource
+      : typeof data?.usedByok === 'boolean'
+      ? data.usedByok
+        ? 'byok'
+        : 'system'
+      : undefined;
+
   return {
     reply: replyText,
     provider: data?.provider || data?.meta?.provider || 'gemini',
     model: data?.model || data?.meta?.modelUsed || '',
     usedByok: typeof data?.usedByok === 'boolean' ? data.usedByok : data?.meta?.keySource === 'byok',
+    ...(resolvedKeySource ? { keySource: resolvedKeySource } : {}),
+    ...(typeof data?.meta?.keyHint === 'string' && data.meta.keyHint
+      ? { keyHint: data.meta.keyHint }
+      : {}),
   };
 }
