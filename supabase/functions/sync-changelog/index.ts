@@ -1,15 +1,42 @@
 // supabase/functions/sync-changelog/index.ts
-// Supabase Edge Function：接收更新摘要 → 严格脱敏 → AI 美化为中文 → 写入 changelogs 表 + 推送 Discord Embed
+// Supabase Edge Function：接收更新摘要 → 严格脱敏与压缩 → AI 美化为中文（带超时保护与有限次退避重试）→ 写入 changelogs 表 + 推送 Discord Embed
 // 部署命令：supabase functions deploy sync-changelog --no-verify-jwt
 // 必需 Secrets：
 //   CHANGELOG_SYNC_SECRET          （自定义调用密钥，与 GitHub Actions Secrets 保持一致）
 //   DISCORD_CHANGELOG_WEBHOOK_URL  （Discord #・更新日志 频道 Webhook URL）
 //   GEMINI_API_KEY 或 GEMINI_API_KEYS（用于 AI 美化中文说明；未配置或超时时自动走脱敏本地回退）
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY（Supabase 平台自动注入）
+// 可选 Env：
+//   GEMINI_CHANGELOG_MODEL         （默认 gemini-3.8-flash）
+//   GEMINI_TIMEOUT_MS              （单次请求超时毫秒，默认 28000，范围 5000–45000）
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-type ChangelogCategory = 'feat' | 'improve' | 'fix' | 'perf' | 'style' | 'docs' | 'manual';
+import {
+  AI_MAX_ATTEMPTS,
+  AI_RETRY_BACKOFF_MS,
+  AI_RETRY_MIN_REMAINING_MS,
+  AI_TOTAL_BUDGET_MS,
+  DISCORD_TIMEOUT_MS,
+  GEMINI_MAX_OUTPUT_TOKENS,
+  MAX_BULLET_COUNT,
+  PRIMARY_COMPACTION,
+  RETRY_COMPACTION,
+  clampAiTimeoutMs,
+  classifyGeminiError,
+  compactChangelogLines,
+  computeNextAttemptTimeoutMs,
+  extractCommitMessages,
+  isValidDiscordWebhookUrl,
+  normalizeCategory,
+  normalizeContentLines,
+  parseGeminiJsonPayload,
+  pickGeminiApiKeyOrder,
+  redactForLog,
+  sanitizeVersion,
+  stripSensitiveRepoInfo,
+  type ChangelogCategory,
+  type GeminiErrorCode,
+} from './helpers.ts';
 
 interface PolishedEntry {
   title: string;
@@ -17,6 +44,14 @@ interface PolishedEntry {
   bullets: string[];
   content: string;
   aiPolished: boolean;
+}
+
+interface GeminiPolishOutcome {
+  entry: PolishedEntry | null;
+  aiStatus: 'ok' | 'skipped' | 'fallback';
+  aiErrorCode?: GeminiErrorCode;
+  aiAttempts: number;
+  aiDurationMs: number;
 }
 
 interface IncomingRequestBody {
@@ -43,9 +78,6 @@ const CATEGORY_META: Record<ChangelogCategory, { label: string; emoji: string; c
 
 const DISCORD_EMBED_FOOTER = '万物阁OmniGe · 官方更新动态';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'; //请勿更改模型
-const AI_TIMEOUT_MS = 20_000;
-const MAX_COMMIT_INPUT_COUNT = 25;
-const MAX_BULLET_COUNT = 10;
 
 function isAllowedOrigin(origin: string | null): boolean {
   if (!origin) return false;
@@ -113,83 +145,27 @@ async function sha256Opaque(input: string): Promise<string> {
   return `evt_${hex}`;
 }
 
-function normalizeCategory(raw?: string | null): ChangelogCategory {
-  const val = String(raw || '').trim().toLowerCase();
-  if (val === 'feat' || val === 'feature' || val === '新功能') return 'feat';
-  if (val === 'fix' || val === 'bugfix' || val === 'hotfix' || val === '修复') return 'fix';
-  if (val === 'perf' || val === 'performance' || val === '性能') return 'perf';
-  if (val === 'style' || val === 'ui' || val === '界面') return 'style';
-  if (val === 'docs' || val === 'doc' || val === '说明' || val === '文档') return 'docs';
-  if (val === 'manual' || val === 'notice' || val === 'announcement' || val === '公告') {
-    return 'manual';
-  }
-  return 'improve';
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function stripSensitiveRepoInfo(input: string): string {
-  if (!input) return '';
-  let text = String(input);
-  text = text.replace(
-    /\[([^\]]*)\]\((https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|raw\.githubusercontent\.com|gist\.github\.com)[^)]*)\)/gi,
-    '$1'
-  );
-  text = text.replace(
-    /https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|raw\.githubusercontent\.com|gist\.github\.com|api\.github\.com)\/[^\s"'<>）)]*/gi,
-    ''
-  );
-  text = text.replace(/\bgit@[a-z0-9.-]+:[^\s"'<>]+/gi, '');
-  text = text.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '');
-  text = text.replace(/\b(?:commit|sha)\s*[:=#]?\s*[a-f0-9]{7,40}\b/gi, '');
-  text = text.replace(/\b[a-f0-9]{40}\b/gi, '');
-  text = text.replace(/\b(?:co-authored-by|signed-off-by)\s*:[^\n]*/gi, '');
-  text = text.replace(/(?:仓库|repo|repository)\s*[:：]\s*[a-z0-9_.-]+\/[a-z0-9_.-]+/gi, '');
-  // 额外清理推送文本中的任意外链 URL，避免自动生成预览卡片或暴露外部地址
-  text = text.replace(/https?:\/\/[^\s"'<>）)]+/gi, '');
-  text = text.replace(/\(\s*\)|\[\s*\]|（\s*）/g, '');
-  text = text.replace(/[ \t]{2,}/g, ' ');
-  text = text.replace(/\n{3,}/g, '\n\n');
-  return text.trim();
-}
-
-function sanitizeVersion(raw?: string | null): string | undefined {
-  const cleaned = stripSensitiveRepoInfo(String(raw || ''))
-    .replace(/[^a-zA-Z0-9._-]/g, '')
-    .slice(0, 32);
-  if (!cleaned || /^[a-f0-9]{7,40}$/i.test(cleaned)) return undefined;
-  return cleaned;
-}
-
-function extractCommitMessages(rawCommits: unknown[]): string[] {
-  const out: string[] = [];
-  for (const item of rawCommits.slice(0, MAX_COMMIT_INPUT_COUNT)) {
-    let msg = '';
-    if (typeof item === 'string') {
-      msg = item;
-    } else if (item && typeof item === 'object' && 'message' in item) {
-      // 显式仅读取 message 字段，丢弃 url / html_url / sha / author / repository 等全部敏感字段
-      msg = String((item as { message?: unknown }).message || '');
-    }
-    const clean = stripSensitiveRepoInfo(msg);
-    if (!clean) continue;
-    const firstLine = clean.split(/\r?\n/)[0]?.trim() || '';
-    if (!firstLine || /^merge\b/i.test(firstLine)) continue;
-    out.push(firstLine.slice(0, 220));
-  }
-  return out;
+function logStructured(level: 'info' | 'warn' | 'error', event: string, data: Record<string, unknown>): void {
+  const line = JSON.stringify({ scope: 'sync-changelog', event, ...data });
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
 }
 
 function humanizeFallbackBullet(rawText: string, prefix?: string): string {
   let s = rawText.trim();
   if (!s) return '优化了整体使用体验与系统稳定性';
 
-  // 若已经是中文为主且较清晰，直接返回
   const cjkCount = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
   const asciiLetters = (s.match(/[a-zA-Z]/g) || []).length;
   if (cjkCount >= 4 && cjkCount >= asciiLetters * 0.4) {
     return s.slice(0, 160);
   }
 
-  // 常见英文动作短语转自然中文
   s = s.replace(/\bintegrate\b/gi, '接入');
   s = s.replace(/\badd\b/gi, '新增');
   s = s.replace(/\bupdate\b/gi, '更新');
@@ -280,31 +256,43 @@ function buildFallbackEntry(
   };
 }
 
-function getGeminiApiKey(): string {
-  const pool = [
+function getGeminiApiKeys(): string[] {
+  const rawPool = [
     ...(Deno.env.get('GEMINI_API_KEYS') || '').split(','),
     Deno.env.get('GEMINI_API_KEY') || '',
-  ]
-    .map((k) => k.trim())
-    .filter((k) => k.length > 10);
-  if (pool.length === 0) return '';
-  return pool[Math.floor(Math.random() * pool.length)];
+  ];
+  return pickGeminiApiKeyOrder(rawPool, Math.floor(Math.random() * 1000));
 }
 
 async function polishWithGemini(
   sourceLines: string[],
-  options: { title?: string; category?: string; version?: string; isManual: boolean }
-): Promise<PolishedEntry | null> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    console.warn('[sync-changelog] GEMINI_API_KEY / GEMINI_API_KEYS 未配置');
-    return null;
+  options: {
+    requestId: string;
+    title?: string;
+    category?: string;
+    version?: string;
+    isManual: boolean;
+  }
+): Promise<GeminiPolishOutcome> {
+  const startedAt = Date.now();
+  const apiKeys = getGeminiApiKeys();
+  if (apiKeys.length === 0) {
+    logStructured('warn', 'gemini_skipped_missing_key', {
+      requestId: options.requestId,
+      code: 'MISSING_API_KEY',
+    });
+    return {
+      entry: null,
+      aiStatus: 'fallback',
+      aiErrorCode: 'MISSING_API_KEY',
+      aiAttempts: 0,
+      aiDurationMs: Date.now() - startedAt,
+    };
   }
 
   const model = (Deno.env.get('GEMINI_CHANGELOG_MODEL') || DEFAULT_GEMINI_MODEL).trim();
-  const promptInput = options.title
-    ? `标题草稿：${stripSensitiveRepoInfo(options.title)}\n变更说明：\n${sourceLines.map((l) => `- ${l}`).join('\n')}`
-    : `本次变更摘要：\n${sourceLines.map((l) => `- ${l}`).join('\n')}`;
+  const configuredAttemptTimeoutMs = clampAiTimeoutMs(Deno.env.get('GEMINI_TIMEOUT_MS'));
+  const cleanTitleDraft = options.title ? stripSensitiveRepoInfo(options.title).slice(0, 80) : '';
 
   const systemText = [
     '你是「万物阁OmniGe」的中文更新日志编辑。',
@@ -316,105 +304,245 @@ async function polishWithGemini(
     '4. 分类含义：feat=新功能，improve=优化，fix=修复，perf=性能，style=界面，docs=说明，manual=公告。',
   ].join('\n');
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  let lastErrorCode: GeminiErrorCode = 'UNKNOWN_ERROR';
+  let attemptsExecuted = 0;
 
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemText }] },
-          contents: [{ role: 'user', parts: [{ text: promptInput }] }],
-          generationConfig: {
-            temperature: 0.35,
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
+  for (let attempt = 1; attempt <= AI_MAX_ATTEMPTS; attempt += 1) {
+    const attemptTimeoutMs =
+      attempt === 1
+        ? configuredAttemptTimeoutMs
+        : computeNextAttemptTimeoutMs({
+            attemptTimeoutMs: configuredAttemptTimeoutMs,
+            totalBudgetMs: AI_TOTAL_BUDGET_MS,
+            elapsedMs: Date.now() - startedAt,
+            backoffMs: AI_RETRY_BACKOFF_MS,
+            minRemainingMs: AI_RETRY_MIN_REMAINING_MS,
+            nextAttempt: attempt,
+            maxAttempts: AI_MAX_ATTEMPTS,
+          });
+
+    if (attemptTimeoutMs <= 0) {
+      logStructured('warn', 'gemini_retry_skipped_budget', {
+        requestId: options.requestId,
+        model,
+        lastErrorCode,
+        elapsedMs: Date.now() - startedAt,
+        totalBudgetMs: AI_TOTAL_BUDGET_MS,
+      });
+      break;
+    }
+
+    if (attempt > 1) {
+      await sleep(AI_RETRY_BACKOFF_MS);
+    }
+
+    attemptsExecuted = attempt;
+    const compacted = compactChangelogLines(
+      sourceLines,
+      attempt === 1 ? PRIMARY_COMPACTION : RETRY_COMPACTION
     );
+    const promptLines = compacted.lines.length > 0 ? compacted.lines : cleanTitleDraft ? [cleanTitleDraft] : [];
+    const promptInput = cleanTitleDraft
+      ? `标题草稿：${cleanTitleDraft}\n变更说明：\n${promptLines.map((l) => `- ${l}`).join('\n')}`
+      : `本次变更摘要：\n${promptLines.map((l) => `- ${l}`).join('\n')}`;
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      console.error(
-        `[sync-changelog] Gemini 请求失败 HTTP ${res.status} (model=${model}):`,
-        errText.slice(0, 400)
+    const apiKey = apiKeys[(attempt - 1) % apiKeys.length];
+    const controller = new AbortController();
+    let timedOut = false;
+    const attemptStartedAt = Date.now();
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        controller.abort(new DOMException(`AI_TIMEOUT after ${attemptTimeoutMs}ms`, 'TimeoutError'));
+      } catch {
+        controller.abort();
+      }
+    }, attemptTimeoutMs);
+
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemText }] },
+            contents: [{ role: 'user', parts: [{ text: promptInput }] }],
+            generationConfig: {
+              temperature: 0.35,
+              maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+              responseMimeType: 'application/json',
+            },
+          }),
+        }
       );
-      return null;
+
+      const attemptDurationMs = Date.now() - attemptStartedAt;
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const classified = classifyGeminiError({ httpStatus: res.status });
+        lastErrorCode = classified.code;
+        logStructured('error', 'gemini_http_error', {
+          requestId: options.requestId,
+          model,
+          attempt,
+          maxAttempts: AI_MAX_ATTEMPTS,
+          code: classified.code,
+          retryable: classified.retryable,
+          httpStatus: res.status,
+          durationMs: attemptDurationMs,
+          timeoutMs: attemptTimeoutMs,
+          promptChars: promptInput.length,
+          lineCount: promptLines.length,
+          truncated: compacted.truncated,
+          droppedCount: compacted.droppedCount,
+          detail: redactForLog(errText, 240),
+        });
+        if (!classified.retryable) break;
+        continue;
+      }
+
+      const data = await res.json();
+      const candidate = data?.candidates?.[0];
+      const finishReason = typeof candidate?.finishReason === 'string' ? candidate.finishReason : undefined;
+      const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      const rawText = parts
+        .filter((p: { text?: unknown; thought?: unknown }) => !p?.thought && typeof p?.text === 'string')
+        .map((p: { text: string }) => p.text)
+        .join('')
+        .trim();
+
+      if (!rawText) {
+        lastErrorCode = 'EMPTY_RESPONSE';
+        logStructured('error', 'gemini_empty_response', {
+          requestId: options.requestId,
+          model,
+          attempt,
+          maxAttempts: AI_MAX_ATTEMPTS,
+          code: lastErrorCode,
+          durationMs: attemptDurationMs,
+          finishReason,
+          promptChars: promptInput.length,
+          lineCount: promptLines.length,
+        });
+        continue;
+      }
+
+      const parsed = parseGeminiJsonPayload(rawText);
+      if (!parsed) {
+        lastErrorCode = 'INVALID_JSON';
+        logStructured('error', 'gemini_invalid_json', {
+          requestId: options.requestId,
+          model,
+          attempt,
+          maxAttempts: AI_MAX_ATTEMPTS,
+          code: lastErrorCode,
+          durationMs: attemptDurationMs,
+          finishReason,
+          sample: redactForLog(rawText, 180),
+        });
+        continue;
+      }
+
+      const title = stripSensitiveRepoInfo(String(parsed.title || '')).slice(0, 60);
+      const category = options.category
+        ? normalizeCategory(options.category)
+        : normalizeCategory(String(parsed.category || (options.isManual ? 'manual' : 'improve')));
+      const rawBullets = Array.isArray(parsed.bullets) ? parsed.bullets : [];
+      const bullets = rawBullets
+        .map((item) => stripSensitiveRepoInfo(String(item || '')))
+        .map((item) => item.replace(/^[•\-*·\s]+/, '').trim())
+        .filter(Boolean)
+        .slice(0, MAX_BULLET_COUNT);
+
+      if (!title || bullets.length === 0) {
+        lastErrorCode = 'INVALID_SCHEMA';
+        logStructured('error', 'gemini_invalid_schema', {
+          requestId: options.requestId,
+          model,
+          attempt,
+          code: lastErrorCode,
+          durationMs: attemptDurationMs,
+          finishReason,
+          hasTitle: Boolean(title),
+          bulletCount: bullets.length,
+        });
+        break;
+      }
+
+      logStructured('info', 'gemini_polish_ok', {
+        requestId: options.requestId,
+        model,
+        attempt,
+        durationMs: attemptDurationMs,
+        totalDurationMs: Date.now() - startedAt,
+        promptChars: promptInput.length,
+        lineCount: promptLines.length,
+        truncated: compacted.truncated,
+        droppedCount: compacted.droppedCount,
+        finishReason,
+      });
+
+      return {
+        entry: {
+          title,
+          category,
+          bullets,
+          content: bullets.map((b) => `• ${b}`).join('\n'),
+          aiPolished: true,
+        },
+        aiStatus: 'ok',
+        aiAttempts: attempt,
+        aiDurationMs: Date.now() - startedAt,
+      };
+    } catch (err) {
+      const attemptDurationMs = Date.now() - attemptStartedAt;
+      const classified = classifyGeminiError({ err, timedOut });
+      lastErrorCode = classified.code;
+      logStructured('error', 'gemini_request_exception', {
+        requestId: options.requestId,
+        model,
+        attempt,
+        maxAttempts: AI_MAX_ATTEMPTS,
+        code: classified.code,
+        retryable: classified.retryable,
+        timedOut,
+        durationMs: attemptDurationMs,
+        timeoutMs: attemptTimeoutMs,
+        promptChars: promptInput.length,
+        lineCount: promptLines.length,
+        truncated: compacted.truncated,
+        droppedCount: compacted.droppedCount,
+        summary: classified.summary,
+      });
+      if (!classified.retryable) break;
+    } finally {
+      clearTimeout(timer);
     }
-
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!rawText) {
-      console.error('[sync-changelog] Gemini 返回内容为空');
-      return null;
-    }
-
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      console.error('[sync-changelog] Gemini 未返回合法 JSON:', rawText.slice(0, 300));
-      return null;
-    }
-
-    const parsed = JSON.parse(jsonMatch[0]) as {
-      title?: unknown;
-      category?: unknown;
-      bullets?: unknown;
-    };
-
-    const title = stripSensitiveRepoInfo(String(parsed.title || '')).slice(0, 60);
-    const category = options.category
-      ? normalizeCategory(options.category)
-      : normalizeCategory(String(parsed.category || (options.isManual ? 'manual' : 'improve')));
-    const rawBullets = Array.isArray(parsed.bullets) ? parsed.bullets : [];
-    const bullets = rawBullets
-      .map((item) => stripSensitiveRepoInfo(String(item || '')))
-      .map((item) => item.replace(/^[•\-*·\s]+/, '').trim())
-      .filter(Boolean)
-      .slice(0, MAX_BULLET_COUNT);
-
-    if (!title || bullets.length === 0) {
-      console.error('[sync-changelog] Gemini 润色结果缺少标题或要点');
-      return null;
-    }
-
-    return {
-      title,
-      category,
-      bullets,
-      content: bullets.map((b) => `• ${b}`).join('\n'),
-      aiPolished: true,
-    };
-  } catch (err) {
-    console.error('[sync-changelog] Gemini 调用异常:', err);
-    return null;
-  } finally {
-    clearTimeout(timer);
   }
+
+  return {
+    entry: null,
+    aiStatus: 'fallback',
+    aiErrorCode: lastErrorCode,
+    aiAttempts: attemptsExecuted,
+    aiDurationMs: Date.now() - startedAt,
+  };
 }
 
-function isValidDiscordWebhookUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:') return false;
-    const hostOk =
-      parsed.hostname === 'discord.com' ||
-      parsed.hostname === 'discordapp.com' ||
-      parsed.hostname === 'ptb.discord.com' ||
-      parsed.hostname === 'canary.discord.com';
-    return hostOk && parsed.pathname.startsWith('/api/webhooks/');
-  } catch {
-    return false;
-  }
-}
-
-async function sendDiscordEmbed(entry: PolishedEntry, version?: string): Promise<boolean> {
+async function sendDiscordEmbed(
+  entry: PolishedEntry,
+  version: string | undefined,
+  requestId: string
+): Promise<boolean> {
   const webhookUrl = (Deno.env.get('DISCORD_CHANGELOG_WEBHOOK_URL') || '').trim();
   if (!webhookUrl || !isValidDiscordWebhookUrl(webhookUrl)) {
-    console.warn('[sync-changelog] DISCORD_CHANGELOG_WEBHOOK_URL 未配置或格式无效');
+    logStructured('warn', 'discord_skipped_invalid_webhook', { requestId });
     return false;
   }
 
@@ -448,20 +576,43 @@ async function sendDiscordEmbed(entry: PolishedEntry, version?: string): Promise
     ],
   };
 
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      controller.abort(new DOMException(`DISCORD_TIMEOUT after ${DISCORD_TIMEOUT_MS}ms`, 'TimeoutError'));
+    } catch {
+      controller.abort();
+    }
+  }, DISCORD_TIMEOUT_MS);
+
   try {
     const res = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.error(`[sync-changelog] Discord 推送失败 HTTP ${res.status}:`, errText.slice(0, 300));
+      logStructured('error', 'discord_http_error', {
+        requestId,
+        httpStatus: res.status,
+        detail: redactForLog(errText, 200),
+      });
     }
     return res.ok;
   } catch (err) {
-    console.error('[sync-changelog] Discord 推送异常:', err);
+    logStructured('error', 'discord_request_exception', {
+      requestId,
+      timedOut,
+      code: timedOut ? 'DISCORD_TIMEOUT' : 'DISCORD_NETWORK_ERROR',
+      detail: redactForLog(err instanceof Error ? err.message : String(err), 160),
+    });
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -472,6 +623,11 @@ Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') {
     return jsonRes(req, { error: 'Method not allowed' }, 405);
   }
+
+  const requestId =
+    typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -539,10 +695,7 @@ Deno.serve(async (req: Request) => {
   const version = sanitizeVersion(body.version);
   const rawLines = Array.isArray(body.commits)
     ? extractCommitMessages(body.commits)
-    : stripSensitiveRepoInfo(String(body.content || ''))
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
+    : normalizeContentLines(String(body.content || ''));
 
   const rawTitle = stripSensitiveRepoInfo(String(body.title || '')).slice(0, 80);
 
@@ -572,24 +725,32 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // AI 美化 + 严格二次脱敏（失败或未配置时自动降级为安全的本地脱敏摘要）
-  let entry: PolishedEntry | null = null;
+  // AI 美化 + 严格二次脱敏（失败、超时或未配置时自动降级为安全的本地脱敏摘要）
+  let polishOutcome: GeminiPolishOutcome = {
+    entry: null,
+    aiStatus: 'skipped',
+    aiAttempts: 0,
+    aiDurationMs: 0,
+  };
+
   if (!body.skipAi) {
-    entry = await polishWithGemini(rawLines.length > 0 ? rawLines : [rawTitle], {
+    polishOutcome = await polishWithGemini(rawLines.length > 0 ? rawLines : [rawTitle], {
+      requestId,
       title: rawTitle || undefined,
       category: body.category,
       version,
       isManual,
     });
   }
-  if (!entry) {
-    entry = buildFallbackEntry(rawLines.length > 0 ? rawLines : [rawTitle], {
+
+  const entry =
+    polishOutcome.entry ||
+    buildFallbackEntry(rawLines.length > 0 ? rawLines : [rawTitle], {
       title: rawTitle || undefined,
       category: body.category,
       version,
       isManual,
     });
-  }
 
   const { data: inserted, error: insertError } = await adminClient
     .from('changelogs')
@@ -609,13 +770,16 @@ Deno.serve(async (req: Request) => {
     .single();
 
   if (insertError) {
-    console.error('[sync-changelog] 写入 changelogs 失败:', insertError);
+    logStructured('error', 'changelog_insert_failed', {
+      requestId,
+      detail: redactForLog(insertError.message || 'insert error', 200),
+    });
     return jsonRes(req, { error: 'Failed to store changelog entry' }, 500);
   }
 
   let discordSynced = false;
   if (!body.skipDiscord) {
-    discordSynced = await sendDiscordEmbed(entry, version);
+    discordSynced = await sendDiscordEmbed(entry, version, requestId);
     if (discordSynced && inserted?.id) {
       await adminClient
         .from('changelogs')
@@ -626,9 +790,14 @@ Deno.serve(async (req: Request) => {
 
   return jsonRes(req, {
     ok: true,
+    requestId,
     duplicate: false,
     discordSynced,
     aiPolished: entry.aiPolished,
+    aiStatus: polishOutcome.aiStatus,
+    aiErrorCode: polishOutcome.aiErrorCode,
+    aiAttempts: polishOutcome.aiAttempts,
+    aiDurationMs: polishOutcome.aiDurationMs,
     entry: inserted,
   });
 });
