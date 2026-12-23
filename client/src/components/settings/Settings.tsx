@@ -39,6 +39,12 @@ import { getOS, getRuntimePlatform } from '../../utils/platform';
 import { openLink } from '../../utils/openLink';
 import { openSmartLink } from '../../utils/openSmartLink';
 import { BYOK_TUTORIAL_VIDEO_URL, updateByokTutorialCacheState } from '../../utils/cloudinaryMedia';
+import { checkUsernameAvailability } from '../../lib/supabase';
+import {
+  filterUsernameInput,
+  normalizeUsername,
+  validateUsername,
+} from '../../utils/usernameHelpers';
 import { useI18n } from '../../i18n/I18nContext';
 import {
   formatLocalDateISO,
@@ -99,6 +105,8 @@ const Settings: React.FC = () => {
   const byokSectionRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
   const processedCropJobIdRef = useRef<string | null>(null);
+  const usernameCheckTimerRef = useRef<number | null>(null);
+  const usernameCheckSeqRef = useRef(0);
 
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
@@ -106,6 +114,12 @@ const Settings: React.FC = () => {
     searchParams.get('tab') === 'preferences' ? 'preferences' : 'account'
   );
 
+  const [username, setUsername] = useState('');
+  const [usernameError, setUsernameError] = useState('');
+  const [usernameCheckStatus, setUsernameCheckStatus] = useState<
+    'idle' | 'checking' | 'available' | 'taken' | 'unchanged'
+  >('idle');
+  const [usernameCheckMsg, setUsernameCheckMsg] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [birthday, setBirthday] = useState<Date | null>(null);
   const [zodiac, setZodiac] = useState('');
@@ -379,6 +393,10 @@ const Settings: React.FC = () => {
       });
       setByokBaseUrlInput(keyStatus.baseUrl || '');
       setByokModelInput(keyStatus.model || '');
+      setUsername(userData.username || '');
+      setUsernameError('');
+      setUsernameCheckStatus('unchanged');
+      setUsernameCheckMsg('');
       setDisplayName(userData.displayName || '');
       if (userData.birthday) {
         setBirthday(parseLocalDateISO(userData.birthday));
@@ -481,21 +499,110 @@ const Settings: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (usernameCheckTimerRef.current !== null) {
+        window.clearTimeout(usernameCheckTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleUsernameInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const filtered = filterUsernameInput(e.target.value);
+    const nextValue = filtered.sanitized;
+    setUsername(nextValue);
+
+    if (usernameCheckTimerRef.current !== null) {
+      window.clearTimeout(usernameCheckTimerRef.current);
+      usernameCheckTimerRef.current = null;
+    }
+    usernameCheckSeqRef.current += 1;
+    const reqSeq = usernameCheckSeqRef.current;
+
+    if (filtered.hasInvalid) {
+      setUsernameError(filtered.reason || '仅允许英文字母、数字及 . _ - 符号');
+      setUsernameCheckStatus('idle');
+      setUsernameCheckMsg('');
+      return;
+    }
+    const validation = validateUsername(nextValue);
+    if (!validation.valid) {
+      setUsernameError(nextValue ? validation.error || '' : '');
+      setUsernameCheckStatus('idle');
+      setUsernameCheckMsg('');
+      return;
+    }
+
+    const originalNorm = normalizeUsername(user?.username || '');
+    if (originalNorm && normalizeUsername(nextValue) === originalNorm) {
+      setUsernameError('');
+      setUsernameCheckStatus('unchanged');
+      setUsernameCheckMsg('');
+      return;
+    }
+
+    setUsernameError('');
+    setUsernameCheckStatus('checking');
+    setUsernameCheckMsg('正在检查用户名是否可用...');
+    usernameCheckTimerRef.current = window.setTimeout(() => {
+      void checkUsernameAvailability(nextValue).then((res) => {
+        if (usernameCheckSeqRef.current !== reqSeq || !isMountedRef.current) return;
+        if (res.checkSkipped) {
+          setUsernameCheckStatus('idle');
+          setUsernameCheckMsg('');
+          return;
+        }
+        if (!res.valid || !res.available) {
+          setUsernameCheckStatus('taken');
+          setUsernameCheckMsg(res.error || '该用户名已被占用，请更换其他用户名');
+          return;
+        }
+        setUsernameCheckStatus('available');
+        setUsernameCheckMsg('该用户名可以使用');
+      });
+    }, 350);
+  };
+
   const handleSaveAccount = async () => {
+    const trimmedUsername = username.trim();
+    const originalUsername = (user?.username || '').trim();
+    const usernameChanged = trimmedUsername !== originalUsername;
+
+    if (usernameChanged) {
+      const check = validateUsername(trimmedUsername);
+      if (!check.valid) {
+        setUsernameError(check.error || '用户名格式不正确');
+        toast.error(check.error || '用户名格式不正确');
+        return;
+      }
+      if (usernameCheckStatus === 'taken') {
+        toast.error(usernameCheckMsg || '该用户名已被占用，请更换其他用户名');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const birthdayStr = birthday ? formatLocalDateISO(birthday) : null;
       const res = await userApi.updateProfile({
+        ...(usernameChanged ? { username: trimmedUsername } : {}),
         displayName,
         birthday: birthdayStr,
         zodiac,
       });
       setUser(res.user);
+      setUsername(res.user.username || '');
+      setUsernameError('');
+      setUsernameCheckStatus('unchanged');
+      setUsernameCheckMsg('');
       await refreshUserInfo();
       toast.success('个人资料已保存至云端');
       setEditing(false);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : '保存资料失败';
+      if (msg.includes('用户名')) {
+        setUsernameError(msg);
+      }
       toast.error(msg);
     } finally {
       setSaving(false);
@@ -639,6 +746,10 @@ const Settings: React.FC = () => {
                       <button
                         onClick={() => {
                           setEditing(false);
+                          setUsername(user?.username || '');
+                          setUsernameError('');
+                          setUsernameCheckStatus('unchanged');
+                          setUsernameCheckMsg('');
                           setDisplayName(user?.displayName || '');
                           setBirthday(user?.birthday ? parseLocalDateISO(user.birthday) : null);
                         }}
@@ -646,7 +757,17 @@ const Settings: React.FC = () => {
                       >
                         {t('common.cancel')}
                       </button>
-                      <button onClick={handleSaveAccount} disabled={saving} className="text-sm text-blue-500 hover:text-blue-600 transition disabled:opacity-50">
+                      <button
+                        onClick={handleSaveAccount}
+                        disabled={
+                          saving ||
+                          (username.trim() !== (user?.username || '').trim() &&
+                            (Boolean(usernameError) ||
+                              usernameCheckStatus === 'checking' ||
+                              usernameCheckStatus === 'taken'))
+                        }
+                        className="text-sm text-blue-500 hover:text-blue-600 transition disabled:opacity-50"
+                      >
                         {saving ? t('common.saving') : t('common.save')}
                       </button>
                     </div>
@@ -695,9 +816,48 @@ const Settings: React.FC = () => {
                     </button>
                   </div>
 
-                  <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">{t('settings.username')}</span>
-                    <span className="text-gray-800 dark:text-gray-200">{user?.username}</span>
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 py-2 border-b border-gray-100 dark:border-gray-700">
+                    <div className="shrink-0">
+                      <span className="text-gray-500 dark:text-gray-400">{t('settings.username')}</span>
+                      <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
+                        可用于账号登录，3-20 位字母/数字或 . _ -
+                      </p>
+                    </div>
+                    {editing ? (
+                      <div className="w-full sm:w-72">
+                        <input
+                          type="text"
+                          value={username}
+                          onChange={handleUsernameInputChange}
+                          maxLength={20}
+                          autoComplete="username"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          className={`w-full px-2.5 py-1.5 border rounded-lg text-sm focus:outline-none focus:ring-2 dark:bg-gray-700 dark:text-white ${
+                            usernameError || usernameCheckStatus === 'taken'
+                              ? 'border-red-400 focus:ring-red-400/50 dark:border-red-500'
+                              : usernameCheckStatus === 'available'
+                              ? 'border-emerald-400 focus:ring-emerald-400/50 dark:border-emerald-500'
+                              : 'border-gray-300 focus:ring-blue-500 dark:border-gray-600'
+                          }`}
+                          placeholder="例如：star_rider.01"
+                        />
+                        {usernameError ? (
+                          <p className="text-[11px] text-red-500 dark:text-red-400 mt-1">{usernameError}</p>
+                        ) : usernameCheckStatus === 'taken' ? (
+                          <p className="text-[11px] text-red-500 dark:text-red-400 mt-1">{usernameCheckMsg}</p>
+                        ) : usernameCheckStatus === 'checking' ? (
+                          <p className="text-[11px] text-sky-500 mt-1">{usernameCheckMsg}</p>
+                        ) : usernameCheckStatus === 'available' ? (
+                          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">{usernameCheckMsg}</p>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <span className="text-gray-800 dark:text-gray-200 font-mono text-sm">
+                        {user?.username}
+                      </span>
+                    )}
                   </div>
                   
                   <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
@@ -705,14 +865,19 @@ const Settings: React.FC = () => {
                     <span className="text-gray-800 dark:text-gray-200">{user?.email || t('settings.unbound')}</span>
                   </div>
                   
-                  <div className="flex justify-between items-center py-2 border-b border-gray-100 dark:border-gray-700">
-                    <span className="text-gray-500 dark:text-gray-400">{t('settings.nickname')}</span>
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 py-2 border-b border-gray-100 dark:border-gray-700">
+                    <div className="shrink-0">
+                      <span className="text-gray-500 dark:text-gray-400">{t('settings.nickname')}</span>
+                      <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
+                        展示用名称，支持中文与个性符号
+                      </p>
+                    </div>
                     {editing ? (
                       <input
                         type="text"
                         value={displayName}
                         onChange={(e) => setDisplayName(e.target.value)}
-                        className="px-2 py-1 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                        className="w-full sm:w-72 px-2.5 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                         placeholder={t('settings.nicknamePlaceholder')}
                       />
                     ) : (
@@ -1304,7 +1469,7 @@ const Settings: React.FC = () => {
                         </h3>
                         <p className="text-xs text-gray-400 mt-0.5 tabular-nums">
                           当前版本 v{currentVersion}
-                          {currentVersionCode ? ` (build ${currentVersionCode})` : ''} · 检查 GitHub Release 最新 version.json
+                          {currentVersionCode ? ` (build ${currentVersionCode})` : ''} · 检测同源构建 /version.json 与最新 Release
                         </p>
                       </div>
                       <button

@@ -4,7 +4,11 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MessageSquare, Shield, FileText, ArrowUp } from 'lucide-react';
 
-export const PortalFooter: React.FC = () => {
+interface PortalFooterProps {
+  version?: string;
+}
+
+export const PortalFooter: React.FC<PortalFooterProps> = ({ version }) => {
   const navigate = useNavigate();
 
   const scrollToTop = () => {
@@ -20,7 +24,14 @@ export const PortalFooter: React.FC = () => {
             <img src="/icons/favicon.svg" alt="万物阁" className="w-6 h-6" />
           </div>
           <div>
-            <span className="font-bold text-slate-900 dark:text-white text-sm">万物阁 (OmniGe)</span>
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-slate-900 dark:text-white text-sm">万物阁 (OmniGe)</span>
+              {version && (
+                <span className="font-mono text-[11px] font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                  {version}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">© 2026 万物阁 · AI 角色陪伴与第二人生宇宙</p>
           </div>
         </div>

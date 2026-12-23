@@ -50,6 +50,14 @@ import LinkPreviewContainer from './LinkPreviewContainer';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
 import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import MusicSearchModal, { type MusicResult } from './MusicSearchModal';
+import CodeUploadModal from './CodeUploadModal';
+import CodeBundleCard from './CodeBundleCard';
+import {
+  parseCodeBundleContent,
+  serializeCodeBundle,
+  type CodeBundleFile,
+  type SecurityScanResult,
+} from '../../utils/codeSandboxHelpers';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
 import { useI18n } from '../../i18n/I18nContext';
@@ -70,6 +78,7 @@ import {
   Clapperboard,
   Music,
   Music2,
+  Code2,
   Trash2,
   SlidersHorizontal,
   ArrowLeft,
@@ -208,10 +217,11 @@ const PrivateReplyInlineBlock: React.FC<{
 
 const PrivateAiBubble: React.FC<{
   msg: AiChatEntry;
+  roomKey: string;
   displayTargetName: string;
   onReply: (entry: AiChatEntry) => void;
   onOpenLightbox: (url: string, alt: string) => void;
-}> = React.memo(({ msg, displayTargetName, onReply, onOpenLightbox }) => {
+}> = React.memo(({ msg, roomKey, displayTargetName, onReply, onOpenLightbox }) => {
   const isSelf = msg.role === 'user';
   const parsedImage = useMemo(
     () =>
@@ -223,14 +233,19 @@ const PrivateAiBubble: React.FC<{
       }),
     [msg.content, msg.moderationStatus, msg.moderationReason, msg.metadata]
   );
+  const codeBundle = useMemo(() => {
+    if (!msg.content || !msg.content.includes('"code_bundle"')) return null;
+    return parseCodeBundleContent(msg.content);
+  }, [msg.content]);
   const isMusicMsg = useMemo(() => {
+    if (codeBundle) return false;
     try {
       return JSON.parse(msg.content)?.type === 'music';
     } catch {
       return false;
     }
-  }, [msg.content]);
-  const isRichCard = isMusicMsg || parsedImage.isImage;
+  }, [codeBundle, msg.content]);
+  const isRichCard = isMusicMsg || parsedImage.isImage || Boolean(codeBundle);
   const urls = useMemo(
     () => (!isRichCard ? extractUrls(msg.content || '') : []),
     [isRichCard, msg.content]
@@ -238,7 +253,7 @@ const PrivateAiBubble: React.FC<{
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({
       content: msg.content || '',
-      disabled: parsedImage.isImage,
+      disabled: parsedImage.isImage || Boolean(codeBundle),
       isOwn: isSelf,
     });
 
@@ -279,7 +294,9 @@ const PrivateAiBubble: React.FC<{
               />
             )}
 
-            {parsedImage.isImage ? (
+            {codeBundle ? (
+              <CodeBundleCard bundle={codeBundle} instanceId={msg.id} roomKey={roomKey} />
+            ) : parsedImage.isImage ? (
               <div className="w-[210px] sm:w-[260px]">
                 <SafeImage
                   src={parsedImage.url}
@@ -378,14 +395,21 @@ const PrivateHumanBubble: React.FC<{
         msg.metadata,
       ]
     );
+    const codeBundle = useMemo(() => {
+      if (msg.isRecalled || !msg.content || !msg.content.includes('"code_bundle"')) {
+        return null;
+      }
+      return parseCodeBundleContent(msg.content);
+    }, [msg.content, msg.isRecalled]);
     const isMusicMsg = useMemo(() => {
+      if (codeBundle) return false;
       try {
         return JSON.parse(msg.content)?.type === 'music';
       } catch {
         return false;
       }
-    }, [msg.content]);
-    const isRichCard = !msg.isRecalled && (isMusicMsg || parsedImage.isImage);
+    }, [codeBundle, msg.content]);
+    const isRichCard = !msg.isRecalled && (isMusicMsg || parsedImage.isImage || Boolean(codeBundle));
     const urls = useMemo(
       () =>
         !isRichCard && msg.content && typeof msg.content === 'string' && !msg.isRecalled
@@ -419,7 +443,7 @@ const PrivateHumanBubble: React.FC<{
     const { containerRef: translationContainerRef, controller: translation } =
       useMessageTranslation({
         content: msg.content || '',
-        disabled: Boolean(msg.isRecalled) || parsedImage.isImage,
+        disabled: Boolean(msg.isRecalled) || parsedImage.isImage || Boolean(codeBundle),
         isOwn: isSelf,
       });
 
@@ -497,7 +521,17 @@ const PrivateHumanBubble: React.FC<{
                   />
                 )}
 
-                {parsedImage.isImage ? (
+                {codeBundle ? (
+                  <CodeBundleCard
+                    bundle={codeBundle}
+                    instanceId={msg._id}
+                    roomKey={
+                      typeof msg.roomId === 'string'
+                        ? msg.roomId
+                        : msg.roomId?._id || ''
+                    }
+                  />
+                ) : parsedImage.isImage ? (
                   <div className="w-[210px] sm:w-[260px]">
                     <SafeImage
                       src={parsedImage.url}
@@ -649,6 +683,7 @@ const PrivateChat: React.FC<Props> = ({
   });
   const [showLyricsModal, setShowLyricsModal] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showCodeUpload, setShowCodeUpload] = useState(false);
   const [showAiSettings, setShowAiSettings] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [actionModal, setActionModal] = useState<{
@@ -1560,6 +1595,10 @@ const PrivateChat: React.FC<Props> = ({
           userEntry.createdAt = saved.createdAt;
         }
 
+        if (content.includes('"code_bundle"') && parseCodeBundleContent(content)) {
+          return;
+        }
+
         await requestAiReply(nextHistory, speakMode, undefined, activeQuote);
         return;
       }
@@ -1898,6 +1937,15 @@ const PrivateChat: React.FC<Props> = ({
     };
     await sendMessage(JSON.stringify(musicData));
     toast.success(`🎵 已分享：${music.title}`);
+  };
+
+  const handleSendCodeBundle = async (files: CodeBundleFile[], scan: SecurityScanResult) => {
+    if (!scan.safe) {
+      toast.error('检测到高危代码模式，已阻止发送');
+      throw new Error('代码安全扫描未通过');
+    }
+    await sendMessage(serializeCodeBundle(files, scan));
+    toast.success(`已发送 ${files.length} 个代码文件`);
   };
 
   const handleSendRequest = async () => {
@@ -2572,6 +2620,7 @@ const PrivateChat: React.FC<Props> = ({
                 <PrivateAiBubble
                   key={msg.id}
                   msg={msg}
+                  roomKey={privateRoomId || targetPersonaId}
                   displayTargetName={displayTargetName}
                   onOpenLightbox={(url, alt) =>
                     setLightboxState({ isOpen: true, url, alt })
@@ -2863,6 +2912,16 @@ const PrivateChat: React.FC<Props> = ({
           >
             <Music2 className="w-4 h-4" />
           </button>
+          <button
+            type="button"
+            onClick={() => setShowCodeUpload(true)}
+            disabled={isSending || isUploadingImage}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 border border-slate-200/70 dark:border-slate-700 transition shrink-0 disabled:opacity-50"
+            title="上传代码文件（HTML/CSS/JS 沙箱预览）"
+            aria-label="上传代码文件"
+          >
+            <Code2 className="w-4 h-4" />
+          </button>
           <textarea
             ref={inputRef}
             rows={1}
@@ -2967,6 +3026,12 @@ const PrivateChat: React.FC<Props> = ({
         onClose={() => setShowShareModal(false)}
         onSelect={(music) => void handleShareMusic(music)}
         onSendLink={(url, opts) => sendMessage(url, opts?.forcePlainLink)}
+      />
+
+      <CodeUploadModal
+        isOpen={showCodeUpload}
+        onClose={() => setShowCodeUpload(false)}
+        onSend={handleSendCodeBundle}
       />
 
       {showAiSettings && aiPersona && (

@@ -130,7 +130,15 @@ export const OfflineIndicator: React.FC = () => {
 export const PWAUpdateManager: React.FC = () => {
   const { t } = useI18n();
   const [needRefresh, setNeedRefresh] = useState(false);
+  const needRefreshRef = useRef(false);
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
+  const reloadingRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
+
+  useEffect(() => {
+    needRefreshRef.current = needRefresh;
+  }, [needRefresh]);
 
   useEffect(() => {
     // 仅在生产构建中启用 Service Worker，避免预览环境与原生容器受缓存干扰
@@ -140,17 +148,56 @@ export const PWAUpdateManager: React.FC = () => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
     let cancelled = false;
+    const performSafeReload = () => {
+      if (reloadingRef.current) return;
+      reloadingRef.current = true;
+      window.location.reload();
+    };
+
+    const handleControllerChange = () => {
+      if (needRefreshRef.current || reloadingRef.current) {
+        performSafeReload();
+      }
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+
+    const checkWaitingUpdate = () => {
+      const reg = registrationRef.current;
+      if (!reg) return;
+      const now = Date.now();
+      if (now - lastCheckAtRef.current < 5 * 60 * 1000) return;
+      lastCheckAtRef.current = now;
+      void reg.update().catch(() => {});
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkWaitingUpdate();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     import('virtual:pwa-register')
       .then(({ registerSW }) => {
         if (cancelled) return;
         const updateSW = registerSW({
           immediate: true,
           onNeedRefresh() {
+            needRefreshRef.current = true;
             setNeedRefresh(true);
             window.dispatchEvent(new CustomEvent('pwa-update-available'));
           },
           onOfflineReady() {
             window.dispatchEvent(new CustomEvent('pwa-offline-ready'));
+          },
+          onRegisteredSW(_swUrl, registration) {
+            if (!registration) return;
+            registrationRef.current = registration;
+            if (registration.waiting) {
+              needRefreshRef.current = true;
+              setNeedRefresh(true);
+              window.dispatchEvent(new CustomEvent('pwa-update-available'));
+            }
           },
         });
         updateSWRef.current = updateSW;
@@ -160,16 +207,32 @@ export const PWAUpdateManager: React.FC = () => {
       });
 
     const handleForceUpdate = () => {
-      if (updateSWRef.current) {
-        void updateSWRef.current(true);
-      } else {
-        window.location.reload();
+      needRefreshRef.current = false;
+      setNeedRefresh(false);
+      const reg = registrationRef.current;
+      const hasWaiting = Boolean(reg?.waiting);
+      if (updateSWRef.current && hasWaiting) {
+        reloadingRef.current = true;
+        void updateSWRef.current(true).catch(() => {
+          reloadingRef.current = false;
+          performSafeReload();
+        });
+        // 兜底：避免个别浏览器未触发 controllerchange 时一直停留在 loading
+        window.setTimeout(() => {
+          if (document.visibilityState === 'visible') {
+            window.location.reload();
+          }
+        }, 3500);
+        return;
       }
+      performSafeReload();
     };
     window.addEventListener('pwa-apply-update', handleForceUpdate);
 
     return () => {
       cancelled = true;
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pwa-apply-update', handleForceUpdate);
     };
   }, []);
@@ -192,11 +255,7 @@ export const PWAUpdateManager: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              if (updateSWRef.current) {
-                void updateSWRef.current(true);
-              } else {
-                window.location.reload();
-              }
+              window.dispatchEvent(new CustomEvent('pwa-apply-update'));
             }}
             className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-xs font-bold transition"
           >

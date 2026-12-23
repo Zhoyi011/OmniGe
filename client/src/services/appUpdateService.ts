@@ -1,5 +1,6 @@
 // client/src/services/appUpdateService.ts
-// 真实跨平台版本检测服务（直连 GitHub Release 最新 version.json 与 Releases API，防缓存、超时保护、静默失败）
+// 真实跨平台版本检测服务（融合同源 /version.json 构建检测与 GitHub Release 最新元数据，
+// 防缓存、超时保护、静默失败、重载确认与过期标记自动清理）
 
 import {
   PUBLIC_WEB_ORIGIN,
@@ -10,6 +11,7 @@ import {
   type OperatingSystem,
 } from '../utils/platform';
 import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
+import { emitClientLog } from './clientLogBridge';
 import {
   DEFAULT_UPDATE_SNOOZE_MS,
   UPDATE_CHECK_TIMEOUT_MS,
@@ -17,21 +19,31 @@ import {
   buildCacheBustedUrl,
   compareSemver,
   computeVersionCodeFromSemver,
+  evaluatePendingWebReload,
   extractGitHubRepoFromUrl,
   isCrossOriginGitHubReleaseDownloadUrl,
+  isSameOriginBuildNewer,
   isUpdateAvailable,
   normalizeReleaseNotes,
   normalizeVersion,
+  parsePendingWebReloadStorage,
   parsePositiveInt,
+  parseSameBuildReloadAck,
   parseSkippedVersionsStorage,
   parseSnoozedVersionsStorage,
   parseVersionJsonManifest,
+  pruneObsoleteSkippedVersions,
+  pruneObsoleteSnoozedVersions,
   resolvePlatformUpdateAction,
   resolveVersionCheckUrl,
   sanitizeHttpUrl,
   shouldAutoPresentUpdatePrompt,
+  shouldSuppressSameBuildReload,
+  stripRefreshParamFromUrl,
   type NormalizedVersionManifest,
+  type PendingWebReloadState,
   type ReleaseAssetMap,
+  type SameBuildReloadAck,
   type UpdateCheckResult,
   type UpdateCheckStatus,
   type VersionUrlMap,
@@ -45,6 +57,7 @@ export {
   buildCacheBustedUrl,
   compareSemver,
   computeVersionCodeFromSemver,
+  formatDisplayVersion,
   isUpdateAvailable,
   normalizeReleaseNotes,
   normalizeVersion,
@@ -66,7 +79,15 @@ export {
 export interface RuntimeAppVersionInfo {
   version: string;
   versionCode?: number;
+  buildId?: string;
+  builtAt?: string;
   source: 'capacitor' | 'tauri' | 'build';
+}
+
+export interface PwaRegistrationUpdateState {
+  supported: boolean;
+  hasWaiting: boolean;
+  hasInstalling: boolean;
 }
 
 interface GitHubReleaseAsset {
@@ -87,31 +108,40 @@ interface GitHubLatestRelease {
 export const UPDATE_PROMPT_EVENT = 'omnige:update-available';
 const SKIPPED_VERSIONS_STORAGE_KEY = 'omnige_skipped_versions_v1';
 const SNOOZED_VERSIONS_STORAGE_KEY = 'omnige_snoozed_updates_v1';
+const PENDING_WEB_RELOAD_STORAGE_KEY = 'omnige_pending_web_reload_v1';
+const SAME_BUILD_ACK_STORAGE_KEY = 'omnige_same_build_reload_ack_v1';
 
 let cachedRuntimeVersion: RuntimeAppVersionInfo | null = null;
 let runtimeVersionPromise: Promise<RuntimeAppVersionInfo> | null = null;
 let memorySkippedVersions: string[] = [];
 let memorySnoozedVersions: Record<string, number> = {};
+let memoryPendingReload: PendingWebReloadState | null = null;
+let memorySameBuildAck: SameBuildReloadAck | null = null;
 
 function logUpdateWarn(message: string, meta?: Record<string, unknown>): void {
-  // 懒加载避免与 clientLogService -> appUpdateService.getCurrentAppVersion 形成静态循环依赖
-  void import('./clientLogService')
-    .then(({ recordClientLog }) => {
-      recordClientLog({
-        level: 'warn',
-        module: 'appUpdate',
-        message,
-        meta,
-      });
-    })
-    .catch(() => {
-      // ignore logger failure
-    });
+  emitClientLog({
+    level: 'warn',
+    module: 'appUpdate',
+    message,
+    meta,
+  });
 }
 
-function getBuildAppVersion(): string {
+export function getBuildAppVersion(): string {
   const ver = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
   return normalizeVersion(ver) || '1.0.0';
+}
+
+export function getBuildId(): string | undefined {
+  if (typeof __APP_BUILD_ID__ === 'undefined') return undefined;
+  const clean = String(__APP_BUILD_ID__ || '').trim();
+  return clean || undefined;
+}
+
+export function getBuildTime(): string | undefined {
+  if (typeof __APP_BUILD_TIME__ === 'undefined') return undefined;
+  const clean = String(__APP_BUILD_TIME__ || '').trim();
+  return clean || undefined;
 }
 
 export function getCurrentAppVersion(): string {
@@ -119,6 +149,176 @@ export function getCurrentAppVersion(): string {
     return cachedRuntimeVersion.version;
   }
   return getBuildAppVersion();
+}
+
+export function clearObsoleteUpdateStateForVersion(currentVersion: string): void {
+  const cleanCurrent = normalizeVersion(currentVersion);
+  if (!cleanCurrent) return;
+
+  const prunedSkipped = pruneObsoleteSkippedVersions(getSkippedUpdateVersions(), cleanCurrent);
+  memorySkippedVersions = prunedSkipped;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (prunedSkipped.length > 0) {
+        localStorage.setItem(SKIPPED_VERSIONS_STORAGE_KEY, JSON.stringify(prunedSkipped));
+      } else {
+        localStorage.removeItem(SKIPPED_VERSIONS_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore restricted storage
+  }
+
+  const now = Date.now();
+  const prunedSnoozed = pruneObsoleteSnoozedVersions(getSnoozedUpdateMap(now), cleanCurrent, now);
+  memorySnoozedVersions = prunedSnoozed;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (Object.keys(prunedSnoozed).length > 0) {
+        sessionStorage.setItem(SNOOZED_VERSIONS_STORAGE_KEY, JSON.stringify(prunedSnoozed));
+      } else {
+        sessionStorage.removeItem(SNOOZED_VERSIONS_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore restricted storage
+  }
+}
+
+export function cleanRefreshParamFromLocation(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleaned = stripRefreshParamFromUrl(window.location.href);
+    if (cleaned !== window.location.href) {
+      window.history.replaceState(window.history.state, '', cleaned);
+    }
+  } catch {
+    // ignore history errors
+  }
+}
+
+export function markPendingWebReload(target?: { version?: string; buildId?: string }): void {
+  const state: PendingWebReloadState = {
+    targetVersion: target?.version ? normalizeVersion(target.version) : undefined,
+    targetBuildId: target?.buildId?.trim() || undefined,
+    previousVersion: getCurrentAppVersion(),
+    previousBuildId: getBuildId(),
+    createdAt: Date.now(),
+  };
+  memoryPendingReload = state;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PENDING_WEB_RELOAD_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // ignore restricted storage
+  }
+}
+
+function getPendingWebReload(): PendingWebReloadState | null {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const parsed = parsePendingWebReloadStorage(
+        sessionStorage.getItem(PENDING_WEB_RELOAD_STORAGE_KEY)
+      );
+      memoryPendingReload = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore restricted storage
+  }
+  return memoryPendingReload;
+}
+
+function clearPendingWebReload(): void {
+  memoryPendingReload = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(PENDING_WEB_RELOAD_STORAGE_KEY);
+    }
+  } catch {
+    // ignore restricted storage
+  }
+}
+
+function getSameBuildReloadAck(now: number = Date.now()): SameBuildReloadAck | null {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const parsed = parseSameBuildReloadAck(
+        sessionStorage.getItem(SAME_BUILD_ACK_STORAGE_KEY),
+        now
+      );
+      memorySameBuildAck = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore restricted storage
+  }
+  return memorySameBuildAck;
+}
+
+function setSameBuildReloadAck(targetVersion: string): void {
+  const ack: SameBuildReloadAck = {
+    targetVersion: normalizeVersion(targetVersion),
+    currentVersion: getCurrentAppVersion(),
+    currentBuildId: getBuildId(),
+    acknowledgedAt: Date.now(),
+  };
+  memorySameBuildAck = ack;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(SAME_BUILD_ACK_STORAGE_KEY, JSON.stringify(ack));
+    }
+  } catch {
+    // ignore restricted storage
+  }
+}
+
+export function isSuppressedAfterSameBuildReload(latestVersion: string): boolean {
+  return shouldSuppressSameBuildReload({
+    ack: getSameBuildReloadAck(),
+    currentVersion: getCurrentAppVersion(),
+    currentBuildId: getBuildId(),
+    latestVersion,
+  });
+}
+
+/**
+ * 页面启动时消费「待确认 Web/PWA 重载」标记并清理 URL 上的 _refresh 参数：
+ * - 若新版本或新 buildId 已接管：清理旧跳过/稍后记录；
+ * - 若刷新后仍为同一构建与同一版本号：记录短期抑制标记，避免死循环反复弹窗。
+ */
+export function consumePendingWebReloadOnBoot(): 'none' | 'succeeded' | 'unchanged' {
+  cleanRefreshParamFromLocation();
+  const currentVersion = getCurrentAppVersion();
+  clearObsoleteUpdateStateForVersion(currentVersion);
+
+  const pending = getPendingWebReload();
+  const outcome = evaluatePendingWebReload({
+    pending,
+    currentVersion,
+    currentBuildId: getBuildId(),
+  });
+
+  if (outcome === 'none') return 'none';
+  clearPendingWebReload();
+
+  if (outcome === 'succeeded') {
+    memorySameBuildAck = null;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(SAME_BUILD_ACK_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    return 'succeeded';
+  }
+
+  if (pending?.targetVersion) {
+    setSameBuildReloadAck(pending.targetVersion);
+  }
+  return 'unchanged';
 }
 
 /**
@@ -131,6 +331,8 @@ export async function getRuntimeAppVersionInfo(): Promise<RuntimeAppVersionInfo>
 
   runtimeVersionPromise = (async (): Promise<RuntimeAppVersionInfo> => {
     const buildVersion = getBuildAppVersion();
+    const buildId = getBuildId();
+    const builtAt = getBuildTime();
 
     if (isCapacitorApp()) {
       try {
@@ -149,9 +351,12 @@ export async function getRuntimeAppVersionInfo(): Promise<RuntimeAppVersionInfo>
           const resolved: RuntimeAppVersionInfo = {
             version,
             versionCode,
+            buildId,
+            builtAt,
             source: 'capacitor',
           };
           cachedRuntimeVersion = resolved;
+          clearObsoleteUpdateStateForVersion(version);
           return resolved;
         }
       } catch (err) {
@@ -169,9 +374,12 @@ export async function getRuntimeAppVersionInfo(): Promise<RuntimeAppVersionInfo>
           const version = normalizeVersion(rawVer || '') || buildVersion;
           const resolved: RuntimeAppVersionInfo = {
             version,
+            buildId,
+            builtAt,
             source: 'tauri',
           };
           cachedRuntimeVersion = resolved;
+          clearObsoleteUpdateStateForVersion(version);
           return resolved;
         }
       } catch (err) {
@@ -183,9 +391,12 @@ export async function getRuntimeAppVersionInfo(): Promise<RuntimeAppVersionInfo>
 
     const fallback: RuntimeAppVersionInfo = {
       version: buildVersion,
+      buildId,
+      builtAt,
       source: 'build',
     };
     cachedRuntimeVersion = fallback;
+    clearObsoleteUpdateStateForVersion(buildVersion);
     return fallback;
   })();
 
@@ -364,21 +575,56 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
+export async function fetchSameOriginVersionManifest(
+  signal?: AbortSignal
+): Promise<NormalizedVersionManifest | null> {
+  if (typeof window === 'undefined' || isCapacitorApp() || isTauriDesktop()) {
+    return null;
+  }
+  const sameOriginUrl = resolveVersionCheckUrl('/version.json', window.location.origin);
+  if (!sameOriginUrl) return null;
+  try {
+    const raw = await fetchJsonWithTimeout<unknown>(sameOriginUrl, {
+      timeoutMs: Math.min(4000, VERSION_JSON_FETCH_TIMEOUT_MS),
+      accept: 'application/json',
+      externalSignal: signal,
+      sendNoCacheHeaders: true,
+    });
+    return parseVersionJsonManifest(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 读取当前 Service Worker 注册的精确更新状态（区分 waiting 与 installing）
+ */
+export async function getPwaRegistrationUpdateState(): Promise<PwaRegistrationUpdateState> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return { supported: false, hasWaiting: false, hasInstalling: false };
+  }
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) {
+      return { supported: true, hasWaiting: false, hasInstalling: false };
+    }
+    await registration.update().catch(() => {});
+    return {
+      supported: true,
+      hasWaiting: Boolean(registration.waiting),
+      hasInstalling: Boolean(registration.installing),
+    };
+  } catch {
+    return { supported: true, hasWaiting: false, hasInstalling: false };
+  }
+}
+
 /**
  * 触发浏览器 PWA Service Worker 主动检查更新
  */
 export async function checkPWAUpdate(): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
-    return false;
-  }
-  try {
-    const registration = await navigator.serviceWorker.getRegistration();
-    if (!registration) return false;
-    await registration.update();
-    return Boolean(registration.waiting || registration.installing);
-  } catch {
-    return false;
-  }
+  const state = await getPwaRegistrationUpdateState();
+  return state.hasWaiting || state.hasInstalling;
 }
 
 function buildResultFromManifest(params: {
@@ -388,7 +634,7 @@ function buildResultFromManifest(params: {
   os: OperatingSystem;
   assets?: ReleaseAssetMap;
   fallbackReleaseUrl?: string;
-  source: 'version-json' | 'github-release';
+  source: 'version-json' | 'github-release' | 'same-origin';
 }): UpdateCheckResult {
   const assets = params.assets || {};
   const mergedAssets: ReleaseAssetMap = {
@@ -405,21 +651,30 @@ function buildResultFromManifest(params: {
     params.platform === 'capacitor' ||
     (params.platform !== 'tauri' && params.os === 'android');
 
-  const hasNewer = isUpdateAvailable({
-    currentVersion: params.runtimeVersion.version,
-    latestVersion: params.manifest.version,
-    currentVersionCode: params.runtimeVersion.versionCode,
-    latestVersionCode: params.manifest.versionCode,
-    isAndroid,
-  });
+  const hasNewer =
+    params.source === 'same-origin'
+      ? isSameOriginBuildNewer({
+          currentVersion: params.runtimeVersion.version,
+          currentBuildId: params.runtimeVersion.buildId,
+          manifest: params.manifest,
+        })
+      : isUpdateAvailable({
+          currentVersion: params.runtimeVersion.version,
+          latestVersion: params.manifest.version,
+          currentVersionCode: params.runtimeVersion.versionCode,
+          latestVersionCode: params.manifest.versionCode,
+          isAndroid,
+        });
 
   return {
     status: hasNewer ? 'update-available' : 'up-to-date',
     source: params.source,
     currentVersion: params.runtimeVersion.version,
     currentVersionCode: params.runtimeVersion.versionCode,
+    currentBuildId: params.runtimeVersion.buildId,
     latestVersion: params.manifest.version,
     latestVersionCode: params.manifest.versionCode,
+    latestBuildId: params.manifest.buildId,
     releaseUrl: params.manifest.releasePageUrl || params.fallbackReleaseUrl,
     releaseNotes: params.manifest.releaseNotes,
     releaseNotesList: params.manifest.releaseNotesList,
@@ -434,7 +689,7 @@ function buildResultFromManifest(params: {
 }
 
 /**
- * 向 GitHub Releases 最新版本（含其 version.json 产物，或可选 VITE_VERSION_JSON_URL 镜像）查询更新。
+ * 检查更新（融合同源 /version.json 构建检测与 GitHub Releases 最新元数据）。
  * 全流程带防缓存、超时控制与静默容错，绝不抛出未捕获异常阻塞启动。
  */
 export async function checkForAppUpdate(
@@ -453,19 +708,6 @@ export async function checkForAppUpdate(
       isCrossOriginGitHubReleaseDownloadUrl(customVersionJsonUrl, currentOrigin)
   );
 
-  if ((!customVersionJsonUrl || skipCrossOriginGitHubVersionJson) && !hasRepo) {
-    return {
-      status: 'unconfigured',
-      source: 'none',
-      currentVersion: runtimeVersion.version,
-      currentVersionCode: runtimeVersion.versionCode,
-      platform,
-      os,
-      webAppUrl: PUBLIC_WEB_ORIGIN,
-      assets: {},
-    };
-  }
-
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     const offlineMsg = '当前处于离线状态，跳过远端版本检测';
     if (!options?.silent) {
@@ -476,11 +718,59 @@ export async function checkForAppUpdate(
       source: 'none',
       currentVersion: runtimeVersion.version,
       currentVersionCode: runtimeVersion.versionCode,
+      currentBuildId: runtimeVersion.buildId,
       platform,
       os,
       webAppUrl: PUBLIC_WEB_ORIGIN,
       assets: {},
       errorMessage: offlineMsg,
+    };
+  }
+
+  // 0. Web / PWA 优先核验同源 /version.json：若当前托管服务器已发布新 buildId 或新版本号，立即提示刷新获取最新构建
+  const isWebOrPwa = platform === 'web' || platform === 'pwa';
+  let sameOriginManifest: NormalizedVersionManifest | null = null;
+  if (isWebOrPwa) {
+    sameOriginManifest = await fetchSameOriginVersionManifest(signal);
+    if (
+      sameOriginManifest &&
+      isSameOriginBuildNewer({
+        currentVersion: runtimeVersion.version,
+        currentBuildId: runtimeVersion.buildId,
+        manifest: sameOriginManifest,
+      })
+    ) {
+      return buildResultFromManifest({
+        manifest: sameOriginManifest,
+        runtimeVersion,
+        platform,
+        os,
+        source: 'same-origin',
+        fallbackReleaseUrl: hasRepo ? `https://github.com/${repo}/releases/latest` : undefined,
+      });
+    }
+  }
+
+  if ((!customVersionJsonUrl || skipCrossOriginGitHubVersionJson) && !hasRepo) {
+    if (sameOriginManifest) {
+      return buildResultFromManifest({
+        manifest: sameOriginManifest,
+        runtimeVersion,
+        platform,
+        os,
+        source: 'same-origin',
+      });
+    }
+    return {
+      status: 'unconfigured',
+      source: 'none',
+      currentVersion: runtimeVersion.version,
+      currentVersionCode: runtimeVersion.versionCode,
+      currentBuildId: runtimeVersion.buildId,
+      platform,
+      os,
+      webAppUrl: PUBLIC_WEB_ORIGIN,
+      assets: {},
     };
   }
 
@@ -513,6 +803,7 @@ export async function checkForAppUpdate(
           source: 'none',
           currentVersion: runtimeVersion.version,
           currentVersionCode: runtimeVersion.versionCode,
+          currentBuildId: runtimeVersion.buildId,
           platform,
           os,
           webAppUrl: PUBLIC_WEB_ORIGIN,
@@ -531,6 +822,7 @@ export async function checkForAppUpdate(
           source: 'none',
           currentVersion: runtimeVersion.version,
           currentVersionCode: runtimeVersion.versionCode,
+          currentBuildId: runtimeVersion.buildId,
           platform,
           os,
           webAppUrl: PUBLIC_WEB_ORIGIN,
@@ -559,6 +851,7 @@ export async function checkForAppUpdate(
           source: 'github-release',
           currentVersion: runtimeVersion.version,
           currentVersionCode: runtimeVersion.versionCode,
+          currentBuildId: runtimeVersion.buildId,
           latestVersion: runtimeVersion.version,
           releaseUrl: `https://github.com/${repo}/releases`,
           forceUpdate: false,
@@ -655,6 +948,7 @@ export async function checkForAppUpdate(
       source: 'none',
       currentVersion: runtimeVersion.version,
       currentVersionCode: runtimeVersion.versionCode,
+      currentBuildId: runtimeVersion.buildId,
       platform,
       os,
       webAppUrl: PUBLIC_WEB_ORIGIN,
@@ -756,6 +1050,16 @@ export function dispatchAppUpdatePrompt(
 }
 
 export function canAutoShowUpdate(result: UpdateCheckResult, isManual = false): boolean {
+  if (
+    !isManual &&
+    result.status === 'update-available' &&
+    result.latestVersion &&
+    result.source !== 'same-origin' &&
+    isSuppressedAfterSameBuildReload(result.latestVersion)
+  ) {
+    return false;
+  }
+
   return shouldAutoPresentUpdatePrompt({
     result,
     isManual,

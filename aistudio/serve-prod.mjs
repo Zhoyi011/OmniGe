@@ -42,6 +42,7 @@ const MIME_TYPES = {
 
 const NO_CACHE_FILES = new Set([
   '/index.html',
+  '/version.json',
   '/sw.js',
   '/registerSW.js',
   '/manifest.webmanifest',

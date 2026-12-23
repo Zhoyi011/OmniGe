@@ -27,6 +27,7 @@ import {
   resolveWatchPartyUrl,
 } from '../../utils/watchPartyParser';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
+import { isTrustedPostMessageOrigin } from '../../utils/originSecurity';
 import type { VoiceWatchPartyState, WatchControlMode } from '../../services/voiceTypes';
 
 interface WatchPartyErrorBoundaryProps {
@@ -352,8 +353,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
     const handleMessage = (event: MessageEvent) => {
       if (watchParty.platform === 'youtube') {
         if (
-          !event.origin.includes('youtube.com') &&
-          !event.origin.includes('youtube-nocookie.com')
+          !isTrustedPostMessageOrigin(event.origin, ['youtube.com', 'youtube-nocookie.com'])
         ) {
           return;
         }
@@ -379,7 +379,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
           // ignore non-JSON message
         }
       } else if (watchParty.platform === 'bilibili') {
-        if (!event.origin.includes('bilibili.com')) return;
+        if (!isTrustedPostMessageOrigin(event.origin, ['bilibili.com'])) return;
         try {
           const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
           if (data && (data.type === 'error' || data.event === 'error')) {

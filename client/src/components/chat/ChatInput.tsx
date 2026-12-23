@@ -9,7 +9,7 @@ import type { Persona } from '../../services/api';
 import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import toast from 'react-hot-toast';
-import { Gift, Music2, Send, Mic, Loader2, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon } from 'lucide-react';
+import { Gift, Music2, Send, Mic, Loader2, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon, Code2 } from 'lucide-react';
 import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
 import { type RoomAiMember } from '../../services/groupAiService';
@@ -31,6 +31,7 @@ interface ChatInputProps {
   onSendAudio?: (audioBlob: Blob, duration: number) => Promise<void>;
   onSendImage?: (file: File) => Promise<void>;
   onOpenMusicSearch?: () => void;
+  onOpenCodeUpload?: () => void;
   disabled?: boolean;
   placeholder?: string;
   roomId?: string | null;
@@ -85,6 +86,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onSendAudio,
   onSendImage,
   onOpenMusicSearch,
+  onOpenCodeUpload,
   disabled = false, 
   placeholder,
   roomId,
@@ -678,6 +680,19 @@ const ChatInput: React.FC<ChatInputProps> = ({
         ]
       : []),
     { icon: <Music2 className="w-4 h-4" />, label: '分享音乐 / 链接', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
+    ...(onOpenCodeUpload
+      ? [
+          {
+            icon: <Code2 className="w-4 h-4" />,
+            label: '上传代码文件',
+            onClick: () => {
+              setShowMoreMenu(false);
+              onOpenCodeUpload();
+            },
+            color: 'from-emerald-500 to-teal-500',
+          },
+        ]
+      : []),
     { icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
   ];
 
@@ -991,6 +1006,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
                             <span className="text-[11px] font-medium whitespace-nowrap">
                               {isUploadingImage ? '上传中' : '发送图片'}
                             </span>
+                          </button>
+                        )}
+                        {onOpenCodeUpload && (
+                          <button
+                            onClick={() => {
+                              setShowMoreMenu(false);
+                              onOpenCodeUpload();
+                            }}
+                            className="flex flex-col items-center justify-center gap-1 p-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 transition border border-emerald-200/50 dark:border-emerald-700/30"
+                          >
+                            <Code2 className="w-5 h-5 text-emerald-500" />
+                            <span className="text-[11px] font-medium whitespace-nowrap">上传代码</span>
                           </button>
                         )}
                       </div>

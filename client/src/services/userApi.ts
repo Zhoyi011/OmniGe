@@ -4,6 +4,7 @@
 import type { User, UserSettings } from './api';
 import { getFastAuthUser, isSupabaseConfigured, mapSupabaseUserToAppUser, supabase } from '../lib/supabase';
 import { maskSecretKey } from '../utils/chatHelpers';
+import { mapUsernameDbError, validateUsername } from '../utils/usernameHelpers';
 
 export interface UpdateProfilePayload {
   username?: string;
@@ -191,7 +192,13 @@ export const userApi = {
     const authUser = await requireAuthUser();
     const updates: Record<string, unknown> = {};
 
-    if (payload.username !== undefined) updates.username = payload.username.trim();
+    if (payload.username !== undefined) {
+      const check = validateUsername(payload.username);
+      if (!check.valid) {
+        throw new Error(check.error || '用户名格式不正确');
+      }
+      updates.username = payload.username.trim();
+    }
     if (payload.displayName !== undefined) updates.display_name = payload.displayName.trim();
     if (payload.birthday !== undefined) updates.birthday = payload.birthday || null;
     if (payload.zodiac !== undefined) updates.zodiac = payload.zodiac;
@@ -237,7 +244,11 @@ export const userApi = {
       }
     }
 
-    if (error) throw error;
+    if (error) {
+      const mapped = mapUsernameDbError(error);
+      if (mapped) throw new Error(mapped);
+      throw error;
+    }
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'user' } }));
 
     return {

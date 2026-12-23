@@ -51,6 +51,7 @@ import {
   upsertTrackIntoQueue,
   type ResolvedEmbedConfig,
 } from '../utils/musicPlayerHelpers';
+import { isTrustedPostMessageOrigin } from '../utils/originSecurity';
 import {
   cyclePipTierPreference as rotatePipTierPreference,
   isWebPipDebugEnabled,
@@ -1004,10 +1005,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (!currentTrack || currentTrack.platform !== 'youtube') return;
 
     const handleMessage = (event: MessageEvent) => {
-      if (
-        !event.origin.includes('youtube.com') &&
-        !event.origin.includes('youtube-nocookie.com')
-      ) {
+      if (!isTrustedPostMessageOrigin(event.origin, ['youtube.com', 'youtube-nocookie.com'])) {
         return;
       }
       try {

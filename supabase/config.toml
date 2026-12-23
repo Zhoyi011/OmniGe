@@ -1,0 +1,6 @@
+# supabase/config.toml
+# 显式关闭 auth-username 的网关 JWT 校验：该接口供未登录用户输入用户名登录与注册查重使用
+# 注意：函数内部自行执行参数校验、防账号枚举与双重频率限制（IP + 用户名）
+
+[functions.auth-username]
+verify_jwt = false

@@ -1,20 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  PENDING_WEB_RELOAD_TTL_MS,
+  SAME_BUILD_RELOAD_SUPPRESS_MS,
   buildCacheBustedUrl,
   compareSemver,
   computeVersionCodeFromSemver,
+  evaluatePendingWebReload,
   extractGitHubRepoFromUrl,
+  formatDisplayVersion,
   isCrossOriginGitHubReleaseDownloadUrl,
+  isSameOriginBuildNewer,
   isUpdateAvailable,
   normalizeReleaseNotes,
+  parsePendingWebReloadStorage,
+  parseSameBuildReloadAck,
   parseSemver,
   parseSkippedVersionsStorage,
   parseSnoozedVersionsStorage,
   parseVersionJsonManifest,
+  pruneObsoleteSkippedVersions,
+  pruneObsoleteSnoozedVersions,
   resolvePlatformUpdateAction,
   resolveVersionCheckUrl,
   shouldAutoPresentUpdatePrompt,
+  shouldSuppressSameBuildReload,
+  stripRefreshParamFromUrl,
 } from './appUpdateHelpers.ts';
 
 test('compareSemver accurately handles multi-digit numbers and SemVer 2.0.0 prereleases', () => {
@@ -353,4 +364,196 @@ test('extractGitHubRepoFromUrl, resolveVersionCheckUrl, and isCrossOriginGitHubR
     false
   );
 });
+
+test('formatDisplayVersion and parseVersionJsonManifest handle buildId and builtAt metadata', () => {
+  assert.equal(formatDisplayVersion('1.2.3'), 'v1.2.3');
+  assert.equal(formatDisplayVersion('v1.2.3'), 'v1.2.3');
+  assert.equal(formatDisplayVersion('  V2.0.0  '), 'v2.0.0');
+  assert.equal(formatDisplayVersion(''), '');
+
+  const manifest = parseVersionJsonManifest({
+    version: '1.1.2',
+    buildId: '1.1.2-m1abc2',
+    builtAt: '2026-12-23T03:00:00.000Z',
+  });
+  assert.ok(manifest);
+  assert.equal(manifest.buildId, '1.1.2-m1abc2');
+  assert.equal(manifest.builtAt, '2026-12-23T03:00:00.000Z');
+});
+
+test('isSameOriginBuildNewer compares semver first and falls back to buildId changes', () => {
+  assert.equal(
+    isSameOriginBuildNewer({
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-aaa',
+      manifest: { version: '1.1.0', buildId: '1.1.0-bbb' },
+    }),
+    true
+  );
+  assert.equal(
+    isSameOriginBuildNewer({
+      currentVersion: '1.2.0',
+      currentBuildId: '1.2.0-aaa',
+      manifest: { version: '1.1.0', buildId: '1.1.0-bbb' },
+    }),
+    false
+  );
+  assert.equal(
+    isSameOriginBuildNewer({
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-aaa',
+      manifest: { version: '1.0.0', buildId: '1.0.0-bbb' },
+    }),
+    true
+  );
+  assert.equal(
+    isSameOriginBuildNewer({
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-aaa',
+      manifest: { version: '1.0.0', buildId: '1.0.0-aaa' },
+    }),
+    false
+  );
+  assert.equal(
+    isSameOriginBuildNewer({
+      currentVersion: '1.0.0',
+      manifest: { version: '1.0.0' },
+    }),
+    false
+  );
+});
+
+test('pending web reload evaluation and same-build suppression prevent infinite popup loops', () => {
+  const now = 1_700_000_000_000;
+  const raw = JSON.stringify({
+    targetVersion: 'v1.1.2',
+    previousVersion: 'v1.0.0',
+    previousBuildId: '1.0.0-old',
+    createdAt: now - 5_000,
+  });
+
+  const parsed = parsePendingWebReloadStorage(raw, now);
+  assert.ok(parsed);
+  assert.equal(parsed.targetVersion, '1.1.2');
+  assert.equal(parsed.previousVersion, '1.0.0');
+
+  // 过期记录自动丢弃
+  assert.equal(parsePendingWebReloadStorage(raw, now + PENDING_WEB_RELOAD_TTL_MS + 1000), null);
+
+  assert.equal(
+    evaluatePendingWebReload({ pending: null, currentVersion: '1.0.0' }),
+    'none'
+  );
+  // 版本号追平目标版本 -> succeeded
+  assert.equal(
+    evaluatePendingWebReload({
+      pending: parsed,
+      currentVersion: '1.1.2',
+      currentBuildId: '1.1.2-new',
+    }),
+    'succeeded'
+  );
+  // 版本号未变但 buildId 已更换 -> 新构建已接管
+  assert.equal(
+    evaluatePendingWebReload({
+      pending: parsed,
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-new',
+    }),
+    'succeeded'
+  );
+  // 刷新后版本和 buildId 都未变 -> unchanged
+  assert.equal(
+    evaluatePendingWebReload({
+      pending: parsed,
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-old',
+    }),
+    'unchanged'
+  );
+
+  // 同构建抑制检查
+  const ackRaw = JSON.stringify({
+    targetVersion: 'v1.1.2',
+    currentVersion: 'v1.0.0',
+    currentBuildId: '1.0.0-old',
+    acknowledgedAt: now - 10_000,
+  });
+  const ack = parseSameBuildReloadAck(ackRaw, now);
+  assert.ok(ack);
+  assert.equal(
+    shouldSuppressSameBuildReload({
+      ack,
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-old',
+      latestVersion: '1.1.2',
+      now,
+    }),
+    true
+  );
+  // 新版本发布后不再抑制
+  assert.equal(
+    shouldSuppressSameBuildReload({
+      ack,
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-old',
+      latestVersion: '1.1.3',
+      now,
+    }),
+    false
+  );
+  // 构建已变更后不再抑制
+  assert.equal(
+    shouldSuppressSameBuildReload({
+      ack,
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-new',
+      latestVersion: '1.1.2',
+      now,
+    }),
+    false
+  );
+  // 超过冷却时长后不再抑制
+  assert.equal(
+    shouldSuppressSameBuildReload({
+      ack,
+      currentVersion: '1.0.0',
+      currentBuildId: '1.0.0-old',
+      latestVersion: '1.1.2',
+      now: now + SAME_BUILD_RELOAD_SUPPRESS_MS + 1000,
+    }),
+    false
+  );
+});
+
+test('pruneObsoleteSkippedVersions, pruneObsoleteSnoozedVersions, and stripRefreshParamFromUrl clean stale state', () => {
+  const now = 1_700_000_000_000;
+  assert.deepEqual(
+    pruneObsoleteSkippedVersions(['v1.0.0', '1.1.0', '1.1.2', '1.2.0'], '1.1.2'),
+    ['1.2.0']
+  );
+  assert.deepEqual(
+    pruneObsoleteSnoozedVersions(
+      {
+        '1.0.0': now + 60_000,
+        '1.1.2': now + 60_000,
+        '1.2.0': now + 60_000,
+        '1.3.0': now - 1000,
+      },
+      '1.1.2',
+      now
+    ),
+    { '1.2.0': now + 60_000 }
+  );
+
+  assert.equal(
+    stripRefreshParamFromUrl('https://omnige.ai.studio/chat?room=1&_refresh=12345#bottom'),
+    'https://omnige.ai.studio/chat?room=1#bottom'
+  );
+  assert.equal(
+    stripRefreshParamFromUrl('https://omnige.ai.studio/chat?room=1'),
+    'https://omnige.ai.studio/chat?room=1'
+  );
+});
+
 

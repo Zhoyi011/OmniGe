@@ -21,7 +21,10 @@ import {
   UPDATE_PROMPT_EVENT,
   canAutoShowUpdate,
   checkForAppUpdate,
-  checkPWAUpdate,
+  consumePendingWebReloadOnBoot,
+  getCurrentAppVersion,
+  getPwaRegistrationUpdateState,
+  markPendingWebReload,
   resolvePlatformUpdateAction,
   skipUpdateVersion,
   snoozeUpdateVersion,
@@ -97,23 +100,22 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
     if (action.kind === 'web-reload') {
       setReloading(true);
+      markPendingWebReload({
+        version: updateInfo.latestVersion,
+        buildId: updateInfo.latestBuildId,
+      });
       try {
-        // 若存在等待激活的 PWA Service Worker，交由 PWAUpdateManager 激活并刷新
-        const hasPwaPending = await checkPWAUpdate();
-        if (hasPwaPending) {
+        // 仅当 Service Worker 已处于 waiting 状态时交由 PWAUpdateManager 执行 skipWaiting 激活，
+        // 避免仅有 installing 时派发事件后页面无限卡住。
+        const pwaState = await getPwaRegistrationUpdateState();
+        if (pwaState.hasWaiting) {
           window.dispatchEvent(new CustomEvent('pwa-apply-update'));
           return;
         }
       } catch {
         // fall through to reload
       }
-      try {
-        const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set('_refresh', String(Date.now()));
-        window.location.replace(nextUrl.toString());
-      } catch {
-        window.location.reload();
-      }
+      window.location.reload();
       return;
     }
 
@@ -163,7 +165,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   }, [isForce, updateInfo, onSkipVersion, onClose]);
 
   const latestVersion = updateInfo?.latestVersion || '';
-  const currentVersion = updateInfo?.currentVersion || '1.0.0';
+  const currentVersion = updateInfo?.currentVersion || getCurrentAppVersion();
   const notesList = updateInfo?.releaseNotesList || [];
   const rawNotes = updateInfo?.releaseNotes?.trim() || '';
   const showAndroidCodes =
@@ -406,6 +408,8 @@ export const AppUpdateManager: React.FC = () => {
   useEffect(() => {
     if (hasAutoCheckedRef.current) return undefined;
     hasAutoCheckedRef.current = true;
+
+    consumePendingWebReloadOnBoot();
 
     const controller = new AbortController();
     const timerId = window.setTimeout(() => {

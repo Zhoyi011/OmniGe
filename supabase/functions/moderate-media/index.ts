@@ -125,6 +125,118 @@ function isValidOmnigePublicId(publicId: string): boolean {
   return /^[a-zA-Z0-9/_-]+$/.test(publicId) && !publicId.includes('..');
 }
 
+function extractCloudinaryPublicIdFromUrl(rawUrl: string, expectedCloudName: string): string {
+  if (!isAllowedCloudinaryUrl(rawUrl, expectedCloudName)) return '';
+  try {
+    const parsed = new URL(rawUrl);
+    const marker = '/upload/';
+    const idx = parsed.pathname.indexOf(marker);
+    if (idx === -1) return '';
+    let rest = parsed.pathname.slice(idx + marker.length);
+    // 跳过可能存在的转换参数段，直接定位到版本号或 omnige/ 目录
+    const omnigeIdx = rest.indexOf('omnige/');
+    if (omnigeIdx === -1) return '';
+    rest = rest.slice(omnigeIdx);
+    const dotIdx = rest.lastIndexOf('.');
+    if (dotIdx > 0) {
+      rest = rest.slice(0, dotIdx);
+    }
+    const decoded = decodeURIComponent(rest);
+    return isValidOmnigePublicId(decoded) ? decoded : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractOwnedPublicIds(
+  targetRow: Record<string, unknown>,
+  expectedCloudName: string
+): Set<string> {
+  const owned = new Set<string>();
+  const addId = (val: unknown) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (isValidOmnigePublicId(trimmed)) owned.add(trimmed);
+    }
+  };
+  const addUrl = (val: unknown) => {
+    if (typeof val === 'string') {
+      const pid = extractCloudinaryPublicIdFromUrl(val.trim(), expectedCloudName);
+      if (pid) owned.add(pid);
+    }
+  };
+
+  if (Array.isArray(targetRow.media_public_ids)) {
+    for (const id of targetRow.media_public_ids) addId(id);
+  }
+  if (Array.isArray(targetRow.images)) {
+    for (const url of targetRow.images) addUrl(url);
+  }
+  if (Array.isArray(targetRow.image_items)) {
+    for (const item of targetRow.image_items) {
+      if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        addId(rec.publicId);
+        addId(rec.public_id);
+        addUrl(rec.url);
+      }
+    }
+  }
+  if (targetRow.metadata && typeof targetRow.metadata === 'object') {
+    const meta = targetRow.metadata as Record<string, unknown>;
+    addId(meta.imagePublicId);
+    addId(meta.image_public_id);
+    addUrl(meta.imageUrl);
+    addUrl(meta.image_url);
+  }
+  if (targetRow.moderation_meta && typeof targetRow.moderation_meta === 'object') {
+    const modMeta = targetRow.moderation_meta as Record<string, unknown>;
+    if (Array.isArray(modMeta.imageItems)) {
+      for (const item of modMeta.imageItems) {
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          addId(rec.publicId);
+          addUrl(rec.url);
+        }
+      }
+    }
+  }
+  addUrl(targetRow.emoji_url);
+
+  // 兼容旧版 ai_messages 将图片 JSON 存在 content 字段的场景
+  if (typeof targetRow.content === 'string') {
+    const trimmed = targetRow.content.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        addId(parsed.imagePublicId);
+        addUrl(parsed.imageUrl);
+      } catch {
+        // ignore non-JSON content
+      }
+    }
+  }
+
+  return owned;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 10000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function evaluateSightengineDecision(payload: SightengineResponse): {
   status: ModerationStatus;
   reason?: string;
@@ -211,10 +323,14 @@ async function destroyCloudinaryImage(
   form.append('api_key', apiKey);
   form.append('signature', signature);
 
-  const resp = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
-    method: 'POST',
-    body: form,
-  });
+  const resp = await fetchWithTimeout(
+    `https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`,
+    {
+      method: 'POST',
+      body: form,
+    },
+    10000
+  );
   if (!resp.ok) {
     console.error('[moderate-media] cloudinary destroy failed:', resp.status, await resp.text());
     return false;
@@ -315,11 +431,31 @@ Deno.serve(async (req: Request) => {
   const cloudApiKey = Deno.env.get('CLOUDINARY_API_KEY') || '';
   const cloudApiSecret = Deno.env.get('CLOUDINARY_API_SECRET') || '';
 
-  // 校验所有 URL 均来自允许的 Cloudinary 域名
+  // 校验所有 URL 均来自允许的 Cloudinary 域名，且仅允许处置属于当前目标记录的资源 ID
+  const ownedPublicIds = extractOwnedPublicIds(targetRow as Record<string, unknown>, cloudName);
+  const sanitizedItems: IncomingMediaItem[] = [];
   for (const item of rawItems) {
     if (!item?.url || !isAllowedCloudinaryUrl(item.url, cloudName)) {
       return respond({ success: false, error: 'Unsupported media host' }, 400);
     }
+    const candidateId = typeof item.publicId === 'string' ? item.publicId.trim() : '';
+    const derivedId = extractCloudinaryPublicIdFromUrl(item.url, cloudName);
+    const verifiedPublicId =
+      candidateId && isValidOmnigePublicId(candidateId) && ownedPublicIds.has(candidateId)
+        ? candidateId
+        : derivedId && ownedPublicIds.has(derivedId)
+        ? derivedId
+        : '';
+    if (candidateId && !verifiedPublicId) {
+      console.warn('[moderate-media] rejected unowned publicId on target record:', {
+        targetType,
+        targetId,
+      });
+    }
+    sanitizedItems.push({
+      url: item.url,
+      ...(verifiedPublicId ? { publicId: verifiedPublicId } : {}),
+    });
   }
 
   const persistTargetModeration = async (
@@ -429,7 +565,7 @@ Deno.serve(async (req: Request) => {
       itemCount: rawItems.length,
     });
 
-    const safeItems = rawItems.map((item) => ({
+    const safeItems = sanitizedItems.map((item) => ({
       url: item.url,
       publicId: item.publicId || '',
       status: 'safe' as ModerationStatus,
@@ -486,7 +622,7 @@ Deno.serve(async (req: Request) => {
   let anyBlocked = false;
   let blockedReason = '';
 
-  for (const item of rawItems) {
+  for (const item of sanitizedItems) {
     try {
       const apiUrl = new URL('https://api.sightengine.com/1.0/check.json');
       apiUrl.searchParams.set('models', 'nudity-2.1,gore-2.0');
@@ -494,7 +630,7 @@ Deno.serve(async (req: Request) => {
       apiUrl.searchParams.set('api_user', sightengineUser);
       apiUrl.searchParams.set('api_secret', sightengineSecret);
 
-      const resp = await fetch(apiUrl.toString(), { method: 'GET' });
+      const resp = await fetchWithTimeout(apiUrl.toString(), { method: 'GET' }, 10000);
       const data = (await resp.json()) as SightengineResponse;
 
       if (!resp.ok || data.status !== 'success') {
@@ -520,7 +656,7 @@ Deno.serve(async (req: Request) => {
       if (decision.status === 'blocked') {
         anyBlocked = true;
         blockedReason = blockedReason || decision.reason || '图片涉嫌严重违规';
-        if (item.publicId) {
+        if (item.publicId && ownedPublicIds.has(item.publicId)) {
           cloudinaryDeleted = await destroyCloudinaryImage(
             item.publicId,
             cloudName,

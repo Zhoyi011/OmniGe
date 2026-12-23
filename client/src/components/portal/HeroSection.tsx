@@ -30,6 +30,7 @@ export interface HeroFeaturedPersona {
 interface HeroSectionProps {
   userInfo: User | null;
   personas: Persona[];
+  version?: string;
   heroBadge?: string;
   slogan?: string;
   subSlogan?: string;
@@ -45,6 +46,7 @@ interface HeroSectionProps {
 export const HeroSection: React.FC<HeroSectionProps> = ({
   userInfo,
   personas,
+  version,
   heroBadge,
   slogan,
   subSlogan,
@@ -83,9 +85,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       <div className="max-w-6xl mx-auto flex flex-col lg:flex-row items-center justify-between gap-12">
         {/* Left Column: Brand Positioning & CTAs */}
         <div className="flex-1 text-center lg:text-left space-y-6">
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 tracking-wide">
+          <div className="inline-flex items-center justify-center lg:justify-start flex-wrap gap-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 tracking-wide">
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>{displayBadge}</span>
+            {version && (
+              <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300 tabular-nums opacity-90">
+                · {version}
+              </span>
+            )}
           </div>
 
           <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15] [text-wrap:balance]">

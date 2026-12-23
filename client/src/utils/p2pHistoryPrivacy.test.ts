@@ -125,6 +125,45 @@ describe('p2pHistoryPrivacy - single-shot backfill packet', () => {
     assert.equal('personaId' in msg, false);
     assert.equal('senderAvatar' in msg, false);
   });
+
+  it('blocks protocol-relative, backslash, and control-char URLs and normalizes invalid createdAt', () => {
+    const clean = sanitizeMessageForAnonymousWire({
+      id: 'm-sec-1',
+      content: 'test',
+      senderName: '乙',
+      createdAt: 'not-a-real-date',
+      emojiUrl: '//evil.example/tracker.png',
+      audioUrl: '/\\evil.example/audio.mp3',
+      mediaUrls: [
+        '//evil.example/a.jpg',
+        'https://cdn.example.com/ok.png\r\nInjected',
+        '/uploads/safe.webp',
+        'https://cdn.example.com/valid.jpg',
+      ],
+    });
+    assert.ok(clean);
+    assert.equal(clean.emojiUrl, undefined);
+    assert.equal(clean.audioUrl, undefined);
+    assert.deepEqual(clean.mediaUrls, ['/uploads/safe.webp', 'https://cdn.example.com/valid.jpg']);
+    assert.ok(Number.isFinite(Date.parse(clean.createdAt)));
+  });
+
+  it('enforces maxBytes cap on incoming backfill packets', () => {
+    const oversizedIncoming = {
+      v: 2,
+      eventId: 'evt_big',
+      packetId: 'pkt_big',
+      messages: Array.from({ length: 30 }, (_, i) => ({
+        id: `big-${i}`,
+        content: 'A'.repeat(200),
+        senderName: '甲',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      })),
+    };
+    const validated = validateIncomingBackfillPacket(oversizedIncoming, { maxBytes: 2048 });
+    assert.ok(validated);
+    assert.ok(validated.messages.length > 0 && validated.messages.length < 30);
+  });
 });
 
 describe('p2pHistoryPrivacy - opaque tokens and single-account dedup keys', () => {

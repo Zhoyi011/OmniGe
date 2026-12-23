@@ -6,6 +6,8 @@ import toast from 'react-hot-toast';
 import BirthdayPicker from '../common/BirthdayPicker';
 import { formatLocalDateISO } from '../../utils/zodiacHelpers';
 import { useI18n } from '../../i18n/I18nContext';
+import { checkUsernameAvailability } from '../../lib/supabase';
+import { filterUsernameInput, validateUsername } from '../../utils/usernameHelpers';
 
 interface OnboardingProfileProps {
   onComplete: (data: { username: string; displayName: string; birthday: string | null }) => void;
@@ -18,57 +20,82 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
   const [birthday, setBirthday] = useState<Date | null>(null);
   const [loading, setLoading] = useState(false);
   const [usernameError, setUsernameError] = useState('');
-  const [checkingUsername, setCheckingUsername] = useState(false);
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
+  const checkTimerRef = React.useRef<number | null>(null);
 
-  const checkUsername = async (value: string) => {
-    if (value.length < 3) {
-      setUsernameError('用户名至少3个字符');
-      return false;
-    }
-    if (value.length > 20) {
-      setUsernameError('用户名最多20个字符');
-      return false;
-    }
-    if (!/^[a-zA-Z0-9_\u4e00-\u9fa5]+$/.test(value)) {
-      setUsernameError('用户名只能包含字母、数字、下划线和中文字符');
-      return false;
+  React.useEffect(() => {
+    return () => {
+      if (checkTimerRef.current !== null) {
+        window.clearTimeout(checkTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const filtered = filterUsernameInput(e.target.value);
+    const nextValue = filtered.sanitized;
+    setUsername(nextValue);
+
+    if (checkTimerRef.current !== null) {
+      window.clearTimeout(checkTimerRef.current);
+      checkTimerRef.current = null;
     }
 
-    setCheckingUsername(false);
+    if (filtered.hasInvalid) {
+      setUsernameError(filtered.reason || '仅允许英文字母、数字及 . _ - 符号');
+      setUsernameStatus('idle');
+      return;
+    }
+
+    const validation = validateUsername(nextValue);
+    if (!validation.valid) {
+      setUsernameError(nextValue ? validation.error || '' : '');
+      setUsernameStatus('idle');
+      return;
+    }
+
     setUsernameError('');
-    return true;
-  };
-
-  const handleUsernameChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value.trim();
-    setUsername(value);
-    if (value.length >= 3) {
-      await checkUsername(value);
-    } else {
-      setUsernameError('');
-    }
+    setUsernameStatus('checking');
+    checkTimerRef.current = window.setTimeout(() => {
+      void checkUsernameAvailability(nextValue).then((res) => {
+        if (!res.valid || (!res.checkSkipped && !res.available)) {
+          setUsernameStatus('taken');
+          setUsernameError(res.error || '该用户名已被占用，请更换其他用户名');
+          return;
+        }
+        setUsernameStatus(res.checkSkipped ? 'idle' : 'available');
+        setUsernameError('');
+      });
+    }, 350);
   };
 
   const handleSubmit = async () => {
-    if (!username) {
-      toast.error('请填写用户名');
+    const validation = validateUsername(username);
+    if (!validation.valid) {
+      const msg = validation.error || '请填写合法的用户名';
+      setUsernameError(msg);
+      toast.error(msg);
       return;
     }
-    if (usernameError) {
-      toast.error(usernameError);
-      return;
-    }
-    if (username.length < 3) {
-      toast.error('用户名至少3个字符');
+    if (usernameStatus === 'taken') {
+      toast.error(usernameError || '该用户名已被占用，请更换其他用户名');
       return;
     }
 
     setLoading(true);
     try {
+      const availability = await checkUsernameAvailability(username);
+      if (!availability.valid || (!availability.checkSkipped && !availability.available)) {
+        const msg = availability.error || '该用户名已被占用，请更换其他用户名';
+        setUsernameStatus('taken');
+        setUsernameError(msg);
+        toast.error(msg);
+        return;
+      }
       toast.success(t('common.success', '信息保存成功！'));
       onComplete({
-        username,
-        displayName,
+        username: username.trim(),
+        displayName: displayName.trim(),
         birthday: birthday ? formatLocalDateISO(birthday) : null,
       });
     } finally {
@@ -96,34 +123,45 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
           
           {/* 表单 */}
           <div className="p-6 space-y-5">
-            {/* 用户名（不可更改） */}
+            {/* 用户名（用于登录与唯一标识） */}
             <div>
               <label className="block text-sm font-medium text-white mb-1">
                 用户名 <span className="text-red-300">*</span>
-                <span className="text-white/60 text-xs ml-2">（注册后不可更改）</span>
+                <span className="text-white/60 text-xs ml-2">（3-20 位字母、数字或 . _ -）</span>
               </label>
               <input
                 type="text"
                 value={username}
                 onChange={handleUsernameChange}
-                placeholder="3-20个字符，字母/数字/下划线"
+                placeholder="例如：star_rider.01"
+                maxLength={20}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className={`w-full px-4 py-2.5 rounded-xl bg-white/20 border ${
-                  usernameError ? 'border-red-400' : 'border-white/30'
+                  usernameError
+                    ? 'border-red-400'
+                    : usernameStatus === 'available'
+                    ? 'border-emerald-300'
+                    : 'border-white/30'
                 } text-white placeholder-white/50 focus:outline-none focus:ring-2 focus:ring-white/50 transition`}
-                autoComplete="off"
+                autoComplete="username"
               />
               {usernameError && (
-                <p className="text-xs text-red-300 mt-1">{usernameError}</p>
+                <p className="text-xs text-red-200 mt-1">{usernameError}</p>
               )}
-              {checkingUsername && (
-                <p className="text-xs text-white/60 mt-1">检查中...</p>
+              {!usernameError && usernameStatus === 'checking' && (
+                <p className="text-xs text-white/70 mt-1">检查用户名是否可用...</p>
+              )}
+              {!usernameError && usernameStatus === 'available' && (
+                <p className="text-xs text-emerald-200 mt-1">该用户名可以使用</p>
               )}
             </div>
             
             {/* 昵称（可选） */}
             <div>
               <label className="block text-sm font-medium text-white mb-1">
-                昵称 <span className="text-white/60 text-xs">（可选，显示在头像旁）</span>
+                昵称 <span className="text-white/60 text-xs">（可选，支持中文与个性符号）</span>
               </label>
               <input
                 type="text"
@@ -152,7 +190,7 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
             <motion.button
               whileTap={{ scale: 0.98 }}
               onClick={handleSubmit}
-              disabled={loading || !!usernameError || username.length < 3}
+              disabled={loading || !!usernameError || usernameStatus === 'checking' || usernameStatus === 'taken' || username.length < 3}
               className="w-full py-3 mt-4 bg-gradient-to-r from-purple-500 to-pink-500 text-white font-semibold rounded-xl hover:from-purple-600 hover:to-pink-600 transition disabled:opacity-50 disabled:cursor-not-allowed shadow-lg"
             >
               {loading ? '保存中...' : '🎉 开始旅程 →'}
@@ -162,7 +200,7 @@ const OnboardingProfile: React.FC<OnboardingProfileProps> = ({ onComplete }) => 
           {/* 提示 */}
           <div className="bg-white/5 px-6 py-3">
             <p className="text-white/60 text-xs text-center">
-              用户名将作为你的唯一标识，之后无法修改，请慎重填写
+              用户名将作为你的唯一登录标识（不区分大小写），后续可在设置中修改
             </p>
           </div>
         </div>

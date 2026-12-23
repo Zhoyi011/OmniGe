@@ -101,12 +101,27 @@ export function toDayOnlyIso(iso: string | null | undefined): string | null {
   return new Date(parsed).toISOString().slice(0, 10);
 }
 
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function isValidUrlScheme(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('/')) return true;
-  return /^https?:\/\//i.test(trimmed);
+  if (!trimmed || hasControlChars(trimmed)) return false;
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 function sanitizeMediaUrls(raw: unknown): string[] | undefined {
@@ -133,7 +148,10 @@ export function sanitizeMessageForAnonymousWire(
   if (!id || id.startsWith('temp_')) return null;
 
   const createdAtRaw = typeof raw.createdAt === 'string' ? raw.createdAt.trim() : '';
-  const createdAt = createdAtRaw || new Date().toISOString();
+  const createdAtParsed = createdAtRaw ? Date.parse(createdAtRaw) : Number.NaN;
+  const createdAt = Number.isFinite(createdAtParsed)
+    ? new Date(createdAtParsed).toISOString()
+    : new Date().toISOString();
   const senderNameRaw = typeof raw.senderName === 'string' ? raw.senderName.trim() : '';
 
   const sanitized: AnonymousWireMessage = {
@@ -233,7 +251,7 @@ export function buildAnonymousBackfillPacket(
 
 export function validateIncomingBackfillPacket(
   payload: unknown,
-  options?: { maxMessages?: number }
+  options?: { maxMessages?: number; maxBytes?: number }
 ): AnonymousBackfillPacket | null {
   if (!payload || typeof payload !== 'object') return null;
   const obj = payload as Record<string, unknown>;
@@ -242,15 +260,24 @@ export function validateIncomingBackfillPacket(
   if (!eventId || !packetId || !Array.isArray(obj.messages)) return null;
 
   const maxMessages = Math.max(1, options?.maxMessages ?? MAX_BACKFILL_PACKET_MESSAGES);
+  const maxBytes = Math.max(2048, options?.maxBytes ?? MAX_BACKFILL_PACKET_BYTES);
   const messages: AnonymousWireMessage[] = [];
   const seenIds = new Set<string>();
+  let currentBytes = 128;
+
   for (const item of obj.messages) {
     if (messages.length >= maxMessages) break;
     if (!item || typeof item !== 'object') continue;
     const clean = sanitizeMessageForAnonymousWire(item as Record<string, unknown>);
     if (!clean || seenIds.has(clean.id)) continue;
+    const msgBytes = estimateUtf8Bytes(JSON.stringify(clean)) + 2;
+    if (currentBytes + msgBytes > maxBytes) {
+      if (messages.length === 0) continue;
+      break;
+    }
     seenIds.add(clean.id);
     messages.push(clean);
+    currentBytes += msgBytes;
   }
 
   if (messages.length === 0) return null;

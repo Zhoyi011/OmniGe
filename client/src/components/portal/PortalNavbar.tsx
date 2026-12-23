@@ -20,6 +20,7 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
   unreadCount = 0,
   onOpenAdmin,
   onOpenMailbox,
+  version,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -57,6 +58,11 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
           <span className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap shrink-0">
             {t('common.appName')}
           </span>
+          {version && (
+            <span className="hidden sm:inline-block font-mono text-[11px] font-semibold text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap shrink-0 opacity-85">
+              {version}
+            </span>
+          )}
         </button>
 
         {/* Zone 2: Center Nav Links */}

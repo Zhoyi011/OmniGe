@@ -25,6 +25,7 @@ import {
   type ClientLogRouteSnapshot,
   type ClientLogUploadPayload,
 } from './clientLogHelpers';
+import { registerClientLogSink } from './clientLogBridge';
 
 const STORAGE_KEY = 'omnige_client_logs_v1';
 const ANON_ID_KEY = 'omnige_client_anon_id_v1';
@@ -430,3 +431,7 @@ export async function uploadClientLogBundle(
     source: 'client_log',
   };
 }
+
+registerClientLogSink((input) => {
+  recordClientLog(input);
+});

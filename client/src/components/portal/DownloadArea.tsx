@@ -20,42 +20,70 @@ import {
   getCurrentAppVersion,
   type UpdateCheckResult,
 } from '../../services/appUpdateService';
+import { formatDisplayVersion } from '../../services/appUpdateHelpers';
 import { openLink } from '../../utils/openLink';
 
-export const DownloadArea: React.FC = () => {
+export interface DownloadAreaProps {
+  /** 外部统一解析的展示版本号（如 v1.1.2）；缺省时自动取发布版本或当前构建版本 */
+  displayVersion?: string;
+  /** 由 LandingPage 统一拉取的发布信息，避免重复请求 */
+  releaseInfo?: UpdateCheckResult | null;
+  loadingRelease?: boolean;
+  onRefreshRelease?: () => Promise<void>;
+}
+
+export const DownloadArea: React.FC<DownloadAreaProps> = ({
+  displayVersion: propDisplayVersion,
+  releaseInfo: controlledReleaseInfo,
+  loadingRelease: controlledLoadingRelease,
+  onRefreshRelease,
+}) => {
   const navigate = useNavigate();
   const [showPwaGuide, setShowPwaGuide] = useState(false);
-  const [releaseInfo, setReleaseInfo] = useState<UpdateCheckResult | null>(null);
-  const [loadingRelease, setLoadingRelease] = useState(true);
+  const [internalReleaseInfo, setInternalReleaseInfo] = useState<UpdateCheckResult | null>(null);
+  const [internalLoadingRelease, setInternalLoadingRelease] = useState(
+    controlledReleaseInfo === undefined
+  );
+
+  const isControlled = controlledReleaseInfo !== undefined;
+  const releaseInfo = isControlled ? controlledReleaseInfo : internalReleaseInfo;
+  const loadingRelease =
+    controlledLoadingRelease !== undefined ? controlledLoadingRelease : internalLoadingRelease;
 
   const appVersion = getCurrentAppVersion();
 
   useEffect(() => {
+    if (isControlled) return;
     const controller = new AbortController();
-    checkForAppUpdate(controller.signal)
-      .then((res) => setReleaseInfo(res))
+    checkForAppUpdate(controller.signal, { silent: true })
+      .then((res) => setInternalReleaseInfo(res))
       .catch(() => {})
-      .finally(() => setLoadingRelease(false));
+      .finally(() => setInternalLoadingRelease(false));
     return () => controller.abort();
-  }, []);
+  }, [isControlled]);
 
   const refreshRelease = async () => {
-    setLoadingRelease(true);
+    if (onRefreshRelease) {
+      await onRefreshRelease();
+      return;
+    }
+    setInternalLoadingRelease(true);
     const res = await checkForAppUpdate();
-    setReleaseInfo(res);
-    setLoadingRelease(false);
+    setInternalReleaseInfo(res);
+    setInternalLoadingRelease(false);
     if (res.status === 'unconfigured') {
       toast('尚未绑定 GitHub 发布仓库，完成后可在此直连下载最新安装包', { icon: 'ℹ️' });
     } else if (res.status === 'error') {
       toast.error(`获取发布版本失败：${res.errorMessage || '网络异常'}`);
     } else {
-      toast.success(`已同步最新版本信息 v${res.latestVersion || res.currentVersion}`);
+      toast.success(`已同步最新版本信息 ${formatDisplayVersion(res.latestVersion || res.currentVersion)}`);
     }
   };
 
   const assets = releaseInfo?.assets || {};
   const releaseFallbackUrl = releaseInfo?.releaseUrl;
-  const displayVersion = releaseInfo?.latestVersion || appVersion;
+  const displayVersion =
+    formatDisplayVersion(propDisplayVersion || releaseInfo?.latestVersion || appVersion) || 'v1.0.0';
 
   return (
     <section
@@ -67,7 +95,7 @@ export const DownloadArea: React.FC = () => {
         <div className="text-center space-y-3">
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 tracking-wide tabular-nums">
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>全平台发布 · 当前版本 v{displayVersion}</span>
+            <span>全平台发布 · 当前版本 {displayVersion}</span>
           </div>
           <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight [text-wrap:balance]">
             多端体验与客户端矩阵

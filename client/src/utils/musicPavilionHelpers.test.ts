@@ -250,4 +250,36 @@ describe('private playlist and music card de-identification', () => {
     const card = buildMusicCardMetadata(sanitized.tracks[0]);
     assert.deepEqual(Object.keys(card), ['track']);
   });
+
+  it('encodes room routes and strips unsafe URL schemes from tracks', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    assert.equal(mod.getRoomRoute('music_pavilion', 'room 1/a?b'), '/music-pavilion/room%201%2Fa%3Fb');
+    assert.equal(mod.getRoomRoute('voice_room', 'vr#1'), '/voice-room/vr%231');
+
+    assert.equal(mod.sanitizeMediaUrl('javascript:alert(1)'), '');
+    assert.equal(mod.sanitizeMediaUrl('data:text/html,<script>'), '');
+    assert.equal(mod.sanitizeMediaUrl('//evil.example/x.mp3'), '');
+    assert.equal(mod.sanitizeMediaUrl('https://cdn.example.com/song.mp3'), 'https://cdn.example.com/song.mp3');
+    assert.equal(mod.sanitizeMediaUrl('/media/song.mp3'), '/media/song.mp3');
+
+    const cleaned = mod.normalizePavilionTrack({
+      id: 't-sec',
+      title: '测试曲目',
+      artist: '艺人',
+      coverUrl: 'javascript:alert(1)',
+      videoUrl: '//evil.example/bad.mp3',
+      platform: 'direct',
+    });
+    assert.ok(cleaned);
+    assert.equal(cleaned.coverUrl, '');
+    assert.equal(cleaned.videoUrl, '');
+
+    assert.equal(
+      mod.normalizePavilionTrack({
+        title: '',
+        videoUrl: 'javascript:alert(1)',
+      }),
+      null
+    );
+  });
 });

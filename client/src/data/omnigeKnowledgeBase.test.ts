@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   OMNIGE_KNOWLEDGE_VERSION,
   OMNIGE_KNOWLEDGE_SECTIONS,
+  WEIMING_QUICK_FACTS_GUARD,
   buildWeimingKnowledgePrompt,
   isWeimingAiPersona,
   selectRelevantKnowledgeSections,
@@ -24,7 +25,7 @@ test('isWeimingAiPersona accurately identifies Weiming by ID or default flag', (
   assert.equal(isWeimingAiPersona({ _id: 'random-id', name: '其他角色' }), false);
 });
 
-test('knowledge base includes core OmniGe site workflows and rules', () => {
+test('knowledge base uses exact persona creation path and covers all major OmniGe workflows', () => {
   const full = buildWeimingKnowledgePrompt({
     channel: 'private',
     compact: false,
@@ -32,40 +33,72 @@ test('knowledge base includes core OmniGe site workflows and rules', () => {
 
   assert.ok(full.includes(OMNIGE_KNOWLEDGE_VERSION));
   assert.ok(full.includes('创作者与程序员'));
+  assert.ok(full.includes('角色管理'));
+  assert.ok(full.includes('申请新角色'));
+  assert.ok(full.includes('/persona/create'));
+  assert.ok(full.includes('不叫「角色阁」') && full.includes('不要说成「角色阁」'));
   assert.ok(full.includes('最多保存 50 条'));
   assert.ok(full.includes('[有人@我]'));
-  assert.ok(full.includes('原创角色（OC / category=original）及原创 AI 角色不显示编号'));
+  assert.ok(full.includes('原创角色及原创 AI 角色不显示编号'));
+  assert.ok(full.includes('上传代码文件'));
+  assert.ok(full.includes('最多 5 个文件') && full.includes('1MB') && full.includes('5MB'));
+  assert.ok(full.includes('^[a-zA-Z0-9._-]{3,20}$'));
   assert.ok(full.includes('9 张配图'));
   assert.ok(full.includes('等长「*」'));
   assert.ok(full.includes('safe') && full.includes('warning') && full.includes('blocked'));
+  assert.ok(full.includes('星海语音房') && full.includes('乐音阁'));
+  assert.ok(full.includes('奇妙商城') && full.includes('我的背包'));
+  assert.ok(full.includes('全能收件箱') && full.includes('P2P'));
+  assert.ok(full.includes('简繁转换') && full.includes('无需 API 密钥'));
   assert.ok(full.includes('BYOK'));
-  assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 6);
+  assert.ok(full.includes('1234'));
+  assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 13);
 });
 
 test('selectRelevantKnowledgeSections prioritizes query-matching modules', () => {
+  const personaSections = selectRelevantKnowledgeSections('怎么创建角色？在哪里申请新角色？', 2);
+  assert.equal(personaSections[0]?.id, 'persona_system');
+
+  const codeSections = selectRelevantKnowledgeSections('怎么上传 HTML CSS JS 代码文件？为什么禁用运行？', 2);
+  assert.equal(codeSections[0]?.id, 'code_sandbox_upload');
+
+  const authSections = selectRelevantKnowledgeSections('用户名格式是什么？能用用户名登录吗？', 2);
+  assert.equal(authSections[0]?.id, 'account_auth_and_username');
+
   const patSections = selectRelevantKnowledgeSections('自定义拍一拍最多多少条？有人@我什么时候提示？', 2);
   assert.equal(patSections[0]?.id, 'group_chat_interactions');
 
   const musicSections = selectRelevantKnowledgeSections('推荐一首歌，怎么搜歌词？', 2);
   assert.equal(musicSections[0]?.id, 'music_and_lyrics');
 
+  const voiceSections = selectRelevantKnowledgeSections('星海语音房和乐音阁有什么区别？', 2);
+  assert.equal(voiceSections[0]?.id, 'voice_and_music_pavilion');
+
   const safetySections = selectRelevantKnowledgeSections('敏感图片遮罩和动态9图怎么回事？', 2);
   assert.equal(safetySections[0]?.id, 'feed_and_safety');
+
+  const shopSections = selectRelevantKnowledgeSections('奇妙商城买头像框去哪看背包？', 2);
+  assert.equal(shopSections[0]?.id, 'shop_inventory_gifts');
 });
 
-test('compact group prompt stays shorter while preserving creator persona', () => {
+test('compact group prompt includes quick facts guard and stays shorter than full prompt', () => {
+  assert.ok(WEIMING_QUICK_FACTS_GUARD.includes('角色管理'));
+  assert.ok(WEIMING_QUICK_FACTS_GUARD.includes('申请新角色'));
+
   const compactGroup = buildWeimingKnowledgePrompt({
     channel: 'group',
-    userQuery: '怎么配置密钥？',
+    userQuery: '怎么创建角色？',
     compact: true,
   });
   const fullPrivate = buildWeimingKnowledgePrompt({
     channel: 'private',
-    userQuery: '怎么配置密钥？',
+    userQuery: '怎么创建角色？',
     compact: false,
   });
 
   assert.ok(compactGroup.includes('【群聊】'));
   assert.ok(compactGroup.includes('未明'));
+  assert.ok(compactGroup.includes('申请新角色'));
+  assert.ok(compactGroup.includes('上传代码文件'));
   assert.ok(compactGroup.length < fullPrivate.length);
 });

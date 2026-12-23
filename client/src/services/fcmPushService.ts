@@ -192,7 +192,24 @@ class FcmPushService {
       });
 
       if (rpcError) {
-        // 兼容迁移脚本未执行 RPC 时的直接 upsert 回退
+        const rpcCode = String((rpcError as { code?: string }).code || '');
+        const rpcMsg = String(rpcError.message || '').toLowerCase();
+        const isMissingRpc =
+          rpcCode === 'PGRST202' ||
+          rpcCode === '42883' ||
+          rpcMsg.includes('could not find the function') ||
+          rpcMsg.includes('does not exist');
+
+        if (!isMissingRpc) {
+          recordClientLog({
+            level: 'warn',
+            module: 'fcm',
+            message: `RPC 上报 FCM Token 失败（已跳过不安全的直写回退）: ${rpcError.message}`,
+          });
+          return;
+        }
+
+        // 仅在迁移脚本尚未创建 RPC 时使用直接 upsert 回退
         const { error: upsertError } = await supabase.from('push_tokens').upsert(
           {
             user_id: userId,
@@ -336,7 +353,8 @@ class FcmPushService {
     const prevUserId = this.activeUserId;
     if (prevUserId && prevUserId !== cleanNext) {
       this.lastUploadedKey = '';
-      // 注意：切号场景下旧会话可能已结束，由新账号的 rpc_register_push_token 负责自动剥离旧账号残余绑定
+      // 注意：切号场景下先置空当前活跃账号引用，避免异步回调误把旧账号数据与新 Token 绑定
+      this.activeUserId = cleanNext;
       if (!cleanNext) {
         await this.unregisterCurrentDeviceToken();
       }

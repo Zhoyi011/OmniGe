@@ -208,13 +208,21 @@ async function getGoogleAccessToken(sa: ServiceAccount): Promise<string> {
   return tokenJson.access_token;
 }
 
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function sanitizeInternalUrl(raw: unknown, fallback = '/chat'): string {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
     return fallback;
   }
-  if (/[\r\n\0]/.test(trimmed)) return fallback;
+  if (hasControlChars(trimmed)) return fallback;
   return trimmed.slice(0, 300);
 }
 
@@ -397,13 +405,14 @@ Deno.serve(async (req) => {
           allowedSet.add(callerUserId);
         }
 
-        // 1) 群聊推送：调用者必须在群内，且仅允许推送给确实同在该群内的目标用户
+        // 1) 群聊推送：调用者必须在群内且状态为 active，且仅允许推送给同群 active 目标用户
         if (roomId && uuidRegex.test(roomId) && externalTargetIds.length > 0) {
           const { data: callerMembership } = await adminClient
             .from('room_members')
             .select('user_id')
             .eq('room_id', roomId)
             .eq('user_id', callerUserId)
+            .eq('status', 'active')
             .limit(1)
             .maybeSingle();
 
@@ -412,6 +421,7 @@ Deno.serve(async (req) => {
               .from('room_members')
               .select('user_id')
               .eq('room_id', roomId)
+              .eq('status', 'active')
               .in('user_id', externalTargetIds);
 
             for (const row of targetMemberships || []) {
@@ -435,21 +445,28 @@ Deno.serve(async (req) => {
               resolvedSenderName =
                 sanitizeText(ownPersona.display_name) || sanitizeText(ownPersona.name);
             }
-            // 检查目标用户是否已有私聊往来
-            const { data: existingDms } = await adminClient
-              .from('private_messages')
-              .select('sender_user_id, receiver_user_id')
-              .or(`sender_user_id.eq.${callerUserId},receiver_user_id.eq.${callerUserId}`)
-              .limit(200);
+            // 检查目标用户是否已有私聊往来（按 target ID 精确查询，避免 200 条上限误漏真实会话对象）
+            const [{ data: sentDms }, { data: receivedDms }] = await Promise.all([
+              adminClient
+                .from('private_messages')
+                .select('receiver_user_id')
+                .eq('sender_user_id', callerUserId)
+                .in('receiver_user_id', remainingTargets)
+                .limit(remainingTargets.length * 2),
+              adminClient
+                .from('private_messages')
+                .select('sender_user_id')
+                .eq('receiver_user_id', callerUserId)
+                .in('sender_user_id', remainingTargets)
+                .limit(remainingTargets.length * 2),
+            ]);
 
             const dmPeers = new Set<string>();
-            for (const dm of existingDms || []) {
-              if (dm?.sender_user_id && dm.sender_user_id !== callerUserId) {
-                dmPeers.add(String(dm.sender_user_id));
-              }
-              if (dm?.receiver_user_id && dm.receiver_user_id !== callerUserId) {
-                dmPeers.add(String(dm.receiver_user_id));
-              }
+            for (const dm of sentDms || []) {
+              if (dm?.receiver_user_id) dmPeers.add(String(dm.receiver_user_id));
+            }
+            for (const dm of receivedDms || []) {
+              if (dm?.sender_user_id) dmPeers.add(String(dm.sender_user_id));
             }
             for (const tid of remainingTargets) {
               if (dmPeers.has(tid)) allowedSet.add(tid);

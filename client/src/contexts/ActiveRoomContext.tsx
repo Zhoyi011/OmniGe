@@ -293,24 +293,23 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   );
 
   const handleConfirmSwitch = useCallback(async () => {
-    if (!switchConfirm) return;
+    if (!switchConfirm || switching) return;
+    const { currentRoom: oldRoom, targetRoom, onProceed } = switchConfirm;
     try {
       setSwitching(true);
-      const oldRoom = switchConfirm.currentRoom;
       minimizingRoomIdRef.current = null;
       const handler = leaveHandlersRef.current.get(oldRoom.roomId);
       if (handler) {
         await Promise.resolve(handler()).catch(() => {});
       }
       notifyRoomClosed(oldRoom.roomId, oldRoom.type);
-      const proceed = switchConfirm.onProceed;
       setSwitchConfirm(null);
-      clearRoomClosedPath(getRoomRoute(switchConfirm.targetRoom.type, switchConfirm.targetRoom.roomId));
-      proceed();
+      clearRoomClosedPath(getRoomRoute(targetRoom.type, targetRoom.roomId));
+      onProceed();
     } finally {
       setSwitching(false);
     }
-  }, [notifyRoomClosed, switchConfirm]);
+  }, [notifyRoomClosed, switchConfirm, switching]);
 
   // 维护模式开启时强制释放所有活跃语音房与乐音房（包括处于缩小悬浮状态的房间）
   useEffect(() => {

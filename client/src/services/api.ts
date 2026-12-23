@@ -7,6 +7,7 @@ import {
   getSupabaseKeepaliveCredentials,
   isSupabaseConfigured,
   mapSupabaseUserToAppUser,
+  signInWithIdentifierPassword,
   supabase,
 } from '../lib/supabase';
 import {
@@ -583,9 +584,8 @@ export const authApi = {
     };
   },
 
-  login: async (email: string, password: string): Promise<LoginResponse> => {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+  login: async (identifier: string, password: string): Promise<LoginResponse> => {
+    const data = await signInWithIdentifierPassword(identifier, password);
     const user = await userApi.getCurrentUser();
     return {
       message: '登录成功',

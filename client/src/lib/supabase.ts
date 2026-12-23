@@ -14,7 +14,14 @@ import type { User } from '../services/api';
 import { DEFAULT_AVATAR_URL, DEFAULT_USER_EQUIPPED_ITEMS } from '../constants/assets';
 import { resolveSupabaseClientKey } from './supabaseKey';
 import { resolveCapacitorPlugin } from '../utils/capacitorBridge';
+import { emitClientLog } from '../services/clientLogBridge';
 import { openExternalUrlSafely, triggerSafeAnchorOpen } from '../constants/externalLinks';
+import {
+  classifyLoginIdentifier,
+  deriveFallbackUsernameFromEmail,
+  mapUsernameDbError,
+  validateUsername,
+} from '../utils/usernameHelpers';
 import {
   AUTH_CALLBACK_PATH,
   DEFAULT_CAPACITOR_SCHEME,
@@ -65,18 +72,12 @@ function logAuthEvent(
   message: string,
   meta?: Record<string, unknown>
 ): void {
-  void import('../services/clientLogService')
-    .then(({ recordClientLog }) => {
-      recordClientLog({
-        level,
-        module: 'authFlow',
-        message,
-        meta,
-      });
-    })
-    .catch(() => {
-      // ignore logger failure
-    });
+  emitClientLog({
+    level,
+    module: 'authFlow',
+    message,
+    meta,
+  });
 }
 
 export const DEFAULT_GOOGLE_WEB_CLIENT_ID =
@@ -400,6 +401,107 @@ export async function signInWithOAuthProvider(
   return { mode: 'redirect', url: data?.url };
 }
 
+const UNIFIED_LOGIN_ERROR = '账号或密码错误';
+
+export interface UsernameAvailabilityResult {
+  valid: boolean;
+  available: boolean;
+  error?: string;
+  checkSkipped?: boolean;
+}
+
+async function extractEdgeFunctionError(
+  error: unknown,
+  fallback: string
+): Promise<{ status?: number; code?: string; message: string }> {
+  const rec = error && typeof error === 'object' ? (error as { context?: unknown; message?: string }) : {};
+  const ctx = rec.context;
+  if (ctx instanceof Response) {
+    const status = ctx.status;
+    try {
+      const payload = (await ctx.clone().json()) as {
+        code?: string | number;
+        error?: string;
+        message?: string;
+        msg?: string;
+      };
+      const code = payload?.code !== undefined ? String(payload.code) : undefined;
+      const message =
+        (typeof payload?.error === 'string' && payload.error.trim()) ||
+        (typeof payload?.message === 'string' && payload.message.trim()) ||
+        (typeof payload?.msg === 'string' && payload.msg.trim()) ||
+        fallback;
+      return { status, code, message };
+    } catch {
+      return { status, message: fallback };
+    }
+  }
+  return { message: rec.message?.trim() || fallback };
+}
+
+/**
+ * 校验用户名格式与唯一性（忽略大小写；登录用户会自动排除自己）
+ */
+export async function checkUsernameAvailability(
+  username: string
+): Promise<UsernameAvailabilityResult> {
+  const formatCheck = validateUsername(username);
+  if (!formatCheck.valid) {
+    return { valid: false, available: false, error: formatCheck.error };
+  }
+  if (!isSupabaseConfigured) {
+    return { valid: true, available: true, checkSkipped: true };
+  }
+
+  const trimmed = username.trim();
+
+  // 优先走 Edge Function（支持未登录注册页查重 + 登录态自动排除本人 + IP 限流）
+  const fnRes = await supabase.functions.invoke('auth-username', {
+    headers: { apikey: CLIENT_KEY },
+    body: { action: 'check-availability', username: trimmed },
+  });
+
+  if (!fnRes.error && fnRes.data && typeof fnRes.data === 'object') {
+    const rec = fnRes.data as { valid?: boolean; available?: boolean; error?: string };
+    return {
+      valid: rec.valid !== false,
+      available: Boolean(rec.available),
+      ...(rec.error ? { error: rec.error } : {}),
+    };
+  }
+
+  // 若 Edge Function 返回 429 或明确格式/冲突结果，直接透出
+  if (fnRes.error) {
+    const extracted = await extractEdgeFunctionError(fnRes.error, '');
+    if (extracted.status === 429) {
+      return {
+        valid: true,
+        available: false,
+        error: extracted.message || '请求过于频繁，请稍后重试',
+      };
+    }
+  }
+
+  // 兜底：已登录用户直接调用受限安全 RPC（仅返回 valid/available，不暴露他人资料）
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (sessionData.session) {
+    const rpcRes = await supabase.rpc('rpc_check_username_available', {
+      p_username: trimmed,
+    });
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      const rec = rpcRes.data as { valid?: boolean; available?: boolean; error?: string };
+      return {
+        valid: rec.valid !== false,
+        available: Boolean(rec.available),
+        ...(rec.error ? { error: rec.error } : {}),
+      };
+    }
+  }
+
+  // 网络或 Edge Function 暂不可用时不阻断前端表单，由数据库唯一索引兜底拦截
+  return { valid: true, available: true, checkSkipped: true };
+}
+
 /**
  * 邮箱密码登录
  */
@@ -410,21 +512,149 @@ export async function signInWithEmailPassword(email: string, password: string) {
     email: normalizedEmail,
     password,
   });
-  if (error) throw error;
+  if (error) {
+    const msg = String(error.message || '').toLowerCase();
+    if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
+      throw new Error(UNIFIED_LOGIN_ERROR);
+    }
+    throw error;
+  }
   return data;
 }
 
 /**
- * 邮箱密码注册
+ * 统一「邮箱或用户名」+ 密码登录
+ * - 邮箱格式：直接走现有 Supabase 邮箱密码登录流程
+ * - 用户名格式：直接 POST /functions/v1/auth-username 并显式携带 apikey（避免残留过期 JWT 触发网关 401），
+ *   仅在服务端明确返回 code === 'INVALID_CREDENTIALS' 时提示「账号或密码错误」，
+ *   避免把网关 verify_jwt / 密钥配置 / 网络异常误吞为密码错误。
+ */
+export async function signInWithIdentifierPassword(identifier: string, password: string) {
+  assertSupabaseConfigured();
+  const parsed = classifyLoginIdentifier(identifier);
+  if (parsed.kind === 'empty' || parsed.kind === 'invalid') {
+    throw new Error(parsed.error);
+  }
+  if (parsed.kind === 'email') {
+    return signInWithEmailPassword(parsed.value, password);
+  }
+
+  const endpoint = `${CLIENT_URL.replace(/\/+$/, '')}/functions/v1/auth-username`;
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: CLIENT_KEY,
+      },
+      body: JSON.stringify({
+        action: 'login',
+        username: parsed.value,
+        password,
+      }),
+    });
+  } catch (netErr) {
+    logAuthEvent('warn', '用户名登录请求网络失败', {
+      error: netErr instanceof Error ? netErr.message : String(netErr),
+    });
+    throw new Error('网络连接异常，请检查网络或改用邮箱登录');
+  }
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    success?: boolean;
+    code?: string | number;
+    error?: string;
+    message?: string;
+    msg?: string;
+    session?: { access_token?: string; refresh_token?: string };
+  };
+
+  if (!response.ok) {
+    const code = payload?.code !== undefined ? String(payload.code) : '';
+    const serverMsg =
+      (typeof payload?.error === 'string' && payload.error.trim()) ||
+      (typeof payload?.message === 'string' && payload.message.trim()) ||
+      (typeof payload?.msg === 'string' && payload.msg.trim()) ||
+      '';
+
+    if (response.status === 429) {
+      throw new Error(serverMsg || '尝试次数过多，请稍后重试');
+    }
+
+    if (response.status === 401 && code === 'INVALID_CREDENTIALS') {
+      throw new Error(UNIFIED_LOGIN_ERROR);
+    }
+
+    if (response.status === 403 && code === 'EMAIL_NOT_CONFIRMED') {
+      throw new Error(serverMsg || '账号邮箱尚未完成验证，请先查收验证邮件');
+    }
+
+    logAuthEvent('warn', '用户名登录 Edge Function 返回非凭证异常', {
+      status: response.status,
+      code,
+      detail: serverMsg.slice(0, 120),
+    });
+
+    if (response.status === 401) {
+      throw new Error(
+        '用户名登录服务鉴权异常（请确认 auth-username 已关闭 verify_jwt 且 apikey 有效），请先使用邮箱登录'
+      );
+    }
+
+    if (response.status >= 500) {
+      throw new Error(serverMsg || '用户名登录服务暂时不可用，请先使用邮箱登录或稍后重试');
+    }
+
+    throw new Error(serverMsg || '用户名登录请求异常，请先使用邮箱登录或稍后重试');
+  }
+
+  const accessToken = payload.session?.access_token;
+  const refreshToken = payload.session?.refresh_token;
+  if (!payload.success || !accessToken || !refreshToken) {
+    throw new Error(payload.error || '登录会话创建失败，请稍后重试');
+  }
+
+  const { data: sessionData, error: sessionErr } = await supabase.auth.setSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+  });
+  if (sessionErr) throw sessionErr;
+  return sessionData;
+}
+
+/**
+ * 邮箱密码注册（区分规范用户名 username 与可自由填写的昵称 displayName）
  */
 export async function signUpWithEmailPassword(
   email: string,
   password: string,
-  username?: string
+  username?: string,
+  displayName?: string
 ) {
   assertSupabaseConfigured();
   const normalizedEmail = email.trim().toLowerCase();
-  const cleanName = (username || normalizedEmail.split('@')[0] || '星海旅人').trim();
+  const trimmedUsername = (username || '').trim();
+
+  let finalUsername: string;
+  if (trimmedUsername) {
+    const check = validateUsername(trimmedUsername);
+    if (!check.valid) {
+      throw new Error(check.error || '用户名格式不正确');
+    }
+    const availability = await checkUsernameAvailability(trimmedUsername);
+    if (!availability.valid) {
+      throw new Error(availability.error || '用户名格式不正确');
+    }
+    if (!availability.available) {
+      throw new Error(availability.error || '该用户名已被占用，请更换其他用户名');
+    }
+    finalUsername = trimmedUsername;
+  } else {
+    finalUsername = deriveFallbackUsernameFromEmail(normalizedEmail);
+  }
+
+  const cleanDisplayName = (displayName || '').trim() || finalUsername;
 
   const { data, error } = await supabase.auth.signUp({
     email: normalizedEmail,
@@ -432,12 +662,16 @@ export async function signUpWithEmailPassword(
     options: {
       emailRedirectTo: getAuthRedirectUrl(),
       data: {
-        username: cleanName,
-        display_name: cleanName,
+        username: finalUsername,
+        display_name: cleanDisplayName,
       },
     },
   });
-  if (error) throw error;
+  if (error) {
+    const mapped = mapUsernameDbError(error);
+    if (mapped) throw new Error(mapped);
+    throw error;
+  }
   return data;
 }
 

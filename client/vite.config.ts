@@ -13,6 +13,19 @@ const clientPkg = JSON.parse(
   fs.readFileSync(new URL('./package.json', import.meta.url), 'utf-8')
 ) as { version?: string };
 
+function normalizeBuildVersion(raw?: string): string {
+  const cleaned = String(raw || '').trim().replace(/^v/i, '').trim();
+  return cleaned || '1.0.0';
+}
+
+function computeSemverCode(version: string): number {
+  const core = normalizeBuildVersion(version).split('+')[0].split('-')[0].split('.');
+  const major = Number.parseInt(core[0] || '0', 10) || 0;
+  const minor = Number.parseInt(core[1] || '0', 10) || 0;
+  const patch = Number.parseInt(core[2] || '0', 10) || 0;
+  return major * 10000 + minor * 100 + patch;
+}
+
 export default defineConfig(({ mode }) => {
   const rootEnv = loadEnv(mode, path.resolve(__dirname, '..'), 'VITE_');
   const clientEnv = loadEnv(mode, __dirname, 'VITE_');
@@ -23,15 +36,64 @@ export default defineConfig(({ mode }) => {
     }
   }
 
+  const appVersion = normalizeBuildVersion(
+    process.env.VITE_APP_VERSION ||
+      clientEnv.VITE_APP_VERSION ||
+      rootEnv.VITE_APP_VERSION ||
+      process.env.RELEASE_VERSION ||
+      clientPkg.version ||
+      '1.0.0'
+  );
+  const appBuiltAt = new Date().toISOString();
+  const appBuildId = `${appVersion}-${Date.now().toString(36)}`;
+  const versionManifestPayload = JSON.stringify(
+    {
+      version: appVersion,
+      versionCode: computeSemverCode(appVersion),
+      tag: `v${appVersion}`,
+      buildId: appBuildId,
+      builtAt: appBuiltAt,
+      publishedAt: appBuiltAt,
+    },
+    null,
+    2
+  ) + '\n';
+
   const viteCacheDir = fs.existsSync(path.resolve(__dirname, 'node_modules'))
     ? path.resolve(__dirname, 'node_modules/.vite')
     : path.resolve(__dirname, '../node_modules/.vite');
+
+  const versionManifestPlugin = {
+    name: 'omnige-version-manifest',
+    configureServer(server: { middlewares: { use: (fn: (req: { url?: string }, res: { setHeader: (k: string, v: string) => void; end: (b: string) => void; statusCode: number }, next: () => void) => void) => void } }) {
+      server.middlewares.use((req, res, next) => {
+        const reqPath = (req.url || '').split('?')[0];
+        if (reqPath === '/version.json') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.end(versionManifestPayload);
+          return;
+        }
+        next();
+      });
+    },
+    generateBundle(this: { emitFile: (asset: { type: 'asset'; fileName: string; source: string }) => void }) {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: versionManifestPayload,
+      });
+    },
+  };
 
   return {
     base: '/',
     cacheDir: viteCacheDir,
     define: {
-      __APP_VERSION__: JSON.stringify(clientPkg.version || '1.0.0'),
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+      __APP_BUILD_TIME__: JSON.stringify(appBuiltAt),
     },
     build: {
       outDir: 'dist',
@@ -75,6 +137,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       react(),
+      versionManifestPlugin,
       VitePWA({
         registerType: 'prompt',
         includeAssets: [
@@ -136,8 +199,12 @@ export default defineConfig(({ mode }) => {
           clientsClaim: true,
           importScripts: ['/sw-notifications.js'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/healthz$/, /^\/_ah\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/healthz$/, /^\/_ah\//, /^\/version\.json$/],
           runtimeCaching: [
+            {
+              urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname === '/version.json',
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

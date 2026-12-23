@@ -38,9 +38,15 @@ import {
   DEFAULT_LANDING_CONFIG,
   getLandingConfig,
   normalizeLandingConfig,
+  resolveLandingDisplayVersion,
   saveLandingConfig,
   type LandingConfig,
 } from '../../services/portalConfig';
+import {
+  checkForAppUpdate,
+  getBuildAppVersion,
+  type UpdateCheckResult,
+} from '../../services/appUpdateService';
 import { supabase } from '../../lib/supabase';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
@@ -167,6 +173,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const [landingLoading, setLandingLoading] = useState(false);
   const [savingLanding, setSavingLanding] = useState(false);
   const [availableChars, setAvailableChars] = useState<SelectableCharacter[]>([]);
+  const [latestReleaseInfo, setLatestReleaseInfo] = useState<UpdateCheckResult | null>(null);
 
   // Operations: Invites
   const [inviteCodes, setInviteCodes] = useState<InviteCodeRecord[]>([]);
@@ -272,23 +279,29 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   const loadLandingSection = useCallback(async () => {
     setLandingLoading(true);
     try {
-      const [{ data: landingRemote }, { data: legacyRemote }, personasRes, aiRes] = await Promise.all([
-        readSystemSetting<Partial<LandingConfig> | null>('landing_config', null),
-        readSystemSetting<Partial<LandingConfig> | null>('portal_config', null),
-        supabase
-          .from('personas')
-          .select('id, name, avatar_url, description, personality, category, linked_ai_persona_id')
-          .eq('is_public', true)
-          .eq('status', 'approved')
-          .order('created_at', { ascending: false })
-          .limit(30),
-        supabase
-          .from('ai_personas')
-          .select('id, name, avatar_url, description, personality, is_default, linked_persona_id')
-          .or('is_public.eq.true,is_default.eq.true')
-          .order('created_at', { ascending: false })
-          .limit(30),
-      ]);
+      const [{ data: landingRemote }, { data: legacyRemote }, personasRes, aiRes, releaseRes] =
+        await Promise.all([
+          readSystemSetting<Partial<LandingConfig> | null>('landing_config', null),
+          readSystemSetting<Partial<LandingConfig> | null>('portal_config', null),
+          supabase
+            .from('personas')
+            .select('id, name, avatar_url, description, personality, category, linked_ai_persona_id')
+            .eq('is_public', true)
+            .eq('status', 'approved')
+            .order('created_at', { ascending: false })
+            .limit(30),
+          supabase
+            .from('ai_personas')
+            .select('id, name, avatar_url, description, personality, is_default, linked_persona_id')
+            .or('is_public.eq.true,is_default.eq.true')
+            .order('created_at', { ascending: false })
+            .limit(30),
+          checkForAppUpdate(undefined, { silent: true }).catch(() => null),
+        ]);
+
+      if (releaseRes) {
+        setLatestReleaseInfo(releaseRes);
+      }
 
       const sourceConfig =
         landingRemote && Object.keys(landingRemote).length > 0
@@ -1489,7 +1502,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                 {/* 品牌主视觉文案 */}
                 <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 space-y-4">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">品牌定位与主标语</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                         顶部引导标语
@@ -1501,16 +1514,123 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                         className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-sky-500"
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                        展示版本号
-                      </label>
-                      <input
-                        type="text"
-                        value={landingConfig.version}
-                        onChange={(e) => setLandingConfig({ ...landingConfig, version: e.target.value })}
-                        className="w-full min-h-[40px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-mono outline-none focus:border-sky-500"
-                      />
+
+                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+                      {(() => {
+                        const resolved = resolveLandingDisplayVersion({
+                          config: landingConfig,
+                          buildVersion: getBuildAppVersion(),
+                          latestReleaseVersion: latestReleaseInfo?.latestVersion,
+                        });
+                        const autoBuildVersion = resolveLandingDisplayVersion({
+                          config: { version: '', versionAutoSync: true },
+                          buildVersion: getBuildAppVersion(),
+                          latestReleaseVersion: latestReleaseInfo?.latestVersion,
+                        });
+                        const sourceLabel =
+                          resolved.source === 'manual'
+                            ? '手动覆盖'
+                            : resolved.source === 'release'
+                            ? '自动跟随最新发布'
+                            : resolved.source === 'build'
+                            ? '自动跟随当前构建'
+                            : '默认兜底版本';
+                        return (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <label className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                  展示版本号
+                                </label>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                                  当前生效：<span className="font-mono font-semibold text-sky-600 dark:text-sky-400">{resolved.displayVersion}</span> · {sourceLabel}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                  自动同步
+                                </span>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={landingConfig.versionAutoSync}
+                                  aria-label="自动同步最新版本号"
+                                  onClick={() =>
+                                    setLandingConfig((prev) => ({
+                                      ...prev,
+                                      versionAutoSync: !prev.versionAutoSync,
+                                      version:
+                                        prev.versionAutoSync && !prev.version
+                                          ? autoBuildVersion.displayVersion
+                                          : prev.version,
+                                    }))
+                                  }
+                                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
+                                    landingConfig.versionAutoSync
+                                      ? 'bg-sky-600'
+                                      : 'bg-slate-300 dark:bg-slate-700'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                                      landingConfig.versionAutoSync ? 'translate-x-6' : 'translate-x-1'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={landingConfig.versionAutoSync ? '' : landingConfig.version}
+                                disabled={landingConfig.versionAutoSync}
+                                placeholder={
+                                  landingConfig.versionAutoSync
+                                    ? `已自动跟随：${autoBuildVersion.displayVersion}`
+                                    : `留空将回退自动版本（${autoBuildVersion.displayVersion}）`
+                                }
+                                onChange={(e) =>
+                                  setLandingConfig({ ...landingConfig, version: e.target.value })
+                                }
+                                className="flex-1 min-w-0 min-h-[40px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-mono outline-none focus:border-sky-500 disabled:bg-slate-100/80 disabled:dark:bg-slate-800/70 disabled:text-slate-500 disabled:cursor-not-allowed"
+                              />
+                              {landingConfig.versionAutoSync ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLandingConfig((prev) => ({
+                                      ...prev,
+                                      versionAutoSync: false,
+                                      version: prev.version || autoBuildVersion.displayVersion,
+                                    }))
+                                  }
+                                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-sky-400 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                >
+                                  手动覆盖
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLandingConfig((prev) => ({
+                                      ...prev,
+                                      versionAutoSync: true,
+                                    }))
+                                  }
+                                  className="min-h-[40px] px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-xs font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                >
+                                  恢复自动同步
+                                </button>
+                              )}
+                            </div>
+
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                              开启自动同步时，自动取当前构建版本（v{getBuildAppVersion()}）与最新发布版本中较高者；关闭并填写自定义值时优先展示手动版本号。
+                            </p>
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
 

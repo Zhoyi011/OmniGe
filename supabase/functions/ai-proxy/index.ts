@@ -84,28 +84,101 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 function isPrivateOrUnsafeHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = hostname.toLowerCase().trim().replace(/^\[|\]$/g, '');
   if (!host) return true;
   if (
     host === 'localhost' ||
     host === '0.0.0.0' ||
+    host === '::' ||
     host === '::1' ||
+    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
-    host.endsWith('.internal')
+    host.endsWith('.internal') ||
+    host.endsWith('.localdomain') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata'
   ) {
     return true;
   }
-  const ipv4Match = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
+    const [a, b, c, d] = ipv4Match.slice(1).map((n) => parseInt(n, 10));
+    if ([a, b, c, d].some((octet) => octet < 0 || octet > 255)) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
   }
-  if (/^(fc|fd|fe80)/i.test(host)) return true;
+  if (host.includes(':')) {
+    if (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+  }
+  if (!host.includes('.')) return true;
   return false;
+}
+
+function validateSafeExternalUrl(rawUrl: string, requireHttps = true): URL | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (requireHttps) {
+      if (parsed.protocol !== 'https:') return null;
+    } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== '443' && parsed.port !== '80') return null;
+    if (isPrivateOrUnsafeHost(parsed.hostname)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function readResponseBytesLimited(
+  resp: Response,
+  maxBytes: number
+): Promise<ArrayBuffer | null> {
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    const buf = await resp.arrayBuffer();
+    return buf.byteLength > 0 && buf.byteLength <= maxBytes ? buf : null;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) return null;
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged.buffer;
 }
 
 function sanitizeImageAttachments(raw: unknown): ImageAttachment[] | undefined {
@@ -117,17 +190,11 @@ function sanitizeImageAttachments(raw: unknown): ImageAttachment[] | undefined {
     const obj = item as Record<string, unknown>;
     const urlStr = typeof obj.url === 'string' ? obj.url.trim() : '';
     if (!urlStr || seen.has(urlStr)) continue;
-    try {
-      const parsed = new URL(urlStr);
-      if (parsed.protocol !== 'https:' || isPrivateOrUnsafeHost(parsed.hostname)) {
-        continue;
-      }
-    } catch {
-      continue;
-    }
+    const safeUrl = validateSafeExternalUrl(urlStr, true);
+    if (!safeUrl) continue;
     seen.add(urlStr);
     out.push({
-      url: urlStr,
+      url: safeUrl.toString(),
       mimeType: typeof obj.mimeType === 'string' ? obj.mimeType.trim() : undefined,
       label: typeof obj.label === 'string' ? obj.label.trim().slice(0, 80) : undefined,
     });
@@ -159,23 +226,36 @@ async function fetchInlineImage(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 8000);
   try {
-    const resp = await fetch(attachment.url, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      cache.set(attachment.url, null);
-      return null;
-    }
-    // 校验最终跳转目标也非私网地址
-    try {
-      const finalUrl = new URL(resp.url || attachment.url);
-      if (finalUrl.protocol !== 'https:' || isPrivateOrUnsafeHost(finalUrl.hostname)) {
+    let currentUrl = attachment.url;
+    let resp: Response | null = null;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      const validated = validateSafeExternalUrl(currentUrl, true);
+      if (!validated) {
         cache.set(attachment.url, null);
         return null;
       }
-    } catch {
+      resp = await fetch(validated.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        if (!location || hop === 3) {
+          cache.set(attachment.url, null);
+          return null;
+        }
+        try {
+          currentUrl = new URL(location, validated.toString()).toString();
+        } catch {
+          cache.set(attachment.url, null);
+          return null;
+        }
+        continue;
+      }
+      break;
+    }
+    if (!resp || !resp.ok) {
       cache.set(attachment.url, null);
       return null;
     }
@@ -196,8 +276,8 @@ async function fetchInlineImage(
       ? attachment.mimeType.toLowerCase()
       : 'image/jpeg';
 
-    const buf = await resp.arrayBuffer();
-    if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) {
+    const buf = await readResponseBytesLimited(resp, MAX_IMAGE_BYTES);
+    if (!buf) {
       cache.set(attachment.url, null);
       return null;
     }
@@ -473,6 +553,7 @@ async function callOpenAiCompatibleEndpoint(
 
     const resp = await fetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -704,11 +785,26 @@ Deno.serve(async (req) => {
     }
 
     // 若用户配置了自定义 OpenAI-Compatible Base URL（走触发者本人端点与计费）
-    if (byokKey && byokBaseUrl && !byokBaseUrl.includes('generativelanguage.googleapis.com')) {
+    const parsedByokBaseUrl = byokBaseUrl ? validateSafeExternalUrl(byokBaseUrl, true) : null;
+    const isGoogleGeminiHost = parsedByokBaseUrl?.hostname === 'generativelanguage.googleapis.com';
+    if (byokKey && byokBaseUrl && !isGoogleGeminiHost) {
+      if (!parsedByokBaseUrl) {
+        return new Response(
+          JSON.stringify({
+            code: 'BYOK_INVALID_URL',
+            error: '自定义模型 Base URL 必须为合法的公网 HTTPS 地址（不支持内网或非安全协议）',
+          }),
+          {
+            status: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          }
+        );
+      }
+      const sanitizedByokBaseUrl = `${parsedByokBaseUrl.origin}${parsedByokBaseUrl.pathname}`;
       const targetModel = preferredModel || byokModel || 'gpt-4o-mini';
       const customRes = await callOpenAiCompatibleEndpoint(
         byokKey,
-        byokBaseUrl,
+        sanitizedByokBaseUrl,
         targetModel,
         turns,
         systemInstruction,

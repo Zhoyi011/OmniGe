@@ -3,13 +3,21 @@
 import React, { useState, useEffect } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Megaphone } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAppData } from '../contexts/AppDataContext';
 import {
   getLandingConfig,
   normalizeLandingConfig,
+  resolveLandingDisplayVersion,
   saveLandingConfig,
   type LandingConfig,
 } from '../services/portalConfig';
+import {
+  checkForAppUpdate,
+  getBuildAppVersion,
+  type UpdateCheckResult,
+} from '../services/appUpdateService';
+import { formatDisplayVersion } from '../services/appUpdateHelpers';
 import { supabase } from '../lib/supabase';
 import { resolvePersonaAvatar } from '../constants/assets';
 import { PortalNavbar } from '../components/portal/PortalNavbar';
@@ -37,11 +45,40 @@ export const LandingPage: React.FC = () => {
 
   const [featuredCharacters, setFeaturedCharacters] = useState<LandingCharacterCard[]>([]);
   const [loadingCharacters, setLoadingCharacters] = useState(true);
+  const [releaseInfo, setReleaseInfo] = useState<UpdateCheckResult | null>(null);
+  const [loadingRelease, setLoadingRelease] = useState(true);
   const [liveStats, setLiveStats] = useState<{
     users: number;
     personas: number;
     rooms: number;
   } | null>(null);
+
+  // Fetch latest build/release metadata once for unified Landing Page version display and downloads
+  useEffect(() => {
+    const controller = new AbortController();
+    checkForAppUpdate(controller.signal, { silent: true })
+      .then((res) => setReleaseInfo(res))
+      .catch(() => {})
+      .finally(() => setLoadingRelease(false));
+    return () => controller.abort();
+  }, []);
+
+  const handleRefreshRelease = async () => {
+    setLoadingRelease(true);
+    try {
+      const res = await checkForAppUpdate();
+      setReleaseInfo(res);
+      if (res.status === 'unconfigured') {
+        toast('尚未绑定 GitHub 发布仓库，完成后可在此直连下载最新安装包', { icon: 'ℹ️' });
+      } else if (res.status === 'error') {
+        toast.error(`获取发布版本失败：${res.errorMessage || '网络异常'}`);
+      } else {
+        toast.success(`已同步最新版本信息 ${formatDisplayVersion(res.latestVersion || res.currentVersion)}`);
+      }
+    } finally {
+      setLoadingRelease(false);
+    }
+  };
 
   // Listen for Landing Page config updates saved from AdminWorkbench
   useEffect(() => {
@@ -244,6 +281,12 @@ export const LandingPage: React.FC = () => {
     subtitle: c.personality ? `${c.categoryLabel} · ${c.personality}` : c.categoryLabel,
   }));
 
+  const { displayVersion: effectiveVersion } = resolveLandingDisplayVersion({
+    config: landingConfig,
+    buildVersion: getBuildAppVersion(),
+    latestReleaseVersion: releaseInfo?.latestVersion,
+  });
+
   return (
     <div
       data-unified-ui="true"
@@ -259,7 +302,7 @@ export const LandingPage: React.FC = () => {
         unreadCount={unreadCount}
         onOpenAdmin={() => navigate('/admin/dashboard')}
         onOpenMailbox={() => setIsMailboxOpen(true)}
-        version={landingConfig.version}
+        version={effectiveVersion}
       />
 
       {/* Optional Admin Announcement Banner */}
@@ -279,6 +322,7 @@ export const LandingPage: React.FC = () => {
         heroBadge={landingConfig.heroBadge}
         slogan={landingConfig.slogan}
         subSlogan={landingConfig.subSlogan}
+        version={effectiveVersion}
         featuredPersonas={heroFeaturedPersonas}
         loadingFeatured={loadingCharacters}
         stats={liveStats}
@@ -303,10 +347,15 @@ export const LandingPage: React.FC = () => {
       <ScreenshotShowcase />
 
       {/* Multi-Platform Download Area */}
-      <DownloadArea />
+      <DownloadArea
+        displayVersion={effectiveVersion}
+        releaseInfo={releaseInfo}
+        loadingRelease={loadingRelease}
+        onRefreshRelease={handleRefreshRelease}
+      />
 
       {/* Footer */}
-      <PortalFooter />
+      <PortalFooter version={effectiveVersion} />
 
       {/* In-App Mailbox Modal */}
       <MailboxModal

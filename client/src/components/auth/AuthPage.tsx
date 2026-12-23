@@ -26,6 +26,7 @@ import {
 import { LanguageSelector } from '../common/LanguageSelector';
 import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
 import {
+  checkUsernameAvailability,
   clearPostAuthRedirect,
   isSupabaseConfigured,
   readPostAuthRedirect,
@@ -33,12 +34,17 @@ import {
   resolvePostAuthDestination,
   sanitizeInternalRedirectPath,
   savePostAuthRedirect,
-  signInWithEmailPassword,
+  signInWithIdentifierPassword,
   signInWithOAuthProvider,
   signUpWithEmailPassword,
   supabase,
   type SupportedOAuthProvider,
 } from '../../lib/supabase';
+import {
+  classifyLoginIdentifier,
+  filterUsernameInput,
+  validateUsername,
+} from '../../utils/usernameHelpers';
 import {
   OAUTH_PENDING_TIMEOUT_MS,
   OAUTH_RESUME_GRACE_MS,
@@ -131,6 +137,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [usernameFormatError, setUsernameFormatError] = useState('');
+  const [usernameCheckStatus, setUsernameCheckStatus] = useState<
+    'idle' | 'checking' | 'available' | 'taken' | 'skipped'
+  >('idle');
+  const [usernameCheckMsg, setUsernameCheckMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<SupportedOAuthProvider | null>(null);
   const [pendingAuthFlow, setPendingAuthFlow] = useState<PendingOAuthFlowState | null>(() =>
@@ -145,6 +157,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [resetEmailSent, setResetEmailSent] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const resumeGraceTimerRef = useRef<number | null>(null);
+  const usernameCheckTimerRef = useRef<number | null>(null);
+  const usernameCheckSeqRef = useRef(0);
 
   const getRedirectTarget = (defaultTarget = '/chat'): string => {
     const params = new URLSearchParams(location.search);
@@ -169,6 +183,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   useEffect(() => {
     return () => {
       clearResumeGraceTimer();
+      if (usernameCheckTimerRef.current !== null) {
+        window.clearTimeout(usernameCheckTimerRef.current);
+      }
     };
   }, []);
 
@@ -373,6 +390,60 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
 
+  const handleRegisterUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const filtered = filterUsernameInput(e.target.value);
+    const nextUsername = filtered.sanitized;
+    setUsername(nextUsername);
+
+    if (usernameCheckTimerRef.current !== null) {
+      window.clearTimeout(usernameCheckTimerRef.current);
+      usernameCheckTimerRef.current = null;
+    }
+    usernameCheckSeqRef.current += 1;
+    const reqSeq = usernameCheckSeqRef.current;
+
+    if (filtered.hasInvalid) {
+      setUsernameFormatError(filtered.reason || '仅允许英文字母、数字及 . _ - 符号');
+      setUsernameCheckStatus('idle');
+      setUsernameCheckMsg('');
+      return;
+    }
+    if (!nextUsername) {
+      setUsernameFormatError('');
+      setUsernameCheckStatus('idle');
+      setUsernameCheckMsg('');
+      return;
+    }
+    const validation = validateUsername(nextUsername);
+    if (!validation.valid) {
+      setUsernameFormatError(validation.error || '');
+      setUsernameCheckStatus('idle');
+      setUsernameCheckMsg('');
+      return;
+    }
+
+    setUsernameFormatError('');
+    setUsernameCheckStatus('checking');
+    setUsernameCheckMsg('正在检查用户名是否可用...');
+    usernameCheckTimerRef.current = window.setTimeout(() => {
+      void checkUsernameAvailability(nextUsername).then((res) => {
+        if (usernameCheckSeqRef.current !== reqSeq) return;
+        if (res.checkSkipped) {
+          setUsernameCheckStatus('skipped');
+          setUsernameCheckMsg('');
+          return;
+        }
+        if (!res.valid || !res.available) {
+          setUsernameCheckStatus('taken');
+          setUsernameCheckMsg(res.error || '该用户名已被占用，请更换其他用户名');
+          return;
+        }
+        setUsernameCheckStatus('available');
+        setUsernameCheckMsg('该用户名可以使用');
+      });
+    }, 350);
+  };
+
   const navigateAfterAuth = (welcomeMessage: string) => {
     clearResumeGraceTimer();
     clearPendingOAuthFlow();
@@ -537,8 +608,45 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    const trimmedIdentifier = email.trim();
+
+    if (authMode === 'login') {
+      const classified = classifyLoginIdentifier(trimmedIdentifier);
+      if (classified.kind === 'empty' || classified.kind === 'invalid') {
+        toast.error(classified.error);
+        return;
+      }
+      if (password.length < 6) {
+        toast.error('密码长度至少为 6 位');
+        return;
+      }
+
+      setLoading(true);
+      try {
+        await signInWithIdentifierPassword(trimmedIdentifier, password);
+        toast.success('登录成功，欢迎回到万物阁');
+        navigateAfterAuth('欢迎回到万物阁 ✨');
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '账号或密码错误';
+        toast.error(msg);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // 注册模式：强制校验用户名规范与唯一性，并区分可自由填写的昵称
+    const uCheck = validateUsername(username);
+    if (!uCheck.valid) {
+      setUsernameFormatError(uCheck.error || '请输入合法的用户名');
+      toast.error(uCheck.error || '请输入合法的用户名');
+      return;
+    }
+    if (usernameCheckStatus === 'taken') {
+      toast.error(usernameCheckMsg || '该用户名已被占用，请更换其他用户名');
+      return;
+    }
+    if (!trimmedIdentifier || !trimmedIdentifier.includes('@')) {
       toast.error('请输入有效的邮箱地址');
       return;
     }
@@ -549,22 +657,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
     setLoading(true);
     try {
-      if (authMode === 'login') {
-        await signInWithEmailPassword(trimmedEmail, password);
-        toast.success('登录成功，欢迎回到万物阁');
-        navigateAfterAuth('欢迎回到万物阁 ✨');
+      const result = await signUpWithEmailPassword(
+        trimmedIdentifier,
+        password,
+        username.trim(),
+        displayName.trim()
+      );
+      if (result.session) {
+        toast.success('注册并登录成功！');
+        navigateAfterAuth('星海通行证已就绪 ✨');
       } else {
-        const result = await signUpWithEmailPassword(trimmedEmail, password, username);
-        if (result.session) {
-          toast.success('注册并登录成功！');
-          navigateAfterAuth('星海通行证已就绪 ✨');
-        } else {
-          toast.success('验证邮件已发送，请查收邮箱完成激活');
-          setAuthMode('login');
-        }
+        toast.success('验证邮件已发送，请查收邮箱完成激活');
+        setAuthMode('login');
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '认证失败，请检查账号或密码';
+      const msg = err instanceof Error ? err.message : '注册失败，请检查填写信息';
       toast.error(msg);
     } finally {
       setLoading(false);
@@ -863,30 +970,91 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 </button>
               </div>
 
-              {/* 邮箱密码表单 */}
+              {/* 登录 / 注册表单 */}
               <form onSubmit={handleEmailAuth} className="space-y-3">
                 {authMode === 'register' && (
-                  <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder={t('auth.nicknameOptional')}
-                      maxLength={32}
-                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
-                    />
-                  </div>
+                  <>
+                    <div className="space-y-1">
+                      <div className="relative">
+                        <UserIcon className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={username}
+                          onChange={handleRegisterUsernameChange}
+                          placeholder={t('auth.usernamePlaceholder')}
+                          autoComplete="username"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          maxLength={20}
+                          required
+                          className={`w-full pl-10 pr-9 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:bg-white dark:focus:bg-slate-800 outline-none transition ${
+                            usernameFormatError || usernameCheckStatus === 'taken'
+                              ? 'border-red-400 focus:ring-red-400/50 focus:border-red-500'
+                              : usernameCheckStatus === 'available'
+                              ? 'border-emerald-400 focus:ring-emerald-400/50 focus:border-emerald-500'
+                              : 'border-slate-200/90 dark:border-slate-700 focus:ring-sky-500/60 focus:border-sky-500'
+                          }`}
+                        />
+                        {usernameCheckStatus === 'checking' && (
+                          <Loader2 className="w-4 h-4 text-sky-500 animate-spin absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        )}
+                        {usernameCheckStatus === 'available' && !usernameFormatError && (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        )}
+                      </div>
+                      {usernameFormatError ? (
+                        <p className="text-[11px] text-red-500 dark:text-red-400 px-1 leading-snug">
+                          {usernameFormatError}
+                        </p>
+                      ) : usernameCheckStatus === 'taken' ? (
+                        <p className="text-[11px] text-red-500 dark:text-red-400 px-1 leading-snug">
+                          {usernameCheckMsg}
+                        </p>
+                      ) : usernameCheckStatus === 'available' ? (
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400 px-1 leading-snug">
+                          {usernameCheckMsg}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500 px-1 leading-snug">
+                          {t('auth.usernameRuleHint')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="relative">
+                      <Sparkles className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder={t('auth.nicknameOptional')}
+                        maxLength={32}
+                        className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
+                      />
+                    </div>
+                  </>
                 )}
 
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  {authMode === 'login' && !email.includes('@') ? (
+                    <UserIcon className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  ) : (
+                    <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  )}
                   <input
-                    type="email"
+                    type={authMode === 'login' ? 'text' : 'email'}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder={t('auth.emailPlaceholder')}
-                    autoComplete="email"
+                    placeholder={
+                      authMode === 'login'
+                        ? t('auth.identifierPlaceholder')
+                        : t('auth.emailPlaceholder')
+                    }
+                    autoComplete={authMode === 'login' ? 'username' : 'email'}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                     required
                   />
@@ -923,7 +1091,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
                 <button
                   type="submit"
-                  disabled={isBusy}
+                  disabled={
+                    isBusy ||
+                    (authMode === 'register' &&
+                      (Boolean(usernameFormatError) ||
+                        usernameCheckStatus === 'checking' ||
+                        usernameCheckStatus === 'taken'))
+                  }
                   className="w-full min-h-[44px] bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-md shadow-sky-500/20 active:scale-[0.99] disabled:opacity-50"
                 >
                   {loading ? (

@@ -144,4 +144,37 @@ describe('replySuggestHelpers - 灵感回复上下文与身份区分', () => {
       '我也挺喜欢这首的。'
     );
   });
+
+  it('防御异常音乐卡片字段、空白 ID 差异以及嵌套引号与超长输出', () => {
+    assert.equal(
+      formatChatMessageForSuggest({
+        content: '{"type":"music","title":{"bad":true},"artist":["arr"]}',
+      }),
+      '[分享了音乐《歌曲》]'
+    );
+
+    const profile = buildSpeakerAwareSuggestContext({
+      messages: [
+        {
+          _id: 'trim-1',
+          content: '收到啦',
+          speakMode: 'self',
+          userId: { _id: '  u-me  ' },
+        },
+      ],
+      speakerMode: 'self',
+      currentUserId: 'u-me',
+      currentUserName: '阿哲',
+    });
+    assert.deepEqual(profile.recentOwnSamples, ['收到啦']);
+
+    assert.equal(
+      sanitizeSuggestedReply('“"哈哈好啊"”', 'self', '阿哲'),
+      '哈哈好啊'
+    );
+    assert.equal(
+      sanitizeSuggestedReply('字'.repeat(300), 'character', '林深').length,
+      240
+    );
+  });
 });

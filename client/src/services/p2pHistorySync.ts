@@ -140,6 +140,8 @@ const BUFFER_LOW_WATERMARK = 128 * 1024;
 const BACKFILL_JITTER_MIN_MS = 150;
 const BACKFILL_JITTER_MAX_MS = 1200;
 const MAX_RECEIVED_PACKET_IDS = 300;
+const MAX_RANGE_SYNC_MESSAGES = 2000;
+const MAX_CHUNK_MESSAGES = Math.max(P2P_CHUNK_SIZE, 200);
 
 function makeSessionId(): string {
   return createAnonymousToken('sess');
@@ -768,6 +770,7 @@ class P2PHistorySyncService {
     const sessionId = String(payload.sessionId || '');
     const replyNodeId = String(payload.replyNodeId || '');
     if (!sessionId || !replyNodeId) return;
+    if (this.rtcHandles.has(sessionId) || this.sessions.has(sessionId)) return;
 
     if (!getAllowHistoryAssist()) {
       await this.sendBroadcast(roomId, 'range-unavailable', {
@@ -787,6 +790,7 @@ class P2PHistorySyncService {
 
     const wireMessages: AnonymousWireMessage[] = [];
     for (const m of rangeMessages) {
+      if (wireMessages.length >= MAX_RANGE_SYNC_MESSAGES) break;
       const clean = sanitizeMessageForAnonymousWire(m as unknown as Record<string, unknown>);
       if (clean) wireMessages.push(clean);
     }
@@ -848,14 +852,23 @@ class P2PHistorySyncService {
     this.rtcHandles.set(sessionId, handle);
     this.notifyListeners();
 
-    await this.sendBroadcast(roomId, 'range-accept', {
-      sessionId,
-      targetNodeId: replyNodeId,
-      totalMessages: wireMessages.length,
-      totalChunks,
-    });
+    try {
+      await this.sendBroadcast(roomId, 'range-accept', {
+        sessionId,
+        targetNodeId: replyNodeId,
+        fromNodeId: entry.anonNodeId,
+        totalMessages: wireMessages.length,
+        totalChunks,
+      });
 
-    await this.startOfferTransfer(handle, session, roomId);
+      await this.startOfferTransfer(handle, session, roomId);
+    } catch (err) {
+      this.cleanupRtcHandle(sessionId);
+      this.updateSession(sessionId, {
+        status: 'failed',
+        errorMessage: err instanceof Error ? err.message : '发起点对点补拉失败',
+      });
+    }
   }
 
   private handleRangeAccepted(roomId: string, payload: Record<string, unknown> | undefined) {
@@ -863,15 +876,31 @@ class P2PHistorySyncService {
     if (!entry || !payload) return;
     if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
+    const session = this.sessions.get(sessionId);
+    if (!session || session.direction !== 'receive' || session.status !== 'awaiting_accept') return;
+    const fromNodeId = payload.fromNodeId ? String(payload.fromNodeId) : '';
+    if (fromNodeId && fromNodeId !== session.peerNodeId) return;
+
     const handle = this.rtcHandles.get(sessionId);
     if (handle?.acceptTimer) {
       window.clearTimeout(handle.acceptTimer);
       handle.acceptTimer = null;
     }
+    const rawTotalMessages = Number(payload.totalMessages);
+    const rawTotalChunks = Number(payload.totalChunks);
+    const totalMessages =
+      Number.isFinite(rawTotalMessages) && rawTotalMessages >= 0
+        ? Math.min(MAX_RANGE_SYNC_MESSAGES, Math.floor(rawTotalMessages))
+        : 0;
+    const totalChunks =
+      Number.isFinite(rawTotalChunks) && rawTotalChunks >= 0
+        ? Math.min(MAX_RANGE_SYNC_MESSAGES, Math.floor(rawTotalChunks))
+        : 0;
+
     this.updateSession(sessionId, {
       status: 'connecting',
-      totalMessages: Number(payload.totalMessages || 0),
-      totalChunks: Number(payload.totalChunks || 0),
+      totalMessages,
+      totalChunks,
     });
     this.armWatchdog(sessionId, '点对点直连建立超时，已接收分片已安全保留在本地');
   }
@@ -1051,6 +1080,9 @@ class P2PHistorySyncService {
       }
 
       await waitBufferDrain();
+      if (handle.aborted || dc.readyState !== 'open') {
+        throw new Error('数据通道已关闭');
+      }
       dc.send(
         JSON.stringify({
           type: 'done',
@@ -1066,7 +1098,11 @@ class P2PHistorySyncService {
         completedChunks: totalChunks,
       });
 
-      window.setTimeout(() => this.cleanupRtcHandle(sessionId), 2000);
+      window.setTimeout(() => {
+        if (this.rtcHandles.get(sessionId) === handle) {
+          this.cleanupRtcHandle(sessionId);
+        }
+      }, 2000);
     } catch (err: unknown) {
       if (!handle.aborted) {
         this.cleanupRtcHandle(sessionId);
@@ -1151,67 +1187,89 @@ class P2PHistorySyncService {
         }
 
         if (frame.type === 'chunk') {
+          if (!Array.isArray(frame.messages)) return;
           this.armWatchdog(session.sessionId, '接收下一分片超时');
-          handle.writeChain = handle.writeChain.then(async () => {
-            if (handle.aborted) return;
-            const sanitized: AnonymousWireMessage[] = [];
-            for (const rawItem of frame.messages) {
-              const clean = sanitizeMessageForAnonymousWire(
-                rawItem as unknown as Record<string, unknown>
-              );
-              if (clean) sanitized.push(clean);
-            }
-            const res = await chatArchiveDb.upsertMessages(session.roomId, sanitized, 'p2p');
-            const cur = this.sessions.get(session.sessionId);
-            if (!cur) return;
-            const nextTransferred = cur.transferredMessages + sanitized.length;
-            const nextInserted = cur.insertedMessages + res.insertedCount;
-            const nextCompletedChunks = Math.max(cur.completedChunks, frame.chunkIndex + 1);
-            this.updateSession(session.sessionId, {
-              status: 'transferring',
-              transferredMessages: nextTransferred,
-              insertedMessages: nextInserted,
-              completedChunks: nextCompletedChunks,
-              partialSavedCount: nextTransferred,
+          handle.writeChain = handle.writeChain
+            .then(async () => {
+              if (handle.aborted) return;
+              const sanitized: AnonymousWireMessage[] = [];
+              for (const rawItem of frame.messages) {
+                if (sanitized.length >= MAX_CHUNK_MESSAGES) break;
+                const clean = sanitizeMessageForAnonymousWire(
+                  rawItem as unknown as Record<string, unknown>
+                );
+                if (clean) sanitized.push(clean);
+              }
+              const res = await chatArchiveDb.upsertMessages(session.roomId, sanitized, 'p2p');
+              const cur = this.sessions.get(session.sessionId);
+              if (!cur) return;
+              const nextTransferred = cur.transferredMessages + sanitized.length;
+              const nextInserted = cur.insertedMessages + res.insertedCount;
+              const chunkIndex =
+                Number.isFinite(frame.chunkIndex) && frame.chunkIndex >= 0
+                  ? Math.floor(frame.chunkIndex)
+                  : 0;
+              const nextCompletedChunks = Math.max(cur.completedChunks, chunkIndex + 1);
+              this.updateSession(session.sessionId, {
+                status: 'transferring',
+                transferredMessages: nextTransferred,
+                insertedMessages: nextInserted,
+                completedChunks: nextCompletedChunks,
+                partialSavedCount: nextTransferred,
+              });
+              if (dc.readyState === 'open') {
+                try {
+                  dc.send(
+                    JSON.stringify({
+                      type: 'ack',
+                      sessionId: session.sessionId,
+                      chunkIndex,
+                      savedCount: sanitized.length,
+                      insertedCount: res.insertedCount,
+                    } satisfies WireFrame)
+                  );
+                } catch {
+                  // channel may close mid-write
+                }
+              }
+            })
+            .catch(() => {
+              // keep writeChain healthy for subsequent chunks
             });
-            if (dc.readyState === 'open') {
-              dc.send(
-                JSON.stringify({
-                  type: 'ack',
-                  sessionId: session.sessionId,
-                  chunkIndex: frame.chunkIndex,
-                  savedCount: sanitized.length,
-                  insertedCount: res.insertedCount,
-                } satisfies WireFrame)
-              );
-            }
-          });
           return;
         }
 
         if (frame.type === 'done') {
-          handle.writeChain = handle.writeChain.then(() => {
-            if (handle.aborted) return;
-            this.clearTimers(handle);
-            const cur = this.sessions.get(session.sessionId);
-            this.updateSession(session.sessionId, {
-              status: 'completed',
-              completedChunks: cur?.totalChunks || 1,
+          handle.writeChain = handle.writeChain
+            .then(() => {
+              if (handle.aborted) return;
+              this.clearTimers(handle);
+              const cur = this.sessions.get(session.sessionId);
+              this.updateSession(session.sessionId, {
+                status: 'completed',
+                completedChunks: cur?.totalChunks || 1,
+              });
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('omnige:p2p-sync-completed', {
+                    detail: {
+                      roomId: session.roomId,
+                      mode: session.mode,
+                      sessionId: session.sessionId,
+                      insertedMessages: cur?.insertedMessages || 0,
+                    },
+                  })
+                );
+              }
+              window.setTimeout(() => {
+                if (this.rtcHandles.get(session.sessionId) === handle) {
+                  this.cleanupRtcHandle(session.sessionId);
+                }
+              }, 1500);
+            })
+            .catch(() => {
+              // isolate completion errors
             });
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(
-                new CustomEvent('omnige:p2p-sync-completed', {
-                  detail: {
-                    roomId: session.roomId,
-                    mode: session.mode,
-                    sessionId: session.sessionId,
-                    insertedMessages: cur?.insertedMessages || 0,
-                  },
-                })
-              );
-            }
-            window.setTimeout(() => this.cleanupRtcHandle(session.sessionId), 1500);
-          });
           return;
         }
 
@@ -1236,6 +1294,8 @@ class P2PHistorySyncService {
     const handle = this.rtcHandles.get(sessionId);
     const session = this.sessions.get(sessionId);
     if (!handle || !session || handle.aborted) return;
+    const fromNodeId = payload.fromNodeId ? String(payload.fromNodeId) : '';
+    if (fromNodeId && fromNodeId !== session.peerNodeId) return;
 
     try {
       await handle.pc.setRemoteDescription(
@@ -1270,7 +1330,10 @@ class P2PHistorySyncService {
     if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const handle = this.rtcHandles.get(sessionId);
-    if (!handle || handle.aborted) return;
+    const session = this.sessions.get(sessionId);
+    if (!handle || !session || handle.aborted) return;
+    const fromNodeId = payload.fromNodeId ? String(payload.fromNodeId) : '';
+    if (fromNodeId && fromNodeId !== session.peerNodeId) return;
 
     try {
       await handle.pc.setRemoteDescription(
@@ -1296,7 +1359,10 @@ class P2PHistorySyncService {
     if (String(payload.targetNodeId || '') !== entry.anonNodeId) return;
     const sessionId = String(payload.sessionId || '');
     const handle = this.rtcHandles.get(sessionId);
-    if (!handle || handle.aborted || !payload.candidate) return;
+    const session = this.sessions.get(sessionId);
+    if (!handle || !session || handle.aborted || !payload.candidate) return;
+    const fromNodeId = payload.fromNodeId ? String(payload.fromNodeId) : '';
+    if (fromNodeId && fromNodeId !== session.peerNodeId) return;
 
     const candidate = payload.candidate as RTCIceCandidateInit;
     if (handle.remoteDescSet) {
@@ -1309,6 +1375,7 @@ class P2PHistorySyncService {
   async cancelSession(sessionId: string) {
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    const entry = this.roomEntries.get(session.roomId);
     this.cleanupRtcHandle(sessionId);
     this.updateSession(sessionId, {
       status: 'cancelled',
@@ -1320,6 +1387,7 @@ class P2PHistorySyncService {
     await this.sendBroadcast(session.roomId, 'transfer-cancel', {
       sessionId,
       targetNodeId: session.peerNodeId,
+      ...(entry ? { fromNodeId: entry.anonNodeId } : {}),
     }).catch(() => {});
   }
 
@@ -1330,6 +1398,8 @@ class P2PHistorySyncService {
     const sessionId = String(payload.sessionId || '');
     const cur = this.sessions.get(sessionId);
     if (!cur) return;
+    const fromNodeId = payload.fromNodeId ? String(payload.fromNodeId) : '';
+    if (fromNodeId && fromNodeId !== cur.peerNodeId) return;
     this.cleanupRtcHandle(sessionId);
     this.updateSession(sessionId, {
       status: 'cancelled',

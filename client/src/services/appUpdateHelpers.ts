@@ -28,6 +28,8 @@ export interface VersionJsonPayload {
   version: string;
   versionCode?: number | string;
   tag?: string;
+  buildId?: string;
+  builtAt?: string;
   publishedAt?: string;
   releaseNotes?: string | string[];
   notes?: string | string[];
@@ -51,6 +53,8 @@ export interface NormalizedVersionManifest {
   version: string;
   versionCode?: number;
   tag?: string;
+  buildId?: string;
+  builtAt?: string;
   publishedAt?: string;
   releaseNotes?: string;
   releaseNotesList: string[];
@@ -66,15 +70,17 @@ export type UpdateCheckStatus =
   | 'update-available'
   | 'error';
 
-export type UpdateCheckSource = 'version-json' | 'github-release' | 'none';
+export type UpdateCheckSource = 'version-json' | 'github-release' | 'same-origin' | 'none';
 
 export interface UpdateCheckResult {
   status: UpdateCheckStatus;
   source?: UpdateCheckSource;
   currentVersion: string;
   currentVersionCode?: number;
+  currentBuildId?: string;
   latestVersion?: string;
   latestVersionCode?: number;
+  latestBuildId?: string;
   releaseUrl?: string;
   releaseNotes?: string;
   releaseNotesList?: string[];
@@ -112,6 +118,11 @@ export const AUTO_UPDATE_CHECK_DELAY_MS = 2500;
 
 export function normalizeVersion(version: string): string {
   return String(version || '').trim().replace(/^v/i, '').trim();
+}
+
+export function formatDisplayVersion(version: string): string {
+  const clean = normalizeVersion(version);
+  return clean ? `v${clean}` : '';
 }
 
 export function parsePositiveInt(raw: unknown): number | null {
@@ -457,6 +468,10 @@ export function parseVersionJsonManifest(raw: unknown): NormalizedVersionManifes
 
   const versionCode = parsePositiveInt(obj.versionCode) ?? undefined;
   const tag = typeof obj.tag === 'string' && obj.tag.trim() ? obj.tag.trim() : undefined;
+  const buildId =
+    typeof obj.buildId === 'string' && obj.buildId.trim() ? obj.buildId.trim() : undefined;
+  const builtAt =
+    typeof obj.builtAt === 'string' && obj.builtAt.trim() ? obj.builtAt.trim() : undefined;
   const publishedAt =
     typeof obj.publishedAt === 'string' && obj.publishedAt.trim()
       ? obj.publishedAt.trim()
@@ -501,6 +516,8 @@ export function parseVersionJsonManifest(raw: unknown): NormalizedVersionManifes
     version,
     versionCode,
     tag,
+    buildId,
+    builtAt,
     publishedAt,
     releaseNotes,
     releaseNotesList,
@@ -590,6 +607,204 @@ export function parseSnoozedVersionsStorage(
   } catch {
     return {};
   }
+}
+
+export const PENDING_WEB_RELOAD_TTL_MS = 10 * 60 * 1000; // 10 分钟内有效
+export const SAME_BUILD_RELOAD_SUPPRESS_MS = 6 * 60 * 60 * 1000; // 同构建重载后 6 小时内不重复自动弹窗
+
+export interface PendingWebReloadState {
+  targetVersion?: string;
+  targetBuildId?: string;
+  previousVersion: string;
+  previousBuildId?: string;
+  createdAt: number;
+}
+
+export interface SameBuildReloadAck {
+  targetVersion: string;
+  currentVersion: string;
+  currentBuildId?: string;
+  acknowledgedAt: number;
+}
+
+export function parsePendingWebReloadStorage(
+  raw: string | null,
+  now: number = Date.now()
+): PendingWebReloadState | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const previousVersion = normalizeVersion(String(obj.previousVersion || ''));
+    const createdAt = typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0;
+    if (!previousVersion || createdAt <= 0 || now - createdAt > PENDING_WEB_RELOAD_TTL_MS) {
+      return null;
+    }
+    return {
+      targetVersion: typeof obj.targetVersion === 'string' && obj.targetVersion.trim()
+        ? normalizeVersion(obj.targetVersion)
+        : undefined,
+      targetBuildId: typeof obj.targetBuildId === 'string' && obj.targetBuildId.trim()
+        ? obj.targetBuildId.trim()
+        : undefined,
+      previousVersion,
+      previousBuildId: typeof obj.previousBuildId === 'string' && obj.previousBuildId.trim()
+        ? obj.previousBuildId.trim()
+        : undefined,
+      createdAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 评估一次 Web/PWA 更新重载后的真实结果：
+ * - 'none': 无待处理重载记录
+ * - 'succeeded': 当前加载的新页面已升级到目标/更高版本，或 buildId 已变化（新构建已接管）
+ * - 'unchanged': 刷新后版本与 buildId 均未变化（例如托管端包版本号尚未同步），应抑制死循环弹窗
+ */
+export function evaluatePendingWebReload(params: {
+  pending: PendingWebReloadState | null;
+  currentVersion: string;
+  currentBuildId?: string;
+}): 'none' | 'succeeded' | 'unchanged' {
+  const { pending, currentVersion, currentBuildId } = params;
+  if (!pending) return 'none';
+
+  const cleanCur = normalizeVersion(currentVersion);
+  const cleanTarget = pending.targetVersion ? normalizeVersion(pending.targetVersion) : '';
+
+  if (cleanTarget && compareSemver(cleanCur, cleanTarget) >= 0) {
+    return 'succeeded';
+  }
+  if (compareSemver(cleanCur, pending.previousVersion) > 0) {
+    return 'succeeded';
+  }
+  if (
+    pending.previousBuildId &&
+    currentBuildId &&
+    currentBuildId.trim() &&
+    currentBuildId.trim() !== pending.previousBuildId
+  ) {
+    return 'succeeded';
+  }
+  return 'unchanged';
+}
+
+export function pruneObsoleteSkippedVersions(
+  skippedVersions: readonly string[],
+  currentVersion: string
+): string[] {
+  const cleanCurrent = normalizeVersion(currentVersion);
+  if (!cleanCurrent) return Array.from(new Set(skippedVersions.map(normalizeVersion).filter(Boolean)));
+  const out = new Set<string>();
+  for (const item of skippedVersions) {
+    const clean = normalizeVersion(item);
+    if (clean && compareSemver(clean, cleanCurrent) > 0) {
+      out.add(clean);
+    }
+  }
+  return Array.from(out);
+}
+
+export function pruneObsoleteSnoozedVersions(
+  snoozedVersions: Record<string, number>,
+  currentVersion: string,
+  now: number = Date.now()
+): Record<string, number> {
+  const cleanCurrent = normalizeVersion(currentVersion);
+  const out: Record<string, number> = {};
+  for (const [ver, expiry] of Object.entries(snoozedVersions)) {
+    const clean = normalizeVersion(ver);
+    if (!clean || typeof expiry !== 'number' || !Number.isFinite(expiry) || expiry <= now) {
+      continue;
+    }
+    if (!cleanCurrent || compareSemver(clean, cleanCurrent) > 0) {
+      out[clean] = expiry;
+    }
+  }
+  return out;
+}
+
+export function parseSameBuildReloadAck(
+  raw: string | null,
+  now: number = Date.now()
+): SameBuildReloadAck | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const targetVersion = normalizeVersion(String(obj.targetVersion || ''));
+    const currentVersion = normalizeVersion(String(obj.currentVersion || ''));
+    const acknowledgedAt =
+      typeof obj.acknowledgedAt === 'number' && Number.isFinite(obj.acknowledgedAt)
+        ? obj.acknowledgedAt
+        : 0;
+    if (
+      !targetVersion ||
+      !currentVersion ||
+      acknowledgedAt <= 0 ||
+      now - acknowledgedAt > SAME_BUILD_RELOAD_SUPPRESS_MS
+    ) {
+      return null;
+    }
+    return {
+      targetVersion,
+      currentVersion,
+      currentBuildId:
+        typeof obj.currentBuildId === 'string' && obj.currentBuildId.trim()
+          ? obj.currentBuildId.trim()
+          : undefined,
+      acknowledgedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function shouldSuppressSameBuildReload(params: {
+  ack: SameBuildReloadAck | null;
+  currentVersion: string;
+  currentBuildId?: string;
+  latestVersion: string;
+  now?: number;
+}): boolean {
+  const { ack, currentVersion, currentBuildId, latestVersion, now = Date.now() } = params;
+  if (!ack) return false;
+  if (now - ack.acknowledgedAt > SAME_BUILD_RELOAD_SUPPRESS_MS) return false;
+
+  return (
+    compareSemver(normalizeVersion(ack.targetVersion), normalizeVersion(latestVersion)) === 0 &&
+    compareSemver(normalizeVersion(ack.currentVersion), normalizeVersion(currentVersion)) === 0 &&
+    (ack.currentBuildId || '') === (currentBuildId || '')
+  );
+}
+
+export function stripRefreshParamFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('_refresh')) return rawUrl;
+    parsed.searchParams.delete('_refresh');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function isSameOriginBuildNewer(params: {
+  currentVersion: string;
+  currentBuildId?: string;
+  manifest: Pick<NormalizedVersionManifest, 'version' | 'buildId'>;
+}): boolean {
+  const verCmp = compareSemver(params.manifest.version, params.currentVersion);
+  if (verCmp > 0) return true;
+  if (verCmp < 0) return false;
+  const curId = (params.currentBuildId || '').trim();
+  const nextId = (params.manifest.buildId || '').trim();
+  return Boolean(curId && nextId && curId !== nextId);
 }
 
 /**

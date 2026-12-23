@@ -1046,14 +1046,16 @@ function extractFavicon(html: string, baseUrl: string): string {
   const match = html.match(iconPattern) || html.match(iconPatternRev);
   if (match?.[1]) {
     try {
-      return new URL(match[1].trim(), baseUrl).toString();
+      const resolved = new URL(match[1].trim(), baseUrl).toString();
+      const safe = validateSafeHttpUrl(resolved);
+      if (safe) return safe.toString();
     } catch {
       // fall through
     }
   }
   try {
-    const parsed = new URL(baseUrl);
-    return `${parsed.origin}/favicon.ico`;
+    const parsed = validateSafeHttpUrl(baseUrl);
+    return parsed ? `${parsed.origin}/favicon.ico` : '';
   } catch {
     return '';
   }

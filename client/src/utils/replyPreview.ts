@@ -112,6 +112,22 @@ export function parseReplyPreview(input?: ReplyPreviewInput | null): ParsedReply
           };
         }
 
+        if (type === 'code_bundle') {
+          const files = Array.isArray(parsed.files) ? parsed.files : [];
+          const title =
+            typeof parsed.title === 'string' && parsed.title.trim()
+              ? parsed.title.trim()
+              : 'frontend-code';
+          const text =
+            files.length > 1 ? `${title} 等 ${files.length} 个文件` : title;
+          return {
+            kind: 'text',
+            badge: '前端代码',
+            title,
+            text,
+          };
+        }
+
         if (type === 'gift') {
           const itemName =
             (typeof parsed.itemName === 'string' && parsed.itemName.trim()) ||

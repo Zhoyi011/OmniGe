@@ -59,12 +59,25 @@ export function formatChatMessageForSuggest(
     try {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (parsed?.type === 'music') {
-        const title = String(parsed.title || '歌曲');
-        const artist = parsed.artist ? ` - ${String(parsed.artist)}` : '';
+        const title =
+          typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : '歌曲';
+        const artistRaw =
+          typeof parsed.artist === 'string' ? parsed.artist.trim() : '';
+        const artist = artistRaw ? ` - ${artistRaw}` : '';
         return `[分享了音乐《${title}》${artist}]`;
       }
       if (parsed?.type === 'red_packet') {
         return '[发了一个红包]';
+      }
+      if (parsed?.type === 'code_bundle') {
+        const title =
+          typeof parsed.title === 'string' && parsed.title.trim()
+            ? parsed.title.trim()
+            : 'frontend-code';
+        const count = Array.isArray(parsed.files) ? parsed.files.length : 1;
+        return count > 1
+          ? `[分享了前端代码: ${title} 等 ${count} 个文件]`
+          : `[分享了前端代码: ${title}]`;
       }
     } catch {
       // treat as normal text
@@ -150,10 +163,15 @@ export function buildSpeakerAwareSuggestContext(params: {
     const text = formatChatMessageForSuggest(msg);
     if (!text) continue;
 
+    const norm = (val: unknown) => (typeof val === 'string' ? val.trim() : '');
+    const normalizedCurrentUserId = norm(currentUserId);
+    const normalizedPersonaId = norm(selectedPersona?._id);
     const msgSelf = isSelfSpeakMessage(msg);
-    const sameUser = Boolean(currentUserId && msg.userId?._id === currentUserId);
+    const sameUser = Boolean(
+      normalizedCurrentUserId && norm(msg.userId?._id) === normalizedCurrentUserId
+    );
     const samePersona = Boolean(
-      selectedPersona?._id && msg.personaId?._id === selectedPersona._id
+      normalizedPersonaId && norm(msg.personaId?._id) === normalizedPersonaId
     );
 
     const isOwnIdentity =
@@ -299,13 +317,17 @@ export function sanitizeSuggestedReply(
   }
   clean = clean.replace(/^(?:回复|建议|台词)[：:]\s*/i, '');
 
-  // 去掉首尾成对引号
-  if (
-    (clean.startsWith('"') && clean.endsWith('"')) ||
-    (clean.startsWith('“') && clean.endsWith('”')) ||
-    (clean.startsWith('「') && clean.endsWith('」'))
-  ) {
-    clean = clean.slice(1, -1).trim();
+  // 去掉首尾成对引号（最多剥离两层嵌套）
+  for (let i = 0; i < 2; i += 1) {
+    if (
+      (clean.startsWith('"') && clean.endsWith('"')) ||
+      (clean.startsWith('“') && clean.endsWith('”')) ||
+      (clean.startsWith('「') && clean.endsWith('」'))
+    ) {
+      clean = clean.slice(1, -1).trim();
+    } else {
+      break;
+    }
   }
 
   // 本人说模式绝不允许带舞台动作描写 *...*
@@ -316,5 +338,6 @@ export function sanitizeSuggestedReply(
     }
   }
 
-  return clean.replace(/\r?\n+/g, ' ').trim();
+  const normalized = clean.replace(/\r?\n+/g, ' ').trim();
+  return normalized.length > 240 ? normalized.slice(0, 240).trim() : normalized;
 }

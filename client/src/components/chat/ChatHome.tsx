@@ -41,6 +41,14 @@ import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, B
 import { parseReplyPreview } from '../../utils/replyPreview';
 import { buildSpeakerAwareSuggestContext } from '../../utils/replySuggestHelpers';
 import MusicSearchModal from './MusicSearchModal';
+import CodeUploadModal from './CodeUploadModal';
+import CodeBundleCard from './CodeBundleCard';
+import {
+  parseCodeBundleContent,
+  serializeCodeBundle,
+  type CodeBundleFile,
+  type SecurityScanResult,
+} from '../../utils/codeSandboxHelpers';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
 import { musicApi } from '../../services/musicApi';
 import { EmojiMessage } from '../emoji/EmojiMessage';
@@ -308,10 +316,18 @@ const MessageBubble: React.FC<{
   }>({ active: false, pointerId: null, startX: 0, startY: 0, dx: 0, axis: 'none' });
   const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDoubleClickRef = useRef(false);
+  const codeBundle = useMemo(() => {
+    if (message.type !== 'code_bundle' && !message.content.includes('"code_bundle"')) {
+      return null;
+    }
+    return parseCodeBundleContent(message.content);
+  }, [message.content, message.type]);
+
   const { containerRef: translationContainerRef, controller: translation } =
     useMessageTranslation({
       content: maskedContent,
       isAudio: message.isAudio,
+      disabled: Boolean(codeBundle),
       isOwn: isSelf,
     });
 
@@ -336,13 +352,15 @@ const MessageBubble: React.FC<{
   ]);
   
   const musicCheck = useMemo(() => {
+    if (codeBundle) return false;
     try {
       const parsed = JSON.parse(message.content);
       return parsed?.type === 'music';
     } catch {
       return false;
     }
-  }, [message.content]);
+  }, [codeBundle, message.content]);
+  const isRichCard = musicCheck || Boolean(codeBundle);
   
   const longPressProps = useLongPress({
     duration: 500,
@@ -526,7 +544,7 @@ const MessageBubble: React.FC<{
   }, [applySwipeVisual, onReply, message]);
 
   const getBubbleClasses = useCallback(() => {
-    if (musicCheck) {
+    if (isRichCard) {
       return "relative p-0 rounded-xl max-w-full transition-shadow duration-200 select-text touch-pan-y";
     }
     const baseClasses = "relative px-4 py-2.5 rounded-2xl max-w-full transition-shadow duration-200 select-text touch-pan-y";
@@ -534,7 +552,7 @@ const MessageBubble: React.FC<{
       return `${baseClasses} bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-br-md shadow-md`;
     }
     return `${baseClasses} bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-md shadow-sm hover:shadow-md`;
-  }, [isSelf, musicCheck]);
+  }, [isSelf, isRichCard]);
 
   return (
     <>
@@ -644,7 +662,7 @@ const MessageBubble: React.FC<{
                     }
                   }}
                   className={
-                    musicCheck
+                    isRichCard
                       ? 'w-full text-left mb-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-gray-800/95 border border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:opacity-90 transition cursor-pointer'
                       : `w-full text-left mb-2 pb-2 border-b hover:opacity-90 transition cursor-pointer ${isSelf ? 'border-white/25' : 'border-gray-200 dark:border-gray-700'}`
                   }
@@ -662,7 +680,7 @@ const MessageBubble: React.FC<{
                       <div className="flex items-center gap-1 mb-0.5">
                         <svg
                           className={`w-3 h-3 shrink-0 ${
-                            musicCheck || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
+                            isRichCard || !isSelf ? 'text-gray-400' : 'text-blue-100/80'
                           }`}
                           fill="none"
                           stroke="currentColor"
@@ -672,7 +690,7 @@ const MessageBubble: React.FC<{
                         </svg>
                         <span
                           className={`text-[10px] font-medium truncate ${
-                            musicCheck || !isSelf
+                            isRichCard || !isSelf
                               ? 'text-gray-500 dark:text-gray-400'
                               : 'text-blue-100'
                           }`}
@@ -683,7 +701,7 @@ const MessageBubble: React.FC<{
                       </div>
                       <p
                         className={`text-xs truncate ${
-                          musicCheck || !isSelf
+                          isRichCard || !isSelf
                             ? 'text-gray-600 dark:text-gray-300'
                             : 'text-blue-50/95'
                         }`}
@@ -695,7 +713,17 @@ const MessageBubble: React.FC<{
                 </button>
               )}
 
-              {(message.type === 'image' || message.metadata?.imageUrl) ? (
+              {codeBundle ? (
+                <CodeBundleCard
+                  bundle={codeBundle}
+                  instanceId={message._id}
+                  roomKey={
+                    typeof message.roomId === 'string'
+                      ? message.roomId
+                      : message.roomId?._id || ''
+                  }
+                />
+              ) : (message.type === 'image' || message.metadata?.imageUrl) ? (
                 <div className="w-[220px] sm:w-[260px]">
                   <SafeImage
                     src={
@@ -740,10 +768,10 @@ const MessageBubble: React.FC<{
                 />
               )}
               
-              {!musicCheck && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
+              {!isRichCard && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
               
               <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
-                <span className={`text-[10px] ${musicCheck ? 'text-gray-400 dark:text-gray-500 px-1' : isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
+                <span className={`text-[10px] ${isRichCard ? 'text-gray-400 dark:text-gray-500 px-1' : isSelf ? 'text-blue-200' : 'text-gray-400'}`}>
                   {formatBubbleTime(new Date(message.createdAt))}
                 </span>
               </div>
@@ -2185,6 +2213,8 @@ const ChatHome = () => {
 
   // 🎵 音乐搜索弹窗状态
   const [showMusicSearch, setShowMusicSearch] = useState(false);
+  // 💻 前端代码上传与沙箱预览弹窗状态
+  const [showCodeUpload, setShowCodeUpload] = useState(false);
   
   // 🧧 红包相关状态
   const [showRedPacketModal, setShowRedPacketModal] = useState(false);
@@ -3402,6 +3432,62 @@ const ChatHome = () => {
       console.error('分享音乐失败:', error);
       toast.error(error?.message || '分享歌曲失败');
     }
+  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
+
+  // ========== 💻 发送前端代码文件包 ==========
+  const handleSendCodeBundle = useCallback(async (files: CodeBundleFile[], scan: SecurityScanResult) => {
+    if (!selectedRoom || !user) {
+      toast.error('请先选择聊天室');
+      throw new Error('未选择聊天室');
+    }
+    const joinedSpeaker = selectedPersona
+      ? roomPersonas.find((p) => p._id === selectedPersona._id) || null
+      : null;
+    if (speakerMode === 'character' && !joinedSpeaker) {
+      toast.error('当前角色尚未加入本群，请先申请角色入群后再发送代码文件');
+      throw new Error('角色未入群');
+    }
+    if (!scan.safe) {
+      toast.error('检测到高危代码模式，已阻止发送');
+      throw new Error('代码安全扫描未通过');
+    }
+
+    const payloadJson = serializeCodeBundle(files, scan);
+    if (joinedSpeaker) {
+      socketService.cachePersonaSummary(joinedSpeaker as unknown as Record<string, unknown>);
+    }
+    const { message } = await roomApi.sendMessageWithReply(
+      selectedRoom._id,
+      payloadJson,
+      joinedSpeaker?._id || null,
+      {
+        type: 'code_bundle',
+        isAction: false,
+        replyToId: replyToMessage?._id,
+        speakMode: speakerMode,
+        metadata: {
+          speakerMode,
+          codeFileCount: files.length,
+          ...(joinedSpeaker
+            ? {
+                personaName: joinedSpeaker.name,
+                personaDisplayName: joinedSpeaker.displayName || joinedSpeaker.name,
+                personaAvatar: joinedSpeaker.avatar,
+                personaCategory: joinedSpeaker.category,
+                personaRoleMode: joinedSpeaker.roleMode,
+                personaAiOrigin: joinedSpeaker.aiOrigin ?? null,
+                personaInstanceNumber: joinedSpeaker.instanceNumber ?? joinedSpeaker.sameNameNumber ?? null,
+                personaAvatarFrame:
+                  joinedSpeaker.avatarFrame || joinedSpeaker.equipped?.avatarFrame || null,
+              }
+            : {}),
+        },
+      }
+    );
+    void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
+    setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
+    setReplyToMessage(null);
+    toast.success(`已发送 ${files.length} 个代码文件`);
   }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
 
   // ========== 🧧 打开红包 ==========
@@ -5176,6 +5262,7 @@ const ChatHome = () => {
           onSendAudio={handleSendAudio}
           onSendImage={handleSendImage}
           onOpenMusicSearch={() => setShowMusicSearch(true)}
+          onOpenCodeUpload={() => setShowCodeUpload(true)}
           disabled={!selectedRoom}
           roomId={selectedRoom?._id}
           selectedPersona={selectedPersona}
@@ -5210,6 +5297,12 @@ const ChatHome = () => {
           onSendLink={(url, opts) =>
             handleSendMessage(url, false, undefined, false, undefined, undefined, opts?.forcePlainLink)
           }
+        />
+
+        <CodeUploadModal
+          isOpen={showCodeUpload}
+          onClose={() => setShowCodeUpload(false)}
+          onSend={handleSendCodeBundle}
         />
 
         <RedPacketModal

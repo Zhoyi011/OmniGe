@@ -9,9 +9,10 @@ export type RoomPermissionMode = 'host_only' | 'host_and_admin' | 'everyone';
 export type PavilionLoopMode = 'list' | 'single';
 
 export function getRoomRoute(type: PavilionRoomType, roomId: string): string {
+  const safeId = encodeURIComponent(String(roomId || '').trim());
   return type === 'music_pavilion'
-    ? `/music-pavilion/${roomId}`
-    : `/voice-room/${roomId}`;
+    ? `/music-pavilion/${safeId}`
+    : `/voice-room/${safeId}`;
 }
 
 export function getRoomLobbyRoute(type: PavilionRoomType): string {
@@ -344,17 +345,41 @@ export function canExitSingleVoicePersona(params: {
   return { allowed: true, releaseSeatIndex: null };
 }
 
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function sanitizeMediaUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(trimmed)) return '';
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//') && !trimmed.startsWith('/\\') ? trimmed : '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function normalizePavilionTrack(raw: unknown): PavilionTrack | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const videoUrl = typeof obj.videoUrl === 'string' ? obj.videoUrl.trim() : '';
+  const videoUrl = sanitizeMediaUrl(obj.videoUrl);
+  const coverUrl = sanitizeMediaUrl(obj.coverUrl);
   const title = typeof obj.title === 'string' ? obj.title.trim() : '';
   if (!videoUrl && !title) return null;
   return {
     id: String(obj.id || `${obj.platform || 'track'}-${videoUrl || title}`),
     title: title || '未命名曲目',
     artist: typeof obj.artist === 'string' && obj.artist.trim() ? obj.artist.trim() : '未知艺人',
-    coverUrl: typeof obj.coverUrl === 'string' ? obj.coverUrl : '',
+    coverUrl,
     videoUrl,
     platform: typeof obj.platform === 'string' && obj.platform ? obj.platform : 'youtube',
     duration: typeof obj.duration === 'string' ? obj.duration : undefined,
