@@ -370,6 +370,17 @@ jobs:
         working-directory: client
         run: node scripts/sync-version.mjs "${{ needs.prepare.outputs.version }}"
 
+      - name: Validate Supabase env secrets
+        shell: bash
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "${VITE_SUPABASE_URL// }" ] || [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY// }" ]; then
+            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY) secret."
+            exit 1
+          fi
+
       - name: Build Tauri V2 installer
         working-directory: client
         env:
@@ -385,12 +396,7 @@ jobs:
           RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
           RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: |
-          if [ -z "${VITE_SUPABASE_URL// }" ] || [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY// }" ]; then
-            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY) secret."
-            exit 1
-          fi
-          npx tauri build
+        run: npx tauri build
 
       - name: Collect desktop installers (Windows)
         if: matrix.platform == 'windows'
