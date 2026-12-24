@@ -82,6 +82,7 @@ const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'; //请勿更改模型
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://omnige.ai.studio',
   'https://moxiangge.ai.studio',
+  'https://localhost',
   'capacitor://localhost',
   'ionic://localhost',
   'tauri://localhost',
@@ -126,7 +127,7 @@ function buildCorsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('Origin');
   const headers: Record<string, string> = {
     'Access-Control-Allow-Headers':
-      'authorization, x-client-info, apikey, content-type, x-changelog-secret',
+      'authorization, x-client-info, apikey, content-type, x-changelog-secret, x-supabase-api-version',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };

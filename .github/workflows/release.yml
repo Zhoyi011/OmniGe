@@ -132,7 +132,7 @@ jobs:
         working-directory: client
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
@@ -142,7 +142,12 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
           RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
           RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
-        run: npm run build
+        run: |
+          if [ -z "${VITE_SUPABASE_URL// }" ] || [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY// }" ]; then
+            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY) secret."
+            exit 1
+          fi
+          npm run build
 
       - name: Package Web dist archive
         run: |
@@ -190,7 +195,7 @@ jobs:
         working-directory: client
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
@@ -200,7 +205,12 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
           RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
           RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
-        run: npm run build
+        run: |
+          if [ -z "${VITE_SUPABASE_URL// }" ] || [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY// }" ]; then
+            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY) secret."
+            exit 1
+          fi
+          npm run build
 
       - name: Prepare Capacitor Android project
         working-directory: client
@@ -220,7 +230,10 @@ jobs:
         run: |
           TARGET="client/android/app/google-services.json"
           if [ -z "${GOOGLE_SERVICES_JSON// }" ]; then
-            echo "::warning::Secret GOOGLE_SERVICES_JSON is empty or not set. Continuing Android build without FCM push notifications."
+            echo "::warning::[FCM=DISABLED] Secret GOOGLE_SERVICES_JSON is empty or not set. Continuing Android build without FCM push notifications."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "- **FCM Push**: DISABLED (\`GOOGLE_SERVICES_JSON\` secret is empty or not set)" >> "$GITHUB_STEP_SUMMARY"
+            fi
             rm -f "$TARGET"
             exit 0
           fi
@@ -233,11 +246,19 @@ jobs:
             if (!parsed || !parsed.project_info || !Array.isArray(parsed.client)) {
               throw new Error("google-services.json is missing project_info or client array");
             }
+            const projectId = String(parsed.project_info.project_id || "").trim();
+            if (!projectId) {
+              throw new Error("google-services.json is missing project_info.project_id");
+            }
             const hasPkg = parsed.client.some((c) => c && c.client_info && c.client_info.android_client_info && c.client_info.android_client_info.package_name === "com.omnige.app");
             if (!hasPkg) {
-              console.log("::warning::google-services.json does not contain package_name com.omnige.app");
+              console.error("::error::[FCM] google-services.json does not contain package_name com.omnige.app");
+              process.exit(1);
             }
-            console.log("Verified google-services.json for FCM (project_id=" + parsed.project_info.project_id + ")");
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- **FCM Push**: ENABLED (\`project_id=${projectId}\`, \`package=com.omnige.app\`)\n`);
+            }
+            console.log("[FCM=ENABLED] Verified google-services.json for FCM (project_id=" + projectId + ", package=com.omnige.app)");
           ' "$TARGET"
 
       - name: Decode Android signing keystore (.jks)
@@ -353,7 +374,7 @@ jobs:
         working-directory: client
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
           VITE_CAPACITOR_APP_SCHEME: com.omnige.app
@@ -364,7 +385,12 @@ jobs:
           RELEASE_DEV_NOTE: ${{ inputs.dev_note }}
           RELEASE_FORCE_UPDATE: ${{ inputs.force_update }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npx tauri build
+        run: |
+          if [ -z "${VITE_SUPABASE_URL// }" ] || [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY// }" ]; then
+            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY) secret."
+            exit 1
+          fi
+          npx tauri build
 
       - name: Collect desktop installers (Windows)
         if: matrix.platform == 'windows'

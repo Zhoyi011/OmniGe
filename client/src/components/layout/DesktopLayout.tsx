@@ -354,7 +354,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   };
 
   return (
-    <div className="flex h-[100dvh] w-full overflow-hidden bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950">
+    <div className="flex h-[var(--app-height,100dvh)] w-full overflow-hidden bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950">
       {/* 左侧弹性导航栏 */}
       <motion.aside
         variants={sidebarVariants}

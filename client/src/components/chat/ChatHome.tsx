@@ -30,7 +30,11 @@ import PatPanel, { type PatSendPayload } from './PatPanel';
 import { buildAiPatPrompt } from '../../utils/patActions';
 import { buildMentionPayload, hasExactAtMention } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
-import { Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
+import { ArrowLeft, Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
+import {
+  resolveMobileChatWindowSync,
+  shouldHideMobileBottomNav,
+} from '../../utils/viewportHelpers';
 import { buildSpeakerAwareSuggestContext } from '../../utils/replySuggestHelpers';
 import MusicSearchModal from './MusicSearchModal';
 import CodeUploadModal from './CodeUploadModal';
@@ -2045,9 +2049,36 @@ const ChatHome = () => {
         setShowUserList(false);
         setSelectedRoom(null);
         setSelectedPrivateChat(null);
+        if (isMobile) setShowChatWindow(false);
       }
     }
   }, [roomId, targetPersonaId, tabParam, isMobile, navigate, searchParams]);
+
+  // 窄屏/全屏缩放联动兜底：大屏进入会话后缩窄至移动端保持在当前会话；若无活跃会话则收敛回列表，杜绝空态死锁
+  useEffect(() => {
+    const nextVisible = resolveMobileChatWindowSync({
+      isMobile,
+      showChatWindow,
+      roomId,
+      targetPersonaId,
+      tabParam,
+      hasSelectedRoom: Boolean(selectedRoom),
+      hasSelectedPrivateChat: Boolean(selectedPrivateChat),
+      showUserList,
+    });
+    if (nextVisible !== null) {
+      setShowChatWindow(nextVisible);
+    }
+  }, [
+    isMobile,
+    showChatWindow,
+    roomId,
+    targetPersonaId,
+    tabParam,
+    selectedRoom,
+    selectedPrivateChat,
+    showUserList,
+  ]);
 
   // ⚡ 全局 Smart Polling 触发房间最新消息静默拉取与平滑增量追加 + 自动修复“旅人”占位角色信息
   useEffect(() => {
@@ -2998,8 +3029,18 @@ const ChatHome = () => {
     
     if (!selectedRoom) {
       return (
-        <div className="h-full flex items-center justify-center text-gray-400">
-          选择一个聊天室开始聊天
+        <div className="h-full flex flex-col items-center justify-center gap-3 px-4 text-center text-gray-400">
+          <p className="text-sm">选择一个聊天室开始聊天</p>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={handleBackToList}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 text-white text-sm font-medium hover:bg-sky-600 transition cursor-pointer shadow-sm"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>返回会话列表</span>
+            </button>
+          )}
         </div>
       );
     }
@@ -3551,7 +3592,7 @@ const ChatHome = () => {
   };
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col min-h-0 overflow-hidden bg-inherit">
+    <div className="h-full w-full flex flex-col min-h-0 overflow-hidden bg-inherit">
       {isDesktop && (
         <DesktopLayout>
           <div className="flex-1 min-h-0 flex min-w-0">
@@ -3577,7 +3618,16 @@ const ChatHome = () => {
         </TabletLayout>
       )}
       {isMobile && (
-        <MobileLayout hideBottomNav={showChatWindow || Boolean(roomId) || Boolean(targetPersonaId)}>
+        <MobileLayout
+          hideBottomNav={shouldHideMobileBottomNav({
+            showChatWindow,
+            roomId,
+            targetPersonaId,
+            hasSelectedRoom: Boolean(selectedRoom),
+            hasSelectedPrivateChat: Boolean(selectedPrivateChat),
+            showUserList,
+          })}
+        >
           <div className="flex-1 min-h-0 min-w-0 flex flex-col bg-inherit overflow-hidden">
             {!showChatWindow ? renderChatList() : renderChatWindow()}
           </div>

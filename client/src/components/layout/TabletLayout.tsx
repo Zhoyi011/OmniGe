@@ -377,7 +377,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   );
 
   return (
-    <div className="h-[100dvh] w-full bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col overflow-hidden">
+    <div className="h-[var(--app-height,100dvh)] w-full pb-[env(safe-area-inset-bottom,0px)] bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col overflow-hidden">
       {/* 平板弹性顶部栏 */}
       <header className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-3 z-20 shadow-sm shadow-sky-900/5">
         <div className="flex items-center gap-3 min-w-0">

@@ -166,8 +166,9 @@ export const voiceApi = {
       Prefer: 'return=minimal',
     };
 
+    const baseUrl = creds.url.trim().replace(/\/+$/, '');
     try {
-      void fetch(`${creds.url}/rest/v1/rpc/rpc_voice_room_action`, {
+      void fetch(`${baseUrl}/rest/v1/rpc/rpc_voice_room_action`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -182,7 +183,7 @@ export const voiceApi = {
         ? `&creator_user_id=eq.${encodeURIComponent(creatorUserId)}`
         : '';
       void fetch(
-        `${creds.url}/rest/v1/voice_rooms?id=eq.${encodeURIComponent(roomId)}${creatorFilter}`,
+        `${baseUrl}/rest/v1/voice_rooms?id=eq.${encodeURIComponent(roomId)}${creatorFilter}`,
         {
           method: 'DELETE',
           headers,

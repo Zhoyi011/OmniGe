@@ -10,6 +10,7 @@ import {
   formatAiRateLimitMessage,
   parseRetryAfterMs,
 } from './aiProxyHelpers';
+import { classifyNetworkError } from './networkResilience';
 
 export class ByokRequiredError extends Error {
   readonly code = 'BYOK_REQUIRED';
@@ -214,17 +215,41 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
     throw new Error('提示词不能为空');
   }
 
-  const { data, error } = await supabase.functions.invoke('ai-proxy', {
-    body: {
-      messages: compactedMessages,
-      systemPrompt: cleanSystem,
-      prompt: promptFallback,
-      ...(cleanSystem ? { systemInstruction: cleanSystem } : {}),
-      byokOnly: options.byokOnly ?? true,
-      responseMimeType: options.responseMimeType,
-      temperature: options.temperature,
-    },
-  });
+  const AI_PROXY_TIMEOUT_MS = 45_000;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let invokeResult: Awaited<ReturnType<typeof supabase.functions.invoke>>;
+  try {
+    const invokePromise = supabase.functions.invoke('ai-proxy', {
+      body: {
+        messages: compactedMessages,
+        systemPrompt: cleanSystem,
+        prompt: promptFallback,
+        ...(cleanSystem ? { systemInstruction: cleanSystem } : {}),
+        byokOnly: options.byokOnly ?? true,
+        responseMimeType: options.responseMimeType,
+        temperature: options.temperature,
+      },
+    });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        const timeoutErr = new Error('AI 请求超时，请检查网络环境或稍后重试') as Error & {
+          code?: string;
+        };
+        timeoutErr.name = 'TimeoutError';
+        timeoutErr.code = 'REQUEST_TIMEOUT';
+        reject(timeoutErr);
+      }, AI_PROXY_TIMEOUT_MS);
+    });
+    invokeResult = await Promise.race([invokePromise, timeoutPromise]);
+  } catch (err) {
+    const classified = classifyNetworkError(err);
+    throw new Error(classified.message);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
+  const { data, error } = invokeResult;
 
   if (error) {
     let parsedBody: {
@@ -390,6 +415,11 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
         rawMessage: rawDetail || msg,
         byokOnly,
       });
+    }
+
+    const classified = classifyNetworkError(error, { status: httpStatus });
+    if (classified.kind !== 'unknown' && !parsedBody?.error) {
+      throw new Error(classified.message);
     }
 
     throw new Error(msg);

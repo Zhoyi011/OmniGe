@@ -9,6 +9,7 @@ import { RtcRole, RtcTokenBuilder } from 'npm:agora-token@2.0.5';
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://omnige.ai.studio',
   'https://moxiangge.ai.studio',
+  'https://localhost',
   'capacitor://localhost',
   'ionic://localhost',
   'tauri://localhost',
@@ -52,7 +53,7 @@ function isAllowedOrigin(origin: string | null): boolean {
 function buildCorsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('Origin');
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-api-version',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };

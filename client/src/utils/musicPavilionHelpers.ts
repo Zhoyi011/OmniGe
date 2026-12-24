@@ -420,3 +420,95 @@ export function buildMusicCardMetadata(track: PavilionTrack): { track: PavilionT
     },
   };
 }
+
+export function clampSeekTime(sec: number, maxDuration = 0): number {
+  if (!Number.isFinite(sec)) return 0;
+  const nonNegative = Math.max(0, sec);
+  const clamped =
+    Number.isFinite(maxDuration) && maxDuration > 0
+      ? Math.min(maxDuration, nonNegative)
+      : nonNegative;
+  return Math.round(clamped * 100) / 100;
+}
+
+/**
+ * 基于房间权威时间戳推导当前应该处于的播放秒数
+ */
+export function computeAuthoritativePlaybackTime(params: {
+  baseTime: number;
+  updatedAt: number;
+  isPlaying: boolean;
+  nowMs?: number;
+  maxDuration?: number;
+}): number {
+  const base = Number.isFinite(params.baseTime) ? Math.max(0, params.baseTime) : 0;
+  if (!params.isPlaying) {
+    return clampSeekTime(base, params.maxDuration ?? 0);
+  }
+  const now = typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
+  const updated = Number.isFinite(params.updatedAt) && params.updatedAt > 0 ? params.updatedAt : now;
+  const elapsed = Math.max(0, (now - updated) / 1000);
+  return clampSeekTime(base + elapsed, params.maxDuration ?? 0);
+}
+
+/**
+ * 判定本地播放器与权威房间时间轴是否发生明显偏差，需平滑校准（拖动中或刚完成本地 seek 锁定期内不纠正）
+ */
+export function shouldCorrectPlaybackDrift(params: {
+  localTime: number;
+  targetTime: number;
+  isPlaying: boolean;
+  isScrubbing?: boolean;
+  seekLocked?: boolean;
+  playingThresholdSec?: number;
+  pausedThresholdSec?: number;
+}): { shouldSeek: boolean; driftSec: number } {
+  const local = Number.isFinite(params.localTime) ? Math.max(0, params.localTime) : 0;
+  const target = Number.isFinite(params.targetTime) ? Math.max(0, params.targetTime) : 0;
+  const driftSec = Math.abs(target - local);
+  if (params.isScrubbing || params.seekLocked) {
+    return { shouldSeek: false, driftSec };
+  }
+  const threshold = params.isPlaying
+    ? Math.max(0.5, params.playingThresholdSec ?? 2.2)
+    : Math.max(0.2, params.pausedThresholdSec ?? 0.6);
+  return { shouldSeek: driftSec > threshold, driftSec };
+}
+
+/**
+ * 拒绝乱序/过期的 Realtime 状态回推，防止进度条与权限档位被旧快照回弹
+ */
+export function shouldAcceptIncomingPavilionState(params: {
+  currentUpdatedAt: number;
+  incomingUpdatedAt: number;
+  sameRoom?: boolean;
+}): boolean {
+  if (params.sameRoom === false) return true;
+  if (!Number.isFinite(params.currentUpdatedAt) || params.currentUpdatedAt <= 0) return true;
+  if (!Number.isFinite(params.incomingUpdatedAt) || params.incomingUpdatedAt <= 0) return false;
+  return params.incomingUpdatedAt >= params.currentUpdatedAt;
+}
+
+/**
+ * 统一解析 YouTube IFrame API 错误码为中文友好提示
+ */
+export function classifyYouTubePlayerError(code: unknown): {
+  message: string;
+  unplayable: boolean;
+} {
+  const num = typeof code === 'number' ? code : Number(code);
+  switch (num) {
+    case 2:
+      return { message: '视频链接参数异常，无法播放该曲目', unplayable: true };
+    case 5:
+      return { message: '当前浏览器/WebView 解码器不支持播放此视频', unplayable: true };
+    case 100:
+      return { message: '该视频已被删除或设为私密，无法播放', unplayable: true };
+    case 101:
+    case 150:
+      return { message: '视频作者已禁止站外嵌入播放，请切换其他音源或下一首', unplayable: true };
+    default:
+      return { message: '视频播放出错，请重试或切换下一首', unplayable: false };
+  }
+}
+

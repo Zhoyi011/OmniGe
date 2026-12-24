@@ -23,6 +23,12 @@ import {
   validateUsername,
 } from '../utils/usernameHelpers';
 import {
+  classifyNetworkError,
+  createSupabaseResilientFetch,
+  fetchWithTimeoutRetry,
+  stripTrailingSlashes,
+} from '../utils/networkResilience';
+import {
   AUTH_CALLBACK_PATH,
   DEFAULT_CAPACITOR_SCHEME,
   POST_AUTH_REDIRECT_KEY,
@@ -116,7 +122,7 @@ if (!isSupabaseConfigured && typeof console !== 'undefined') {
 }
 
 const CLIENT_URL = isValidSupabaseUrl(rawSupabaseUrl)
-  ? rawSupabaseUrl
+  ? stripTrailingSlashes(rawSupabaseUrl)
   : 'https://placeholder.supabase.co';
 const CLIENT_KEY = rawSupabaseClientKey || 'placeholder-publishable-key';
 
@@ -127,6 +133,9 @@ export const supabase: SupabaseClient = createClient(CLIENT_URL, CLIENT_KEY, {
     detectSessionInUrl: true,
     flowType: 'pkce',
     storageKey: SUPABASE_AUTH_STORAGE_KEY,
+  },
+  global: {
+    fetch: createSupabaseResilientFetch({ timeoutMs: 15_000, retries: 1 }),
   },
 });
 
@@ -539,26 +548,38 @@ export async function signInWithIdentifierPassword(identifier: string, password:
     return signInWithEmailPassword(parsed.value, password);
   }
 
-  const endpoint = `${CLIENT_URL.replace(/\/+$/, '')}/functions/v1/auth-username`;
+  const endpoint = `${stripTrailingSlashes(CLIENT_URL)}/functions/v1/auth-username`;
   let response: Response;
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: CLIENT_KEY,
+    response = await fetchWithTimeoutRetry(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: CLIENT_KEY,
+        },
+        body: JSON.stringify({
+          action: 'login',
+          username: parsed.value,
+          password,
+        }),
       },
-      body: JSON.stringify({
-        action: 'login',
-        username: parsed.value,
-        password,
-      }),
-    });
+      { timeoutMs: 15_000, retries: 0 }
+    );
   } catch (netErr) {
+    const classified = classifyNetworkError(netErr);
     logAuthEvent('warn', '用户名登录请求网络失败', {
+      kind: classified.kind,
       error: netErr instanceof Error ? netErr.message : String(netErr),
     });
-    throw new Error('网络连接异常，请检查网络或改用邮箱登录');
+    throw new Error(
+      classified.kind === 'offline'
+        ? '当前处于离线状态，请检查网络连接后重试'
+        : classified.kind === 'timeout'
+        ? '用户名登录请求超时，请检查网络或改用邮箱登录'
+        : '网络连接异常（可能受代理、DNS 或跨域限制影响），请检查网络或改用邮箱登录'
+    );
   }
 
   const payload = (await response.json().catch(() => ({}))) as {

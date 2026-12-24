@@ -1,27 +1,64 @@
 import { useEffect, useState } from 'react';
+import {
+  computeViewportBreakpoints,
+  resolveViewportSize,
+  type ViewportSize,
+} from '../utils/viewportHelpers';
+
+function readCurrentViewport(previous?: ViewportSize): ViewportSize {
+  if (typeof window === 'undefined') {
+    return previous ?? { width: 1024, height: 768 };
+  }
+  return resolveViewportSize(
+    {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      visualWidth: window.visualViewport?.width,
+      visualHeight: window.visualViewport?.height,
+      clientWidth: typeof document !== 'undefined' ? document.documentElement.clientWidth : 0,
+      clientHeight: typeof document !== 'undefined' ? document.documentElement.clientHeight : 0,
+    },
+    previous
+  );
+}
 
 export const useResponsive = () => {
-  const [windowSize, setWindowSize] = useState({
-    width: typeof window !== 'undefined' ? window.innerWidth : 0,
-    height: typeof window !== 'undefined' ? window.innerHeight : 0,
-  });
+  const [windowSize, setWindowSize] = useState<ViewportSize>(() => readCurrentViewport());
 
   useEffect(() => {
-    const handleResize = () => {
-      const newSize = { width: window.innerWidth, height: window.innerHeight };
-      setWindowSize(newSize);
+    if (typeof window === 'undefined') return;
+    let rafId = 0;
+
+    const commitSize = () => {
+      rafId = 0;
+      setWindowSize((prev) => {
+        const next = readCurrentViewport(prev);
+        if (next.width === prev.width && next.height === prev.height) {
+          return prev;
+        }
+        return next;
+      });
     };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('resize', handleResize);
-      return () => {
-        window.removeEventListener('resize', handleResize);
-      };
-    }
+
+    const handleResize = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(commitSize);
+    };
+
+    commitSize();
+    window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('orientationchange', handleResize, { passive: true });
+    window.visualViewport?.addEventListener('resize', handleResize, { passive: true });
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
+    };
   }, []);
 
-  const isMobile = windowSize.width < 768;
-  const isTablet = windowSize.width >= 768 && windowSize.width < 1024;
-  const isDesktop = windowSize.width >= 1024;
+  const { isMobile, isTablet, isDesktop } = computeViewportBreakpoints(windowSize.width);
 
   return { isMobile, isTablet, isDesktop, width: windowSize.width, height: windowSize.height };
 };

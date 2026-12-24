@@ -28,6 +28,7 @@ const memoryRateBuckets = new Map<string, { count: number; windowStart: number; 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://omnige.ai.studio',
   'https://moxiangge.ai.studio',
+  'https://localhost',
   'capacitor://localhost',
   'ionic://localhost',
   'tauri://localhost',

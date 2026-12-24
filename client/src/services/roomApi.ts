@@ -24,6 +24,7 @@ import { recordClientLog } from './clientLogService';
 import {
   buildRoomPushRequestBody,
   chunkPushTargetUserIds,
+  extractPushFailureSummary,
   extractRoomPushTargetUserIds,
   isValidPushUuid,
 } from './fcmPushHelpers';
@@ -340,8 +341,11 @@ export async function dispatchGroupMessageFcmPush(params: {
     );
 
     const errors: string[] = [];
+    const failureSummaries: string[] = [];
     let totalSent = 0;
     let totalFailed = 0;
+    let totalRemovedInvalid = 0;
+    let totalTokens = 0;
 
     for (const outcome of results) {
       if (outcome.status === 'rejected') {
@@ -354,32 +358,62 @@ export async function dispatchGroupMessageFcmPush(params: {
       }
       const { data, error } = outcome.value;
       if (error) {
-        errors.push(error.message || 'send-fcm-push returned error');
+        const ctxStatus = Number(
+          (error as { context?: { status?: unknown } })?.context?.status ?? 0
+        );
+        const statusPrefix = ctxStatus > 0 ? `[HTTP ${ctxStatus}] ` : '';
+        errors.push(`${statusPrefix}${error.message || 'send-fcm-push returned error'}`);
+        const summaryFromData = extractPushFailureSummary(data);
+        if (summaryFromData) {
+          failureSummaries.push(summaryFromData);
+        }
         continue;
       }
       const rec = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
       if (rec) {
         totalSent += Number(rec.sent ?? 0) || 0;
-        totalFailed += Number(rec.failed ?? 0) || 0;
+        const batchFailed = Number(rec.failed ?? 0) || 0;
+        totalFailed += batchFailed;
+        totalRemovedInvalid += Number(rec.removedInvalid ?? 0) || 0;
+        totalTokens += Number(rec.totalTokens ?? 0) || 0;
+        if (batchFailed > 0) {
+          const summary = extractPushFailureSummary(rec);
+          if (summary) {
+            failureSummaries.push(summary);
+          }
+        }
       }
     }
 
-    if (errors.length > 0) {
-      console.warn('[FCM] send-fcm-push 调用异常（不阻断消息发送）', {
+    if (errors.length > 0 || totalFailed > 0) {
+      console.warn('[FCM] send-fcm-push 存在失败结果（不阻断消息发送）', {
         roomId: params.roomId,
         messageId: params.messageId,
         targetCount: targetUserIds.length,
+        sent: totalSent,
+        failed: totalFailed,
+        removedInvalid: totalRemovedInvalid,
+        totalTokens,
         errors,
+        failureSummaries,
       });
       recordClientLog({
         level: 'warn',
         module: 'fcmPush',
-        message: '群聊消息触发 send-fcm-push 失败',
+        message:
+          errors.length > 0
+            ? '群聊消息触发 send-fcm-push 失败'
+            : `群聊消息 FCM 推送存在失败 (${totalFailed}/${totalTokens || totalSent + totalFailed})`,
         meta: {
           roomId: params.roomId,
           messageId: params.messageId,
           targetCount: targetUserIds.length,
-          errors,
+          sent: totalSent,
+          failed: totalFailed,
+          removedInvalid: totalRemovedInvalid,
+          totalTokens,
+          ...(errors.length > 0 ? { errors } : {}),
+          ...(failureSummaries.length > 0 ? { failureSummaries } : {}),
         },
       });
       return;
@@ -392,6 +426,7 @@ export async function dispatchGroupMessageFcmPush(params: {
       batchCount: batches.length,
       sent: totalSent,
       failed: totalFailed,
+      totalTokens,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -4,3 +4,8 @@
 
 [functions.auth-username]
 verify_jwt = false
+
+# 显式关闭 send-fcm-push 的网关 JWT 校验：避免新格式/ES256 令牌被网关误拦为 401 Invalid JWT
+# 注意：函数内部仍严格校验 service_role Key 或通过 userClient.auth.getUser() 验签 Bearer JWT 与目标权限
+[functions.send-fcm-push]
+verify_jwt = false

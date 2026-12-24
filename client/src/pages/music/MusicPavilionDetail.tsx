@@ -11,6 +11,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Crown,
@@ -18,6 +19,7 @@ import {
   Film,
   ListMusic,
   Loader2,
+  Lock,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -25,6 +27,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   Repeat1,
   RotateCcw,
@@ -96,6 +99,8 @@ export const MusicPavilionDetail: React.FC = () => {
     volPref,
     effectiveVolume,
     isLocalMuted,
+    canControlProgress,
+    playbackError,
     ensureRoomJoined,
     setRoomStateDirect: setRoomState,
     exitRoom,
@@ -107,6 +112,9 @@ export const MusicPavilionDetail: React.FC = () => {
     setPersonalVolume,
     resetToUnifiedVolume,
     toggleLocalMute,
+    setScrubbing,
+    retryCurrentTrack,
+    resyncPlayback,
   } = useMusicPavilionPlayback();
 
   const myUserKey = userInfo?._id || '';
@@ -146,9 +154,17 @@ export const MusicPavilionDetail: React.FC = () => {
   // 弹窗
   const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
 
+  const scrubTimeRef = useRef<number | null>(null);
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      setScrubbing(false);
+    };
+  }, [setScrubbing]);
 
   const isCreator = Boolean(room && myUserKey && room.creatorId === myUserKey);
   const myJoinedPersonas = useMemo(
@@ -316,6 +332,27 @@ export const MusicPavilionDetail: React.FC = () => {
   const handleAdvanceTrack = advanceTrack;
   const handleTogglePlay = togglePlay;
   const handleSeek = seek;
+  const displayedTime = scrubTime ?? playbackTime;
+
+  const commitScrub = (explicitVal?: number) => {
+    const val = explicitVal ?? scrubTimeRef.current;
+    scrubTimeRef.current = null;
+    setScrubTime(null);
+    setScrubbing(false);
+    if (val !== null && Number.isFinite(val)) {
+      void handleSeek(val);
+    }
+  };
+
+  const cancelScrub = () => {
+    if (scrubTimeRef.current === null) {
+      setScrubbing(false);
+      return;
+    }
+    scrubTimeRef.current = null;
+    setScrubTime(null);
+    setScrubbing(false);
+  };
 
   const handleToggleLoopMode = async () => {
     if (!roomId || !room || !roomState) return;
@@ -645,13 +682,22 @@ export const MusicPavilionDetail: React.FC = () => {
 
   // 房主设置
   const handleUpdatePermission = async (
-    kind: 'music' | 'volume',
+    kind: 'music' | 'volume' | 'progress',
     mode: RoomPermissionMode
   ) => {
     if (!roomId || !room || !isCreator) return;
-    const action = kind === 'music' ? 'set_music_control_mode' : 'set_volume_control_mode';
+    const action =
+      kind === 'music'
+        ? 'set_music_control_mode'
+        : kind === 'volume'
+          ? 'set_volume_control_mode'
+          : 'set_progress_control_mode';
     const payload =
-      kind === 'music' ? { musicControlMode: mode } : { volumeControlMode: mode };
+      kind === 'music'
+        ? { musicControlMode: mode }
+        : kind === 'volume'
+          ? { volumeControlMode: mode }
+          : { progressControlMode: mode };
     const nextState = await musicPavilionService
       .performAction(roomId, room.creatorId, action, payload)
       .catch((err) => {
@@ -908,8 +954,11 @@ export const MusicPavilionDetail: React.FC = () => {
                     </p>
                   </div>
                   {lyricsLines.length > 0 && (
-                    <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline">
-                      点击歌词跳转
+                    <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline-flex items-center gap-1">
+                      {!canControlProgress && <Lock className="w-3 h-3" />}
+                      {canControlProgress
+                        ? '点击歌词跳转'
+                        : `进度仅限${getPermissionModeLabel(roomState.progressControlMode)}`}
                     </span>
                   )}
                 </div>
@@ -943,8 +992,18 @@ export const MusicPavilionDetail: React.FC = () => {
                         key={`${line.time}-${i}`}
                         type="button"
                         data-lyric-index={i}
-                        onClick={() => void handleSeek(line.time)}
-                        className={`block w-full max-w-xl mx-auto px-2 py-1 rounded-lg transition cursor-pointer leading-relaxed ${
+                        onClick={() => {
+                          if (!canControlProgress) {
+                            toast.error(
+                              `当前房间仅限${getPermissionModeLabel(roomState.progressControlMode)}拖动进度条`
+                            );
+                            return;
+                          }
+                          void handleSeek(line.time);
+                        }}
+                        className={`block w-full max-w-xl mx-auto px-2 py-1 rounded-lg transition leading-relaxed ${
+                          canControlProgress ? 'cursor-pointer' : 'cursor-default'
+                        } ${
                           i === activeLyricIndex
                             ? 'text-white text-sm sm:text-base font-semibold bg-white/10'
                             : 'text-slate-300/75 text-xs sm:text-sm hover:text-white hover:bg-white/5'
@@ -985,11 +1044,49 @@ export const MusicPavilionDetail: React.FC = () => {
                   · {currentTrack.artist}
                 </span>
               </p>
+              <span
+                className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 shrink-0 whitespace-nowrap"
+                title={`进度条控制权限：${getPermissionModeLabel(roomState.progressControlMode)}`}
+              >
+                {!canControlProgress && <Lock className="w-3 h-3 text-amber-500" />}
+                <span>进度：{getPermissionModeLabel(roomState.progressControlMode)}</span>
+              </span>
             </div>
           )}
 
-          {/* 播控与进度条（窄屏自动舒适换行，桌面紧凑单行） */}
-          <div className="shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-2">
+          {/* 播放失败恢复提示条 */}
+          {playbackError && currentTrack && (
+            <div
+              role="alert"
+              className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/90 dark:border-amber-800/70 text-amber-800 dark:text-amber-200 text-xs"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="truncate">{playbackError}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={retryCurrentTrack}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300/80 dark:border-amber-700 text-amber-800 dark:text-amber-200 font-semibold hover:bg-amber-100/70 dark:hover:bg-amber-900/50 cursor-pointer whitespace-nowrap"
+                >
+                  重试播放
+                </button>
+                {canControlMusic && roomState.queue.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAdvanceTrack('next')}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    下一首
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 播控与统一进度条（窄屏分两行防拥挤，触控热区更舒适；桌面自适应单行） */}
+          <div className="shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -1039,22 +1136,76 @@ export const MusicPavilionDetail: React.FC = () => {
                   {roomState.loopMode === 'single' ? '单曲循环' : '列表循环'}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => void resyncPlayback()}
+                className="min-w-[36px] min-h-[38px] px-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                title="重新与房间进度同步"
+                aria-label="重新与房间进度同步"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden min-[420px]:inline sm:inline lg:hidden xl:inline">同步</span>
+              </button>
             </div>
 
-            <div className="flex-1 min-w-[160px] flex items-center gap-2">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                {formatClock(playbackTime)}
+            <div className="w-full sm:w-auto sm:flex-1 min-w-0 min-h-[36px] flex items-center gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-8 text-right">
+                {formatClock(displayedTime)}
               </span>
               <input
                 type="range"
                 min={0}
                 max={Math.max(1, Math.round(duration || 100))}
-                value={Math.min(playbackTime, Math.max(1, duration || 100))}
-                onChange={(e) => void handleSeek(Number(e.target.value))}
-                className="flex-1 min-w-0 accent-indigo-600 h-1.5 cursor-pointer"
-                aria-label="播放进度"
+                step={0.5}
+                disabled={!canControlProgress || !currentTrack}
+                value={Math.min(displayedTime, Math.max(1, duration || 100))}
+                onPointerDown={() => {
+                  if (canControlProgress && currentTrack) setScrubbing(true);
+                }}
+                onMouseDown={() => {
+                  if (canControlProgress && currentTrack) setScrubbing(true);
+                }}
+                onTouchStart={() => {
+                  if (canControlProgress && currentTrack) setScrubbing(true);
+                }}
+                onChange={(e) => {
+                  if (!canControlProgress || !currentTrack) return;
+                  const next = Number(e.target.value);
+                  scrubTimeRef.current = next;
+                  setScrubTime(next);
+                }}
+                onPointerUp={() => commitScrub()}
+                onMouseUp={() => commitScrub()}
+                onTouchEnd={() => commitScrub()}
+                onPointerCancel={cancelScrub}
+                onKeyUp={(e) => {
+                  if (
+                    e.key === 'ArrowLeft' ||
+                    e.key === 'ArrowRight' ||
+                    e.key === 'ArrowUp' ||
+                    e.key === 'ArrowDown' ||
+                    e.key === 'Home' ||
+                    e.key === 'End' ||
+                    e.key === 'PageUp' ||
+                    e.key === 'PageDown'
+                  ) {
+                    commitScrub(Number((e.target as HTMLInputElement).value));
+                  }
+                }}
+                onBlur={cancelScrub}
+                title={
+                  canControlProgress
+                    ? '拖动统一进度条（松手后同步全房）'
+                    : `当前房间仅限${getPermissionModeLabel(roomState.progressControlMode)}拖动进度条`
+                }
+                aria-label={
+                  canControlProgress
+                    ? '统一播放进度'
+                    : `统一播放进度（仅限${getPermissionModeLabel(roomState.progressControlMode)}调整）`
+                }
+                className="flex-1 min-w-0 accent-violet-600 h-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               />
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-8">
                 {formatClock(duration)}
               </span>
             </div>
@@ -1062,11 +1213,11 @@ export const MusicPavilionDetail: React.FC = () => {
 
           {/* 双轨音量（窄屏单列宽敞易拖，横屏/大屏双列与单行自适应） */}
           <div className="shrink-0 grid grid-cols-1 min-[430px]:grid-cols-2 gap-x-3 gap-y-1.5 sm:flex sm:items-center sm:gap-4 text-xs pt-0.5">
-            <div className="flex items-center gap-1.5 min-w-0 sm:flex-1">
+            <div className="flex items-center gap-1.5 min-w-0 sm:flex-1 min-h-[34px]">
               <button
                 type="button"
                 onClick={toggleLocalMute}
-                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                className="min-w-[34px] min-h-[34px] rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
                 aria-label={isLocalMuted ? '取消静音' : '静音'}
               >
                 {isLocalMuted || effectiveVolume <= 0 ? (
@@ -1694,6 +1845,28 @@ export const MusicPavilionDetail: React.FC = () => {
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                         roomState.volumeControlMode === mode
                           ? 'bg-cyan-600 text-white border-cyan-600'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {getPermissionModeLabel(mode)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  谁可以拖动统一进度条
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['host_only', 'host_and_admin', 'everyone'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => void handleUpdatePermission('progress', mode)}
+                      className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                        roomState.progressControlMode === mode
+                          ? 'bg-violet-600 text-white border-violet-600'
                           : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                       }`}
                     >

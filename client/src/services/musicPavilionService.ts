@@ -11,6 +11,7 @@ import {
   normalizePavilionTrack,
   normalizePermissionMode,
   sanitizePlaylistForUi,
+  shouldAcceptIncomingPavilionState,
   type ActivePersonaEntry,
   type PavilionLoopMode,
   type PavilionTrack,
@@ -39,6 +40,7 @@ export interface MusicPavilionState {
   admins: string[];
   musicControlMode: RoomPermissionMode;
   volumeControlMode: RoomPermissionMode;
+  progressControlMode: RoomPermissionMode;
   unifiedVolume: number;
   loopMode: PavilionLoopMode;
   currentIndex: number;
@@ -98,6 +100,7 @@ export function normalizeMusicPavilionState(
     admins: Array.isArray(s.admins) ? s.admins.map(String) : [],
     musicControlMode: normalizePermissionMode(s.musicControlMode, 'host_and_admin'),
     volumeControlMode: normalizePermissionMode(s.volumeControlMode, 'host_and_admin'),
+    progressControlMode: normalizePermissionMode(s.progressControlMode, 'host_and_admin'),
     unifiedVolume: clampUnitVolume(
       typeof s.unifiedVolume === 'number' ? s.unifiedVolume : DEFAULT_UNIFIED_VOLUME,
       DEFAULT_UNIFIED_VOLUME
@@ -191,6 +194,7 @@ class MusicPavilionService {
     personaId?: string;
     musicControlMode?: RoomPermissionMode;
     volumeControlMode?: RoomPermissionMode;
+    progressControlMode?: RoomPermissionMode;
   }): Promise<MusicPavilionRoom> {
     const {
       data: { user },
@@ -203,6 +207,7 @@ class MusicPavilionService {
       admins: [],
       musicControlMode: params.musicControlMode || 'host_and_admin',
       volumeControlMode: params.volumeControlMode || 'host_and_admin',
+      progressControlMode: params.progressControlMode || 'host_and_admin',
       unifiedVolume: DEFAULT_UNIFIED_VOLUME,
       loopMode: 'list',
       currentIndex: -1,
@@ -243,8 +248,25 @@ class MusicPavilionService {
       p_payload: payload,
     });
     if (error) throw new Error(error.message || '乐音阁操作失败');
-    this.stateSnapshots.set(roomId, { creatorId, rawState: data });
+    const prevSnap = this.stateSnapshots.get(roomId);
+    const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
+    const nextTs = this.extractUpdatedAt(data);
+    if (
+      shouldAcceptIncomingPavilionState({
+        currentUpdatedAt: prevTs,
+        incomingUpdatedAt: nextTs,
+        sameRoom: true,
+      })
+    ) {
+      this.stateSnapshots.set(roomId, { creatorId, rawState: data });
+    }
     return this.mergeWithPresence(roomId, creatorId, data);
+  }
+
+  private extractUpdatedAt(rawState: unknown): number {
+    if (!rawState || typeof rawState !== 'object') return 0;
+    const val = (rawState as Record<string, unknown>).updatedAt;
+    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
   }
 
   async fetchMessages(roomId: string, limit = 80): Promise<MusicPavilionMessage[]> {
@@ -391,6 +413,7 @@ class MusicPavilionService {
       onStateChange: (state: MusicPavilionState) => void;
       onRoomClosed: () => void;
       onMessage: (msg: MusicPavilionMessage) => void;
+      onReconnect?: () => void;
     }
   ): () => void {
     if (!isSupabaseConfigured || !roomId) return () => {};
@@ -400,6 +423,8 @@ class MusicPavilionService {
     const channel = supabase.channel(`music-pavilion:${roomId}`, {
       config: { presence: { key: presenceKey } },
     });
+
+    let hasSubscribedOnce = false;
 
     const emitState = () => {
       const snap = this.stateSnapshots.get(roomId);
@@ -423,6 +448,18 @@ class MusicPavilionService {
           const updated = payload.new as Record<string, unknown>;
           if (updated.is_active === false) {
             handlers.onRoomClosed();
+            return;
+          }
+          const prevSnap = this.stateSnapshots.get(roomId);
+          const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
+          const nextTs = this.extractUpdatedAt(updated.state);
+          if (
+            !shouldAcceptIncomingPavilionState({
+              currentUpdatedAt: prevTs,
+              incomingUpdatedAt: nextTs,
+              sameRoom: true,
+            })
+          ) {
             return;
           }
           this.stateSnapshots.set(roomId, {
@@ -473,6 +510,11 @@ class MusicPavilionService {
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
           await channel.track({ ...initialPersona, joinedAt: new Date().toISOString() });
+          if (hasSubscribedOnce) {
+            handlers.onReconnect?.();
+          } else {
+            hasSubscribedOnce = true;
+          }
         }
       });
 

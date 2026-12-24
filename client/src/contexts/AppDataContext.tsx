@@ -8,8 +8,10 @@ import React, {
   useCallback,
   useMemo,
   useEffect,
+  useRef,
   type ReactNode,
 } from 'react';
+import toast from 'react-hot-toast';
 import type { Session } from '@supabase/supabase-js';
 import { formatRoomLastMessagePreview, type Room, type Persona, type User, type Message } from '../services/api';
 import {
@@ -922,9 +924,27 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     return { success: true };
   }, [refreshFriends, refreshNotifications, refreshRooms]);
 
+  const wasOnlineRef = useRef<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (!wasOnlineRef.current) {
+        wasOnlineRef.current = true;
+        toast.success('网络已恢复连接', { id: 'omnige-network-status', duration: 2500 });
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (wasOnlineRef.current) {
+        wasOnlineRef.current = false;
+        toast.error('当前网络已断开，恢复后将自动重连', {
+          id: 'omnige-network-status',
+          duration: 4000,
+        });
+      }
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {

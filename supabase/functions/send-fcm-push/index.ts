@@ -1,6 +1,6 @@
 // supabase/functions/send-fcm-push/index.ts
 // Supabase Edge Function：使用 FCM HTTP v1 API 向目标用户的 Android 设备发送系统推送
-// 部署命令：supabase functions deploy send-fcm-push --no-verify-jwt=false
+// 部署命令：supabase functions deploy send-fcm-push（配合 supabase/config.toml verify_jwt = false，函数内部自行校验 JWT / service_role）
 // 必需 Secrets：
 //   FIREBASE_SERVICE_ACCOUNT_JSON（完整 Firebase Admin 服务账号 JSON）
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY（Supabase 平台自动注入）
@@ -45,6 +45,7 @@ let cachedOAuth: CachedAccessToken | null = null;
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://omnige.ai.studio',
   'https://moxiangge.ai.studio',
+  'https://localhost',
   'capacitor://localhost',
   'ionic://localhost',
   'tauri://localhost',
@@ -88,7 +89,7 @@ function isAllowedOrigin(origin: string | null): boolean {
 function buildCorsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('Origin');
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-api-version',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
@@ -249,38 +250,125 @@ function sanitizeInternalUrl(raw: unknown, fallback = '/chat'): string {
   return trimmed.slice(0, 300);
 }
 
-function isInvalidTokenError(status: number, bodyText: string): boolean {
-  if (status !== 400 && status !== 404) return false;
+interface ParsedFcmError {
+  httpStatus: number;
+  status: string;
+  errorCodes: string[];
+  message: string;
+  primaryCode: string;
+  isInvalidToken: boolean;
+}
+
+interface FcmErrorSummary {
+  totalFailed: number;
+  countsByCode: Record<string, number>;
+  sample: string;
+}
+
+function redactFcmDiagnosticText(raw: string, tokenToMask?: string): string {
+  let out = raw || '';
+  if (tokenToMask && tokenToMask.length >= 8) {
+    out = out.split(tokenToMask).join('[REDACTED_TOKEN]');
+  }
+  out = out
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[REDACTED_KEY]')
+    .replace(/[A-Za-z0-9_-]{20,}:[A-Za-z0-9_-]{40,}/g, '[REDACTED_TOKEN]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return out.slice(0, 240);
+}
+
+function isInvalidTokenError(
+  httpStatus: number,
+  statusStr: string,
+  errorCodes: string[],
+  message: string,
+  redactedRaw: string
+): boolean {
+  if (httpStatus !== 400 && httpStatus !== 404) return false;
+  const lowerMsg = message.toLowerCase();
+  const lowerRaw = redactedRaw.toLowerCase();
+  const explicitTokenMessage =
+    lowerMsg.includes('not registered') ||
+    lowerMsg.includes('requested entity was not found') ||
+    lowerMsg.includes('invalid registration token') ||
+    lowerMsg.includes('registration token is not a valid fcm') ||
+    lowerRaw.includes('unregistered');
+
+  // 仅在 HTTP 400/404 且明确属于无效/未注册 Token 时删除，禁止对泛化 INVALID_ARGUMENT 误删
+  return (
+    errorCodes.includes('UNREGISTERED') ||
+    statusStr === 'UNREGISTERED' ||
+    statusStr === 'NOT_FOUND' ||
+    explicitTokenMessage
+  );
+}
+
+function parseFcmErrorDetail(
+  httpStatus: number,
+  bodyText: string,
+  tokenToMask?: string
+): ParsedFcmError {
+  let statusStr = '';
+  let message = '';
+  const errorCodes: string[] = [];
+
   try {
     const parsed = JSON.parse(bodyText) as {
       error?: {
         status?: string;
         message?: string;
-        details?: Array<{ errorCode?: string }>;
+        details?: Array<{ errorCode?: string; '@type'?: string }>;
       };
     };
-    const details = parsed?.error?.details || [];
+    statusStr = String(parsed?.error?.status || '').trim().toUpperCase();
+    message = redactFcmDiagnosticText(String(parsed?.error?.message || ''), tokenToMask);
+    const details = Array.isArray(parsed?.error?.details) ? parsed.error.details : [];
     for (const d of details) {
-      if (d?.errorCode === 'UNREGISTERED' || d?.errorCode === 'INVALID_ARGUMENT') {
-        return true;
+      const code = typeof d?.errorCode === 'string' ? d.errorCode.trim().toUpperCase() : '';
+      if (code && !errorCodes.includes(code)) {
+        errorCodes.push(code);
       }
     }
-    const statusStr = String(parsed?.error?.status || '');
-    const msg = String(parsed?.error?.message || '').toLowerCase();
-    if (
-      statusStr === 'UNREGISTERED' ||
-      statusStr === 'NOT_FOUND' ||
-      msg.includes('not registered') ||
-      msg.includes('invalid registration token') ||
-      msg.includes('registration token is not a valid fcm')
-    ) {
-      return true;
-    }
   } catch {
-    const lower = bodyText.toLowerCase();
-    return lower.includes('unregistered') || lower.includes('invalid registration token');
+    message = redactFcmDiagnosticText(bodyText, tokenToMask);
   }
-  return false;
+
+  const redactedRaw = redactFcmDiagnosticText(bodyText, tokenToMask);
+  const isInvalidToken = isInvalidTokenError(httpStatus, statusStr, errorCodes, message, redactedRaw);
+
+  const primaryCode =
+    errorCodes[0] ||
+    statusStr ||
+    (httpStatus > 0 ? `HTTP_${httpStatus}` : 'NETWORK_ERROR');
+
+  return {
+    httpStatus,
+    status: statusStr || `HTTP_${httpStatus}`,
+    errorCodes,
+    message: message || `FCM request failed with status ${httpStatus}`,
+    primaryCode,
+    isInvalidToken,
+  };
+}
+
+function summarizeFcmErrors(failures: ParsedFcmError[]): FcmErrorSummary {
+  const countsByCode: Record<string, number> = {};
+  let sample = '';
+  for (const item of failures) {
+    const code = item.primaryCode || 'UNKNOWN';
+    countsByCode[code] = (countsByCode[code] || 0) + 1;
+    if (!sample) {
+      sample = `HTTP ${item.httpStatus} [${code}] ${item.message}`.slice(0, 220);
+    }
+  }
+  return {
+    totalFailed: failures.length,
+    countsByCode,
+    sample,
+  };
 }
 
 function sanitizeText(raw: unknown, fallback = ''): string {
@@ -637,6 +725,7 @@ Deno.serve(async (req) => {
     });
 
     console.info('[send-fcm-push] Dispatching FCM payload:', {
+      projectId: sa.project_id,
       msgType,
       roomId: roomId || null,
       messageId: messageId || null,
@@ -654,6 +743,7 @@ Deno.serve(async (req) => {
     let sent = 0;
     let failed = 0;
     const staleTokenIds: string[] = [];
+    const failureDetails: ParsedFcmError[] = [];
 
     const sendSinglePush = async (row: {
       id: string;
@@ -706,13 +796,35 @@ Deno.serve(async (req) => {
       });
 
       if (resp.ok) {
-        return { ok: true, staleId: null as string | null };
+        return {
+          ok: true,
+          staleId: null as string | null,
+          errorDetail: null as ParsedFcmError | null,
+        };
       }
 
       const errText = await resp.text().catch(() => '');
+      const errorDetail = parseFcmErrorDetail(resp.status, errText, row.token);
+      const logPayload = {
+        projectId: sa.project_id,
+        tokenRowId: row.id,
+        platform: row.platform || 'android',
+        httpStatus: errorDetail.httpStatus,
+        errorStatus: errorDetail.status,
+        errorCodes: errorDetail.errorCodes,
+        message: errorDetail.message,
+        willRemoveToken: errorDetail.isInvalidToken,
+      };
+      if (resp.status === 401 || resp.status === 403 || resp.status >= 500) {
+        console.error('[send-fcm-push] FCM HTTP v1 fatal/upstream error:', logPayload);
+      } else {
+        console.warn('[send-fcm-push] FCM HTTP v1 delivery failed:', logPayload);
+      }
+
       return {
         ok: false,
-        staleId: isInvalidTokenError(resp.status, errText) ? row.id : null,
+        staleId: errorDetail.isInvalidToken ? row.id : null,
+        errorDetail,
       };
     };
 
@@ -725,8 +837,29 @@ Deno.serve(async (req) => {
           sent += 1;
         } else {
           failed += 1;
-          if (item.status === 'fulfilled' && item.value.staleId) {
-            staleTokenIds.push(item.value.staleId);
+          if (item.status === 'fulfilled') {
+            if (item.value.staleId) {
+              staleTokenIds.push(item.value.staleId);
+            }
+            if (item.value.errorDetail) {
+              failureDetails.push(item.value.errorDetail);
+            }
+          } else {
+            const reasonMsg = redactFcmDiagnosticText(
+              item.reason instanceof Error ? item.reason.message : String(item.reason || 'fetch failed')
+            );
+            console.error('[send-fcm-push] FCM fetch exception:', {
+              projectId: sa.project_id,
+              message: reasonMsg,
+            });
+            failureDetails.push({
+              httpStatus: 0,
+              status: 'NETWORK_ERROR',
+              errorCodes: ['NETWORK_ERROR'],
+              message: reasonMsg || 'FCM request threw network error',
+              primaryCode: 'NETWORK_ERROR',
+              isInvalidToken: false,
+            });
           }
         }
       }
@@ -741,7 +874,25 @@ Deno.serve(async (req) => {
         .in('id', staleTokenIds);
       if (!delErr) {
         removedInvalid = staleTokenIds.length;
+      } else {
+        console.warn('[send-fcm-push] Failed to remove stale tokens:', {
+          projectId: sa.project_id,
+          count: staleTokenIds.length,
+          message: delErr.message,
+        });
       }
+    }
+
+    const errorSummary = failureDetails.length > 0 ? summarizeFcmErrors(failureDetails) : undefined;
+    if (errorSummary) {
+      console.warn('[send-fcm-push] Batch completed with failures:', {
+        projectId: sa.project_id,
+        sent,
+        failed,
+        removedInvalid,
+        totalTokens: tokenRows.length,
+        errorSummary,
+      });
     }
 
     return jsonRes(req, {
@@ -750,6 +901,7 @@ Deno.serve(async (req) => {
       failed,
       removedInvalid,
       totalTokens: tokenRows.length,
+      ...(errorSummary ? { errorSummary } : {}),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Internal server error';

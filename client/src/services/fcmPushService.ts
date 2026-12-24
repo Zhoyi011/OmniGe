@@ -10,6 +10,7 @@ import {
   resolveCapacitorPlugin,
   type CapacitorGlobalBridge,
 } from '../utils/capacitorBridge';
+import { getCurrentAppVersion } from './appUpdateService';
 import { recordClientLog } from './clientLogService';
 import {
   FCM_DEFAULT_CHANNEL_ID,
@@ -19,12 +20,22 @@ import {
   createNotificationDeduplicator,
   extractPushDedupeKey,
   isAndroidCapacitorPlatform,
+  isRetryablePushTokenUploadError,
   normalizeFcmToken,
+  resolveFcmAppVersion,
   sanitizeDeviceId,
   shouldSuppressForegroundSystemNotification,
 } from './fcmPushHelpers';
 import { ANDROID_IMPORTANCE_HIGH } from './notificationHelpers';
 import { notificationService } from './Notification';
+
+const TOKEN_UPLOAD_RETRY_DELAYS_MS = [600, 1800];
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 interface PushTokenResult {
   value?: string;
@@ -112,8 +123,10 @@ function writeStoredToken(token: string | null): void {
 class FcmPushService {
   private plugin: PushNotificationsBridge | null = null;
   private listenersBound = false;
+  private lifecycleListenersBound = false;
   private channelEnsured = false;
   private initInFlight: Promise<void> | null = null;
+  private uploadInFlight = new Map<string, Promise<void>>();
   private activeUserId: string | null = null;
   private currentToken: string | null = null;
   private lastUploadedKey = '';
@@ -168,6 +181,43 @@ class FcmPushService {
     }
   }
 
+  private resolveAppVersion(): string {
+    const envVersion =
+      typeof import.meta !== 'undefined' &&
+      typeof (import.meta as { env?: { VITE_APP_VERSION?: string } }).env?.VITE_APP_VERSION === 'string'
+        ? String((import.meta as { env?: { VITE_APP_VERSION?: string } }).env?.VITE_APP_VERSION)
+        : '';
+    return resolveFcmAppVersion(envVersion, getCurrentAppVersion());
+  }
+
+  private bindLifecycleListenersOnce(): void {
+    if (this.lifecycleListenersBound || typeof window === 'undefined') return;
+    this.lifecycleListenersBound = true;
+
+    const handleResumeSync = () => {
+      if (!this.isSupportedEnvironment() || !this.activeUserId) return;
+      const token = this.currentToken || readStoredToken();
+      if (token) {
+        const expectedKey = `${this.activeUserId}:${token}`;
+        if (this.lastUploadedKey !== expectedKey) {
+          void this.uploadTokenForUser(this.activeUserId, token);
+        }
+        return;
+      }
+      // 尚未拿到过 Token 时，联网/回到前台后轻量重试一次初始化注册
+      void this.syncAuthUser(this.activeUserId);
+    };
+
+    window.addEventListener('online', handleResumeSync);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          handleResumeSync();
+        }
+      });
+    }
+  }
+
   private async uploadTokenForUser(userId: string, token: string): Promise<void> {
     if (!isSupabaseConfigured || !userId) return;
     const cleanToken = normalizeFcmToken(token);
@@ -176,77 +226,145 @@ class FcmPushService {
     const uploadKey = `${userId}:${cleanToken}`;
     if (this.lastUploadedKey === uploadKey) return;
 
-    const deviceId = getOrCreateLocalDeviceId();
-    const appVersion =
-      typeof import.meta !== 'undefined' &&
-      typeof (import.meta as { env?: { VITE_APP_VERSION?: string } }).env?.VITE_APP_VERSION === 'string'
-        ? String((import.meta as { env?: { VITE_APP_VERSION?: string } }).env?.VITE_APP_VERSION).slice(0, 64)
-        : '';
+    // 并发防重锁：同一账号 + 同一 Token 同时仅保留一个上报 Promise
+    const existingPromise = this.uploadInFlight.get(uploadKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
 
-    try {
-      const { error: rpcError } = await supabase.rpc('rpc_register_push_token', {
-        p_token: cleanToken,
-        p_platform: 'android',
-        p_device_id: deviceId,
-        p_app_version: appVersion,
-      });
+    const task = (async () => {
+      const deviceId = getOrCreateLocalDeviceId();
+      const appVersion = this.resolveAppVersion();
+      const maxAttempts = 1 + TOKEN_UPLOAD_RETRY_DELAYS_MS.length;
 
-      if (rpcError) {
-        const rpcCode = String((rpcError as { code?: string }).code || '');
-        const rpcMsg = String(rpcError.message || '').toLowerCase();
-        const isMissingRpc =
-          rpcCode === 'PGRST202' ||
-          rpcCode === '42883' ||
-          rpcMsg.includes('could not find the function') ||
-          rpcMsg.includes('does not exist');
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        // 切号或退出时立即终止旧账号重试
+        if (this.activeUserId !== userId) return;
 
-        if (!isMissingRpc) {
+        if (attempt > 0) {
+          await waitMs(TOKEN_UPLOAD_RETRY_DELAYS_MS[attempt - 1]);
+          if (this.activeUserId !== userId) return;
+        }
+
+        // 先确认当前 Supabase 会话 JWT 已就绪，避免刚登录时无会话白发 RPC
+        try {
+          const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+          const hasAccessToken = Boolean(sessionData?.session?.access_token);
+          if (sessionError || !hasAccessToken) {
+            if (attempt < maxAttempts - 1) {
+              continue;
+            }
+            recordClientLog({
+              level: 'warn',
+              module: 'fcm',
+              message: `上报 FCM Token 跳过：当前会话未就绪${sessionError?.message ? ` (${sessionError.message})` : ''}`,
+              meta: { appVersion, attempt: attempt + 1 },
+            });
+            return;
+          }
+        } catch (sessionErr) {
+          if (attempt < maxAttempts - 1) {
+            continue;
+          }
           recordClientLog({
             level: 'warn',
             module: 'fcm',
-            message: `RPC 上报 FCM Token 失败（已跳过不安全的直写回退）: ${rpcError.message}`,
+            message: `读取会话失败，暂缓上报 FCM Token: ${sessionErr instanceof Error ? sessionErr.message : String(sessionErr)}`,
+            meta: { appVersion, attempt: attempt + 1 },
           });
           return;
         }
 
-        // 仅在迁移脚本尚未创建 RPC 时使用直接 upsert 回退
-        const { error: upsertError } = await supabase.from('push_tokens').upsert(
-          {
-            user_id: userId,
-            token: cleanToken,
-            platform: 'android',
-            device_id: deviceId,
-            app_version: appVersion,
-            is_active: true,
-            last_seen_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,token' }
-        );
-        if (upsertError) {
+        try {
+          const { error: rpcError } = await supabase.rpc('rpc_register_push_token', {
+            p_token: cleanToken,
+            p_platform: 'android',
+            p_device_id: deviceId,
+            p_app_version: appVersion,
+          });
+
+          if (rpcError) {
+            const rpcCode = String((rpcError as { code?: string }).code || '');
+            const rpcMsg = String(rpcError.message || '').toLowerCase();
+            const isMissingRpc =
+              rpcCode === 'PGRST202' ||
+              rpcCode === '42883' ||
+              rpcMsg.includes('could not find the function') ||
+              rpcMsg.includes('does not exist');
+
+            if (!isMissingRpc) {
+              if (attempt < maxAttempts - 1 && isRetryablePushTokenUploadError(rpcError)) {
+                continue;
+              }
+              recordClientLog({
+                level: 'warn',
+                module: 'fcm',
+                message: `RPC 上报 FCM Token 失败（已跳过不安全的直写回退）: ${rpcError.message}`,
+                meta: { code: rpcCode || undefined, appVersion, attempt: attempt + 1 },
+              });
+              return;
+            }
+
+            // 仅在迁移脚本尚未创建 RPC 时使用直接 upsert 回退
+            const { error: upsertError } = await supabase.from('push_tokens').upsert(
+              {
+                user_id: userId,
+                token: cleanToken,
+                platform: 'android',
+                device_id: deviceId,
+                app_version: appVersion,
+                is_active: true,
+                last_seen_at: new Date().toISOString(),
+              },
+              { onConflict: 'user_id,token' }
+            );
+            if (upsertError) {
+              if (attempt < maxAttempts - 1 && isRetryablePushTokenUploadError(upsertError)) {
+                continue;
+              }
+              recordClientLog({
+                level: 'warn',
+                module: 'fcm',
+                message: `上报 FCM Token 失败（已静默降级）: ${upsertError.message}`,
+                meta: { appVersion, attempt: attempt + 1 },
+              });
+              return;
+            }
+          }
+
+          if (this.activeUserId !== userId) return;
+          this.currentToken = cleanToken;
+          this.lastUploadedKey = uploadKey;
+          writeStoredToken(cleanToken);
+          recordClientLog({
+            level: 'info',
+            module: 'fcm',
+            message: '已同步 Android FCM 推送设备 Token',
+            meta: { hasDeviceId: Boolean(deviceId), appVersion, attempt: attempt + 1 },
+          });
+          return;
+        } catch (err) {
+          if (attempt < maxAttempts - 1 && isRetryablePushTokenUploadError(err)) {
+            continue;
+          }
           recordClientLog({
             level: 'warn',
             module: 'fcm',
-            message: `上报 FCM Token 失败（已静默降级）: ${upsertError.message}`,
+            message: `上报 FCM Token 异常（已静默降级）: ${err instanceof Error ? err.message : String(err)}`,
+            meta: { appVersion, attempt: attempt + 1 },
           });
           return;
         }
       }
+    })();
 
-      this.currentToken = cleanToken;
-      this.lastUploadedKey = uploadKey;
-      writeStoredToken(cleanToken);
-      recordClientLog({
-        level: 'info',
-        module: 'fcm',
-        message: '已同步 Android FCM 推送设备 Token',
-        meta: { hasDeviceId: Boolean(deviceId) },
-      });
-    } catch (err) {
-      recordClientLog({
-        level: 'warn',
-        module: 'fcm',
-        message: `上报 FCM Token 异常（已静默降级）: ${err instanceof Error ? err.message : String(err)}`,
-      });
+    this.uploadInFlight.set(uploadKey, task);
+    try {
+      await task;
+    } finally {
+      if (this.uploadInFlight.get(uploadKey) === task) {
+        this.uploadInFlight.delete(uploadKey);
+      }
     }
   }
 
@@ -362,6 +480,8 @@ class FcmPushService {
 
     this.activeUserId = cleanNext;
     if (!cleanNext) return;
+
+    this.bindLifecycleListenersOnce();
 
     if (this.initInFlight) {
       return this.initInFlight;

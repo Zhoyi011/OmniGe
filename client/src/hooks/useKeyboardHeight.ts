@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { evaluateKeyboardOpenState } from '../utils/viewportHelpers';
 
 function isEditableElementFocused(): boolean {
   if (typeof document === 'undefined') return false;
@@ -26,7 +27,8 @@ export const useKeyboardHeight = () => {
   const openStateRef = useRef(false);
 
   useEffect(() => {
-    let lastVisualHeight = window.visualViewport?.height || window.innerHeight;
+    let lastBaselineHeight = window.innerHeight;
+    let lastWindowHeight = window.innerHeight;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const closeKeyboardState = () => {
@@ -38,34 +40,24 @@ export const useKeyboardHeight = () => {
 
     const evaluateViewport = () => {
       const visualViewport = window.visualViewport;
-      const editableFocused = isEditableElementFocused();
+      const result = evaluateKeyboardOpenState({
+        hasVisualViewport: Boolean(visualViewport),
+        windowHeight: window.innerHeight,
+        visualHeight: visualViewport?.height ?? window.innerHeight,
+        lastBaselineHeight,
+        lastWindowHeight,
+        editableFocused: isEditableElementFocused(),
+        wasKeyboardOpen: openStateRef.current,
+      });
 
-      if (visualViewport) {
-        const currentVisualHeight = visualViewport.height;
-        const windowHeight = window.innerHeight;
-        const diff = windowHeight - currentVisualHeight;
+      lastBaselineHeight = result.nextBaselineHeight;
+      lastWindowHeight = result.nextWindowHeight;
 
-        // 仅当输入框聚焦且视口明显缩小时判定软键盘弹出，避免系统栏/播放器切换误判隐藏悬浮条
-        if (diff > 160 && editableFocused) {
-          openStateRef.current = true;
-          setKeyboardHeight(diff);
-          setIsKeyboardOpen(true);
-        } else if (diff < 85 || !editableFocused) {
-          closeKeyboardState();
-        }
-      } else {
-        const currentHeight = window.innerHeight;
-        const heightDiff = lastVisualHeight - currentHeight;
-
-        if (heightDiff > 160 && editableFocused) {
-          openStateRef.current = true;
-          setKeyboardHeight(heightDiff);
-          setIsKeyboardOpen(true);
-        } else if ((heightDiff < -100 || !editableFocused) && openStateRef.current) {
-          closeKeyboardState();
-        }
-        lastVisualHeight = currentHeight;
+      if (result.isKeyboardOpen !== openStateRef.current) {
+        openStateRef.current = result.isKeyboardOpen;
+        setIsKeyboardOpen(result.isKeyboardOpen);
       }
+      setKeyboardHeight((prev) => (prev === result.keyboardHeight ? prev : result.keyboardHeight));
     };
 
     const handleResize = () => {
@@ -77,6 +69,8 @@ export const useKeyboardHeight = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         if (!isEditableElementFocused()) {
+          lastBaselineHeight = window.innerHeight;
+          lastWindowHeight = window.innerHeight;
           closeKeyboardState();
         } else {
           evaluateViewport();
@@ -86,25 +80,21 @@ export const useKeyboardHeight = () => {
 
     document.addEventListener('focusout', handleFocusChange);
     document.addEventListener('focusin', handleFocusChange);
+    window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('orientationchange', handleResize, { passive: true });
 
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', handleResize);
-      window.visualViewport.addEventListener('scroll', handleResize);
-
-      return () => {
-        document.removeEventListener('focusout', handleFocusChange);
-        document.removeEventListener('focusin', handleFocusChange);
-        window.visualViewport?.removeEventListener('resize', handleResize);
-        window.visualViewport?.removeEventListener('scroll', handleResize);
-        if (timer) clearTimeout(timer);
-      };
+      window.visualViewport.addEventListener('resize', handleResize, { passive: true });
+      window.visualViewport.addEventListener('scroll', handleResize, { passive: true });
     }
 
-    window.addEventListener('resize', handleResize);
     return () => {
       document.removeEventListener('focusout', handleFocusChange);
       document.removeEventListener('focusin', handleFocusChange);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
+      window.visualViewport?.removeEventListener('scroll', handleResize);
       if (timer) clearTimeout(timer);
     };
   }, []);

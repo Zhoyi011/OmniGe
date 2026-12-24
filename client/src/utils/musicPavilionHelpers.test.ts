@@ -16,6 +16,11 @@ import {
   canExitSingleVoicePersona,
   sanitizePlaylistForUi,
   buildMusicCardMetadata,
+  clampSeekTime,
+  computeAuthoritativePlaybackTime,
+  shouldCorrectPlaybackDrift,
+  shouldAcceptIncomingPavilionState,
+  classifyYouTubePlayerError,
   type ActivePersonaEntry,
   type VoiceSeatLayoutSnapshot,
 } from './musicPavilionHelpers.ts';
@@ -283,3 +288,132 @@ describe('private playlist and music card de-identification', () => {
     );
   });
 });
+
+describe('unified progress bar sync and error recovery helpers', () => {
+  it('clamps seek times within non-negative bounds and optional duration', () => {
+    assert.equal(clampSeekTime(-12, 180), 0);
+    assert.equal(clampSeekTime(42.349, 180), 42.35);
+    assert.equal(clampSeekTime(260, 180), 180);
+    assert.equal(clampSeekTime(NaN, 180), 0);
+    assert.equal(clampSeekTime(95.4, 0), 95.4);
+  });
+
+  it('computes authoritative playback time for both paused and playing states', () => {
+    assert.equal(
+      computeAuthoritativePlaybackTime({
+        baseTime: 30,
+        updatedAt: 1_000,
+        isPlaying: false,
+        nowMs: 11_000,
+        maxDuration: 200,
+      }),
+      30
+    );
+    assert.equal(
+      computeAuthoritativePlaybackTime({
+        baseTime: 30,
+        updatedAt: 1_000,
+        isPlaying: true,
+        nowMs: 6_500,
+        maxDuration: 200,
+      }),
+      35.5
+    );
+    assert.equal(
+      computeAuthoritativePlaybackTime({
+        baseTime: 195,
+        updatedAt: 1_000,
+        isPlaying: true,
+        nowMs: 15_000,
+        maxDuration: 200,
+      }),
+      200
+    );
+  });
+
+  it('applies drift thresholds and skips correction while scrubbing or seek-locked', () => {
+    assert.equal(
+      shouldCorrectPlaybackDrift({
+        localTime: 10,
+        targetTime: 11.5,
+        isPlaying: true,
+      }).shouldSeek,
+      false
+    );
+    assert.equal(
+      shouldCorrectPlaybackDrift({
+        localTime: 10,
+        targetTime: 13,
+        isPlaying: true,
+      }).shouldSeek,
+      true
+    );
+    assert.equal(
+      shouldCorrectPlaybackDrift({
+        localTime: 10,
+        targetTime: 10.9,
+        isPlaying: false,
+      }).shouldSeek,
+      true
+    );
+    assert.equal(
+      shouldCorrectPlaybackDrift({
+        localTime: 10,
+        targetTime: 40,
+        isPlaying: true,
+        isScrubbing: true,
+      }).shouldSeek,
+      false
+    );
+    assert.equal(
+      shouldCorrectPlaybackDrift({
+        localTime: 10,
+        targetTime: 40,
+        isPlaying: true,
+        seekLocked: true,
+      }).shouldSeek,
+      false
+    );
+  });
+
+  it('guards against stale Realtime snapshots within the same room', () => {
+    assert.equal(
+      shouldAcceptIncomingPavilionState({ currentUpdatedAt: 2000, incomingUpdatedAt: 1999 }),
+      false
+    );
+    assert.equal(
+      shouldAcceptIncomingPavilionState({ currentUpdatedAt: 2000, incomingUpdatedAt: 2000 }),
+      true
+    );
+    assert.equal(
+      shouldAcceptIncomingPavilionState({ currentUpdatedAt: 2000, incomingUpdatedAt: 2001 }),
+      true
+    );
+    assert.equal(
+      shouldAcceptIncomingPavilionState({
+        currentUpdatedAt: 2000,
+        incomingUpdatedAt: 500,
+        sameRoom: false,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAcceptIncomingPavilionState({ currentUpdatedAt: 0, incomingUpdatedAt: 100 }),
+      true
+    );
+    assert.equal(
+      shouldAcceptIncomingPavilionState({ currentUpdatedAt: 2000, incomingUpdatedAt: 0 }),
+      false
+    );
+  });
+
+  it('classifies YouTube player error codes into actionable Chinese messages', () => {
+    assert.equal(classifyYouTubePlayerError(2).unplayable, true);
+    assert.equal(classifyYouTubePlayerError(5).unplayable, true);
+    assert.equal(classifyYouTubePlayerError(100).unplayable, true);
+    assert.match(classifyYouTubePlayerError(101).message, /禁止站外嵌入/);
+    assert.match(classifyYouTubePlayerError(150).message, /禁止站外嵌入/);
+    assert.equal(classifyYouTubePlayerError(999).unplayable, false);
+  });
+});
+

@@ -463,7 +463,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
 
   return (
     <div
-      className="h-[100dvh] w-full flex flex-col overflow-hidden bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950"
+      className="h-[var(--app-height,100dvh)] w-full flex flex-col overflow-hidden bg-gradient-to-br from-slate-50 via-sky-50/50 to-blue-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950"
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
         paddingLeft: 'env(safe-area-inset-left, 0px)',

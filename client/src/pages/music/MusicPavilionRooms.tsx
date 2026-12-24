@@ -57,6 +57,8 @@ export const MusicPavilionRooms: React.FC = () => {
   const [isPublic, setIsPublic] = useState(true);
   const [musicControlMode, setMusicControlMode] = useState<RoomPermissionMode>('host_and_admin');
   const [volumeControlMode, setVolumeControlMode] = useState<RoomPermissionMode>('host_and_admin');
+  const [progressControlMode, setProgressControlMode] =
+    useState<RoomPermissionMode>('host_and_admin');
   const [creating, setCreating] = useState(false);
 
   const loadRooms = async () => {
@@ -158,6 +160,7 @@ export const MusicPavilionRooms: React.FC = () => {
         personaId: currentPersona._id,
         musicControlMode,
         volumeControlMode,
+        progressControlMode,
       });
       setIsCreateOpen(false);
       setName('');
@@ -165,6 +168,7 @@ export const MusicPavilionRooms: React.FC = () => {
       setIsPublic(true);
       setMusicControlMode('host_and_admin');
       setVolumeControlMode('host_and_admin');
+      setProgressControlMode('host_and_admin');
       toast.success('乐音阁房间已开启');
       requestEnterRoom(
         { type: 'music_pavilion', roomId: created._id, roomName: created.name },
@@ -400,7 +404,7 @@ export const MusicPavilionRooms: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                     谁可以点歌
@@ -408,7 +412,7 @@ export const MusicPavilionRooms: React.FC = () => {
                   <select
                     value={musicControlMode}
                     onChange={(e) => setMusicControlMode(e.target.value as RoomPermissionMode)}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-400"
+                    className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-400"
                   >
                     <option value="host_only">仅房主</option>
                     <option value="host_and_admin">房主与房管</option>
@@ -423,7 +427,22 @@ export const MusicPavilionRooms: React.FC = () => {
                   <select
                     value={volumeControlMode}
                     onChange={(e) => setVolumeControlMode(e.target.value as RoomPermissionMode)}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-400"
+                    className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-400"
+                  >
+                    <option value="host_only">仅房主</option>
+                    <option value="host_and_admin">房主与房管</option>
+                    <option value="everyone">房间内所有人</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                    谁可以调进度条
+                  </label>
+                  <select
+                    value={progressControlMode}
+                    onChange={(e) => setProgressControlMode(e.target.value as RoomPermissionMode)}
+                    className="w-full h-10 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-violet-400"
                   >
                     <option value="host_only">仅房主</option>
                     <option value="host_and_admin">房主与房管</option>

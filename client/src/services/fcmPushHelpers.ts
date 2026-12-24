@@ -398,3 +398,105 @@ export function buildRoomPushRequestBody(
   };
 }
 
+/**
+ * 解析上报 push_tokens.app_version 的版本号：
+ * 优先取显式传入的 VITE_APP_VERSION，否则回退到 Vite 构建注入的 __APP_VERSION__，
+ * 去掉前导 v 并限制 64 字符，确保不再上报空字符串。
+ */
+export function resolveFcmAppVersion(
+  envVersion?: string | null,
+  buildVersion?: string | null
+): string {
+  const candidates = [envVersion, buildVersion];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const cleaned = raw.trim().replace(/^v/i, '').trim();
+    if (cleaned) {
+      return cleaned.slice(0, 64);
+    }
+  }
+  return '1.0.0';
+}
+
+/**
+ * 判定 Token 上报失败是否值得做轻量退避重试：
+ * 涵盖网络抖动/超时、鉴权会话尚未水合（42501 / PGRST301 / JWT）、限流与临时 5xx。
+ */
+export function isRetryablePushTokenUploadError(error: unknown): boolean {
+  if (!error) return false;
+  const errObj =
+    typeof error === 'object' ? (error as { code?: unknown; status?: unknown; message?: unknown }) : null;
+  const code = String(errObj?.code || '').trim().toUpperCase();
+  const status = Number(errObj?.status ?? 0);
+  const message =
+    typeof errObj?.message === 'string'
+      ? errObj.message.toLowerCase()
+      : typeof error === 'string'
+        ? error.toLowerCase()
+        : '';
+
+  if (
+    code === '42501' ||
+    code === 'PGRST301' ||
+    code === 'PGRST302' ||
+    code === '57014' ||
+    code === '53300' ||
+    code === '08000' ||
+    code === '08006'
+  ) {
+    return true;
+  }
+  if (status === 401 || status === 408 || status === 429 || (status >= 500 && status <= 599)) {
+    return true;
+  }
+  return (
+    message.includes('failed to fetch') ||
+    message.includes('network') ||
+    message.includes('timeout') ||
+    message.includes('timed out') ||
+    message.includes('abort') ||
+    message.includes('jwt') ||
+    message.includes('authentication required') ||
+    message.includes('fetch error') ||
+    message.includes('502') ||
+    message.includes('503') ||
+    message.includes('504')
+  );
+}
+
+/**
+ * 从 send-fcm-push 响应体提取脱敏的失败摘要文本，便于诊断日志留痕。
+ */
+export function extractPushFailureSummary(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const rec = data as Record<string, unknown>;
+  const summary = rec.errorSummary;
+  if (summary && typeof summary === 'object') {
+    const s = summary as {
+      totalFailed?: unknown;
+      countsByCode?: unknown;
+      sample?: unknown;
+    };
+    const parts: string[] = [];
+    if (s.countsByCode && typeof s.countsByCode === 'object') {
+      const entries = Object.entries(s.countsByCode as Record<string, unknown>)
+        .filter(([, count]) => Number(count) > 0)
+        .map(([code, count]) => `${code}:${Number(count)}`);
+      if (entries.length > 0) {
+        parts.push(entries.join(','));
+      }
+    }
+    if (typeof s.sample === 'string' && s.sample.trim()) {
+      parts.push(s.sample.trim().slice(0, 200));
+    }
+    if (parts.length > 0) {
+      return parts.join(' | ').slice(0, 260);
+    }
+  }
+  if (typeof rec.error === 'string' && rec.error.trim()) {
+    return rec.error.trim().slice(0, 220);
+  }
+  return null;
+}
+
+

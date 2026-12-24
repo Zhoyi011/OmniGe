@@ -7,10 +7,13 @@ import {
   chunkPushTargetUserIds,
   createNotificationDeduplicator,
   extractPushDedupeKey,
+  extractPushFailureSummary,
   extractRoomPushTargetUserIds,
   isAndroidCapacitorPlatform,
+  isRetryablePushTokenUploadError,
   isValidPushUuid,
   normalizeFcmToken,
+  resolveFcmAppVersion,
   sanitizeDeviceId,
   shouldSuppressForegroundSystemNotification,
 } from './fcmPushHelpers.ts';
@@ -219,5 +222,31 @@ describe('group chat FCM push helpers', () => {
     });
     assert.equal(longPayload.body.length, 400);
   });
+
+  test('resolveFcmAppVersion, isRetryablePushTokenUploadError, and extractPushFailureSummary behave accurately', () => {
+    assert.equal(resolveFcmAppVersion('', 'v1.1.3'), '1.1.3');
+    assert.equal(resolveFcmAppVersion('v2.0.1', '1.1.3'), '2.0.1');
+    assert.equal(resolveFcmAppVersion('  ', '  '), '1.0.0');
+
+    assert.equal(isRetryablePushTokenUploadError({ code: '42501', message: 'Authentication required' }), true);
+    assert.equal(isRetryablePushTokenUploadError({ status: 503, message: 'Service Unavailable' }), true);
+    assert.equal(isRetryablePushTokenUploadError({ message: 'Failed to fetch' }), true);
+    assert.equal(isRetryablePushTokenUploadError({ code: '22023', message: 'Invalid push token' }), false);
+
+    assert.equal(
+      extractPushFailureSummary({
+        sent: 0,
+        failed: 2,
+        errorSummary: {
+          totalFailed: 2,
+          countsByCode: { SENDER_ID_MISMATCH: 2 },
+          sample: 'HTTP 403 [SENDER_ID_MISMATCH] SenderId mismatch',
+        },
+      }),
+      'SENDER_ID_MISMATCH:2 | HTTP 403 [SENDER_ID_MISMATCH] SenderId mismatch'
+    );
+    assert.equal(extractPushFailureSummary({ sent: 1, failed: 0 }), null);
+  });
 });
+
 
