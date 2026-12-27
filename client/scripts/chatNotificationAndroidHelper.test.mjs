@@ -11,6 +11,8 @@ import {
   shouldUseChatBubble,
 } from './chatNotificationAndroidHelper.mjs';
 
+import { buildChatNotificationJavaFiles } from './chatNotificationJavaTemplates.mjs';
+
 test('patchManifestForChatNotifications adds messaging service, direct reply receiver, and bubble activity idempotently', () => {
   const baseManifest = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -39,7 +41,7 @@ test('patchManifestForChatNotifications adds messaging service, direct reply rec
   assert.equal(second.content, first.content);
 });
 
-test('patchAppBuildGradleForChatNotifications adds androidx.core once and respects existing version', () => {
+test('patchAppBuildGradleForChatNotifications injects androidx.core and firebase-messaging idempotently', () => {
   const baseGradle = `android {
     compileSdk 34
 }
@@ -49,16 +51,52 @@ dependencies {
 
   const first = patchAppBuildGradleForChatNotifications(baseGradle);
   assert.equal(first.changed, true);
+  assert.deepEqual(first.addedDependencies, [
+    'androidx.core:core:1.12.0',
+    'com.google.firebase:firebase-messaging',
+  ]);
   assert.match(first.content, /androidx\.core:core:1\.12\.0/);
+  assert.match(first.content, /com\.google\.firebase:firebase-messaging:\$omnigeFirebaseMessagingVer/);
+  assert.match(first.content, /rootProject\.ext\.has\('firebaseMessagingVersion'\)/);
 
   const second = patchAppBuildGradleForChatNotifications(first.content);
   assert.equal(second.changed, false);
+  assert.deepEqual(second.addedDependencies, []);
 
-  const alreadyHasCore = `dependencies {
-    implementation "androidx.core:core:1.13.1"
+  // 已注入过旧版 OMNIGE_CHAT_NOTIFY_DEPS（仅含 androidx.core:core）时，仍可补齐 firebase-messaging
+  const legacyCoreOnly = `dependencies {
+    // OMNIGE_CHAT_NOTIFY_DEPS
+    implementation "androidx.core:core:1.12.0"
 }`;
-  const skipped = patchAppBuildGradleForChatNotifications(alreadyHasCore);
+  const backfilled = patchAppBuildGradleForChatNotifications(legacyCoreOnly);
+  assert.equal(backfilled.changed, true);
+  assert.deepEqual(backfilled.addedDependencies, ['com.google.firebase:firebase-messaging']);
+  assert.match(backfilled.content, /com\.google\.firebase:firebase-messaging:\$omnigeFirebaseMessagingVer/);
+  assert.equal(backfilled.content.match(/androidx\.core:core:/g)?.length, 1);
+
+  // 两者都已存在时保持跳过，不重复添加
+  const alreadyHasBoth = `dependencies {
+    implementation "androidx.core:core:1.13.1"
+    implementation "com.google.firebase:firebase-messaging:24.0.0"
+}`;
+  const skipped = patchAppBuildGradleForChatNotifications(alreadyHasBoth);
   assert.equal(skipped.changed, false);
+  assert.deepEqual(skipped.addedDependencies, []);
+});
+
+test('OmniGeMessagingService Java template contains valid Firebase Messaging imports and signatures', () => {
+  const files = buildChatNotificationJavaFiles('package com.omnige.app;');
+  const serviceJava = files['OmniGeMessagingService.java'];
+  assert.ok(serviceJava);
+  assert.match(serviceJava, /^package com\.omnige\.app;/m);
+  assert.match(serviceJava, /import androidx\.annotation\.NonNull;/);
+  assert.match(serviceJava, /import com\.google\.firebase\.messaging\.FirebaseMessagingService;/);
+  assert.match(serviceJava, /import com\.google\.firebase\.messaging\.RemoteMessage;/);
+  assert.match(serviceJava, /import java\.util\.Locale;/);
+  assert.match(serviceJava, /public class OmniGeMessagingService extends FirebaseMessagingService/);
+  assert.match(serviceJava, /public void onNewToken\(@NonNull String token\)/);
+  assert.match(serviceJava, /public void onMessageReceived\(@NonNull RemoteMessage remoteMessage\)/);
+  assert.match(serviceJava, /toLowerCase\(Locale\.ROOT\)/);
 });
 
 test('buildNativeBubbleRoute generates sanitized mini=1 chat routes and blocks external urls', () => {

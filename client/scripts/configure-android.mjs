@@ -92,7 +92,12 @@ if (fs.existsSync(appGradlePath)) {
   const appChatNotifyPatched = patchAppBuildGradleForChatNotifications(gradle);
   if (appChatNotifyPatched.changed) {
     gradle = appChatNotifyPatched.content;
-    console.log('✅ [configure-android] Added androidx.core:core dependency for Direct Reply & Bubbles to android/app/build.gradle');
+    const depsSummary = appChatNotifyPatched.addedDependencies?.length
+      ? appChatNotifyPatched.addedDependencies.join(', ')
+      : 'androidx.core:core, com.google.firebase:firebase-messaging';
+    console.log(
+      `✅ [configure-android] Added Android chat notification & FCM dependencies (${depsSummary}) to android/app/build.gradle`
+    );
   }
 
   fs.writeFileSync(appGradlePath, gradle, 'utf-8');

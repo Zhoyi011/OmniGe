@@ -1509,9 +1509,11 @@ public class DirectReplyReceiver extends BroadcastReceiver {
   const omniGeMessagingServiceJava = `${safePackageDecl}
 
 import android.util.Log;
+import androidx.annotation.NonNull;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 import java.lang.reflect.Method;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -1526,13 +1528,13 @@ public class OmniGeMessagingService extends FirebaseMessagingService {
     private static final String CAP_PUSH_PLUGIN_CLASS = "com.capacitorjs.plugins.pushnotifications.PushNotificationsPlugin";
 
     @Override
-    public void onNewToken(String token) {
+    public void onNewToken(@NonNull String token) {
         super.onNewToken(token);
         forwardOnNewTokenToCapacitor(token);
     }
 
     @Override
-    public void onMessageReceived(RemoteMessage remoteMessage) {
+    public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
         if (remoteMessage == null) return;
         Map<String, String> data = remoteMessage.getData();
         boolean hasNotificationBlock = remoteMessage.getNotification() != null;
@@ -1545,7 +1547,7 @@ public class OmniGeMessagingService extends FirebaseMessagingService {
 
         // 2. 后台 data-only 聊天/私聊推送：直接由原生 ChatNotificationHelper 渲染快捷回复 + 气泡 + 脱敏通知
         if (!hasNotificationBlock && data != null && !data.isEmpty()) {
-            String msgType = safeGet(data, "type", "").toLowerCase();
+            String msgType = safeGet(data, "type", "").toLowerCase(Locale.ROOT);
             if ("chat".equals(msgType) || "room".equals(msgType) || "dm".equals(msgType) || "private".equals(msgType)) {
                 ChatNotificationHelper.ChatPayload payload = new ChatNotificationHelper.ChatPayload();
                 payload.type = msgType;

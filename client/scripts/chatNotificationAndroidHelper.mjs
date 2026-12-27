@@ -160,30 +160,75 @@ export function patchManifestForChatNotifications(rawManifest) {
   return { content: manifest, changed: manifest !== rawManifest };
 }
 
+export const DEFAULT_ANDROIDX_CORE_VERSION = '1.12.0';
+export const DEFAULT_FIREBASE_MESSAGING_VERSION = '23.4.1';
+
 /**
- * 幂等检查 android/app/build.gradle，确保存在 androidx.core:core 依赖以提供
- * RemoteInput / MessagingStyle / ShortcutManagerCompat / BubbleMetadata（兼容 Capacitor 6）。
+ * 幂等检查 android/app/build.gradle，确保存在：
+ * 1. androidx.core:core：提供 RemoteInput / MessagingStyle / ShortcutManagerCompat / BubbleMetadata
+ * 2. com.google.firebase:firebase-messaging：使 `:app` 中的 OmniGeMessagingService 可直接编译
+ *    （@capacitor/push-notifications 以 implementation 引入，AGP 8+ 不会向 `:app` 传递编译期可见性）；
+ *    版本优先对齐 rootProject.ext.firebaseMessagingVersion / gradle property，避免与 Capacitor 冲突。
  */
 export function patchAppBuildGradleForChatNotifications(rawGradle) {
   if (!rawGradle || typeof rawGradle !== 'string') {
-    return { content: rawGradle || '', changed: false };
+    return { content: rawGradle || '', changed: false, addedDependencies: [] };
   }
 
-  if (
-    rawGradle.includes('OMNIGE_CHAT_NOTIFY_DEPS') ||
-    /['"]androidx\.core:core:/.test(rawGradle)
-  ) {
-    return { content: rawGradle, changed: false };
+  const activeGradle = rawGradle
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:\/\/|\*)/.test(line))
+    .join('\n');
+
+  const hasCoreDep = /['"]androidx\.core:core(?:-ktx)?(?::[^'"]*)?['"]/.test(activeGradle);
+  const hasFirebaseMessagingDep =
+    /['"]com\.google\.firebase:firebase-messaging(?:-ktx)?(?::[^'"]*)?['"]/.test(activeGradle);
+
+  if (hasCoreDep && hasFirebaseMessagingDep) {
+    return { content: rawGradle, changed: false, addedDependencies: [] };
   }
 
-  const depLine = `    // OMNIGE_CHAT_NOTIFY_DEPS\n    implementation "androidx.core:core:1.12.0"`;
+  const depBlocks = [];
+  const addedDependencies = [];
+
+  if (!hasCoreDep) {
+    depBlocks.push(
+      `    // OMNIGE_CHAT_NOTIFY_DEPS`,
+      `    implementation "androidx.core:core:${DEFAULT_ANDROIDX_CORE_VERSION}"`
+    );
+    addedDependencies.push(`androidx.core:core:${DEFAULT_ANDROIDX_CORE_VERSION}`);
+  }
+
+  if (!hasFirebaseMessagingDep) {
+    depBlocks.push(
+      `    // OMNIGE_FCM_MESSAGING_DEP`,
+      `    def omnigeFirebaseMessagingVer = (rootProject.ext.has('firebaseMessagingVersion') ? rootProject.ext.firebaseMessagingVersion : (project.hasProperty('firebaseMessagingVersion') ? project.property('firebaseMessagingVersion') : null)) ?: '${DEFAULT_FIREBASE_MESSAGING_VERSION}'`,
+      `    implementation "com.google.firebase:firebase-messaging:$omnigeFirebaseMessagingVer"`
+    );
+    addedDependencies.push('com.google.firebase:firebase-messaging');
+  }
+
+  const insertion = depBlocks.join('\n');
+
+  if (/^dependencies\s*\{/m.test(rawGradle)) {
+    const updated = rawGradle.replace(/^(dependencies\s*\{)/m, `$1\n${insertion}`);
+    return {
+      content: updated,
+      changed: updated !== rawGradle,
+      addedDependencies: updated !== rawGradle ? addedDependencies : [],
+    };
+  }
 
   if (/dependencies\s*\{/.test(rawGradle)) {
-    const updated = rawGradle.replace(/(dependencies\s*\{)/, `$1\n${depLine}`);
-    return { content: updated, changed: updated !== rawGradle };
+    const updated = rawGradle.replace(/(dependencies\s*\{)/, `$1\n${insertion}`);
+    return {
+      content: updated,
+      changed: updated !== rawGradle,
+      addedDependencies: updated !== rawGradle ? addedDependencies : [],
+    };
   }
 
-  return { content: rawGradle, changed: false };
+  return { content: rawGradle, changed: false, addedDependencies: [] };
 }
 
 /**
