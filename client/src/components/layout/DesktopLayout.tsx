@@ -10,7 +10,7 @@ import { ConnectionStatus } from '../common/ConnectionStatus';
 import { useAFK } from '../../contexts/afkContextShared';
 import { useFriend } from '../../contexts/friendContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
-import { useLogout } from '../../contexts/logoutContext';
+import { useLogout } from '../../contexts/logoutContextShared';
 import { useI18n } from '../../i18n/i18nContextShared';
 import {
   LazyAddFriendModal,

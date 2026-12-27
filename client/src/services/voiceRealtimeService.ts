@@ -14,6 +14,13 @@ import {
 } from './voiceTypes';
 import { normalizeMusicControlMode } from '../utils/voiceRoomHelpers';
 import type { ActivePersonaEntry } from '../utils/musicPavilionHelpers';
+import { APP_RESUME_EVENT } from './authLifecycleService';
+import {
+  DEFAULT_RECOVERY_COOLDOWN_MS,
+  computeReconnectDelayMs,
+  isCooldownElapsed,
+  shouldReconnectChannel,
+} from './socketResilience';
 
 function buildEmptySeats(): VoiceSeat[] {
   return Array.from({ length: 8 }, (_, index) => ({
@@ -143,10 +150,72 @@ export interface VoiceRoomSubscriptionHandlers {
   onReconnect?: () => void;
 }
 
+interface VoiceSubscriptionRecord {
+  roomId: string;
+  creatorId: string;
+  member: VoiceRoomMember;
+  handlers: VoiceRoomSubscriptionHandlers;
+  hasSubscribedOnce: boolean;
+  retryCount: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+}
+
 class VoiceRealtimeService {
   private channels: Map<string, RealtimeChannel> = new Map();
+  private subscriptions: Map<string, VoiceSubscriptionRecord> = new Map();
   private memberSnapshots: Map<string, VoiceRoomMember[]> = new Map();
   private rawStateSnapshots: Map<string, { creatorId: string; rawState: unknown }> = new Map();
+  private lifecycleAttached = false;
+  private lastRecoveryAtMs = 0;
+
+  private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  private attachLifecycleListeners() {
+    if (this.lifecycleAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    this.lifecycleAttached = true;
+    window.addEventListener('online', this.handleWakeRecovery);
+    window.addEventListener(APP_RESUME_EVENT, this.handleWakeRecovery);
+    document.addEventListener('visibilitychange', this.handleVisibilityRecovery);
+  }
+
+  private handleVisibilityRecovery = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.handleWakeRecovery();
+    }
+  };
+
+  private handleWakeRecovery = () => {
+    if (!isSupabaseConfigured || this.subscriptions.size === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const now = Date.now();
+    if (!isCooldownElapsed(this.lastRecoveryAtMs, now, DEFAULT_RECOVERY_COOLDOWN_MS)) {
+      return;
+    }
+    this.lastRecoveryAtMs = now;
+
+    if (!supabase.realtime.isConnected()) {
+      try {
+        supabase.realtime.connect();
+      } catch {
+        // ignore transient connect errors
+      }
+    }
+
+    for (const [roomId, record] of this.subscriptions.entries()) {
+      const ch = this.channels.get(roomId);
+      if (!ch || ch.state === 'closed' || ch.state === 'errored') {
+        record.retryTimer = this.clearTimer(record.retryTimer);
+        this.openRoomChannel(record);
+      }
+    }
+  };
 
   async initRoomState(roomId: string, creatorId: string): Promise<VoiceRoomState> {
     const { data, error } = await supabase.rpc('rpc_voice_room_action', {
@@ -244,6 +313,10 @@ class VoiceRealtimeService {
     roomId: string,
     member: VoiceRoomMember
   ): Promise<void> {
+    const record = this.subscriptions.get(roomId);
+    if (record) {
+      record.member = member;
+    }
     const ch = this.channels.get(roomId);
     if (!ch) return;
     await ch.track({
@@ -276,15 +349,44 @@ class VoiceRealtimeService {
       return () => {};
     }
 
+    this.attachLifecycleListeners();
     this.unsubscribeRoom(roomId);
+
+    const record: VoiceSubscriptionRecord = {
+      roomId,
+      creatorId,
+      member: initialMember,
+      handlers,
+      hasSubscribedOnce: false,
+      retryCount: 0,
+      retryTimer: null,
+    };
+    this.subscriptions.set(roomId, record);
+    this.openRoomChannel(record);
+
+    return () => {
+      this.unsubscribeRoom(roomId);
+    };
+  }
+
+  private openRoomChannel(record: VoiceSubscriptionRecord) {
+    const { roomId, creatorId, handlers } = record;
+    const prevChannel = this.channels.get(roomId);
+    if (prevChannel) {
+      try {
+        void prevChannel.untrack();
+      } catch {
+        // ignore
+      }
+      void supabase.removeChannel(prevChannel);
+      this.channels.delete(roomId);
+    }
 
     const channel = supabase.channel(`voice-room:${roomId}`, {
       config: {
-        presence: { key: `${initialMember.userId}:${initialMember._id}` },
+        presence: { key: `${record.member.userId}:${record.member._id}` },
       },
     });
-
-    let hasSubscribedOnce = false;
 
     const emitMerged = () => {
       const snap = this.rawStateSnapshots.get(roomId);
@@ -385,27 +487,42 @@ class VoiceRealtimeService {
         emitMerged();
       })
       .subscribe(async (status) => {
+        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record) {
+          return;
+        }
         if (status === 'SUBSCRIBED') {
+          record.retryCount = 0;
+          record.retryTimer = this.clearTimer(record.retryTimer);
           await channel.track({
-            ...initialMember,
+            ...record.member,
             joinedAt: new Date().toISOString(),
           });
-          if (hasSubscribedOnce) {
+          if (record.hasSubscribedOnce) {
             handlers.onReconnect?.();
           } else {
-            hasSubscribedOnce = true;
+            record.hasSubscribedOnce = true;
           }
+        } else if (shouldReconnectChannel(status)) {
+          if (record.retryTimer !== null) return;
+          const delay = computeReconnectDelayMs(record.retryCount++);
+          record.retryTimer = setTimeout(() => {
+            record.retryTimer = null;
+            if (this.subscriptions.get(roomId) === record) {
+              this.openRoomChannel(record);
+            }
+          }, delay);
         }
       });
 
     this.channels.set(roomId, channel);
-
-    return () => {
-      this.unsubscribeRoom(roomId);
-    };
   }
 
   unsubscribeRoom(roomId: string) {
+    const record = this.subscriptions.get(roomId);
+    if (record) {
+      this.clearTimer(record.retryTimer);
+      this.subscriptions.delete(roomId);
+    }
     const ch = this.channels.get(roomId);
     if (ch) {
       try {
@@ -421,7 +538,7 @@ class VoiceRealtimeService {
   }
 
   unsubscribeAll() {
-    for (const roomId of Array.from(this.channels.keys())) {
+    for (const roomId of Array.from(new Set([...this.channels.keys(), ...this.subscriptions.keys()]))) {
       this.unsubscribeRoom(roomId);
     }
     this.memberSnapshots.clear();

@@ -8,7 +8,7 @@ import { useAFK } from './contexts/afkContextShared';
 import { FriendProvider } from './contexts/FriendContext';
 import { AIChatProvider } from './contexts/AIChatContext';
 import { LogoutProvider } from './contexts/LogoutContext';
-import { useLogout } from './contexts/logoutContext';
+import { useLogout } from './contexts/logoutContextShared';
 import { WaveTransitionProvider } from './components/common/WaveTransition';
 import { AFKScreen } from './components/common/AFKScreen';
 import NavigationTracker from './components/common/NavigationTracker';

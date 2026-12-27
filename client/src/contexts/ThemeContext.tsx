@@ -1,6 +1,6 @@
 // client/src/contexts/ThemeContext.tsx
 import React, { useEffect, useState, useCallback } from 'react';
-import { ThemeContext, type Theme } from './themeContext';
+import { ThemeContext, type Theme } from './themeContextShared';
 
 const THEME_BG_COLORS: Record<Theme, string> = {
   light: '#f8fafc',

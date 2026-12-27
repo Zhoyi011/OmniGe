@@ -749,6 +749,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
 
       const uid = validSession.user.id;
+      void socketService.syncRealtimeAuth(validSession.access_token);
       socketService.connect(validSession.access_token, uid);
 
       // 同一账号的令牌续期或窗口切回仅做后台静默同步，不重置或阻塞当前界面
@@ -933,6 +934,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     return { success: true };
   }, [refreshFriends, refreshNotifications, refreshRooms]);
 
+  const refreshQuickSyncRef = useRef(refreshQuickSync);
+  useEffect(() => {
+    refreshQuickSyncRef.current = refreshQuickSync;
+  }, [refreshQuickSync]);
+
   const wasOnlineRef = useRef<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true
   );
@@ -942,6 +948,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (!wasOnlineRef.current) {
         wasOnlineRef.current = true;
         toast.success('网络已恢复连接', { id: 'omnige-network-status', duration: 2500 });
+        socketService.recoverConnections(true);
+        void refreshQuickSyncRef.current().catch(() => {});
       }
     };
     const handleOffline = () => {

@@ -1,4 +1,4 @@
-// client/src/contexts/themeContext.ts
+// client/src/contexts/themeContextShared.ts
 import { createContext, useContext } from 'react';
 
 export type Theme = 'light' | 'dark';

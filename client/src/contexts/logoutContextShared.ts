@@ -1,4 +1,4 @@
-// client/src/contexts/logoutContext.ts
+// client/src/contexts/logoutContextShared.ts
 import { createContext, useContext } from 'react';
 
 export interface LogoutContextType {

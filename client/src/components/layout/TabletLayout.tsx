@@ -4,7 +4,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { authApi, type User, type Persona } from '../../services/api';
 import { useAppData } from '../../contexts/appDataContextShared';
-import { useLogout } from '../../contexts/logoutContext';
+import { useLogout } from '../../contexts/logoutContextShared';
 import { ConnectionStatus } from '../common/ConnectionStatus';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import AvatarFrame from '../common/AvatarFrame';

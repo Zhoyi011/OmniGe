@@ -18,6 +18,13 @@ import {
   type RoomPermissionMode,
   type SanitizedPrivatePlaylist,
 } from '../utils/musicPavilionHelpers';
+import { APP_RESUME_EVENT } from './authLifecycleService';
+import {
+  DEFAULT_RECOVERY_COOLDOWN_MS,
+  computeReconnectDelayMs,
+  isCooldownElapsed,
+  shouldReconnectChannel,
+} from './socketResilience';
 
 export interface MusicPavilionRoom {
   _id: string;
@@ -161,11 +168,78 @@ function mapDbMessage(row: Record<string, unknown>): MusicPavilionMessage {
   };
 }
 
+interface MusicSubscriptionRecord {
+  roomId: string;
+  creatorId: string;
+  initialPersona: ActivePersonaEntry;
+  handlers: {
+    onStateChange: (state: MusicPavilionState) => void;
+    onRoomClosed: () => void;
+    onMessage: (msg: MusicPavilionMessage) => void;
+    onReconnect?: () => void;
+  };
+  hasSubscribedOnce: boolean;
+  retryCount: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+}
+
 class MusicPavilionService {
   private channels = new Map<string, RealtimeChannel>();
+  private subscriptions = new Map<string, MusicSubscriptionRecord>();
   private presencePersonas = new Map<string, ActivePersonaEntry[]>();
   private stateSnapshots = new Map<string, { creatorId: string; rawState: unknown }>();
   private exitedRoomIds = new Set<string>();
+  private lifecycleAttached = false;
+  private lastRecoveryAtMs = 0;
+
+  private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  private attachLifecycleListeners() {
+    if (this.lifecycleAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    this.lifecycleAttached = true;
+    window.addEventListener('online', this.handleWakeRecovery);
+    window.addEventListener(APP_RESUME_EVENT, this.handleWakeRecovery);
+    document.addEventListener('visibilitychange', this.handleVisibilityRecovery);
+  }
+
+  private handleVisibilityRecovery = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.handleWakeRecovery();
+    }
+  };
+
+  private handleWakeRecovery = () => {
+    if (!isSupabaseConfigured || this.subscriptions.size === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const now = Date.now();
+    if (!isCooldownElapsed(this.lastRecoveryAtMs, now, DEFAULT_RECOVERY_COOLDOWN_MS)) {
+      return;
+    }
+    this.lastRecoveryAtMs = now;
+
+    if (!supabase.realtime.isConnected()) {
+      try {
+        supabase.realtime.connect();
+      } catch {
+        // ignore transient connect errors
+      }
+    }
+
+    for (const [roomId, record] of this.subscriptions.entries()) {
+      const ch = this.channels.get(roomId);
+      if (!ch || ch.state === 'closed' || ch.state === 'errored') {
+        record.retryTimer = this.clearTimer(record.retryTimer);
+        this.openRoomChannel(record);
+      }
+    }
+  };
 
   markAccountLeftRoom(roomId: string) {
     if (!roomId) return;
@@ -441,14 +515,40 @@ class MusicPavilionService {
     }
   ): () => void {
     if (!isSupabaseConfigured || !roomId) return () => {};
+    this.attachLifecycleListeners();
     this.unsubscribeRoom(roomId);
+
+    const record: MusicSubscriptionRecord = {
+      roomId,
+      creatorId,
+      initialPersona,
+      handlers,
+      hasSubscribedOnce: false,
+      retryCount: 0,
+      retryTimer: null,
+    };
+    this.subscriptions.set(roomId, record);
+    this.openRoomChannel(record);
+    return () => this.unsubscribeRoom(roomId);
+  }
+
+  private openRoomChannel(record: MusicSubscriptionRecord) {
+    const { roomId, creatorId, initialPersona, handlers } = record;
+    const prevChannel = this.channels.get(roomId);
+    if (prevChannel) {
+      try {
+        void prevChannel.untrack();
+      } catch {
+        // ignore
+      }
+      void supabase.removeChannel(prevChannel);
+      this.channels.delete(roomId);
+    }
 
     const presenceKey = `${initialPersona.userId}:${initialPersona.personaId}`;
     const channel = supabase.channel(`music-pavilion:${roomId}`, {
       config: { presence: { key: presenceKey } },
     });
-
-    let hasSubscribedOnce = false;
 
     const emitState = () => {
       const snap = this.stateSnapshots.get(roomId);
@@ -532,21 +632,39 @@ class MusicPavilionService {
         emitState();
       })
       .subscribe(async (status) => {
+        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record) {
+          return;
+        }
         if (status === 'SUBSCRIBED') {
+          record.retryCount = 0;
+          record.retryTimer = this.clearTimer(record.retryTimer);
           await channel.track({ ...initialPersona, joinedAt: new Date().toISOString() });
-          if (hasSubscribedOnce) {
+          if (record.hasSubscribedOnce) {
             handlers.onReconnect?.();
           } else {
-            hasSubscribedOnce = true;
+            record.hasSubscribedOnce = true;
           }
+        } else if (shouldReconnectChannel(status)) {
+          if (record.retryTimer !== null) return;
+          const delay = computeReconnectDelayMs(record.retryCount++);
+          record.retryTimer = setTimeout(() => {
+            record.retryTimer = null;
+            if (this.subscriptions.get(roomId) === record) {
+              this.openRoomChannel(record);
+            }
+          }, delay);
         }
       });
 
     this.channels.set(roomId, channel);
-    return () => this.unsubscribeRoom(roomId);
   }
 
   unsubscribeRoom(roomId: string) {
+    const record = this.subscriptions.get(roomId);
+    if (record) {
+      this.clearTimer(record.retryTimer);
+      this.subscriptions.delete(roomId);
+    }
     const ch = this.channels.get(roomId);
     if (ch) {
       try {
@@ -562,7 +680,7 @@ class MusicPavilionService {
   }
 
   unsubscribeAll() {
-    for (const roomId of Array.from(this.channels.keys())) {
+    for (const roomId of Array.from(new Set([...this.channels.keys(), ...this.subscriptions.keys()]))) {
       this.unsubscribeRoom(roomId);
     }
     this.presencePersonas.clear();

@@ -29,6 +29,10 @@ import {
   stripTrailingSlashes,
 } from '../utils/networkResilience';
 import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  computeSupabaseReconnectAfterMs,
+} from '../services/socketResilience';
+import {
   AUTH_CALLBACK_PATH,
   DEFAULT_CAPACITOR_SCHEME,
   POST_AUTH_REDIRECT_KEY,
@@ -133,6 +137,11 @@ export const supabase: SupabaseClient = createClient(CLIENT_URL, CLIENT_KEY, {
     detectSessionInUrl: true,
     flowType: 'pkce',
     storageKey: SUPABASE_AUTH_STORAGE_KEY,
+  },
+  realtime: {
+    heartbeatIntervalMs: DEFAULT_HEARTBEAT_INTERVAL_MS,
+    timeout: 15_000,
+    reconnectAfterMs: computeSupabaseReconnectAfterMs,
   },
   global: {
     fetch: createSupabaseResilientFetch({

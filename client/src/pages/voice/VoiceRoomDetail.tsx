@@ -40,6 +40,12 @@ import { voiceApi, type Persona, type VoiceRoom } from '../../services/api';
 import { MAINTENANCE_ACTIVATED_EVENT } from '../../utils/maintenanceHelpers';
 import { agoraService } from '../../services/agoraService';
 import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
+import { APP_RESUME_EVENT } from '../../services/authLifecycleService';
+import {
+  evaluateVoiceMicRecoveryAction,
+  mergeMessagesChronologically,
+  shouldThrottleResync,
+} from '../../services/socketResilience';
 import {
   normalizeVoiceRoomState,
   voiceRealtimeService,
@@ -221,6 +227,9 @@ export const VoiceRoomDetail: React.FC = () => {
   const roomRef = useRef<VoiceRoom | null>(null);
   const agoraUidRef = useRef<number | null>(null);
   const joinVoiceStartedRef = useRef(false);
+  const voiceJoinInFlightRef = useRef(false);
+  const voiceConfiguredRef = useRef(voiceConfigured);
+  const reconcileVoiceSessionRef = useRef<(() => void) | null>(null);
   const isExitingRef = useRef(false);
   const roomClosedHandledRef = useRef(false);
   const userInfoIdRef = useRef<string | null>(null);
@@ -229,6 +238,10 @@ export const VoiceRoomDetail: React.FC = () => {
   useEffect(() => {
     locationPathRef.current = location.pathname;
   }, [location.pathname]);
+
+  useEffect(() => {
+    voiceConfiguredRef.current = voiceConfigured;
+  }, [voiceConfigured]);
 
   useEffect(() => {
     roomStateRef.current = roomState;
@@ -336,31 +349,32 @@ export const VoiceRoomDetail: React.FC = () => {
 
   // 3. 建立 Agora RTC 实时语音频道（含音量波纹、设备列表、自动播放解锁监听与中途退出熔断）
   const joinVoice = useCallback(async () => {
-    if (!roomId || !userInfo || isExitingRef.current) return;
-    const numericUid = stringToAgoraUid(userInfo._id);
-    setAgoraUid(numericUid);
-
-    if (agoraService.isJoinedToChannel(roomId)) {
-      setVoiceConfigured(true);
-      setVoiceConfigNote(null);
-      setVoiceConnectionError(null);
-      setVoiceStateName('已连接');
-      addVoiceLog('↩️ 复用已保活的声网实时语音频道');
-      const devices = await agoraService.getMicrophones().catch(() => []);
-      if (!isExitingRef.current) {
-        setMicDevices(devices);
-        if (devices.length > 0 && !agoraService.getPreferredDeviceId()) {
-          setSelectedMicId(devices[0].deviceId);
-        }
-      }
-      return;
-    }
-
-    setVoiceStateName('获取凭证中');
-    setVoiceConnectionError(null);
-    addVoiceLog(`分配本地稳定 UID: ${numericUid}`);
-
+    if (!roomId || !userInfo || isExitingRef.current || voiceJoinInFlightRef.current) return;
+    voiceJoinInFlightRef.current = true;
     try {
+      const numericUid = stringToAgoraUid(userInfo._id);
+      setAgoraUid(numericUid);
+
+      if (agoraService.isJoinedToChannel(roomId)) {
+        setVoiceConfigured(true);
+        setVoiceConfigNote(null);
+        setVoiceConnectionError(null);
+        setVoiceStateName('已连接');
+        addVoiceLog('↩️ 复用已保活的声网实时语音频道');
+        const devices = await agoraService.getMicrophones().catch(() => []);
+        if (!isExitingRef.current) {
+          setMicDevices(devices);
+          if (devices.length > 0 && !agoraService.getPreferredDeviceId()) {
+            setSelectedMicId(devices[0].deviceId);
+          }
+        }
+        return;
+      }
+
+      setVoiceStateName('获取凭证中');
+      setVoiceConnectionError(null);
+      addVoiceLog(`分配本地稳定 UID: ${numericUid}`);
+
       const config = await voiceApi.getConfig(roomId, numericUid);
       if (isExitingRef.current) return;
 
@@ -390,12 +404,22 @@ export const VoiceRoomDetail: React.FC = () => {
         if (curState === 'CONNECTED') {
           setVoiceStateName('已连接');
           setVoiceConnectionError(null);
+          if (revState === 'RECONNECTING' || revState === 'DISCONNECTED') {
+            reconcileVoiceSessionRef.current?.();
+          }
         } else if (curState === 'CONNECTING') {
           setVoiceStateName('正在连接');
         } else if (curState === 'RECONNECTING') {
           setVoiceStateName('重连中');
         } else if (curState === 'DISCONNECTED') {
           setVoiceStateName('已断开');
+          if (
+            !isExitingRef.current &&
+            !roomClosedHandledRef.current &&
+            (typeof navigator === 'undefined' || navigator.onLine !== false)
+          ) {
+            reconcileVoiceSessionRef.current?.();
+          }
         }
       });
 
@@ -495,6 +519,8 @@ export const VoiceRoomDetail: React.FC = () => {
       setVoiceConnectionError(errMsg);
       addVoiceLog(`❌ 语音通道异常: ${errMsg}`);
       toast('语音连麦连接受阻，已保持文字与同步观影可用', { icon: '⚠️' });
+    } finally {
+      voiceJoinInFlightRef.current = false;
     }
   }, [addVoiceLog, roomId, userInfo]);
 
@@ -739,6 +765,100 @@ export const VoiceRoomDetail: React.FC = () => {
   useEffect(() => {
     if (!roomId || !userInfo || !selectedPersona || !room || isExitingRef.current) return;
 
+    let lastVoiceResyncAtMs = 0;
+    const reconcileVoiceAfterReconnect = () => {
+      if (roomClosedHandledRef.current || isExitingRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const now = Date.now();
+      if (shouldThrottleResync(lastVoiceResyncAtMs, now)) return;
+      lastVoiceResyncAtMs = now;
+
+      void Promise.all([
+        voiceApi.getRoomDetails(roomId),
+        voiceRealtimeService.fetchRecentMessages(roomId, 60).catch(() => null),
+      ])
+        .then(([latest, recentMsgs]) => {
+          if (!latest || !latest.isActive) {
+            if (roomClosedHandledRef.current || isExitingRef.current) return;
+            roomClosedHandledRef.current = true;
+            isExitingRef.current = true;
+            emitVoiceRoomClosedEvent(roomId);
+            notifyRoomClosed(roomId, 'voice_room');
+            toast('房主已离开，语音房已销毁', { icon: '🚪' });
+            void agoraService.destroy().catch(() => {});
+            voiceRealtimeService.unsubscribeRoom(roomId);
+            if (locationPathRef.current === `/voice-room/${roomId}`) {
+              navigate('/voice-rooms', { replace: true });
+            }
+            return;
+          }
+
+          const nextState = normalizeVoiceRoomState(
+            roomId,
+            latest.creatorId,
+            latest.state,
+            roomStateRef.current?.members || []
+          );
+          setRoomState(nextState);
+
+          if (recentMsgs && recentMsgs.length > 0) {
+            setChatMessages((prev) => mergeMessagesChronologically(prev, recentMsgs, 120));
+          }
+
+          const uid = userInfo._id.toString();
+          const mySeats: Array<{ muted: boolean }> = [];
+          if (nextState.hostSeat?.persona && nextState.hostSeat.userId === uid) {
+            mySeats.push({ muted: nextState.hostSeat.muted });
+          }
+          if (nextState.intimacySeat?.persona && nextState.intimacySeat.userId === uid) {
+            mySeats.push({ muted: nextState.intimacySeat.muted });
+          }
+          nextState.seats.forEach((s) => {
+            if (s.persona && s.userId === uid) {
+              mySeats.push({ muted: s.muted });
+            }
+          });
+          const isOnSeat = mySeats.length > 0;
+          const hasAnyUnmuted = mySeats.some(
+            (s) => !resolveEffectiveMicMuted({ isOnSeat: true, seatMuted: s.muted })
+          );
+          const seatMuted = !hasAnyUnmuted;
+
+          const micAction = evaluateVoiceMicRecoveryAction({
+            isOnSeat,
+            seatMuted,
+            voiceConfigured: voiceConfiguredRef.current,
+            isJoinedToChannel: agoraService.isJoinedToChannel(roomId),
+            isPublishingAudio: agoraService.isPublishingAudio(),
+          });
+
+          if (micAction === 'rejoin_and_sync') {
+            void joinVoice();
+          } else if (micAction === 'publish_and_sync_mute') {
+            void ensurePermission('microphone', {
+              showGuideOnDenied: false,
+              onRetry: () => {
+                if (!isExitingRef.current) {
+                  void agoraService.publishMicrophone(false);
+                }
+              },
+            }).then((perm) => {
+              if (perm.granted && !isExitingRef.current) {
+                void agoraService.publishMicrophone(false);
+              }
+            });
+          } else if (micAction === 'sync_mute_only') {
+            void agoraService.setMute(seatMuted);
+          } else if (micAction === 'unpublish_and_mute') {
+            void agoraService.setMute(true);
+            void agoraService.unpublishMicrophone();
+          }
+        })
+        .catch(() => {});
+    };
+
+    reconcileVoiceSessionRef.current = reconcileVoiceAfterReconnect;
+
     const memberPayload = toMemberPayload(selectedPersona, userInfo._id);
     const unsubscribe = voiceRealtimeService.subscribeRoom(
       roomId,
@@ -777,31 +897,7 @@ export const VoiceRoomDetail: React.FC = () => {
             );
           }, 4200);
         },
-        onReconnect: () => {
-          if (roomClosedHandledRef.current || isExitingRef.current) return;
-          void voiceApi
-            .getRoomDetails(roomId)
-            .then((latest) => {
-              if (!latest || !latest.isActive) {
-                if (roomClosedHandledRef.current || isExitingRef.current) return;
-                roomClosedHandledRef.current = true;
-                isExitingRef.current = true;
-                emitVoiceRoomClosedEvent(roomId);
-                notifyRoomClosed(roomId, 'voice_room');
-                toast('房主已离开，语音房已销毁', { icon: '🚪' });
-                void agoraService.destroy().catch(() => {});
-                voiceRealtimeService.unsubscribeRoom(roomId);
-                if (locationPathRef.current === `/voice-room/${roomId}`) {
-                  navigate('/voice-rooms', { replace: true });
-                }
-                return;
-              }
-              setRoomState((prev) =>
-                normalizeVoiceRoomState(roomId, latest.creatorId, latest.state, prev?.members || [])
-              );
-            })
-            .catch(() => {});
-        },
+        onReconnect: reconcileVoiceAfterReconnect,
       }
     );
 
@@ -812,28 +908,7 @@ export const VoiceRoomDetail: React.FC = () => {
 
     const handleResumeSync = () => {
       if (document.visibilityState === 'hidden' || roomClosedHandledRef.current || isExitingRef.current) return;
-      void voiceApi
-        .getRoomDetails(roomId)
-        .then((latest) => {
-          if (!latest || !latest.isActive) {
-            if (roomClosedHandledRef.current || isExitingRef.current) return;
-            roomClosedHandledRef.current = true;
-            isExitingRef.current = true;
-            emitVoiceRoomClosedEvent(roomId);
-            notifyRoomClosed(roomId, 'voice_room');
-            toast('房主已离开，语音房已销毁', { icon: '🚪' });
-            void agoraService.destroy().catch(() => {});
-            voiceRealtimeService.unsubscribeRoom(roomId);
-            if (locationPathRef.current === `/voice-room/${roomId}`) {
-              navigate('/voice-rooms', { replace: true });
-            }
-            return;
-          }
-          setRoomState((prev) =>
-            normalizeVoiceRoomState(roomId, latest.creatorId, latest.state, prev?.members || [])
-          );
-        })
-        .catch(() => {});
+      reconcileVoiceAfterReconnect();
     };
 
     const handlePageHide = () => {
@@ -859,12 +934,15 @@ export const VoiceRoomDetail: React.FC = () => {
 
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('online', handleResumeSync);
+    window.addEventListener(APP_RESUME_EVENT, handleResumeSync);
     window.addEventListener('pageshow', handleResumeSync);
     document.addEventListener('visibilitychange', handleResumeSync);
 
     return () => {
+      reconcileVoiceSessionRef.current = null;
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('online', handleResumeSync);
+      window.removeEventListener(APP_RESUME_EVENT, handleResumeSync);
       window.removeEventListener('pageshow', handleResumeSync);
       document.removeEventListener('visibilitychange', handleResumeSync);
       if (!isMinimizingRef.current && !(roomId && isRoomMinimizing(roomId))) {

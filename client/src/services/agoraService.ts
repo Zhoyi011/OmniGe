@@ -431,6 +431,14 @@ class AgoraService {
     return this.localAudioTrack ? Boolean(this.localAudioTrack.muted) : true;
   }
 
+  isPublishingAudio(): boolean {
+    return Boolean(this.isAudioPublished && this.localAudioTrack);
+  }
+
+  getConnectionState(): string {
+    return this.client?.connectionState || 'DISCONNECTED';
+  }
+
   getRemoteUserCount(): number {
     return this.remoteUsers.size;
   }

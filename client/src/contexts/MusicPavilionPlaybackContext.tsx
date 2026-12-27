@@ -51,6 +51,11 @@ import { isAutoplayNotAllowedError } from '../utils/voiceRoomHelpers';
 import { extractBilibiliBvid, extractYouTubeVideoId } from '../services/musicApi';
 import { buildBilibiliEmbedUrl } from '../utils/watchPartyParser';
 import { MAINTENANCE_ACTIVATED_EVENT } from '../utils/maintenanceHelpers';
+import { APP_RESUME_EVENT } from '../services/authLifecycleService';
+import {
+  mergeMessagesChronologically,
+  shouldThrottleResync,
+} from '../services/socketResilience';
 
 export interface YTPlayerHandle {
   playVideo: () => void;
@@ -783,9 +788,11 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
               },
               onReconnect: () => {
                 if (roomRef.current?._id !== roomId) return;
-                void musicPavilionService
-                  .getRoomDetails(roomId)
-                  .then((latest) => {
+                void Promise.all([
+                  musicPavilionService.getRoomDetails(roomId),
+                  musicPavilionService.fetchMessages(roomId).catch(() => null),
+                ])
+                  .then(([latest, recentMsgs]) => {
                     if (roomRef.current?._id !== roomId) return;
                     if (!latest || !latest.isActive) {
                       toast('房主已解散该乐音阁房间');
@@ -801,6 +808,9 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
                     seekLockUntilRef.current = 0;
                     applyIncomingState(latest.state);
                     syncPlayerToAuthoritativeTime(true);
+                    if (recentMsgs && recentMsgs.length > 0) {
+                      setMessages((prev) => mergeMessagesChronologically(prev, recentMsgs, 120));
+                    }
                   })
                   .catch(() => {});
               },
@@ -1136,7 +1146,8 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     syncPlayerToAuthoritativeTime,
   ]);
 
-  // 页面从后台/息屏/断网重连切回前台时立即对齐权威播放时间轴并核对房间状态
+  // 页面从后台/息屏/断网重连切回前台时立即对齐权威播放时间轴并核对房间状态与聊天补齐
+  const lastResumeResyncAtRef = useRef(0);
   useEffect(() => {
     if (!roomHasState) return undefined;
     const handleResume = () => {
@@ -1150,10 +1161,15 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         });
       }
       const curRoom = roomRef.current;
-      if (curRoom) {
-        void musicPavilionService
-          .getRoomDetails(curRoom._id)
-          .then((latest) => {
+      if (curRoom && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        const now = Date.now();
+        if (shouldThrottleResync(lastResumeResyncAtRef.current, now)) return;
+        lastResumeResyncAtRef.current = now;
+        void Promise.all([
+          musicPavilionService.getRoomDetails(curRoom._id),
+          musicPavilionService.fetchMessages(curRoom._id).catch(() => null),
+        ])
+          .then(([latest, recentMsgs]) => {
             if (roomRef.current?._id !== curRoom._id) return;
             if (!latest || !latest.isActive) {
               toast('房主已解散该乐音阁房间');
@@ -1167,16 +1183,22 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
             setRoom(latest);
             roomRef.current = latest;
             applyIncomingState(latest.state);
+            syncPlayerToAuthoritativeTime(true);
+            if (recentMsgs && recentMsgs.length > 0) {
+              setMessages((prev) => mergeMessagesChronologically(prev, recentMsgs, 120));
+            }
           })
           .catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', handleResume);
     window.addEventListener('online', handleResume);
+    window.addEventListener(APP_RESUME_EVENT, handleResume);
     window.addEventListener('pageshow', handleResume);
     return () => {
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('online', handleResume);
+      window.removeEventListener(APP_RESUME_EVENT, handleResume);
       window.removeEventListener('pageshow', handleResume);
     };
   }, [

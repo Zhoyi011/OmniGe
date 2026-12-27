@@ -18,7 +18,7 @@ import {
 import { supabase } from '../../lib/supabase';
 import { useI18n } from '../../i18n/i18nContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
-import { useLogout } from '../../contexts/logoutContext';
+import { useLogout } from '../../contexts/logoutContextShared';
 import {
   DISCORD_COMMUNITY_INVITE_URL,
   DISCORD_COMMUNITY_NAME,

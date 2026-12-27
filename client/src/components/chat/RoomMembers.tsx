@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useTheme } from '../../contexts/themeContext';
+import { useTheme } from '../../contexts/themeContextShared';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';

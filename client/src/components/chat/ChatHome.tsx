@@ -22,6 +22,7 @@ import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona
 import { syncRoomBannedWordsCache, type PinnedMessageItem } from '../../services/roomApi';
 import { socketService } from '../../services/socket';
 import { shouldThrottleResync } from '../../services/socketResilience';
+import { APP_RESUME_EVENT } from '../../services/authLifecycleService';
 import { extractStandaloneMusicUrl } from '../../utils/linkParser';
 import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
@@ -2740,6 +2741,15 @@ const ChatHome = () => {
     }
   }, [selectedRoomId]);
 
+  const loadRoomPersonasRef = useRef(loadRoomPersonas);
+  const loadRoomPermissionsRef = useRef(loadRoomPermissions);
+  const loadRoomAiMembersRef = useRef(loadRoomAiMembers);
+  useEffect(() => {
+    loadRoomPersonasRef.current = loadRoomPersonas;
+    loadRoomPermissionsRef.current = loadRoomPermissions;
+    loadRoomAiMembersRef.current = loadRoomAiMembers;
+  }, [loadRoomPersonas, loadRoomPermissions, loadRoomAiMembers]);
+
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(() => {
@@ -2926,6 +2936,86 @@ const ChatHome = () => {
       setMessages((prev) => prev.filter((m) => m._id !== data.messageId));
     };
 
+    const catchupRoomMessagesAfterReconnect = async (targetRoomId: string) => {
+      const activeUid = user?.uid;
+      if (!activeUid || currentRoomIdRef.current !== targetRoomId) return;
+
+      void loadRoomPermissionsRef.current();
+      void loadRoomPersonasRef.current();
+      void loadRoomAiMembersRef.current();
+      socketService.joinRoom(targetRoomId, activeUid, selectedPersonaRef.current?._id || '');
+
+      // 仅在当前尚无消息（如首屏断网后首次连上）时走全量初始化；已有列表时做增量补齐避免滚动跳动与乐观消息丢失
+      if (messagesRef.current.length === 0) {
+        await loadInitialMessagesRef.current();
+        return;
+      }
+
+      try {
+        const unreadCount = selectedRoomRef.current?.unreadCount || 0;
+        const fetchLimit = Math.max(40, Math.min(unreadCount + 15, 150));
+        const response = await roomApi.getMessagesWithLimit(targetRoomId, fetchLimit);
+        if (currentRoomIdRef.current !== targetRoomId) return;
+
+        const fetched = Array.isArray(response?.messages) ? response.messages : [];
+        if (fetched.length > 0) {
+          void chatArchiveDb.upsertMessages(targetRoomId, fetched, 'cloud', { silent: true });
+
+          setMessages((prev) => {
+            const updated = batchReconcileIncomingMessages(prev, fetched, {
+              getId: (m) => m._id,
+              getClientId: (m) => getMessageClientMsgId(m),
+              merge: (oldMsg, incoming) => {
+                const oldIsTemp =
+                  oldMsg._id.startsWith('temp:') || oldMsg.metadata?.sendStatus === 'sending';
+                if (oldIsTemp) {
+                  return {
+                    ...incoming,
+                    replyTo: incoming.replyTo || oldMsg.replyTo || null,
+                  };
+                }
+                if (incoming.isRecalled && !oldMsg.isRecalled) {
+                  return incoming;
+                }
+                const oldIsFallback =
+                  !oldMsg.personaId?.name ||
+                  oldMsg.personaId.name === '旅人' ||
+                  !oldMsg.personaId.avatar;
+                const incomingIsRich = Boolean(
+                  incoming.personaId?.name && incoming.personaId.name !== '旅人'
+                );
+                if (!oldIsFallback || !incomingIsRich) {
+                  return oldMsg;
+                }
+                return incoming;
+              },
+            });
+
+            if (updated !== prev) {
+              scheduleCacheMessages(targetRoomId, updated);
+            }
+
+            const trimmedResult = trimMessagesForMemory(updated, {
+              isAtBottom: isAtBottomRef.current,
+              maxMessages: MAX_IN_MEMORY_MESSAGES,
+              targetCount: TRIM_TARGET_MESSAGES,
+            });
+            if (trimmedResult.trimmed && trimmedResult.newOldestDate) {
+              setOldestMessageDate(trimmedResult.newOldestDate);
+              setHasMoreMessages(true);
+            }
+            return trimmedResult.messages;
+          });
+        }
+
+        if (isAtBottomRef.current) {
+          void roomApi.markRead(targetRoomId).catch(() => {});
+        }
+      } catch (err) {
+        console.warn('[ChatHome] 重连增量补齐消息失败:', err);
+      }
+    };
+
     let lastResyncAtMs = 0;
     const handleReconnect = (payload?: { roomId?: string }) => {
       const activeRoomId = currentRoomIdRef.current;
@@ -2934,7 +3024,13 @@ const ChatHome = () => {
       const now = Date.now();
       if (shouldThrottleResync(lastResyncAtMs, now)) return;
       lastResyncAtMs = now;
-      void loadInitialMessagesRef.current();
+      void catchupRoomMessagesAfterReconnect(activeRoomId);
+    };
+
+    const handleWakeOrOnlineResync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      handleReconnect();
     };
 
     const handleUserTyping = (data: {
@@ -3070,6 +3166,8 @@ const ChatHome = () => {
     socketService.on('message-deleted', handleMessageDeleted);
     socketService.on('reconnect', handleReconnect);
     socketService.on('room-channel-resync', handleReconnect);
+    window.addEventListener('online', handleWakeOrOnlineResync);
+    window.addEventListener(APP_RESUME_EVENT, handleWakeOrOnlineResync);
     socketService.on('user-typing', handleUserTyping);
     socketService.onRoomOnlineCount(handleRoomOnlineCount);
     socketService.on('redpacket-sent', handleRedpacketSent);
@@ -3087,6 +3185,8 @@ const ChatHome = () => {
       socketService.off('message-deleted', handleMessageDeleted);
       socketService.off('reconnect', handleReconnect);
       socketService.off('room-channel-resync', handleReconnect);
+      window.removeEventListener('online', handleWakeOrOnlineResync);
+      window.removeEventListener(APP_RESUME_EVENT, handleWakeOrOnlineResync);
       socketService.off('user-typing', handleUserTyping);
       socketService.offRoomOnlineCount(handleRoomOnlineCount);
       socketService.off('redpacket-sent', handleRedpacketSent);

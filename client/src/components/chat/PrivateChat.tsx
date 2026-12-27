@@ -3,6 +3,9 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { type Message, type Persona } from '../../services/api';
 import { socketService } from '../../services/socket';
+import { shouldThrottleResync } from '../../services/socketResilience';
+import { APP_RESUME_EVENT } from '../../services/authLifecycleService';
+import { batchReconcileIncomingMessages } from '../../utils/messageVirtualizer';
 import { supabase } from '../../lib/supabase';
 import { useFriend } from '../../contexts/friendContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
@@ -1284,17 +1287,63 @@ const PrivateChat: React.FC<Props> = ({
       }
     };
 
+    let lastDmResyncAtMs = 0;
+    let dmResyncActive = true;
+    const resyncHumanDm = async () => {
+      if (!dmResyncActive || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      const now = Date.now();
+      if (shouldThrottleResync(lastDmResyncAtMs, now)) return;
+      lastDmResyncAtMs = now;
+
+      socketService.joinDmRoom(privateRoomId, userId, myPid);
+      try {
+        const history = await friendApi.getPrivateMessages(privateRoomId, 60);
+        if (!dmResyncActive || !Array.isArray(history) || history.length === 0) return;
+        setMessages((prev) =>
+          batchReconcileIncomingMessages(prev, history, {
+            getId: (m) => m._id,
+            getClientId: (m) => getMessageClientMsgId(m),
+            merge: (existing, incoming) => ({
+              ...incoming,
+              replyTo: incoming.replyTo || existing.replyTo || null,
+            }),
+          })
+        );
+        notificationService.clearRoomUnread(privateRoomId);
+        void markDmConversationRead(privateRoomId, targetPersonaId);
+      } catch (err) {
+        console.warn('[PrivateChat] 重连补齐私聊消息失败:', err);
+      }
+    };
+
+    const handleDmResync = (payload?: { dmKey?: string }) => {
+      if (payload?.dmKey && payload.dmKey !== privateRoomId) return;
+      void resyncHumanDm();
+    };
+
+    const handleWakeOrOnlineDm = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void resyncHumanDm();
+    };
+
     socketService.on('dm-message', handleNewDm);
     socketService.on('dm-recalled', handleDmRecalled);
     socketService.on('dm-updated', handleDmUpdated);
     socketService.on('dm-typing', handleTyping);
+    socketService.on('dm-channel-resync', handleDmResync);
+    window.addEventListener('online', handleWakeOrOnlineDm);
+    window.addEventListener(APP_RESUME_EVENT, handleWakeOrOnlineDm);
 
     return () => {
+      dmResyncActive = false;
       socketService.leaveDmRoom(privateRoomId);
       socketService.off('dm-message', handleNewDm);
       socketService.off('dm-recalled', handleDmRecalled);
       socketService.off('dm-updated', handleDmUpdated);
       socketService.off('dm-typing', handleTyping);
+      socketService.off('dm-channel-resync', handleDmResync);
+      window.removeEventListener('online', handleWakeOrOnlineDm);
+      window.removeEventListener(APP_RESUME_EVENT, handleWakeOrOnlineDm);
     };
   }, [
     isOpen,

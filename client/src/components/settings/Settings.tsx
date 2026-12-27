@@ -11,9 +11,9 @@ import { mediaCacheService, type MediaCacheStats } from '../../services/mediaCac
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
-import { useTheme } from '../../contexts/themeContext';
+import { useTheme } from '../../contexts/themeContextShared';
 import { useAFK } from '../../contexts/afkContextShared';
-import { useLogout } from '../../contexts/logoutContext';
+import { useLogout } from '../../contexts/logoutContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
 import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import AvatarUpload from '../common/AvatarUpload';

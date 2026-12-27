@@ -8,12 +8,15 @@ import { mapDbMessage, mapDbPrivateMessage } from './mappers';
 import {
   DEFAULT_MAX_PERSONA_CACHE_ENTRIES,
   DEFAULT_RECOVERY_COOLDOWN_MS,
+  DEFAULT_WATCHDOG_INTERVAL_MS,
   computeReconnectDelayMs,
   evaluateRoomChannelAction,
   isCooldownElapsed,
   setBoundedMapEntry,
   shouldReconnectChannel,
+  shouldRecoverRealtimeTransport,
 } from './socketResilience';
+import { APP_RESUME_EVENT } from './authLifecycleService';
 
 type AnyArgsFn = (...args: never[]) => void;
 type PersonaSummaryRow = Record<string, unknown>;
@@ -47,6 +50,7 @@ class SocketService {
   private currentRoomId: string | null = null;
   private lifecycleAttached = false;
   private lastRecoveryAtMs = 0;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
   private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
     if (timer !== null) {
@@ -55,27 +59,120 @@ class SocketService {
     return null;
   }
 
+  private startWatchdog() {
+    if (this.watchdogTimer !== null || typeof window === 'undefined') {
+      return;
+    }
+    this.watchdogTimer = setInterval(() => {
+      this.runHeartbeatWatchdog();
+    }, DEFAULT_WATCHDOG_INTERVAL_MS);
+  }
+
+  private stopWatchdog() {
+    if (this.watchdogTimer !== null) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  private runHeartbeatWatchdog() {
+    if (!isSupabaseConfigured) return;
+    const hasActiveSubscriptions = Boolean(
+      this.connectedUserId || this.roomMeta.size > 0 || this.dmMeta.size > 0
+    );
+    if (!hasActiveSubscriptions) return;
+
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const isSocketConnected = supabase.realtime.isConnected();
+
+    if (
+      shouldRecoverRealtimeTransport({
+        isSocketConnected,
+        hasActiveSubscriptions,
+        isOnline,
+      })
+    ) {
+      try {
+        supabase.realtime.connect();
+      } catch {
+        // ignore transient socket connect errors
+      }
+      this.recoverConnections(true);
+      return;
+    }
+
+    if (isSocketConnected && isOnline) {
+      void supabase.realtime.sendHeartbeat().catch(() => undefined);
+    }
+
+    const hasDegradedChannel =
+      (this.connectedUserId &&
+        (!this.userChannel ||
+          this.userChannel.state === 'closed' ||
+          this.userChannel.state === 'errored')) ||
+      Array.from(this.roomMeta.keys()).some((roomId) => {
+        const ch = this.roomChannels.get(roomId);
+        return !ch || ch.state === 'closed' || ch.state === 'errored';
+      }) ||
+      Array.from(this.dmMeta.keys()).some((dmKey) => {
+        const ch = this.dmChannels.get(dmKey);
+        return !ch || ch.state === 'closed' || ch.state === 'errored';
+      });
+
+    if (hasDegradedChannel && isOnline) {
+      this.recoverConnections(true);
+    }
+  }
+
+  async syncRealtimeAuth(accessToken?: string | null): Promise<void> {
+    if (!isSupabaseConfigured || !accessToken || !accessToken.includes('.')) return;
+    try {
+      await supabase.realtime.setAuth(accessToken);
+    } catch {
+      // ignore transient realtime auth sync errors
+    }
+  }
+
   private attachLifecycleListeners() {
     if (this.lifecycleAttached || typeof window === 'undefined' || typeof document === 'undefined') {
       return;
     }
     this.lifecycleAttached = true;
     window.addEventListener('online', this.handleWakeRecovery);
+    window.addEventListener(APP_RESUME_EVENT, this.handleWakeRecovery);
     document.addEventListener('visibilitychange', this.handleVisibilityRecovery);
   }
 
   private handleVisibilityRecovery = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      this.handleWakeRecovery();
+      this.recoverConnections(false);
     }
   };
 
   private handleWakeRecovery = () => {
+    this.recoverConnections(false);
+  };
+
+  recoverConnections(bypassCooldown = false) {
+    if (!isSupabaseConfigured) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
     const now = Date.now();
-    if (!isCooldownElapsed(this.lastRecoveryAtMs, now, DEFAULT_RECOVERY_COOLDOWN_MS)) {
+    if (!bypassCooldown && !isCooldownElapsed(this.lastRecoveryAtMs, now, DEFAULT_RECOVERY_COOLDOWN_MS)) {
       return;
     }
     this.lastRecoveryAtMs = now;
+
+    const hasActiveSubscriptions = Boolean(
+      this.connectedUserId || this.roomMeta.size > 0 || this.dmMeta.size > 0
+    );
+    if (hasActiveSubscriptions && !supabase.realtime.isConnected()) {
+      try {
+        supabase.realtime.connect();
+      } catch {
+        // ignore transient socket connect errors
+      }
+    }
 
     // 恢复用户事件通道
     if (this.connectedUserId) {
@@ -111,7 +208,7 @@ class SocketService {
         this.reopenDmChannel(dmKey, meta.userId, meta.personaId);
       }
     }
-  };
+  }
 
   cachePersonaSummary(persona: PersonaSummaryRow | null | undefined) {
     if (!persona) return;
@@ -171,9 +268,13 @@ class SocketService {
     return cached || null;
   }
 
-  connect(_token: string, userId?: string) {
+  connect(token: string, userId?: string) {
     if (!isSupabaseConfigured || !userId) return null;
     this.attachLifecycleListeners();
+    this.startWatchdog();
+    if (token && token.includes('.')) {
+      void this.syncRealtimeAuth(token);
+    }
 
     if (
       this.connectedUserId === userId &&
@@ -334,6 +435,7 @@ class SocketService {
   }
 
   disconnect() {
+    this.stopWatchdog();
     this.disconnectUserChannel();
     for (const meta of this.roomMeta.values()) {
       this.clearTimer(meta.retryTimer);
@@ -490,6 +592,7 @@ class SocketService {
   joinRoom(roomId: string, userId: string, personaId: string) {
     if (!isSupabaseConfigured || !roomId) return;
     this.attachLifecycleListeners();
+    this.startWatchdog();
 
     if (roomId.startsWith('dm:')) {
       this.joinDmRoom(roomId, userId, personaId);
@@ -651,6 +754,7 @@ class SocketService {
   joinDmRoom(dmKey: string, userId: string, personaId: string) {
     if (!isSupabaseConfigured || !dmKey) return;
     this.attachLifecycleListeners();
+    this.startWatchdog();
 
     const existing = this.dmChannels.get(dmKey);
     if (existing && existing.state !== 'closed' && existing.state !== 'errored') {

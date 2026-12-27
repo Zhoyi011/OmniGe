@@ -6,7 +6,7 @@ import { signOutSupabase } from '../lib/supabase';
 import { clearIdentitySnapshot } from '../services/identitySnapshot';
 import { fcmPushService } from '../services/fcmPushService';
 import { mediaCacheService } from '../services/mediaCacheService';
-import { LogoutContext } from './logoutContext';
+import { LogoutContext } from './logoutContextShared';
 
 export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
