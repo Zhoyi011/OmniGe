@@ -102,7 +102,14 @@ const drawerVariants: Variants = {
 
 const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false }) => {
   const [activeTab, setActiveTab] = useState<'chat' | 'feed' | 'home'>('chat');
-  const { unreadTotal, currentPersona, switchPersona, personas: personasList, userInfo } = useAppData();
+  const {
+    unreadTotal,
+    unreadNotificationCount,
+    currentPersona,
+    switchPersona,
+    personas: personasList,
+    userInfo,
+  } = useAppData();
   const [userData, setUserData] = useState<User | null>(userInfo);
   const [showSwitchPanel, setShowSwitchPanel] = useState(false);
   const [showSideMenu, setShowSideMenu] = useState(false);
@@ -113,6 +120,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
   const { isKeyboardOpen } = useKeyboardHeight();
   const { enterAFKManually, requestIOSPlayback } = useAFK();
   const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
+  const mailboxBadgeCount = friendUnreadCount + unreadNotificationCount + totalDmUnread;
+  const mailboxBadgeLabel = mailboxBadgeCount > 99 ? '99+' : mailboxBadgeCount > 0 ? String(mailboxBadgeCount) : '';
   const { logoutWithTransition } = useLogout();
   const { t } = useI18n();
 
@@ -306,7 +315,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
             label: t('nav.mailbox'),
             action: 'mailbox',
             color: 'from-amber-500 to-orange-500',
-            badge: friendUnreadCount,
+            badge: friendUnreadCount + unreadNotificationCount + totalDmUnread,
           },
           {
             icon: <QrCode className="w-4 h-4" />,
@@ -395,7 +404,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
         ],
       },
     ],
-    [friendUnreadCount, totalDmUnread, userData?.role, t]
+    [friendUnreadCount, unreadNotificationCount, totalDmUnread, userData?.role, t]
   );
 
   const handleMenuAction = useCallback(
@@ -543,13 +552,31 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
 
             <button
               type="button"
+              onClick={() => setShowMailboxModal(true)}
+              className="hidden min-[400px]:flex relative min-w-[40px] min-h-[40px] items-center justify-center text-slate-500 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 rounded-xl hover:bg-sky-50 dark:hover:bg-slate-800 transition cursor-pointer"
+              title={mailboxBadgeLabel ? `${t('nav.mailbox')}（${mailboxBadgeLabel} 条未读）` : t('nav.mailbox')}
+              aria-label={mailboxBadgeLabel ? `${t('nav.mailbox')}，${mailboxBadgeLabel} 条未读` : t('nav.mailbox')}
+            >
+              <Mail className="w-4 h-4" />
+              {mailboxBadgeLabel && (
+                <span
+                  data-testid="mobile-mailbox-badge"
+                  className="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold leading-none tabular-nums flex items-center justify-center ring-2 ring-white dark:ring-slate-900"
+                >
+                  {mailboxBadgeLabel}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowSideMenu(true)}
               className="menu-trigger tour-mobile-menu-btn min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 dark:text-slate-300 hover:text-sky-600 rounded-xl hover:bg-sky-50 dark:hover:bg-slate-800 transition relative"
               title={t('nav.menu')}
               aria-label={t('nav.openMenu')}
             >
               <Menu className="w-4 h-4" />
-              {(friendUnreadCount > 0 || totalDmUnread > 0) && (
+              {mailboxBadgeCount > 0 && (
                 <span className="absolute top-2 right-2 w-2 h-2 bg-rose-500 rounded-full" />
               )}
             </button>

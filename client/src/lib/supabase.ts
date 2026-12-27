@@ -135,9 +135,25 @@ export const supabase: SupabaseClient = createClient(CLIENT_URL, CLIENT_KEY, {
     storageKey: SUPABASE_AUTH_STORAGE_KEY,
   },
   global: {
-    fetch: createSupabaseResilientFetch({ timeoutMs: 15_000, retries: 1 }),
+    fetch: createSupabaseResilientFetch({
+      timeoutMs: 15_000,
+      functionTimeoutMs: 55_000,
+      retries: 1,
+    }),
   },
 });
+
+export function getSupabasePublicConfig(): {
+  configured: boolean;
+  url: string;
+  key: string;
+} {
+  return {
+    configured: isSupabaseConfigured,
+    url: CLIENT_URL,
+    key: CLIENT_KEY,
+  };
+}
 
 export function getSupabaseKeepaliveCredentials(): {
   configured: boolean;

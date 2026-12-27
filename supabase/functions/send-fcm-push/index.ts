@@ -483,21 +483,55 @@ Deno.serve(async (req) => {
     const senderPersonaId = typeof body.senderPersonaId === 'string' ? body.senderPersonaId.trim() : '';
     const targetPersonaId = typeof body.targetPersonaId === 'string' ? body.targetPersonaId.trim() : '';
     const messageId = typeof body.messageId === 'string' ? body.messageId.trim() : '';
-    const msgType = typeof body.type === 'string' ? body.type.trim().slice(0, 40) : 'chat';
-    const openMailbox = Boolean(body.openMailbox);
+    const msgTypeRaw = typeof body.type === 'string' ? body.type.trim().slice(0, 40) : 'chat';
+    const msgType = msgTypeRaw.toLowerCase() || 'chat';
+    const isMailboxDefaultType =
+      msgType === 'friend_request' ||
+      msgType === 'friend_accepted' ||
+      msgType === 'persona_review' ||
+      msgType === 'persona_approved' ||
+      msgType === 'persona_rejected' ||
+      msgType === 'persona_appeal' ||
+      msgType === 'system' ||
+      msgType === 'moderation_warning' ||
+      msgType === 'room_join_rejected';
+    const openMailbox = Boolean(body.openMailbox) || isMailboxDefaultType;
     const defaultUrl = musicPavilionRoomId
       ? `/music-pavilion/${encodeURIComponent(musicPavilionRoomId)}`
       : voiceRoomId
         ? `/voice-room/${encodeURIComponent(voiceRoomId)}`
-        : senderPersonaId && (msgType === 'dm' || msgType === 'private')
-          ? `/private-chat/${encodeURIComponent(senderPersonaId)}`
-          : roomId
+        : msgType === 'room_join_request' && roomId
+          ? `/room/${encodeURIComponent(roomId)}/pending`
+          : msgType === 'room_join_approved' && roomId
             ? `/chat/${encodeURIComponent(roomId)}`
-            : '/chat';
+            : senderPersonaId && (msgType === 'dm' || msgType === 'private')
+              ? `/private-chat/${encodeURIComponent(senderPersonaId)}`
+              : roomId && !isMailboxDefaultType
+                ? `/chat/${encodeURIComponent(roomId)}`
+                : openMailbox
+                  ? '/chat?mailbox=1'
+                  : '/chat';
     const safeUrl = sanitizeInternalUrl(body.url, defaultUrl);
     const tag =
       (typeof body.tag === 'string' ? body.tag.trim().slice(0, 120) : '') ||
-      (roomId ? `room-${roomId}` : senderPersonaId ? `dm-${senderPersonaId}` : 'omnige-push');
+      (msgType === 'room_join_request' && roomId
+        ? `room-join-${roomId}`
+        : msgType === 'room_join_approved' || msgType === 'room_join_rejected'
+          ? `room-join-result-${roomId || messageId || 'notice'}`
+          : msgType === 'friend_request' || msgType === 'friend_accepted'
+            ? `friend-${senderPersonaId || messageId || 'notice'}`
+            : msgType === 'persona_review' ||
+                msgType === 'persona_approved' ||
+                msgType === 'persona_rejected' ||
+                msgType === 'persona_appeal'
+              ? `persona-review-${targetPersonaId || messageId || 'notice'}`
+              : msgType === 'system' || msgType === 'moderation_warning'
+                ? `system-${messageId || 'notice'}`
+                : roomId
+                  ? `room-${roomId}`
+                  : senderPersonaId
+                    ? `dm-${senderPersonaId}`
+                    : 'omnige-push');
 
     let resolvedSenderName =
       sanitizeText(body.senderName) ||
@@ -516,8 +550,49 @@ Deno.serve(async (req) => {
           allowedSet.add(callerUserId);
         }
 
-        // 1) 群聊推送：调用者必须在群内且状态为 active，且仅允许推送给同群 active 目标用户
-        if (roomId && uuidRegex.test(roomId) && externalTargetIds.length > 0) {
+        const isJoinRequestType = msgType === 'room_join_request';
+        const isJoinDecisionType =
+          msgType === 'room_join_approved' || msgType === 'room_join_rejected';
+        const isFriendEventType =
+          msgType === 'friend_request' || msgType === 'friend_accepted';
+        const isAdminNoticeType =
+          msgType === 'persona_review' ||
+          msgType === 'persona_approved' ||
+          msgType === 'persona_rejected' ||
+          msgType === 'persona_appeal' ||
+          msgType === 'system' ||
+          msgType === 'moderation_warning';
+
+        let cachedIsAppAdmin: boolean | null = null;
+        const checkIsAppAdmin = async (): Promise<boolean> => {
+          if (cachedIsAppAdmin !== null) return cachedIsAppAdmin;
+          const { data: callerProf } = await adminClient
+            .from('profiles')
+            .select('role')
+            .eq('id', callerUserId)
+            .maybeSingle();
+          const role = String(callerProf?.role || '').trim().toLowerCase();
+          cachedIsAppAdmin = role === 'owner' || role === 'super_admin' || role === 'admin';
+          return cachedIsAppAdmin;
+        };
+
+        // 0) 管理员/系统通知/角色审核与申诉通知：仅 owner / super_admin / admin 可跨用户推送
+        if (isAdminNoticeType && externalTargetIds.length > 0) {
+          if (await checkIsAppAdmin()) {
+            for (const tid of externalTargetIds) {
+              allowedSet.add(tid);
+            }
+          }
+        }
+
+        // 1) 群聊消息推送：调用者必须在群内且状态为 active，且仅允许推送给同群 active 目标用户
+        if (
+          !isJoinRequestType &&
+          !isJoinDecisionType &&
+          roomId &&
+          uuidRegex.test(roomId) &&
+          externalTargetIds.length > 0
+        ) {
           const { data: callerMembership } = await adminClient
             .from('room_members')
             .select('user_id')
@@ -541,9 +616,172 @@ Deno.serve(async (req) => {
           }
         }
 
+        // 1b) 入群申请通知（人类角色入群 / 成员申请邀请 AI 入群）：仅允许申请人推给群主与管理员
+        if (isJoinRequestType && roomId && uuidRegex.test(roomId) && externalTargetIds.length > 0) {
+          const [{ data: pendingMember }, { data: pendingAiMember }, { data: roomRow }] =
+            await Promise.all([
+              adminClient
+                .from('room_members')
+                .select('id')
+                .eq('room_id', roomId)
+                .eq('user_id', callerUserId)
+                .eq('status', 'pending')
+                .limit(1)
+                .maybeSingle(),
+              adminClient
+                .from('room_ai_members')
+                .select('id')
+                .eq('room_id', roomId)
+                .eq('added_by_user_id', callerUserId)
+                .eq('status', 'pending')
+                .limit(1)
+                .maybeSingle(),
+              adminClient
+                .from('rooms')
+                .select('creator_user_id')
+                .eq('id', roomId)
+                .maybeSingle(),
+            ]);
+
+          if (pendingMember || pendingAiMember) {
+            const managerIds = new Set<string>();
+            if (roomRow?.creator_user_id) {
+              managerIds.add(String(roomRow.creator_user_id));
+            }
+            const { data: managerRows } = await adminClient
+              .from('room_members')
+              .select('user_id')
+              .eq('room_id', roomId)
+              .eq('status', 'active')
+              .in('role', ['owner', 'admin']);
+            for (const row of managerRows || []) {
+              if (row?.user_id) managerIds.add(String(row.user_id));
+            }
+            for (const tid of externalTargetIds) {
+              if (managerIds.has(tid)) allowedSet.add(tid);
+            }
+          }
+        }
+
+        // 1c) 入群审批结果通知：仅允许群主/管理员/应用管理员通知申请人
+        if (isJoinDecisionType && roomId && uuidRegex.test(roomId) && externalTargetIds.length > 0) {
+          const [{ data: roomRow }, { data: callerMgrRow }] = await Promise.all([
+            adminClient.from('rooms').select('creator_user_id').eq('id', roomId).maybeSingle(),
+            adminClient
+              .from('room_members')
+              .select('id')
+              .eq('room_id', roomId)
+              .eq('user_id', callerUserId)
+              .eq('status', 'active')
+              .in('role', ['owner', 'admin'])
+              .limit(1)
+              .maybeSingle(),
+          ]);
+
+          const isRoomManager =
+            (roomRow?.creator_user_id && String(roomRow.creator_user_id) === callerUserId) ||
+            Boolean(callerMgrRow) ||
+            (await checkIsAppAdmin());
+
+          if (isRoomManager) {
+            if (msgType === 'room_join_approved') {
+              const [{ data: activeTargets }, { data: activeAiAdders }] = await Promise.all([
+                adminClient
+                  .from('room_members')
+                  .select('user_id')
+                  .eq('room_id', roomId)
+                  .eq('status', 'active')
+                  .in('user_id', externalTargetIds),
+                adminClient
+                  .from('room_ai_members')
+                  .select('added_by_user_id')
+                  .eq('room_id', roomId)
+                  .eq('status', 'active')
+                  .in('added_by_user_id', externalTargetIds),
+              ]);
+              for (const row of activeTargets || []) {
+                if (row?.user_id) allowedSet.add(String(row.user_id));
+              }
+              for (const row of activeAiAdders || []) {
+                if (row?.added_by_user_id) allowedSet.add(String(row.added_by_user_id));
+              }
+            } else {
+              // 拒绝人类入群申请会删除 pending 行，此处已确认调用者为本群管理员/群主
+              for (const tid of externalTargetIds) {
+                allowedSet.add(tid);
+              }
+            }
+          }
+        }
+
+        // 1d) 好友申请 / 通过通知：必须存在真实 friendships 记录且调用者拥有 senderPersonaId
+        const remainingBeforeFriend = externalTargetIds.filter((id) => !allowedSet.has(id));
+        if (
+          isFriendEventType &&
+          senderPersonaId &&
+          targetPersonaId &&
+          uuidRegex.test(senderPersonaId) &&
+          uuidRegex.test(targetPersonaId) &&
+          remainingBeforeFriend.length > 0
+        ) {
+          const [{ data: ownPersona }, { data: peerPersona }] = await Promise.all([
+            adminClient
+              .from('personas')
+              .select('id, user_id, name, display_name')
+              .eq('id', senderPersonaId)
+              .eq('user_id', callerUserId)
+              .maybeSingle(),
+            adminClient
+              .from('personas')
+              .select('id, user_id')
+              .eq('id', targetPersonaId)
+              .maybeSingle(),
+          ]);
+
+          if (
+            ownPersona &&
+            peerPersona?.user_id &&
+            remainingBeforeFriend.includes(String(peerPersona.user_id))
+          ) {
+            if (!resolvedSenderName) {
+              resolvedSenderName =
+                sanitizeText(ownPersona.display_name) || sanitizeText(ownPersona.name);
+            }
+            const [{ data: outgoingRow }, { data: incomingRow }] = await Promise.all([
+              adminClient
+                .from('friendships')
+                .select('id')
+                .eq('persona_id', senderPersonaId)
+                .eq('friend_persona_id', targetPersonaId)
+                .in('status', ['pending', 'accepted'])
+                .limit(1)
+                .maybeSingle(),
+              adminClient
+                .from('friendships')
+                .select('id')
+                .eq('persona_id', targetPersonaId)
+                .eq('friend_persona_id', senderPersonaId)
+                .in('status', ['pending', 'accepted'])
+                .limit(1)
+                .maybeSingle(),
+            ]);
+            if (outgoingRow || incomingRow) {
+              allowedSet.add(String(peerPersona.user_id));
+            }
+          }
+        }
+
         // 2) 角色私聊推送：调用者必须拥有 senderPersonaId，且双方需存在好友关系、历史私聊或同群关系
         const remainingTargets = externalTargetIds.filter((id) => !allowedSet.has(id));
-        if (senderPersonaId && uuidRegex.test(senderPersonaId) && remainingTargets.length > 0) {
+        if (
+          !isFriendEventType &&
+          !isAdminNoticeType &&
+          !isJoinRequestType &&
+          !isJoinDecisionType &&
+          senderPersonaId &&
+          uuidRegex.test(senderPersonaId) &&
+          remainingTargets.length > 0
+        ) {
           const { data: ownPersona } = await adminClient
             .from('personas')
             .select('id, user_id, name, display_name')
@@ -666,17 +904,105 @@ Deno.serve(async (req) => {
       }
     }
 
-    // 兜底查询发送角色名称，并修复可能来自旧版客户端的 "null: ..." / "undefined: ..." 文本前缀
-    if (!resolvedSenderName && senderPersonaId && uuidRegex.test(senderPersonaId)) {
+    // 兜底查询发送角色名称，并防范旧版客户端意外携带账号 username / 邮箱或 "null: ..." / "undefined: ..." 文本前缀
+    let personaFallbackName = '';
+    if (senderPersonaId && uuidRegex.test(senderPersonaId)) {
       const { data: personaRow } = await adminClient
         .from('personas')
         .select('display_name, name')
         .eq('id', senderPersonaId)
         .maybeSingle();
-      resolvedSenderName =
+      personaFallbackName =
         sanitizeText(personaRow?.display_name) || sanitizeText(personaRow?.name);
     }
-    const safeSenderName = resolvedSenderName || '群成员';
+    if (!resolvedSenderName && personaFallbackName) {
+      resolvedSenderName = personaFallbackName;
+    }
+
+    const emailLikePattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const leakedAccountNames: string[] = [];
+    const senderScopedTypes = new Set([
+      'chat',
+      'dm',
+      'friend_request',
+      'friend_accepted',
+      'room_join_request',
+    ]);
+    if (!isServiceCaller && callerUserId && senderScopedTypes.has(msgType)) {
+      const { data: callerProfile } = await adminClient
+        .from('profiles')
+        .select('username')
+        .eq('id', callerUserId)
+        .maybeSingle();
+      const rawAccountUsername = sanitizeText(callerProfile?.username);
+      if (
+        rawAccountUsername &&
+        rawAccountUsername.toLowerCase() !== personaFallbackName.toLowerCase()
+      ) {
+        leakedAccountNames.push(rawAccountUsername);
+      }
+    }
+
+    const isLeakedSenderName = (name: string): boolean => {
+      if (!name) return false;
+      if (emailLikePattern.test(name)) return true;
+      const lower = name.toLowerCase();
+      return leakedAccountNames.some((u) => u.toLowerCase() === lower);
+    };
+
+    const previousSenderName = resolvedSenderName;
+    if (isLeakedSenderName(resolvedSenderName)) {
+      resolvedSenderName =
+        personaFallbackName && !isLeakedSenderName(personaFallbackName)
+          ? personaFallbackName
+          : '';
+    }
+
+    const defaultFallbackName =
+      msgType === 'chat'
+        ? '群成员'
+        : msgType === 'dm'
+          ? '好友角色'
+          : msgType === 'friend_request' || msgType === 'friend_accepted'
+            ? '旅人'
+            : '万物阁通知';
+    const safeSenderName = resolvedSenderName || defaultFallbackName;
+
+    const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isPatPayload =
+      String(extraData.messageType || '').trim().toLowerCase() === 'pat' ||
+      /\s(?:轻轻拍了拍|拍了拍|偷偷戳了戳|像小猫一样轻轻蹭了蹭|轻摇了摇铃铛|撒了一把星光|隔空比了个心|轻轻掖了掖被角|递了一杯热茶)\s/.test(messageBody);
+
+    // 若旧版客户端把账号 username 拼在正文开头（例如 "username: 泉安 偷偷戳了戳..."），直接剥离或替换为安全称呼
+    for (const leaked of [previousSenderName, ...leakedAccountNames]) {
+      if (!leaked) continue;
+      if (leaked === previousSenderName && !isLeakedSenderName(leaked)) continue;
+      const leakedPrefixRe = new RegExp(`^${escapeRegExp(leaked)}\\s*[:：]\\s*(.*)$`, 'i');
+      const m = messageBody.match(leakedPrefixRe);
+      if (m) {
+        const rest = m[1].trim();
+        messageBody = isPatPayload && rest
+          ? rest.slice(0, 400)
+          : `${safeSenderName}: ${rest || '发来一条新消息'}`.slice(0, 400);
+        break;
+      }
+      const leakedSpaceRe = new RegExp(`^${escapeRegExp(leaked)}\\s+(.+)$`, 'i');
+      const sm = messageBody.match(leakedSpaceRe);
+      if (sm && isPatPayload) {
+        messageBody = `${safeSenderName} ${sm[1].trim()}`.slice(0, 400);
+        break;
+      }
+    }
+
+    // 拍一拍已是完整句子时，去除可能重复的 "发送者: " 前缀
+    if (isPatPayload && safeSenderName) {
+      const dupPatPrefixRe = new RegExp(`^${escapeRegExp(safeSenderName)}\\s*[:：]\\s*(.+)$`, 'i');
+      const dm = messageBody.match(dupPatPrefixRe);
+      if (dm && dm[1].trim()) {
+        messageBody = dm[1].trim().slice(0, 400);
+      }
+    }
+
     const brokenColonPrefix = /^(?:null|undefined)\s*[:：]\s*(.*)$/i;
     const brokenSpacePrefix = /^(?:null|undefined)\s+(.+)$/i;
     const colonMatch = messageBody.match(brokenColonPrefix);
@@ -711,6 +1037,9 @@ Deno.serve(async (req) => {
 
     const dataMap = toStringDataMap({
       ...extraData,
+      title,
+      body: messageBody,
+      isPat: isPatPayload ? '1' : '0',
       senderName: safeSenderName,
       url: safeUrl,
       type: msgType,

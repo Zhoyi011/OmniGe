@@ -18,6 +18,7 @@ export interface RoomNotificationInput {
   content?: string;
   avatar?: string;
   messageId?: string;
+  isPat?: boolean;
 }
 
 export interface DirectMessageNotificationInput {
@@ -281,6 +282,16 @@ export function sanitizeNotificationText(raw: unknown, fallback = ''): string {
   return lower === 'null' || lower === 'undefined' ? fallback : trimmed;
 }
 
+const NOTIFICATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function sanitizeNotificationSender(raw: unknown, fallback: string): string {
+  const cleaned = sanitizeNotificationText(raw, fallback);
+  if (NOTIFICATION_EMAIL_PATTERN.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned;
+}
+
 export function resolveAppAssetUrl(relativePath: string, baseUrl?: string): string {
   const rawBase =
     baseUrl !== undefined
@@ -305,9 +316,10 @@ export function getDefaultNotificationBadgeUrl(baseUrl?: string): string {
 export function buildRoomNotificationPayload(params: RoomNotificationInput): RoomNotificationPayload {
   const cleanRoomId = String(params.roomId || '').trim();
   const title = sanitizeNotificationText(params.roomName, '万物阁群聊');
-  const sender = sanitizeNotificationText(params.senderName, '旅人');
+  const sender = sanitizeNotificationSender(params.senderName, '旅人');
   const content = sanitizeNotificationText(params.content, '发来了一条新消息');
-  const body = `${sender}: ${content}`;
+  const isFullPatSentence = Boolean(params.isPat && content && content !== '[拍了拍]');
+  const body = isFullPatSentence ? content : params.isPat ? `${sender} ${content}` : `${sender}: ${content}`;
   const url = cleanRoomId ? `/chat/${cleanRoomId}` : '/chat';
   const tag = cleanRoomId ? `room-${cleanRoomId}` : 'room-chat';
   const idSeed = params.messageId ? `msg-${params.messageId}` : `${tag}-${Date.now()}-${Math.random()}`;
@@ -329,7 +341,7 @@ export function buildDirectMessageNotificationPayload(
   params: DirectMessageNotificationInput
 ): RoomNotificationPayload {
   const cleanSenderPid = String(params.senderPersonaId || '').trim();
-  const sender = sanitizeNotificationText(params.senderName, '好友');
+  const sender = sanitizeNotificationSender(params.senderName, '好友');
   const content = sanitizeNotificationText(params.content, '发来了一条私聊消息');
   const url = cleanSenderPid ? `/private-chat/${cleanSenderPid}` : '/chat';
   const tag = cleanSenderPid ? `dm-${cleanSenderPid}` : 'dm-chat';

@@ -89,7 +89,19 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const { enterAFKManually } = useAFK();
   const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
   const { logoutWithTransition } = useLogout();
-  const { unreadTotal, currentPersona, switchPersona, personas: personasList, userInfo } = useAppData();
+  const {
+    unreadTotal,
+    unreadNotificationCount,
+    currentPersona,
+    switchPersona,
+    personas: personasList,
+    userInfo,
+  } = useAppData();
+  const mailboxBadgeCount =
+    Math.max(0, friendUnreadCount) +
+    Math.max(0, unreadNotificationCount) +
+    Math.max(0, totalDmUnread);
+  const mailboxBadgeLabel = mailboxBadgeCount > 99 ? '99+' : mailboxBadgeCount > 0 ? String(mailboxBadgeCount) : '';
   const { t } = useI18n();
 
   const [userData, setUserData] = useState<User | null>(userInfo);
@@ -514,7 +526,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             >
               <div className="relative shrink-0">
                 <Mail className="w-4 h-4 text-sky-500" />
-                {friendUnreadCount > 0 && (
+                {mailboxBadgeCount > 0 && (
                   <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-rose-500" />
                 )}
               </div>
@@ -523,9 +535,9 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                   {t('nav.mailbox')}
                 </span>
               )}
-              {!collapsed && friendUnreadCount > 0 && (
-                <span className="text-[11px] font-semibold text-rose-500 shrink-0">
-                  {friendUnreadCount}
+              {!collapsed && mailboxBadgeLabel && (
+                <span className="text-[11px] font-semibold tabular-nums text-rose-500 shrink-0">
+                  {mailboxBadgeLabel}
                 </span>
               )}
             </button>

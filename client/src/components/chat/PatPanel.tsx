@@ -28,6 +28,7 @@ import {
   deleteCustomPatAction,
   moveCustomPatAction,
   renderPatText,
+  resolveSafePatActorName,
   updateCustomPatAction,
   type PatActionItem,
 } from '../../utils/patActions';
@@ -96,14 +97,16 @@ export const PatPanel: React.FC<PatPanelProps> = ({
   const { authSession, userInfo, currentPersona } = useAppData();
   const userId = authSession?.user?.id || userInfo?._id || null;
 
-  const resolvedActorName = useMemo(() => {
-    const explicit = (actorName || '').trim();
-    if (explicit) return explicit;
-    if (currentPersona) {
-      return formatPersonaNameWithNumber(currentPersona, '你');
-    }
-    return userInfo?.displayName || userInfo?.username || '你';
-  }, [actorName, currentPersona, userInfo]);
+  const resolvedActorName = useMemo(
+    () =>
+      resolveSafePatActorName({
+        explicitActorName: actorName,
+        personaName: currentPersona ? formatPersonaNameWithNumber(currentPersona, '') : undefined,
+        blockedAccountNames: [userInfo?.username, userInfo?.email],
+        fallback: '群成员',
+      }),
+    [actorName, currentPersona, userInfo?.username, userInfo?.email]
+  );
 
   const targetIdentity = useMemo(
     () => ({

@@ -52,6 +52,7 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('简繁转换') && full.includes('无需 API 密钥'));
   assert.ok(full.includes('BYOK'));
   assert.ok(full.includes('1234'));
+  assert.ok(full.includes('快捷回复') && full.includes('气泡通知'));
   assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 13);
 });
 

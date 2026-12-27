@@ -11,6 +11,7 @@ import {
   moveCustomPatAction,
   sanitizeCustomPatActions,
   buildAiPatPrompt,
+  resolveSafePatActorName,
   type PatActionItem,
 } from './patActions';
 
@@ -104,5 +105,43 @@ describe('patActions helpers', () => {
     const prompt = buildAiPatPrompt({ actorName: '阿星', targetName: '未明', patText: '阿星 轻拍了拍 未明 的头' });
     assert.match(prompt, /未明/);
     assert.match(prompt, /阿星/);
+  });
+
+  it('resolveSafePatActorName never returns account username or email', () => {
+    assert.equal(
+      resolveSafePatActorName({
+        explicitActorName: '泉安',
+        personaName: '备用角色',
+        blockedAccountNames: ['acct_user_01', 'acct@example.com'],
+        fallback: '群成员',
+      }),
+      '泉安'
+    );
+    assert.equal(
+      resolveSafePatActorName({
+        explicitActorName: 'acct_user_01',
+        personaName: '泉安',
+        blockedAccountNames: ['acct_user_01'],
+        fallback: '群成员',
+      }),
+      '泉安'
+    );
+    assert.equal(
+      resolveSafePatActorName({
+        explicitActorName: 'ACCT_USER_01',
+        personaName: 'acct@example.com',
+        blockedAccountNames: ['acct_user_01', 'acct@example.com'],
+        fallback: '群成员',
+      }),
+      '群成员'
+    );
+    assert.equal(
+      resolveSafePatActorName({
+        explicitActorName: 'null',
+        personaName: 'undefined',
+        fallback: '群成员',
+      }),
+      '群成员'
+    );
   });
 });

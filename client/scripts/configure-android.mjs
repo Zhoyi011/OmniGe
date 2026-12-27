@@ -15,6 +15,12 @@ import {
   patchManifestForFcm,
   patchRootBuildGradleForFcm,
 } from './fcmAndroidConfigHelper.mjs';
+import {
+  buildChatNotificationStringsXml,
+  patchAppBuildGradleForChatNotifications,
+  patchManifestForChatNotifications,
+} from './chatNotificationAndroidHelper.mjs';
+import { buildChatNotificationJavaFiles } from './chatNotificationJavaTemplates.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -81,6 +87,12 @@ if (fs.existsSync(appGradlePath)) {
   if (appFcmPatched.changed) {
     gradle = appFcmPatched.content;
     console.log('✅ [configure-android] Added conditional com.google.gms.google-services plugin block to android/app/build.gradle');
+  }
+
+  const appChatNotifyPatched = patchAppBuildGradleForChatNotifications(gradle);
+  if (appChatNotifyPatched.changed) {
+    gradle = appChatNotifyPatched.content;
+    console.log('✅ [configure-android] Added androidx.core:core dependency for Direct Reply & Bubbles to android/app/build.gradle');
   }
 
   fs.writeFileSync(appGradlePath, gradle, 'utf-8');
@@ -218,6 +230,13 @@ if (fs.existsSync(manifestPath)) {
     manifest = fcmManifestPatched.content;
     manifestChanged = true;
     console.log('✅ [configure-android] Added FCM default notification icon/color/channel meta-data to AndroidManifest.xml');
+  }
+
+  const chatNotifyManifestPatched = patchManifestForChatNotifications(manifest);
+  if (chatNotifyManifestPatched.changed) {
+    manifest = chatNotifyManifestPatched.content;
+    manifestChanged = true;
+    console.log('✅ [configure-android] Registered OmniGeMessagingService, DirectReplyReceiver & ChatBubbleActivity in AndroidManifest.xml');
   }
 
   // Guard against hardcoded numeric com.google.android.gms.version values (e.g. 12451000) causing GMS mismatch crashes
@@ -2013,33 +2032,7 @@ public class MediaPlaybackPlugin extends Plugin {
     }
 
     public static void ensureChatNotificationChannel(Context ctx) {
-        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        NotificationChannel existing = nm.getNotificationChannel(CHAT_CHANNEL_ID);
-        if (existing != null) {
-            if (existing.getImportance() < NotificationManager.IMPORTANCE_HIGH) {
-                Log.w(TAG, "Existing channel " + CHAT_CHANNEL_ID + " has lower importance=" + existing.getImportance());
-            }
-            return;
-        }
-        NotificationChannel channel = new NotificationChannel(
-            CHAT_CHANNEL_ID,
-            "万物阁聊天通知",
-            NotificationManager.IMPORTANCE_HIGH
-        );
-        channel.setDescription("群聊与私聊消息高优先级横幅与提示音通知");
-        channel.enableVibration(true);
-        channel.enableLights(true);
-        channel.setLightColor(Color.parseColor("#0EA5E9"));
-        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        AudioAttributes attrs = new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build();
-        channel.setSound(Settings.System.DEFAULT_NOTIFICATION_URI, attrs);
-        nm.createNotificationChannel(channel);
-        Log.i(TAG, "Created native notification channel: " + CHAT_CHANNEL_ID + " importance=" + NotificationManager.IMPORTANCE_HIGH);
+        ChatNotificationHelper.ensureChatNotificationChannel(ctx);
     }
 
     private static String resolveNotificationPermissionDisplay(Context ctx) {
@@ -2266,6 +2259,26 @@ public class MediaPlaybackPlugin extends Plugin {
             pendingNotificationTapUrl = url;
             pendingNotificationTapMailbox = openMailbox;
         }
+    }
+
+    public static void emitNativeDirectReplyEvent(
+        final String roomId,
+        final String peerPersonaId,
+        final String type,
+        final boolean success,
+        final String messageId
+    ) {
+        mainHandler.post(() -> {
+            MediaPlaybackPlugin plugin = activeInstance.get();
+            if (plugin == null) return;
+            JSObject payload = new JSObject();
+            payload.put("roomId", roomId == null ? "" : roomId);
+            payload.put("peerPersonaId", peerPersonaId == null ? "" : peerPersonaId);
+            payload.put("type", type == null ? "" : type);
+            payload.put("success", success);
+            payload.put("messageId", messageId == null ? "" : messageId);
+            plugin.notifyListeners("chatDirectReplyResult", payload, true);
+        });
     }
 
     @Override
@@ -2568,58 +2581,94 @@ public class MediaPlaybackPlugin extends Plugin {
             return;
         }
 
-        ensureChatNotificationChannel(ctx);
+        ChatNotificationHelper.ChatPayload payload = new ChatNotificationHelper.ChatPayload();
         int notifId = call.getInt("id", (int) (System.currentTimeMillis() & 0x7fffffff));
-        if (notifId <= 0) notifId = 1;
-        String title = call.getString("title", "万物阁新消息");
-        String body = call.getString("body", "");
-        String url = call.getString("url", "/chat");
-        boolean openMailbox = Boolean.TRUE.equals(call.getBoolean("openMailbox", false));
+        payload.notifId = notifId > 0 ? notifId : 1;
+        payload.type = call.getString("type", "");
+        payload.title = call.getString("title", "万物阁新消息");
+        payload.body = call.getString("body", "");
+        payload.senderName = call.getString("senderName", "");
+        payload.roomId = call.getString("roomId", "");
+        payload.senderPersonaId = call.getString("senderPersonaId", "");
+        payload.targetPersonaId = call.getString("targetPersonaId", "");
+        payload.tag = call.getString("tag", call.getString("group", ""));
+        payload.url = call.getString("url", "/chat");
+        payload.openMailbox = Boolean.TRUE.equals(call.getBoolean("openMailbox", false));
+        payload.isPat = Boolean.TRUE.equals(call.getBoolean("isPat", false));
 
-        int iconResId = ctx.getResources().getIdentifier("ic_stat_notify_white", "drawable", ctx.getPackageName());
-        if (iconResId == 0) {
-            iconResId = ctx.getResources().getIdentifier("ic_stat_omnige", "drawable", ctx.getPackageName());
+        boolean shown = ChatNotificationHelper.postChatNotification(ctx, payload);
+        if (shown) {
+            call.resolve(new JSObject().put("shown", true).put("id", payload.notifId));
+        } else {
+            call.resolve(new JSObject().put("shown", false).put("reason", "notify_failed"));
         }
-        if (iconResId == 0) {
-            iconResId = android.R.drawable.ic_dialog_info;
+    }
+
+    @PluginMethod
+    public void syncChatReplySession(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(new JSObject().put("saved", false));
+            return;
         }
+        ChatReplySessionStore.save(
+            ctx,
+            call.getString("supabaseUrl", null),
+            call.getString("supabaseAnonKey", null),
+            call.getString("accessToken", null),
+            call.getString("refreshToken", null),
+            call.getString("userId", null),
+            call.getString("activePersonaId", null),
+            call.getString("activePersonaName", null),
+            call.getArray("blockedAccountNames", null),
+            call.getObject("roomPersonaMap", null)
+        );
+        call.resolve(new JSObject().put("saved", true));
+    }
 
-        Intent launchIntent = new Intent(ctx, MainActivity.class);
-        launchIntent.setAction(Intent.ACTION_MAIN);
-        launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
-        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        launchIntent.putExtra(EXTRA_NOTIF_URL, url);
-        launchIntent.putExtra(EXTRA_NOTIF_OPEN_MAILBOX, openMailbox);
-
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+    @PluginMethod
+    public void clearChatReplySession(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            ChatReplySessionStore.clear(ctx);
         }
-        PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, launchIntent, piFlags);
+        call.resolve(new JSObject().put("cleared", true));
+    }
 
-        // 不绑定未闭合的 setGroup，并设置 PRIORITY_HIGH + DEFAULT_ALL + CATEGORY_MESSAGE，
-        // 确保应用位于前台其他页面或后台时每次新消息都能稳定弹出横幅提醒
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHAT_CHANNEL_ID)
-            .setSmallIcon(iconResId)
-            .setColor(Color.parseColor("#0EA5E9"))
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(false)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent);
+    @PluginMethod
+    public void clearConversationNotification(PluginCall call) {
+        Context ctx = getContext();
+        int notifId = call.getInt("id", 0);
+        if (ctx != null && notifId > 0) {
+            ChatNotificationHelper.cancelNotification(ctx, notifId);
+        }
+        call.resolve(new JSObject().put("cleared", true));
+    }
 
+    @PluginMethod
+    public void openFullChatFromBubble(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(new JSObject().put("opened", false));
+            return;
+        }
+        String rawUrl = call.getString("url", "/chat");
+        String fullRoute = ChatNameSanitizer.stripMiniQuery(rawUrl);
+        Intent launch = new Intent(ctx, MainActivity.class);
+        launch.setAction(Intent.ACTION_MAIN);
+        launch.addCategory(Intent.CATEGORY_LAUNCHER);
+        launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launch.putExtra(ChatNotificationHelper.EXTRA_NOTIF_URL, fullRoute);
         try {
-            NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
-            Log.i(TAG, "showChatNotification posted id=" + notifId + " channel=" + CHAT_CHANNEL_ID + " url=" + url);
-            call.resolve(new JSObject().put("shown", true).put("id", notifId));
-        } catch (SecurityException secErr) {
-            Log.e(TAG, "showChatNotification SecurityException: " + secErr.getMessage());
-            call.resolve(new JSObject().put("shown", false).put("reason", secErr.getMessage()));
+            ctx.startActivity(launch);
+            Activity act = getActivity();
+            if (act instanceof ChatBubbleActivity) {
+                act.finish();
+            }
+            call.resolve(new JSObject().put("opened", true).put("url", fullRoute));
+        } catch (RuntimeException err) {
+            Log.w(TAG, "openFullChatFromBubble failed: " + err.getMessage());
+            call.resolve(new JSObject().put("opened", false));
         }
     }
 
@@ -2761,7 +2810,13 @@ public class MediaPlaybackPlugin extends Plugin {
 
   fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackForegroundService.java'), mediaServiceJava, 'utf-8');
   fs.writeFileSync(path.join(appJavaDir, 'MediaPlaybackPlugin.java'), mediaPluginJava, 'utf-8');
-  console.log('✅ [configure-android] Generated MediaPlaybackForegroundService.java & MediaPlaybackPlugin.java');
+  const chatNotifyJavaFiles = buildChatNotificationJavaFiles(packageDecl);
+  for (const [fileName, sourceCode] of Object.entries(chatNotifyJavaFiles)) {
+    fs.writeFileSync(path.join(appJavaDir, fileName), sourceCode, 'utf-8');
+  }
+  console.log(
+    `✅ [configure-android] Generated MediaPlaybackForegroundService.java, MediaPlaybackPlugin.java & ${Object.keys(chatNotifyJavaFiles).length} chat reply/bubble Java classes`
+  );
 
   // Ensure crisp monochrome notification icon drawables exist for MediaStyle and chat LocalNotifications
   const drawableDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'drawable');
@@ -2808,7 +2863,7 @@ public class MediaPlaybackPlugin extends Plugin {
   }
   console.log(`✅ [configure-android] Copied client/public/icons/ic_stat_notify_white.png -> drawable/ic_stat_notify_white.png (${copiedStats.size} bytes)`);
 
-  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V9_NOTIFY')) {
+  if (!existingJavaCode.includes('OMNIGE_NATIVE_AUDIO_AND_MEDIA_V10_BUBBLE_REPLY')) {
     const patchedJava = `${packageDecl}
 
 import android.Manifest;
@@ -2838,14 +2893,19 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 
 public class MainActivity extends BridgeActivity {
-    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V9_NOTIFY
+    // OMNIGE_NATIVE_AUDIO_AND_MEDIA_V10_BUBBLE_REPLY
     private static final String TAG = "OmniGeMedia";
     private static final String ACTION_PIP_PREV = "com.omnige.app.pip.ACTION_PREV";
     private static final String ACTION_PIP_TOGGLE = "com.omnige.app.pip.ACTION_TOGGLE";
     private static final String ACTION_PIP_NEXT = "com.omnige.app.pip.ACTION_NEXT";
+    private static volatile boolean foregroundVisible = false;
 
     private BroadcastReceiver pipControlReceiver;
     private boolean pipReceiverRegistered = false;
+
+    public static boolean isForegroundVisible() {
+        return foregroundVisible;
+    }
 
     public boolean isPipSupported() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -3142,20 +3202,28 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        foregroundVisible = true;
+    }
+
+    @Override
     public void onPause() {
+        foregroundVisible = false;
         super.onPause();
         keepWebViewAlive("onPause", false);
     }
 
     @Override
     public void onStop() {
+        foregroundVisible = false;
         super.onStop();
         keepWebViewAlive("onStop", false);
     }
 }
 `;
     fs.writeFileSync(mainActivityJavaPath, patchedJava, 'utf-8');
-    console.log('✅ [configure-android] Patched MainActivity.java (V9_NOTIFY) with BroadcastReceiver RemoteActions + Notification Channel/Permission + WebView keep-alive + MediaPlaybackPlugin');
+    console.log('✅ [configure-android] Patched MainActivity.java (V10_BUBBLE_REPLY) with foreground tracking, BroadcastReceiver RemoteActions + Notification Channel/Permission + WebView keep-alive + MediaPlaybackPlugin');
   }
 }
 
@@ -3350,6 +3418,15 @@ if (!googleWebClientId) {
       console.warn('⚠️ [configure-android] Failed to update assets/capacitor.config.json:', err);
     }
   }
+}
+
+// 5. Ensure dedicated chat notification reply/bubble string resources exist unconditionally
+const chatNotifyValuesDir = path.join(resDir, 'values');
+if (fs.existsSync(resDir)) {
+  fs.mkdirSync(chatNotifyValuesDir, { recursive: true });
+  const chatNotifyStringsPath = path.join(chatNotifyValuesDir, 'omnige_chat_notify_strings.xml');
+  fs.writeFileSync(chatNotifyStringsPath, buildChatNotificationStringsXml(), 'utf-8');
+  console.log('✅ [configure-android] Generated values/omnige_chat_notify_strings.xml');
 }
 
 

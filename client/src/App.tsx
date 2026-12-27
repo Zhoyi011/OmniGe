@@ -16,6 +16,7 @@ import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
 import { ActiveRoomProvider } from './contexts/ActiveRoomContext';
+import { MiniChatDockProvider } from './contexts/MiniChatDockContext';
 import { MusicPavilionPlaybackProvider } from './contexts/MusicPavilionPlaybackContext';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
 import { MaintenanceProvider, useMaintenance } from './contexts/MaintenanceContext';
@@ -27,6 +28,7 @@ import { RouteProgressBar } from './components/common/RouteProgressBar';
 import { RouteTransition } from './components/common/RouteTransition';
 import { notificationService } from './services/Notification';
 import { fcmPushService } from './services/fcmPushService';
+import { nativeChatReplyBridge } from './services/nativeChatReplyBridge';
 import { attachCrossPlatformDeepLinkListeners } from './utils/deepLinkDispatcher';
 import { sanitizeRouteSegment } from './utils/qrProtocol';
 import { savePostAuthRedirect } from './lib/authRedirect';
@@ -69,6 +71,7 @@ import {
   LazyPWAStatusPrompt,
   LazyAppUpdateManager,
   LazyMailboxModal,
+  LazyMiniChatDock,
   LazyP2PIncomingFeedOverlay,
   scheduleIdleRoutePrefetch,
 } from './routes/lazyPages';
@@ -197,7 +200,12 @@ function AppContent() {
   useEffect(() => {
     if (!isInitialized) return;
     void fcmPushService.syncAuthUser(isAuthenticated ? userInfo?._id ?? null : null);
-  }, [isInitialized, isAuthenticated, userInfo?._id]);
+    void nativeChatReplyBridge.syncAuthSession({
+      userId: isAuthenticated ? userInfo?._id ?? null : null,
+      username: isAuthenticated ? userInfo?.username ?? null : null,
+      email: isAuthenticated ? userInfo?.email ?? null : null,
+    });
+  }, [isInitialized, isAuthenticated, userInfo?._id, userInfo?.username, userInfo?.email]);
 
   useEffect(() => {
     if (!isAppReadyForAFK) return;
@@ -265,18 +273,25 @@ function AppContent() {
   const showMaintenanceBootLoader = !isLandingRoute && !maintenanceLoaded;
   const routeTransitionKey = getRouteTransitionKey(location.pathname);
 
+  const isBubbleMiniMode = new URLSearchParams(location.search).get('mini') === '1';
+
   return (
     <AFKScreen enabled={isAppReadyForAFK && !isPipMode}>
       <RouteProgressBar routeKey={routeTransitionKey} />
       <NavigationTracker />
-      {!showMaintenanceGate && (
+      {!showMaintenanceGate && !isBubbleMiniMode && (
         <Suspense fallback={null}>
           <LazyPWAStatusPrompt />
           <LazyAppUpdateManager />
         </Suspense>
       )}
-      {!showMaintenanceGate && <GlobalMusicPlayerBar />}
-      {!showMaintenanceGate && <GlobalMinimizedRoomCard />}
+      {!showMaintenanceGate && !isBubbleMiniMode && <GlobalMusicPlayerBar />}
+      {!showMaintenanceGate && !isBubbleMiniMode && <GlobalMinimizedRoomCard />}
+      {!showMaintenanceGate && !isBubbleMiniMode && isAuthenticated && (
+        <Suspense fallback={null}>
+          <LazyMiniChatDock />
+        </Suspense>
+      )}
       {!showMaintenanceGate && mailboxMounted && (
         <Suspense fallback={null}>
           <LazyMailboxModal isOpen={globalMailboxOpen} onClose={() => setGlobalMailboxOpen(false)} />
@@ -424,11 +439,13 @@ function App() {
                           <MaintenanceProvider>
                             <MusicPlayerProvider>
                               <ActiveRoomProvider>
-                                <MusicPavilionPlaybackProvider>
-                                  <PermissionProvider>
-                                    <AppContent />
-                                  </PermissionProvider>
-                                </MusicPavilionPlaybackProvider>
+                                <MiniChatDockProvider>
+                                  <MusicPavilionPlaybackProvider>
+                                    <PermissionProvider>
+                                      <AppContent />
+                                    </PermissionProvider>
+                                  </MusicPavilionPlaybackProvider>
+                                </MiniChatDockProvider>
                               </ActiveRoomProvider>
                             </MusicPlayerProvider>
                           </MaintenanceProvider>

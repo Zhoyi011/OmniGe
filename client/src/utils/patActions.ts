@@ -75,6 +75,39 @@ export function validatePatActionInput(input: {
   return { ok: true };
 }
 
+const PAT_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * 解析拍一拍发起方名称：
+ * 仅使用角色名/显式安全名称，严禁回退至账号 username 或邮箱地址。
+ */
+export function resolveSafePatActorName(params: {
+  explicitActorName?: string | null;
+  personaName?: string | null;
+  blockedAccountNames?: Array<string | null | undefined>;
+  fallback?: string;
+}): string {
+  const safeFallback = (params.fallback || '你').trim() || '你';
+  const blockedSet = new Set(
+    (params.blockedAccountNames || [])
+      .map((item) => (typeof item === 'string' ? item.trim().toLowerCase() : ''))
+      .filter(Boolean)
+  );
+
+  for (const candidate of [params.explicitActorName, params.personaName]) {
+    if (typeof candidate !== 'string') continue;
+    const cleaned = candidate.replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (lower === 'null' || lower === 'undefined') continue;
+    if (PAT_EMAIL_PATTERN.test(cleaned)) continue;
+    if (blockedSet.has(lower)) continue;
+    return cleaned;
+  }
+
+  return safeFallback;
+}
+
 /**
  * 将模板中的占位符替换为实际发起方与目标方名称。
  * 兼容 {actor}/{target}、{我}/{对方}，若未包含任何占位符则自动拼接为 "{actor} {pattern} {target}"。

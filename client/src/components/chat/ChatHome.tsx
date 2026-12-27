@@ -1,5 +1,5 @@
 // client/src/components/chat/ChatHome.tsx
-import React, { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Joyride } from 'react-joyride';
@@ -13,6 +13,7 @@ import FriendList from '../friends/FriendList';
 import ChatInput from './ChatInput';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
+import { nativeChatReplyBridge } from '../../services/nativeChatReplyBridge';
 import { isSelfAuthoredMessage } from '../../services/notificationHelpers';
 import {
   getCachedRoomPersonas,
@@ -27,14 +28,19 @@ import { extractStandaloneMusicUrl } from '../../utils/linkParser';
 import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import PatPanel, { type PatSendPayload } from './PatPanel';
-import { buildAiPatPrompt } from '../../utils/patActions';
+import { buildAiPatPrompt, resolveSafePatActorName } from '../../utils/patActions';
 import { buildMentionPayload, hasExactAtMention } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
-import { ArrowLeft, Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Archive, History, RefreshCw, WifiOff } from 'lucide-react';
+import { ArrowLeft, Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Archive, History, RefreshCw, WifiOff, Maximize2 } from 'lucide-react';
 import {
   resolveMobileChatWindowSync,
   shouldHideMobileBottomNav,
 } from '../../utils/viewportHelpers';
+import {
+  scrollElementToCenterInContainer,
+  type ChatScrollMetrics,
+} from '../../utils/scrollHelpers';
+import { useChatScrollAnchor } from '../../hooks/useChatScrollAnchor';
 import { buildSpeakerAwareSuggestContext } from '../../utils/replySuggestHelpers';
 import MusicSearchModal from './MusicSearchModal';
 import CodeUploadModal from './CodeUploadModal';
@@ -96,6 +102,7 @@ const ChatHome = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
+  const isMiniBubbleMode = searchParams.get('mini') === '1';
   const { isMobile, isTablet, isDesktop } = useResponsive();
   const { roomId, targetPersonaId } = useParams();
   
@@ -413,6 +420,18 @@ const ChatHome = () => {
   const [oldestMessageDate, setOldestMessageDate] = useState<string | null>(null);
   const [initialLoadEpoch, setInitialLoadEpoch] = useState(0);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const [messagesContainerEl, setMessagesContainerEl] = useState<HTMLDivElement | null>(null);
+  const [messagesContentEl, setMessagesContentEl] = useState<HTMLDivElement | null>(null);
+  const handleMessagesContainerRef = useCallback((el: HTMLDivElement | null) => {
+    messagesContainerRef.current = el;
+    setMessagesContainerEl(el);
+  }, []);
+  const handleMessagesContentRef = useCallback((el: HTMLDivElement | null) => {
+    setMessagesContentEl(el);
+  }, []);
+  const scrollMetricsHandlerRef = useRef<
+    ((container: HTMLDivElement, metrics: ChatScrollMetrics, source: 'scroll' | 'resize' | 'sync') => void) | null
+  >(null);
 
   // 🆕 WhatsApp-style smooth infinite scroll refs and layout effect
   const isPrependingRef = useRef(false);
@@ -443,9 +462,38 @@ const ChatHome = () => {
     setOldestMessageDate,
   });
 
+  const scrollConversationKey = selectedRoom?._id ? `room:${selectedRoom._id}` : null;
+  const lastRoomMessageId = messages.length > 0 ? messages[messages.length - 1]._id : '';
+  const handleAnchorMetricsUpdate = useCallback(
+    (container: HTMLDivElement, metrics: ChatScrollMetrics, source: 'scroll' | 'resize' | 'sync') => {
+      scrollMetricsHandlerRef.current?.(container, metrics, source);
+    },
+    []
+  );
+  const {
+    showScrollBottomBtn,
+    getAnchor: getSavedRoomScrollAnchor,
+    saveAnchor: saveRoomScrollAnchor,
+    recomputeScrollState: recomputeRoomScrollState,
+    scrollToBottom: scrollRoomToBottom,
+  } = useChatScrollAnchor({
+    conversationKey: scrollConversationKey,
+    containerEl: messagesContainerEl,
+    contentEl: messagesContentEl,
+    contentVersion: `${messages.length}:${lastRoomMessageId}:${initialLoadEpoch}:${isLoadingMore ? 1 : 0}`,
+    hasContent: messages.length > 0,
+    onMetricsUpdate: handleAnchorMetricsUpdate,
+  });
+
   const handleInitialScrollSettled = useCallback(() => {
     initialScrollSettledRef.current = true;
-  }, []);
+    saveRoomScrollAnchor();
+    recomputeRoomScrollState(undefined, 'sync');
+  }, [saveRoomScrollAnchor, recomputeRoomScrollState]);
+
+  const handleMessageListMetricsChange = useCallback(() => {
+    recomputeRoomScrollState(undefined, 'sync');
+  }, [recomputeRoomScrollState]);
 
   React.useLayoutEffect(() => {
     if (isPrependingRef.current && messagesContainerRef.current) {
@@ -453,13 +501,14 @@ const ChatHome = () => {
       const newScrollHeight = container.scrollHeight;
       container.scrollTop = newScrollHeight - prevScrollHeightRef.current + prevScrollTopRef.current;
       isPrependingRef.current = false;
+      saveRoomScrollAnchor(container);
+      recomputeRoomScrollState(container, 'sync');
     }
-  }, [messages]);
+  }, [messages, saveRoomScrollAnchor, recomputeRoomScrollState]);
 
   // 🆕 未读消息与回到最底部导航状态
   const [lastSeenAt, setLastSeenAt] = useState<string | null>(null);
   const [initialUnreadCount, setInitialUnreadCount] = useState<number>(0);
-  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState<boolean>(false);
   
   const [showPersonaQuickSwitch, setShowPersonaQuickSwitch] = useState(false);
   const [personaSearchTerm, setPersonaSearchTerm] = useState('');
@@ -471,35 +520,26 @@ const ChatHome = () => {
     if (!lastSeenAt || messages.length === 0) return;
     // 寻找第一个发布时间大于 lastSeenAt 的消息
     const firstUnread = messages.find(m => new Date(m.createdAt) > new Date(lastSeenAt));
-    if (firstUnread) {
-      const element = document.getElementById(`msg-${firstUnread._id}`);
-      if (element) {
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        
+    const targetMsg = firstUnread || messages[0];
+    if (!targetMsg) return;
+    const element = document.getElementById(`msg-${targetMsg._id}`);
+    if (element && scrollElementToCenterInContainer(messagesContainerRef.current, element, 'smooth')) {
+      if (firstUnread) {
         // 终极优化：点击新消息按钮跳转后，经过4秒阅读时间，自动消除红线和按钮
         setTimeout(() => {
           setInitialUnreadCount(0);
           setLastSeenAt(null);
         }, 4000);
-      } else {
-        toast.error('未找到消息位置');
       }
-    } else {
-      // 如果没有找到大于 lastSeenAt 的，就到第一条
-      const firstMsg = messages[0];
-      if (firstMsg) {
-        document.getElementById(`msg-${firstMsg._id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+    } else if (firstUnread) {
+      toast.error('未找到消息位置');
     }
   }, [messages, lastSeenAt]);
 
   // 🆕 回到最底部
   const handleScrollToBottom = useCallback(() => {
-    const container = messagesContainerRef.current;
-    if (container) {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
-    }
-  }, []);
+    scrollRoomToBottom('smooth');
+  }, [scrollRoomToBottom]);
 
   // ========== 🧠 生成灵感回复 ==========
   const handleGenerateSuggest = useCallback(async () => {
@@ -567,7 +607,13 @@ const ChatHome = () => {
 
   const saveRoomSpeakerPersona = useCallback((targetRoomId: string, personaId: string) => {
     setCachedRoomSpeakerId(targetRoomId, personaId, currentUserIdRef.current);
-  }, []);
+    const matched = roomPersonas.find((p) => p._id === personaId);
+    nativeChatReplyBridge.syncRoomSpeakerPersona(
+      targetRoomId,
+      personaId,
+      matched ? formatPersonaNameWithNumber(matched) : undefined
+    );
+  }, [roomPersonas]);
 
   const loadRoomPersonas = useCallback(async () => {
     const targetRoomId = selectedRoom?._id;
@@ -946,12 +992,13 @@ const ChatHome = () => {
         ? roomPersonas.find((p) => p._id === selectedPersona._id) || null
         : null;
       const pid = joinedSpeakerPersona ? joinedSpeakerPersona._id : null;
-      const actorDisplayName =
-        effectiveMode === 'self'
-          ? user?.displayName || user?.username || (selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : payload.actorName || '你')
-          : selectedPersona
+      const actorDisplayName = resolveSafePatActorName({
+        explicitActorName: selectedPersona
           ? formatPersonaNameWithNumber(selectedPersona)
-          : user?.displayName || user?.username || payload.actorName || '你';
+          : payload.actorName,
+        blockedAccountNames: [user?.username, user?.email],
+        fallback: '群成员',
+      });
 
       const activeBannedWords = selectedRoom.bannedWords;
       const patText =
@@ -1855,11 +1902,9 @@ const ChatHome = () => {
     }
   }, [selectedRoom, isLoadingMore, hasMoreMessages, oldestMessageDate]);
 
-  useEffect(() => {
-    const container = messagesContainerRef.current;
-    if (!container) return;
-
-    const handleScroll = () => {
+  useLayoutEffect(() => {
+    scrollMetricsHandlerRef.current = (container, metrics, source) => {
+      if (source !== 'scroll') return;
       if (!initialScrollSettledRef.current) return;
       if (
         container.scrollTop <= 100 &&
@@ -1869,25 +1914,13 @@ const ChatHome = () => {
       ) {
         loadMoreMessages();
       }
-      
-      // 检测是否已读完最新消息 (已滚动到底部附近，距离底部小于 120px)
-      const isAtOrNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 120;
-      if (isAtOrNearBottom && initialUnreadCount > 0) {
+
+      if (metrics.isAtBottom && initialUnreadCount > 0) {
         setInitialUnreadCount(0);
         setLastSeenAt(null);
       }
-
-      // 检测是否向上滚动偏离底部
-      const isUp = container.scrollHeight - container.scrollTop - container.clientHeight > 300;
-      setShowScrollBottomBtn(isUp);
     };
-
-    container.addEventListener('scroll', handleScroll);
-    
-    return () => {
-      container.removeEventListener('scroll', handleScroll);
-    };
-  }, [hasMoreMessages, isLoadingMore, loadMoreMessages, initialUnreadCount]);
+  }, [hasMoreMessages, isLoadingMore, initialUnreadCount, loadMoreMessages]);
 
   // ========== 认证和初始化（优先使用全局水合用户，消除重复 getCurrentUser RTT） ==========
   useEffect(() => {
@@ -1937,7 +1970,7 @@ const ChatHome = () => {
           // 保存进入房间前的最后阅读时间和未读消息数
           setLastSeenAt((room as any).lastReadAt || null);
           setInitialUnreadCount(room.unreadCount || 0);
-          setShowScrollBottomBtn(false);
+          initialScrollSettledRef.current = Boolean(getSavedRoomScrollAnchor(`room:${room._id}`));
           
           roomApi.markRead(room._id).catch(() => {});
           
@@ -2993,13 +3026,14 @@ const ChatHome = () => {
   };
 
   const renderChatWindow = () => {
-    if (isMobile && !showChatWindow) return null;
+    if (isMobile && !showChatWindow && !isMiniBubbleMode) return null;
 
     if (selectedPrivateChat) {
       return (
         <PrivateChat
           isOpen={true}
           embedded={true}
+          miniMode={isMiniBubbleMode}
           onClose={() => {
             setSelectedPrivateChat(null);
             handleBackToList();
@@ -3166,6 +3200,23 @@ const ChatHome = () => {
                 {pendingCount > 0 && <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">{pendingCount > 99 ? '99+' : pendingCount}</span>}
               </button>
             )}
+            {isMiniBubbleMode && selectedRoom && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const fullRoute = `/chat/${selectedRoom._id}`;
+                  const opened = await nativeChatReplyBridge.openFullChatFromBubble(fullRoute);
+                  if (!opened) {
+                    navigate(fullRoute, { replace: true });
+                  }
+                }}
+                className={`min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 rounded-full transition cursor-pointer ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-sky-600 dark:text-sky-400'}`}
+                title="展开到完整聊天"
+                aria-label="展开到完整聊天"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            )}
             {selectedRoom && (
               <button onClick={() => setShowRoomMenu(!showRoomMenu)} className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center p-2 sm:p-1.5 rounded-full transition ${hasCustomBg ? 'hover:bg-white/10 text-white/90' : 'hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'}`} title="群菜单">
                 <svg className="w-5 h-5 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg>
@@ -3237,9 +3288,10 @@ const ChatHome = () => {
 
         <div className="flex-1 relative flex flex-col min-h-0 overflow-hidden">
           <div 
-            ref={messagesContainerRef}
-            className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y min-h-0 p-3 sm:px-5 sm:py-3.5 space-y-3 bg-inherit"
+            ref={handleMessagesContainerRef}
+            className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y min-h-0 p-3 sm:px-5 sm:py-3.5 bg-inherit"
           >
+            <div ref={handleMessagesContentRef} className="space-y-3">
             {isLoadingMore && (
               <div className="text-center py-2">
                 <span className="text-xs text-slate-400">正在加载更早的消息...</span>
@@ -3357,6 +3409,8 @@ const ChatHome = () => {
                 isRoomOwner={isRoomOwner}
                 initialLoadEpoch={initialLoadEpoch}
                 onInitialScrollSettled={handleInitialScrollSettled}
+                getSavedScrollAnchor={getSavedRoomScrollAnchor}
+                onScrollMetricsChange={handleMessageListMetricsChange}
                 roomBannedWords={selectedRoom?.bannedWords}
                 onOpenImageLightbox={(url, alt) =>
                   setChatLightbox({ isOpen: true, images: [{ url, alt }] })
@@ -3365,6 +3419,7 @@ const ChatHome = () => {
                 onJumpToMessage={handleJumpToMessage}
               />
             </ChatOriginProvider>
+            </div>
           </div>
 
           {/* Floating Actions for Navigation */}
@@ -3384,9 +3439,12 @@ const ChatHome = () => {
 
             {showScrollBottomBtn && (
               <button
+                type="button"
+                data-testid="scroll-to-bottom-btn"
                 onClick={handleScrollToBottom}
                 className="p-2.5 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded-full shadow-lg border border-gray-100 dark:border-gray-700 transition-all transform hover:scale-110 active:scale-90 flex items-center justify-center select-none"
                 title="回到最底部"
+                aria-label="回到最底部"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 13l-7 7-7-7" />
@@ -3523,11 +3581,11 @@ const ChatHome = () => {
             targetAiOrigin={patPanelTarget.aiOrigin}
             targetInstanceNumber={patPanelTarget.instanceNumber}
             targetSameNameNumber={patPanelTarget.sameNameNumber}
-            actorName={
-              speakerMode === 'self'
-                ? user?.displayName || user?.username || (selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : undefined)
-                : selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : user?.displayName || user?.username
-            }
+            actorName={resolveSafePatActorName({
+              personaName: selectedPersona ? formatPersonaNameWithNumber(selectedPersona) : undefined,
+              blockedAccountNames: [user?.username, user?.email],
+              fallback: '群成员',
+            })}
             roomId={selectedRoom._id}
             onSendPat={handleSendPat}
           />
@@ -3591,47 +3649,57 @@ const ChatHome = () => {
     );
   };
 
+  const chatWindowNode = renderChatWindow();
+
   return (
     <div className="h-full w-full flex flex-col min-h-0 overflow-hidden bg-inherit">
-      {isDesktop && (
-        <DesktopLayout>
-          <div className="flex-1 min-h-0 flex min-w-0">
-            <div className="w-[264px] xl:w-[296px] border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
-              {renderChatList()}
-            </div>
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
-              {renderChatWindow()}
-            </div>
-          </div>
-        </DesktopLayout>
-      )}
-      {isTablet && (
-        <TabletLayout>
-          <div className="flex-1 min-h-0 flex min-w-0">
-            <div className="w-72 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
-              {renderChatList()}
-            </div>
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
-              {renderChatWindow()}
-            </div>
-          </div>
-        </TabletLayout>
-      )}
-      {isMobile && (
-        <MobileLayout
-          hideBottomNav={shouldHideMobileBottomNav({
-            showChatWindow,
-            roomId,
-            targetPersonaId,
-            hasSelectedRoom: Boolean(selectedRoom),
-            hasSelectedPrivateChat: Boolean(selectedPrivateChat),
-            showUserList,
-          })}
-        >
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col bg-inherit overflow-hidden">
-            {!showChatWindow ? renderChatList() : renderChatWindow()}
-          </div>
-        </MobileLayout>
+      {isMiniBubbleMode ? (
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit overflow-hidden">
+          {chatWindowNode}
+        </div>
+      ) : (
+        <>
+          {isDesktop && (
+            <DesktopLayout>
+              <div className="flex-1 min-h-0 flex min-w-0">
+                <div className="w-[264px] xl:w-[296px] border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
+                  {renderChatList()}
+                </div>
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
+                  {chatWindowNode}
+                </div>
+              </div>
+            </DesktopLayout>
+          )}
+          {isTablet && (
+            <TabletLayout>
+              <div className="flex-1 min-h-0 flex min-w-0">
+                <div className="w-72 border-r border-gray-200 dark:border-gray-700 flex-shrink-0 flex flex-col min-h-0 bg-white dark:bg-gray-900">
+                  {renderChatList()}
+                </div>
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-inherit">
+                  {chatWindowNode}
+                </div>
+              </div>
+            </TabletLayout>
+          )}
+          {isMobile && (
+            <MobileLayout
+              hideBottomNav={shouldHideMobileBottomNav({
+                showChatWindow,
+                roomId,
+                targetPersonaId,
+                hasSelectedRoom: Boolean(selectedRoom),
+                hasSelectedPrivateChat: Boolean(selectedPrivateChat),
+                showUserList,
+              })}
+            >
+              <div className="flex-1 min-h-0 min-w-0 flex flex-col bg-inherit overflow-hidden">
+                {!showChatWindow ? renderChatList() : chatWindowNode}
+              </div>
+            </MobileLayout>
+          )}
+        </>
       )}
       
       <AnimatePresence>

@@ -514,3 +514,88 @@ export function createSerializedRateLimitedRunner(options?: {
     return next;
   };
 }
+
+export const AI_PROXY_SAME_ORIGIN_PATH = '/api/supabase-functions/ai-proxy';
+
+/**
+ * 判断当前运行环境是否需要通过同源服务端代理转发 ai-proxy 请求。
+ * 仅在 AI Studio Preview / Cloud Run (*.run.app) 的 HTTPS 浏览器环境启用，
+ * 避免上游已部署 Edge Function 尚未放行 *.run.app CORS Origin 时出现 preflight 拦截。
+ */
+export function shouldUseSameOriginEdgeProxy(
+  hostname?: string,
+  protocol?: string
+): boolean {
+  const host = (
+    hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
+  )
+    .trim()
+    .toLowerCase();
+  const proto = (
+    protocol ?? (typeof window !== 'undefined' ? window.location.protocol : '')
+  )
+    .trim()
+    .toLowerCase();
+  if (!host || proto !== 'https:') return false;
+  return host.endsWith('.run.app');
+}
+
+/**
+ * 解包 @supabase/supabase-js 的 FunctionsFetchError：
+ * 其 error.message 固定为 "Failed to send a request to the Edge Function"，
+ * 真正的底层异常（如 TimeoutError / TypeError: Failed to fetch）存储在 error.context 中。
+ */
+export function unwrapEdgeFunctionFetchError(error: unknown): {
+  isFetchError: boolean;
+  underlyingError: unknown;
+  message: string;
+} {
+  if (!error || typeof error !== 'object') {
+    return {
+      isFetchError: false,
+      underlyingError: error,
+      message: typeof error === 'string' ? error : '',
+    };
+  }
+  const rec = error as { name?: unknown; message?: unknown; context?: unknown };
+  const name = typeof rec.name === 'string' ? rec.name : '';
+  const message = typeof rec.message === 'string' ? rec.message : '';
+  const isFetchError =
+    name === 'FunctionsFetchError' ||
+    message.toLowerCase().includes('failed to send a request to the edge function');
+
+  if (!isFetchError) {
+    return { isFetchError: false, underlyingError: error, message };
+  }
+
+  const ctx = rec.context;
+  const hasErrorLikeContext =
+    ctx instanceof Error ||
+    (Boolean(ctx) &&
+      typeof ctx === 'object' &&
+      !('json' in (ctx as Record<string, unknown>)) &&
+      ('message' in (ctx as Record<string, unknown>) ||
+        'code' in (ctx as Record<string, unknown>) ||
+        'name' in (ctx as Record<string, unknown>)));
+
+  if (hasErrorLikeContext) {
+    const ctxMsg =
+      ctx instanceof Error
+        ? ctx.message
+        : typeof (ctx as { message?: unknown }).message === 'string'
+        ? String((ctx as { message?: unknown }).message)
+        : '';
+    return {
+      isFetchError: true,
+      underlyingError: ctx,
+      message: ctxMsg || message,
+    };
+  }
+
+  return {
+    isFetchError: true,
+    underlyingError: error,
+    message,
+  };
+}
+

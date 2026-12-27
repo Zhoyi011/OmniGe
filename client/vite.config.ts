@@ -359,6 +359,41 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       allowedHosts: true,
       hmr: false,
+      proxy: (() => {
+        const rawTarget = (
+          process.env.VITE_SUPABASE_URL ||
+          clientEnv.VITE_SUPABASE_URL ||
+          rootEnv.VITE_SUPABASE_URL ||
+          ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        if (!rawTarget) return undefined;
+        try {
+          const parsed = new URL(rawTarget);
+          if (parsed.protocol !== 'https:' || parsed.hostname === 'localhost') {
+            return undefined;
+          }
+          return {
+            '/api/supabase-functions/ai-proxy': {
+              target: parsed.origin,
+              changeOrigin: true,
+              secure: true,
+              rewrite: () => '/functions/v1/ai-proxy',
+              timeout: 55_000,
+              proxyTimeout: 55_000,
+              configure: (proxy) => {
+                proxy.on('proxyReq', (proxyReq) => {
+                  proxyReq.removeHeader('origin');
+                  proxyReq.removeHeader('referer');
+                });
+              },
+            },
+          };
+        } catch {
+          return undefined;
+        }
+      })(),
     },
     publicDir: 'public',
   };

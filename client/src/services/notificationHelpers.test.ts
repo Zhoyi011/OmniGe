@@ -348,3 +348,40 @@ test('isGroupChatMessageSelf resolves account-wide owned personas and self-mode 
     false
   );
 });
+
+test('buildRoomNotificationPayload avoids duplicate sender prefix for pat messages and rejects email-like senders', () => {
+  const patPayload = buildRoomNotificationPayload({
+    roomId: 'room-pat',
+    roomName: '测试群',
+    senderName: '泉安',
+    content: '泉安 偷偷戳了戳 雨星 的脸颊',
+    isPat: true,
+    messageId: 'pat-1',
+  });
+  assert.equal(patPayload.body, '泉安 偷偷戳了戳 雨星 的脸颊');
+
+  const patPlaceholder = buildRoomNotificationPayload({
+    roomId: 'room-pat',
+    roomName: '测试群',
+    senderName: '泉安',
+    content: '[拍了拍]',
+    isPat: true,
+    messageId: 'pat-2',
+  });
+  assert.equal(patPlaceholder.body, '泉安 [拍了拍]');
+
+  const roomEmail = buildRoomNotificationPayload({
+    roomId: 'room-email',
+    roomName: '测试群',
+    senderName: 'member@example.com',
+    content: '晚上好',
+  });
+  assert.equal(roomEmail.body, '旅人: 晚上好');
+
+  const dmEmail = buildDirectMessageNotificationPayload({
+    senderPersonaId: 'p-1',
+    senderName: 'member@example.com',
+    content: '在吗',
+  });
+  assert.equal(dmEmail.title, '好友（私聊）');
+});

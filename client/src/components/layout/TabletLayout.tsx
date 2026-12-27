@@ -116,7 +116,16 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const { enterAFKManually } = useAFK();
   const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
   const { logoutWithTransition } = useLogout();
-  const { unreadTotal, currentPersona, switchPersona, personas: personasList, userInfo } = useAppData();
+  const {
+    unreadTotal,
+    unreadNotificationCount,
+    currentPersona,
+    switchPersona,
+    personas: personasList,
+    userInfo,
+  } = useAppData();
+  const mailboxBadgeCount = friendUnreadCount + unreadNotificationCount + totalDmUnread;
+  const mailboxBadgeLabel = mailboxBadgeCount > 99 ? '99+' : mailboxBadgeCount > 0 ? String(mailboxBadgeCount) : '';
   const { t } = useI18n();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -234,7 +243,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             icon: <Mail className="w-4 h-4 text-amber-500" />,
             label: t('nav.mailbox'),
             action: 'mailbox',
-            badge: friendUnreadCount,
+            badge: friendUnreadCount + unreadNotificationCount + totalDmUnread,
           },
           { icon: <QrCode className="w-4 h-4 text-cyan-500" />, label: t('nav.qrScanTitle'), action: 'qrScan' },
           { icon: <Share2 className="w-4 h-4 text-sky-500" />, label: t('nav.qrShare'), action: 'qrShare' },
@@ -292,7 +301,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
         ],
       },
     ],
-    [friendUnreadCount, totalDmUnread, unreadTotal, userData?.role, t]
+    [friendUnreadCount, unreadNotificationCount, totalDmUnread, unreadTotal, userData?.role, t]
   );
 
   const handleMenuAction = useCallback(
@@ -389,7 +398,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             aria-label={t('nav.openMenu')}
           >
             <Menu className="w-5 h-5" />
-            {(friendUnreadCount > 0 || unreadTotal > 0 || totalDmUnread > 0) && (
+            {(mailboxBadgeCount > 0 || unreadTotal > 0) && (
               <span className="absolute top-2 right-2 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
             )}
           </button>
@@ -413,6 +422,24 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
 
         {/* 右侧统一操作组 */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowMailboxModal(true)}
+            className="relative min-w-[44px] min-h-[44px] rounded-xl bg-sky-50 dark:bg-slate-800 text-sky-600 dark:text-sky-400 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-100 dark:border-slate-700 flex items-center justify-center transition cursor-pointer"
+            title={mailboxBadgeLabel ? `${t('nav.mailbox')}（${mailboxBadgeLabel} 条未读）` : t('nav.mailbox')}
+            aria-label={mailboxBadgeLabel ? `${t('nav.mailbox')}，${mailboxBadgeLabel} 条未读` : t('nav.mailbox')}
+          >
+            <Mail className="w-4 h-4 shrink-0" />
+            {mailboxBadgeLabel && (
+              <span
+                data-testid="tablet-mailbox-badge"
+                className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none tabular-nums flex items-center justify-center ring-2 ring-white dark:ring-slate-900 shadow-sm"
+              >
+                {mailboxBadgeLabel}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setShowQRScanner(true)}
@@ -598,7 +625,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
       </AnimatePresence>
 
       {/* 弹性主内容 */}
-      <main className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-y-contain">
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {children}
       </main>
 

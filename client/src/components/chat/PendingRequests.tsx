@@ -9,9 +9,11 @@ import { AiRoleBadge, OriginalRoleBadge, PublicNumberBadge, RoleIdentityBadges }
 import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
+import { dispatchRoomJoinDecisionFcmPush } from '../../services/fcmPushDispatch';
 
 interface PendingMember {
   _id: string;
+  userId?: string;
   personaId: {
     _id: string;
     name: string;
@@ -48,7 +50,7 @@ const PendingRequests = () => {
         supabase
           .from('room_members')
           .select(
-            'id, application_message, joined_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number)'
+            'id, user_id, application_message, joined_at, personas:persona_id(id, name, display_name, avatar_url, category, role_mode, ai_origin, instance_number, same_name_number)'
           )
           .eq('room_id', roomId)
           .eq('status', 'pending')
@@ -74,6 +76,7 @@ const PendingRequests = () => {
           const instNum = isOrig ? null : (p?.instance_number ?? p?.same_name_number ?? 1);
           return {
             _id: String(row.id),
+            userId: row.user_id ? String(row.user_id) : undefined,
             personaId: {
               _id: String(p?.id || ''),
               name: String(p?.name || '未知角色'),
@@ -103,6 +106,7 @@ const PendingRequests = () => {
 
   const handleApprove = async (memberId: string, approve: boolean) => {
     if (processingId) return;
+    const targetReq = requests.find((r) => r._id === memberId);
     setProcessingId(memberId);
     try {
       if (approve) {
@@ -117,6 +121,16 @@ const PendingRequests = () => {
       } else {
         const { error } = await supabase.from('room_members').delete().eq('id', memberId);
         if (error) throw error;
+      }
+      if (roomId && targetReq?.userId) {
+        void dispatchRoomJoinDecisionFcmPush({
+          roomId,
+          applicantUserId: targetReq.userId,
+          approved: approve,
+          roomName,
+          applicantName: getDisplayName(targetReq.personaId),
+          isAi: false,
+        });
       }
       setRequests((prev) => prev.filter((r) => r._id !== memberId));
       toast.success(approve ? '已批准加入' : '已拒绝申请');
@@ -134,6 +148,16 @@ const PendingRequests = () => {
     setProcessingId(item._id);
     try {
       await groupAiService.approveAiMember(roomId, item.aiPersonaId, approve);
+      if (item.addedByUserId) {
+        void dispatchRoomJoinDecisionFcmPush({
+          roomId,
+          applicantUserId: item.addedByUserId,
+          approved: approve,
+          roomName,
+          applicantName: item.aiPersona.name,
+          isAi: true,
+        });
+      }
       setPendingAiRequests((prev) => prev.filter((r) => r._id !== item._id));
       toast.success(
         approve

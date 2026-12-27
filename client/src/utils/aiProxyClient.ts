@@ -1,6 +1,7 @@
 // client/src/utils/aiProxyClient.ts
-import { supabase } from '../lib/supabase';
+import { getSupabasePublicConfig, supabase } from '../lib/supabase';
 import {
+  AI_PROXY_SAME_ORIGIN_PATH,
   type AiDiagnosticMeta,
   type AiKeyField,
   type AiKeySource,
@@ -9,8 +10,10 @@ import {
   extractConsumerProjectNumber,
   formatAiRateLimitMessage,
   parseRetryAfterMs,
+  shouldUseSameOriginEdgeProxy,
+  unwrapEdgeFunctionFetchError,
 } from './aiProxyHelpers';
-import { classifyNetworkError } from './networkResilience';
+import { classifyNetworkError, fetchWithTimeoutRetry } from './networkResilience';
 
 export class ByokRequiredError extends Error {
   readonly code = 'BYOK_REQUIRED';
@@ -215,41 +218,103 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
     throw new Error('提示词不能为空');
   }
 
-  const AI_PROXY_TIMEOUT_MS = 45_000;
+  const AI_PROXY_TIMEOUT_MS = 50_000;
+  const requestBody = {
+    messages: compactedMessages,
+    systemPrompt: cleanSystem,
+    prompt: promptFallback,
+    ...(cleanSystem ? { systemInstruction: cleanSystem } : {}),
+    byokOnly: options.byokOnly ?? true,
+    responseMimeType: options.responseMimeType,
+    temperature: options.temperature,
+  };
+  const useSameOriginProxy = shouldUseSameOriginEdgeProxy();
+  const transportLabel = useSameOriginProxy ? 'same-origin-proxy' : 'direct';
+
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  let invokeResult: Awaited<ReturnType<typeof supabase.functions.invoke>>;
+  let data: {
+    code?: string;
+    error?: string;
+    detail?: string;
+    reply?: string;
+    text?: string;
+    provider?: string;
+    model?: string;
+    usedByok?: boolean;
+    keySource?: AiKeySource;
+    keyField?: AiKeyField;
+    keyHint?: string;
+    meta?: {
+      provider?: string;
+      modelUsed?: string;
+      keySource?: AiKeySource;
+      keyHint?: string;
+    };
+  } | null = null;
+  let error: unknown = null;
+
   try {
-    const invokePromise = supabase.functions.invoke('ai-proxy', {
-      body: {
-        messages: compactedMessages,
-        systemPrompt: cleanSystem,
-        prompt: promptFallback,
-        ...(cleanSystem ? { systemInstruction: cleanSystem } : {}),
-        byokOnly: options.byokOnly ?? true,
-        responseMimeType: options.responseMimeType,
-        temperature: options.temperature,
-      },
-    });
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        const timeoutErr = new Error('AI 请求超时，请检查网络环境或稍后重试') as Error & {
-          code?: string;
+    if (useSameOriginProxy) {
+      const { key: supabaseKey } = getSupabasePublicConfig();
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        apikey: supabaseKey,
+      };
+      if (accessToken) {
+        headers.Authorization = `Bearer ${accessToken}`;
+      }
+      const resp = await fetchWithTimeoutRetry(
+        AI_PROXY_SAME_ORIGIN_PATH,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(requestBody),
+        },
+        { timeoutMs: AI_PROXY_TIMEOUT_MS, retries: 0 }
+      );
+      if (resp.ok) {
+        data = await resp.json().catch(() => ({}));
+      } else {
+        error = {
+          name: 'FunctionsHttpError',
+          message: `Edge Function returned HTTP ${resp.status}`,
+          context: resp,
         };
-        timeoutErr.name = 'TimeoutError';
-        timeoutErr.code = 'REQUEST_TIMEOUT';
-        reject(timeoutErr);
-      }, AI_PROXY_TIMEOUT_MS);
-    });
-    invokeResult = await Promise.race([invokePromise, timeoutPromise]);
+      }
+    } else {
+      const invokePromise = supabase.functions.invoke('ai-proxy', {
+        body: requestBody,
+      });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          const timeoutErr = new Error('AI 请求超时，请检查网络环境或稍后重试') as Error & {
+            code?: string;
+          };
+          timeoutErr.name = 'TimeoutError';
+          timeoutErr.code = 'REQUEST_TIMEOUT';
+          reject(timeoutErr);
+        }, AI_PROXY_TIMEOUT_MS);
+      });
+      const invokeResult = await Promise.race([invokePromise, timeoutPromise]);
+      data = invokeResult.data;
+      error = invokeResult.error;
+    }
   } catch (err) {
     const classified = classifyNetworkError(err);
+    console.warn('[ai-proxy] transport failed', {
+      transport: transportLabel,
+      kind: classified.kind,
+      errorName: err instanceof Error ? err.name : typeof err,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
     throw new Error(classified.message);
   } finally {
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
     }
   }
-  const { data, error } = invokeResult;
 
   if (error) {
     let parsedBody: {
@@ -302,7 +367,11 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
       (typeof parsedBody?.detail === 'string' && parsedBody.detail) ||
       (typeof data?.detail === 'string' && data.detail) ||
       '';
-    const msg = parsedBody?.error || data?.error || error.message || 'AI 服务调用失败';
+    const unwrappedFetchErr = unwrapEdgeFunctionFetchError(error);
+    const errorObj = error && typeof error === 'object' ? (error as { message?: unknown }) : null;
+    const rawErrorMessage =
+      typeof errorObj?.message === 'string' ? errorObj.message : 'AI 服务调用失败';
+    const msg = parsedBody?.error || data?.error || rawErrorMessage;
     const resolvedKeySource: AiKeySource =
       parsedBody?.keySource === 'byok' || parsedBody?.keySource === 'system'
         ? parsedBody.keySource
@@ -417,7 +486,9 @@ export async function invokeAiProxy(options: InvokeAiProxyOptions): Promise<Invo
       });
     }
 
-    const classified = classifyNetworkError(error, { status: httpStatus });
+    const classified = classifyNetworkError(unwrappedFetchErr.underlyingError, {
+      status: httpStatus,
+    });
     if (classified.kind !== 'unknown' && !parsedBody?.error) {
       throw new Error(classified.message);
     }

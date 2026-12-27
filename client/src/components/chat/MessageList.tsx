@@ -32,13 +32,24 @@ import {
   shouldShowTimeDivider,
 } from './chatHomeHelpers';
 
+import {
+  computeChatScrollMetrics,
+  scrollElementToCenterInContainer,
+  shouldAutoScrollOnNewMessage,
+  type ChatScrollAnchor,
+} from '../../utils/scrollHelpers';
+
 const VirtualMessageItem: React.FC<{
   id: string;
   children: React.ReactNode;
   estimatedHeight?: number;
   keepAlive?: boolean;
 }> = ({ id, children }) => {
-  return <div id={`msg-${id}`}>{children}</div>;
+  return (
+    <div id={`msg-${id}`} data-message-id={id}>
+      {children}
+    </div>
+  );
 };
 
 interface MessageListUserRef {
@@ -74,6 +85,8 @@ export interface MessageListProps {
   isRoomOwner?: boolean;
   initialLoadEpoch?: number;
   onInitialScrollSettled?: () => void;
+  getSavedScrollAnchor?: () => ChatScrollAnchor | null;
+  onScrollMetricsChange?: () => void;
   roomBannedWords?: readonly string[];
   onOpenImageLightbox?: (url: string, alt?: string) => void;
   onOpenPat?: (target: {
@@ -113,6 +126,8 @@ const MessageListBase: React.FC<MessageListProps> = ({
   isRoomOwner = false,
   initialLoadEpoch = 0,
   onInitialScrollSettled,
+  getSavedScrollAnchor,
+  onScrollMetricsChange,
   roomBannedWords,
   onOpenImageLightbox,
   onOpenPat,
@@ -199,8 +214,9 @@ const MessageListBase: React.FC<MessageListProps> = ({
     const scrollToBottomInstant = () => {
       const container = messagesContainerRef.current;
       if (!container) return;
-      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
-      container.scrollTop = container.scrollHeight;
+      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      container.scrollTop = maxTop;
+      onScrollMetricsChange?.();
     };
 
     const isInitialOrServerRefresh =
@@ -208,53 +224,75 @@ const MessageListBase: React.FC<MessageListProps> = ({
 
     if (isInitialOrServerRefresh) {
       const isVeryFirstForRoom = !hasScrolledInitialRef.current;
+      const savedAnchor = isVeryFirstForRoom ? getSavedScrollAnchor?.() ?? null : null;
       const container = messagesContainerRef.current;
-      const wasNearBottom =
-        isVeryFirstForRoom ||
-        !container ||
-        container.scrollHeight - container.scrollTop - container.clientHeight < 220;
+      const currentMetrics = container
+        ? computeChatScrollMetrics({
+            scrollTop: container.scrollTop,
+            scrollHeight: container.scrollHeight,
+            clientHeight: container.clientHeight,
+          })
+        : null;
 
       hasScrolledInitialRef.current = true;
       handledEpochRef.current = initialLoadEpoch;
 
-      if (wasNearBottom) {
+      // 若该会话已有已保存锚点（例如跨断点重挂载或回到曾阅读过的房间），绝不强制滚回顶部/未读线或覆盖位置
+      if (savedAnchor) {
         raf1 = requestAnimationFrame(() => {
-          raf2 = requestAnimationFrame(() => {
-            if (isVeryFirstForRoom && initialUnreadCount > 0 && lastSeenAt) {
-              const firstUnread = messages.find(
-                (m) => new Date(m.createdAt) > new Date(lastSeenAt)
-              );
-              const element = firstUnread
-                ? document.getElementById(`msg-${firstUnread._id}`)
-                : null;
-              if (element) {
-                element.scrollIntoView({ behavior: 'auto', block: 'center' });
+          onInitialScrollSettled?.();
+          onScrollMetricsChange?.();
+        });
+      } else {
+        const wasNearBottom = isVeryFirstForRoom || !currentMetrics || currentMetrics.isAtBottom;
+
+        if (wasNearBottom) {
+          raf1 = requestAnimationFrame(() => {
+            raf2 = requestAnimationFrame(() => {
+              if (isVeryFirstForRoom && initialUnreadCount > 0 && lastSeenAt) {
+                const firstUnread = messages.find(
+                  (m) => new Date(m.createdAt) > new Date(lastSeenAt)
+                );
+                const element = firstUnread
+                  ? document.getElementById(`msg-${firstUnread._id}`)
+                  : null;
+                if (element && container) {
+                  scrollElementToCenterInContainer(container, element, 'auto');
+                  onScrollMetricsChange?.();
+                } else {
+                  scrollToBottomInstant();
+                }
               } else {
                 scrollToBottomInstant();
               }
-            } else {
-              scrollToBottomInstant();
-            }
-            onInitialScrollSettled?.();
+              onInitialScrollSettled?.();
+            });
           });
-        });
-      } else {
-        onInitialScrollSettled?.();
+        } else {
+          onInitialScrollSettled?.();
+          onScrollMetricsChange?.();
+        }
       }
     } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
       // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
       const isSelf = checkIsSelfMessage(lastMsg);
       const container = messagesContainerRef.current;
-      const isNearBottom =
-        !container ||
-        container.scrollHeight - container.scrollTop - container.clientHeight < 180;
+      const isAtBottom = !container
+        ? true
+        : computeChatScrollMetrics({
+            scrollTop: container.scrollTop,
+            scrollHeight: container.scrollHeight,
+            clientHeight: container.clientHeight,
+          }).isAtBottom;
 
-      if (isSelf || isNearBottom) {
+      if (shouldAutoScrollOnNewMessage({ isSelf, isAtBottom })) {
         raf1 = requestAnimationFrame(() => {
           raf2 = requestAnimationFrame(() => {
             scrollToBottomInstant();
           });
         });
+      } else {
+        onScrollMetricsChange?.();
       }
     }
 
@@ -275,6 +313,8 @@ const MessageListBase: React.FC<MessageListProps> = ({
     messagesContainerRef,
     initialLoadEpoch,
     onInitialScrollSettled,
+    getSavedScrollAnchor,
+    onScrollMetricsChange,
   ]);
 
   const handleShare = useCallback(

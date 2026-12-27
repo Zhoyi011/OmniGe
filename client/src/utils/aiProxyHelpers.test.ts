@@ -12,6 +12,8 @@ import {
   sanitizeDiagnosticText,
   shouldFallbackToNextModelOnRateLimit,
   shouldRetryGroupAiRateLimit,
+  shouldUseSameOriginEdgeProxy,
+  unwrapEdgeFunctionFetchError,
 } from './aiProxyHelpers.ts';
 
 test('maskKeyHint only exposes last 4 chars and never reveals full key', () => {
@@ -338,6 +340,44 @@ test('shouldRetryGroupAiRateLimit skips blind retry when server already fell bac
     }),
     { retry: true, waitMs: 4000 }
   );
+});
+
+test('shouldUseSameOriginEdgeProxy enables proxy only for HTTPS *.run.app hosts', () => {
+  assert.equal(
+    shouldUseSameOriginEdgeProxy('ais-dev-abc123.asia-northeast1.run.app', 'https:'),
+    true
+  );
+  assert.equal(
+    shouldUseSameOriginEdgeProxy('ais-pre-abc123.asia-northeast1.run.app', 'https:'),
+    true
+  );
+  assert.equal(shouldUseSameOriginEdgeProxy('omnige.ai.studio', 'https:'), false);
+  assert.equal(shouldUseSameOriginEdgeProxy('localhost', 'http:'), false);
+  assert.equal(shouldUseSameOriginEdgeProxy('evil-run.app', 'https:'), false);
+  assert.equal(shouldUseSameOriginEdgeProxy('ais-dev-abc123.run.app', 'http:'), false);
+});
+
+test('unwrapEdgeFunctionFetchError extracts underlying TimeoutError or TypeError from FunctionsFetchError', () => {
+  const timeoutCause = Object.assign(new Error('请求超时（>15s）'), {
+    name: 'TimeoutError',
+    code: 'REQUEST_TIMEOUT',
+  });
+  const fetchErr = Object.assign(new Error('Failed to send a request to the Edge Function'), {
+    name: 'FunctionsFetchError',
+    context: timeoutCause,
+  });
+  const unwrapped = unwrapEdgeFunctionFetchError(fetchErr);
+  assert.equal(unwrapped.isFetchError, true);
+  assert.equal(unwrapped.underlyingError, timeoutCause);
+  assert.equal(unwrapped.message, '请求超时（>15s）');
+
+  const httpErr = Object.assign(new Error('Edge Function returned a non-2xx status code'), {
+    name: 'FunctionsHttpError',
+    context: { status: 429, json: async () => ({ code: 'AI_RATE_LIMITED' }) },
+  });
+  const unwrappedHttp = unwrapEdgeFunctionFetchError(httpErr);
+  assert.equal(unwrappedHttp.isFetchError, false);
+  assert.equal(unwrappedHttp.underlyingError, httpErr);
 });
 
 

@@ -10,6 +10,7 @@ import {
   type PersonaAiOrigin,
   type PersonaCategory,
 } from '../utils/personaManagementHelpers';
+import { dispatchPersonaReviewFcmPush } from './fcmPushDispatch';
 
 export interface ManagedPersonaUpdatePayload {
   name?: string;
@@ -238,12 +239,32 @@ export const personaManagementApi = {
       persona: Record<string, unknown> | null;
     };
 
+    const mappedAppeal = mapAppealRow(resObj.appeal);
+    const mappedPersona = resObj.persona ? mapDbPersona(resObj.persona) : null;
+
+    if (mappedAppeal.submitterUserId) {
+      void dispatchPersonaReviewFcmPush({
+        event: 'persona_appeal',
+        targetUserId: mappedAppeal.submitterUserId,
+        personaId: mappedPersona?._id || mappedAppeal.personaId,
+        personaName:
+          mappedPersona?.displayName ||
+          mappedPersona?.name ||
+          mappedAppeal.personaSnapshot?.display_name ||
+          mappedAppeal.personaSnapshot?.name ||
+          '角色',
+        decision,
+        comment: reviewNote.trim(),
+        referenceId: mappedAppeal.id,
+      });
+    }
+
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'notifications' } }));
 
     return {
-      appeal: mapAppealRow(resObj.appeal),
-      persona: resObj.persona ? mapDbPersona(resObj.persona) : null,
+      appeal: mappedAppeal,
+      persona: mappedPersona,
     };
   },
 };

@@ -12,6 +12,7 @@ import {
   extractSupabaseErrorInfo,
 } from '../utils/adminErrorHelpers';
 import { recordClientLog } from './clientLogService';
+import { dispatchPersonaReviewFcmPush } from './fcmPushDispatch';
 
 export type { Persona };
 
@@ -691,21 +692,39 @@ export const personaApi = {
       }
     }
 
-    // 尝试发送审核结果通知给创建人
+    // 尝试发送审核结果通知与 FCM 推送给创建人
     if (mapped.userId) {
       try {
+        const personaLabel = mapped.displayName || mapped.name || '角色';
+        const noticeTitle = status === 'approved' ? '角色审核已通过' : '角色审核未通过';
         const noticeText =
           status === 'approved'
-            ? `你提交的角色「${mapped.displayName || mapped.name}」已通过审核，现可切换出场。${cleanComment ? ` 审核备注：${cleanComment}` : ''}`
-            : `你提交的角色「${mapped.displayName || mapped.name}」暂未通过审核。${cleanComment ? ` 原因：${cleanComment}` : ''}`;
+            ? `你提交的角色「${personaLabel}」已通过审核，现可切换出场。${cleanComment ? ` 审核备注：${cleanComment}` : ''}`
+            : `你提交的角色「${personaLabel}」暂未通过审核。${cleanComment ? ` 原因：${cleanComment}` : ''}`;
         await supabase.from('notifications').insert({
           user_id: mapped.userId,
-          type: 'system',
+          type: status === 'approved' ? 'persona_approved' : 'persona_rejected',
+          title: noticeTitle,
           message: noticeText,
+          content: noticeText,
+          metadata: {
+            personaId: mapped._id,
+            personaName: personaLabel,
+            status,
+            comment: cleanComment || undefined,
+          },
         });
       } catch {
         // ignore notification failure
       }
+      void dispatchPersonaReviewFcmPush({
+        event: status === 'approved' ? 'persona_approved' : 'persona_rejected',
+        targetUserId: mapped.userId,
+        personaId: mapped._id,
+        personaName: mapped.displayName || mapped.name,
+        comment: cleanComment,
+        referenceId: `${mapped._id}-${status}`,
+      });
     }
 
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'personas' } }));

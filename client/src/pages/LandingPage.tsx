@@ -5,6 +5,8 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Megaphone } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppData } from '../contexts/AppDataContext';
+import { useFriend } from '../contexts/FriendContext';
+import { computeTotalMailboxUnreadCount } from '../utils/mailboxHelpers';
 import {
   getLandingConfig,
   normalizeLandingConfig,
@@ -39,7 +41,8 @@ const isAppOrPwa = (): boolean => {
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { userInfo, personas, notifications, isAuthenticated } = useAppData();
+  const { userInfo, personas, unreadNotificationCount, isAuthenticated } = useAppData();
+  const { unreadCount: friendUnreadCount, totalDmUnread } = useFriend();
   const [landingConfig, setLandingConfig] = useState<LandingConfig>(() => getLandingConfig());
   const [isMailboxOpen, setIsMailboxOpen] = useState(false);
 
@@ -281,7 +284,11 @@ export const LandingPage: React.FC = () => {
     };
   }, [landingConfig.featuredPersonaIds]);
 
-  const unreadCount = (notifications || []).filter((n) => !n.read).length;
+  const unreadCount = computeTotalMailboxUnreadCount({
+    unreadNotificationCount,
+    friendRequestCount: friendUnreadCount,
+    totalDmUnread,
+  });
 
   // Smart Environment Redirection: If running inside PWA Standalone, Capacitor Native, or Tauri Desktop shell
   const forcePortalView = new URLSearchParams(location.search).get('portal') === '1';

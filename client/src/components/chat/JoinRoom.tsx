@@ -9,6 +9,7 @@ import { useAppData } from '../../contexts/AppDataContext';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
+import { dispatchRoomJoinRequestFcmPush } from '../../services/fcmPushDispatch';
 
 interface MyMembershipState {
   id: string;
@@ -196,6 +197,15 @@ const JoinRoom = () => {
       await refreshRooms();
       setMessage('');
       if (needApproval) {
+        const applicantPersona = personas.find((p) => p._id === selectedPersona);
+        void dispatchRoomJoinRequestFcmPush({
+          roomId: roomId || '',
+          applicantUserId: user.id,
+          applicantName: applicantPersona?.displayName || applicantPersona?.name || '新角色',
+          roomName: room?.name,
+          isAi: false,
+          applicationMessage: message.trim(),
+        });
         toast.success('该角色入群申请已提交，等待管理员审核');
         await loadRoomAndPersonas();
       } else {

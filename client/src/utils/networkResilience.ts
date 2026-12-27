@@ -10,6 +10,7 @@ export type NetworkErrorKind =
 
 export interface FetchResilienceOptions {
   timeoutMs?: number;
+  functionTimeoutMs?: number;
   retries?: number;
   retryDelayMs?: number;
   fetchImpl?: typeof fetch;
@@ -18,6 +19,29 @@ export interface FetchResilienceOptions {
 
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
+
+export function resolveRequestTimeoutMs(
+  input: RequestInfo | URL,
+  defaultTimeoutMs: number,
+  functionTimeoutMs?: number
+): number {
+  if (typeof functionTimeoutMs === 'number' && functionTimeoutMs > defaultTimeoutMs) {
+    try {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
+      if (/\/functions\/v1\//i.test(rawUrl)) {
+        return functionTimeoutMs;
+      }
+    } catch {
+      // fall back to defaultTimeoutMs
+    }
+  }
+  return defaultTimeoutMs;
+}
 
 export function stripTrailingSlashes(url: string): string {
   return (url || '').trim().replace(/\/+$/, '');
@@ -78,6 +102,7 @@ export function classifyNetworkError(
 
   if (
     lower.includes('failed to fetch') ||
+    lower.includes('failed to send a request to the edge function') ||
     lower.includes('networkerror') ||
     lower.includes('network request failed') ||
     lower.includes('load failed') ||
@@ -166,7 +191,8 @@ export async function fetchWithTimeoutRetry(
   init?: RequestInit,
   options?: FetchResilienceOptions
 ): Promise<Response> {
-  const timeoutMs = Math.max(1000, options?.timeoutMs ?? 15_000);
+  const defaultTimeoutMs = Math.max(1000, options?.timeoutMs ?? 15_000);
+  const timeoutMs = resolveRequestTimeoutMs(input, defaultTimeoutMs, options?.functionTimeoutMs);
   const fetchImpl = options?.fetchImpl ?? fetch;
   const method = extractRequestMethod(input, init);
   const canRetry = isRequestIdempotent(method);
@@ -221,11 +247,15 @@ export async function fetchWithTimeoutRetry(
  * 为 Supabase 客户端构造全局 resilient fetch，不影响外部显式 signal 取消语义。
  */
 export function createSupabaseResilientFetch(
-  options?: Pick<FetchResilienceOptions, 'timeoutMs' | 'retries' | 'retryDelayMs' | 'fetchImpl'>
+  options?: Pick<
+    FetchResilienceOptions,
+    'timeoutMs' | 'functionTimeoutMs' | 'retries' | 'retryDelayMs' | 'fetchImpl'
+  >
 ): typeof fetch {
   return (input: RequestInfo | URL, init?: RequestInit) =>
     fetchWithTimeoutRetry(input, init, {
       timeoutMs: options?.timeoutMs ?? 15_000,
+      functionTimeoutMs: options?.functionTimeoutMs,
       retries: options?.retries ?? 1,
       retryDelayMs: options?.retryDelayMs ?? 350,
       fetchImpl: options?.fetchImpl,

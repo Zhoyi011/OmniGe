@@ -26,6 +26,7 @@ import {
   shouldTriggerIncomingMessageAlert,
 } from '../services/notificationHelpers';
 import { getEffectiveIdentityFallback } from '../services/identitySnapshot';
+import { emitRealtimeDmToast, emitRealtimeFriendRequestToast } from '../utils/mailboxToast';
 import { recordClientLog } from '../services/clientLogService';
 import {
   classifyFriendErrorMessage,
@@ -229,7 +230,10 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         const fromPid = row?.persona_id ? String(row.persona_id) : '';
         // 同账号内部跨角色互发申请时静默刷新列表，避免自弹通知打扰
         if (!fromPid || !myPersonaIds.has(fromPid)) {
-          toast('收到一条新的角色好友申请 ✨', { icon: '💌', duration: 3000 });
+          emitRealtimeFriendRequestToast({
+            friendshipId: row?.id ? String(row.id) : null,
+            message: typeof row?.request_message === 'string' ? row.request_message : undefined,
+          });
         }
       }
     };
@@ -307,6 +311,17 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         const senderName = String(
           msg.personaId?.displayName || msg.personaId?.name || '好友'
         );
+        if (!isPageBackground) {
+          emitRealtimeDmToast({
+            messageId: msgId || null,
+            senderPersonaId: senderPid,
+            senderName,
+            content: previewContent,
+            isAudio: Boolean(msg.isAudio),
+            isEmoji: Boolean(msg.isEmoji),
+            isRecalled: Boolean(msg.isRecalled),
+          });
+        }
         console.info('[OmniGe/Notify] 私聊新消息触发通知:', {
           senderPid,
           msgId,
@@ -335,16 +350,28 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
     };
 
+    const handleDmInboxUpdated = () => {
+      void refreshDmSummaries();
+    };
+
+    const handleUserChannelResync = () => {
+      void Promise.all([refreshFriends(), fetchOutgoingRequests(), refreshDmSummaries()]);
+    };
+
     socketService.onFriendRequestReceived(handleIncomingRequest);
     socketService.onFriendRequestAccepted(handleAcceptedOrRemoved);
     socketService.onFriendRemoved(handleAcceptedOrRemoved);
     socketService.on('dm-inbox-message', handleDmInbox);
+    socketService.on('dm-inbox-updated', handleDmInboxUpdated);
+    socketService.on('user-channel-resync', handleUserChannelResync);
 
     return () => {
       socketService.offFriendRequestReceived(handleIncomingRequest);
       socketService.offFriendRequestAccepted(handleAcceptedOrRemoved);
       socketService.offFriendRemoved(handleAcceptedOrRemoved);
       socketService.off('dm-inbox-message', handleDmInbox);
+      socketService.off('dm-inbox-updated', handleDmInboxUpdated);
+      socketService.off('user-channel-resync', handleUserChannelResync);
     };
   }, [fetchOutgoingRequests, refreshDmSummaries, refreshFriends]);
 

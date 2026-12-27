@@ -7,6 +7,7 @@ import type { User } from '../../services/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { PWAInstallButton } from '../common/PWAStatusPrompt';
 import { getPrefetchHandlers } from '../../routes/lazyPages';
+import { formatMailboxBadgeLabel } from '../../utils/mailboxHelpers';
 
 interface PortalNavbarProps {
   userInfo: User | null;
@@ -119,20 +120,28 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
 
           {userInfo ? (
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {onOpenMailbox && (
-                <button
-                  type="button"
-                  onClick={onOpenMailbox}
-                  className="relative min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] p-1.5 sm:p-2 text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors flex items-center justify-center shrink-0"
-                  title={t('nav.mailbox')}
-                  aria-label={t('nav.mailbox')}
-                >
-                  <Mail className="w-4 h-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
-                  )}
-                </button>
-              )}
+              {onOpenMailbox && (() => {
+                const badgeLabel = formatMailboxBadgeLabel(unreadCount);
+                return (
+                  <button
+                    type="button"
+                    onClick={onOpenMailbox}
+                    className="relative min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] p-1.5 sm:p-2 text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+                    title={badgeLabel ? `${t('nav.mailbox')}（${badgeLabel} 条未读）` : t('nav.mailbox')}
+                    aria-label={badgeLabel ? `${t('nav.mailbox')}，${badgeLabel} 条未读` : t('nav.mailbox')}
+                  >
+                    <Mail className="w-4 h-4" />
+                    {badgeLabel && (
+                      <span
+                        data-testid="portal-mailbox-badge"
+                        className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none tabular-nums flex items-center justify-center ring-2 ring-white dark:ring-slate-900 shadow-sm"
+                      >
+                        {badgeLabel}
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               <button
                 type="button"

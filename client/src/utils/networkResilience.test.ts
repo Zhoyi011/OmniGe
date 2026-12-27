@@ -6,6 +6,7 @@ import {
   isRequestIdempotent,
   classifyNetworkError,
   fetchWithTimeoutRetry,
+  resolveRequestTimeoutMs,
 } from './networkResilience';
 
 test('stripTrailingSlashes removes one or more trailing slashes cleanly', () => {
@@ -82,5 +83,27 @@ test('fetchWithTimeoutRetry aborts stalled request with TimeoutError', async () 
     (err: unknown) => {
       return (err as { code?: string })?.code === 'REQUEST_TIMEOUT';
     }
+  );
+});
+
+test('resolveRequestTimeoutMs uses longer timeout only for Edge Functions URLs', () => {
+  assert.equal(
+    resolveRequestTimeoutMs('https://proj.supabase.co/functions/v1/ai-proxy', 15_000, 55_000),
+    55_000
+  );
+  assert.equal(
+    resolveRequestTimeoutMs('https://proj.supabase.co/rest/v1/messages', 15_000, 55_000),
+    15_000
+  );
+  assert.equal(
+    resolveRequestTimeoutMs(new URL('https://proj.supabase.co/functions/v1/sync-changelog'), 15_000, 55_000),
+    55_000
+  );
+});
+
+test('classifyNetworkError classifies FunctionsFetchError message as cors-or-network', () => {
+  assert.equal(
+    classifyNetworkError(new Error('Failed to send a request to the Edge Function'), { online: true }).kind,
+    'cors-or-network'
   );
 });

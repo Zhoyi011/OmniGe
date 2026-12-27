@@ -15,6 +15,7 @@ import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge }
 import SmartBackButton from '../common/SmartBackButton';
 import { useAppData } from '../../contexts/AppDataContext';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
+import { dispatchRoomJoinRequestFcmPush } from '../../services/fcmPushDispatch';
 import { RoomArchiveModal } from './P2PHistorySyncModal';
 
 const pageVariants = {
@@ -121,6 +122,16 @@ const GroupDetail = () => {
       });
       await loadRoomDetails();
       window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
+      if (!autoApprove && userInfo?._id) {
+        void dispatchRoomJoinRequestFcmPush({
+          roomId,
+          applicantUserId: userInfo._id,
+          applicantName: ai.name,
+          roomName: room?.name,
+          isAi: true,
+          applicationMessage: '成员申请邀请该 AI 加入本群共演',
+        });
+      }
       toast.success(
         autoApprove
           ? `已邀请「${ai.name}」加入群聊`

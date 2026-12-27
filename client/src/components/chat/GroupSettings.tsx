@@ -8,6 +8,7 @@ import { roomApi, uploadApi } from '../../services/api';
 import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
+import { dispatchRoomJoinDecisionFcmPush } from '../../services/fcmPushDispatch';
 import { type AIPersona } from '../../types/ai';
 import { Bot, Plus, Trash2, X, Check, Clock, Camera, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -305,6 +306,16 @@ const GroupSettings = () => {
     setAiActionBusyId(item.aiPersonaId);
     try {
       await groupAiService.approveAiMember(roomId, item.aiPersonaId, approve);
+      if (item.addedByUserId) {
+        void dispatchRoomJoinDecisionFcmPush({
+          roomId,
+          applicantUserId: item.addedByUserId,
+          approved: approve,
+          roomName: room?.name,
+          applicantName: item.aiPersona.name,
+          isAi: true,
+        });
+      }
       setPendingAiMembers((prev) => prev.filter((m) => m.aiPersonaId !== item.aiPersonaId));
       if (approve) {
         setRoomAiMembers((prev) =>

@@ -763,6 +763,34 @@ Deno.serve(async (req: Request) => {
       },
     });
 
+    try {
+      const pushUrl = `${supabaseUrl}/functions/v1/send-fcm-push`;
+      await fetch(pushUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          targetUserIds: [ownerUserId],
+          title: '内容安全处置警告',
+          body: warnMsg.slice(0, 400),
+          senderName: '万物阁安全中心',
+          type: 'moderation_warning',
+          openMailbox: true,
+          url: '/chat?mailbox=1',
+          tag: `mod-warn-${targetType}-${targetId}`,
+          data: {
+            targetType,
+            targetId,
+            severity: 'blocked',
+          },
+        }),
+      });
+    } catch {
+      // 推送失败不阻断审核主流程
+    }
+
     await persistTargetModeration(
       overallStatus,
       { ...updatedMeta, warnedAt: checkedAt },

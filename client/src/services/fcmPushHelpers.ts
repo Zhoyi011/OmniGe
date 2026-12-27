@@ -100,9 +100,13 @@ export function buildPushNavigationTarget(
     data.open_mailbox === '1' ||
     data.open_mailbox === 'true' ||
     msgType === 'friend_request' ||
+    msgType === 'friend_accepted' ||
     msgType === 'persona_review' ||
     msgType === 'persona_approved' ||
     msgType === 'persona_rejected' ||
+    msgType === 'persona_appeal' ||
+    msgType === 'moderation_warning' ||
+    msgType === 'room_join_rejected' ||
     msgType === 'report' ||
     msgType === 'system';
 
@@ -113,9 +117,11 @@ export function buildPushNavigationTarget(
     candidateUrl = `/music-pavilion/${encodeURIComponent(musicRoomId)}`;
   } else if (voiceRoomId) {
     candidateUrl = `/voice-room/${encodeURIComponent(voiceRoomId)}`;
-  } else if (dmPersonaId && (msgType.includes('dm') || msgType.includes('private') || !roomId)) {
+  } else if (msgType === 'room_join_request' && roomId) {
+    candidateUrl = `/room/${encodeURIComponent(roomId)}/pending`;
+  } else if (dmPersonaId && (msgType.includes('dm') || msgType.includes('private') || (!roomId && !openMailbox))) {
     candidateUrl = `/private-chat/${encodeURIComponent(dmPersonaId)}`;
-  } else if (roomId) {
+  } else if (roomId && !openMailbox) {
     candidateUrl = `/chat/${encodeURIComponent(roomId)}`;
   }
 
@@ -301,6 +307,14 @@ export interface RoomPushPayloadInput {
   audioDuration?: number | null;
   isEmoji?: boolean;
   isPat?: boolean;
+  /** 仅用于在客户端本地拦截与账号用户名/邮箱完全一致的展示名，绝不会随请求发送。 */
+  blockedAccountNames?: Array<string | null | undefined>;
+}
+
+const PUSH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isEmailLikePushLabel(value: string): boolean {
+  return PUSH_EMAIL_PATTERN.test(value.trim());
 }
 
 export function sanitizePushText(raw: unknown, fallback = ''): string {
@@ -309,6 +323,69 @@ export function sanitizePushText(raw: unknown, fallback = ''): string {
   if (!trimmed) return fallback;
   const lower = trimmed.toLowerCase();
   return lower === 'null' || lower === 'undefined' ? fallback : trimmed;
+}
+
+/**
+ * 清洗推送展示名：剔除 null/undefined、邮箱地址及与账号名/用户名完全一致的敏感值。
+ */
+export function sanitizePushSenderName(
+  raw: unknown,
+  fallback: string,
+  blockedAccountNames?: Array<string | null | undefined>
+): string {
+  const cleaned = sanitizePushText(raw);
+  if (!cleaned) return fallback;
+  if (isEmailLikePushLabel(cleaned)) return fallback;
+  if (Array.isArray(blockedAccountNames) && blockedAccountNames.length > 0) {
+    const normalized = cleaned.toLowerCase();
+    for (const candidate of blockedAccountNames) {
+      const blocked = sanitizePushText(candidate).toLowerCase();
+      if (blocked && normalized === blocked) {
+        return fallback;
+      }
+    }
+  }
+  return cleaned;
+}
+
+export interface SafeRoomPushSenderNameInput {
+  isAiReply?: boolean;
+  aiPersonaName?: string | null;
+  personaName?: string | null;
+  personaDisplayName?: string | null;
+  formattedPersonaName?: string | null;
+  blockedAccountNames?: Array<string | null | undefined>;
+  fallback?: string;
+}
+
+/**
+ * 解析群聊推送发送者展示名：
+ * 严格仅使用角色名/AI 名，绝不回退到账号 username、user_metadata.display_name 或 profiles.username。
+ */
+export function resolveSafeRoomPushSenderName(
+  input: SafeRoomPushSenderNameInput
+): string {
+  const safeFallback = sanitizePushText(input.fallback, input.isAiReply ? 'AI 伙伴' : '群成员') || (input.isAiReply ? 'AI 伙伴' : '群成员');
+  const candidates = input.isAiReply
+    ? [
+        input.aiPersonaName,
+        input.personaDisplayName,
+        input.personaName,
+        input.formattedPersonaName,
+      ]
+    : [
+        input.formattedPersonaName,
+        input.personaDisplayName,
+        input.personaName,
+      ];
+
+  for (const candidate of candidates) {
+    const cleaned = sanitizePushSenderName(candidate, '', input.blockedAccountNames);
+    if (cleaned) {
+      return cleaned.slice(0, 48);
+    }
+  }
+  return safeFallback;
 }
 
 export interface RoomPushRequestBody {
@@ -334,10 +411,14 @@ export function buildRoomPushRequestBody(
   const cleanRoomId = input.roomId.trim();
   const title = sanitizePushText(input.roomName, '万物阁群聊').slice(0, 120) || '万物阁群聊';
 
-  const rawSender = sanitizePushText(input.senderName).slice(0, 48);
+  const rawSender = sanitizePushSenderName(
+    input.senderName,
+    '',
+    input.blockedAccountNames
+  ).slice(0, 48);
   const senderLabel = rawSender || '群成员';
   const cleanContent = sanitizePushText(input.content);
-  const msgType = sanitizePushText(input.messageType, 'text').toLowerCase() || 'text';
+  const msgType = sanitizePushText(input.messageType, input.isPat ? 'pat' : 'text').toLowerCase() || (input.isPat ? 'pat' : 'text');
 
   let preview = cleanContent;
   if (input.isAudio) {
@@ -362,9 +443,12 @@ export function buildRoomPushRequestBody(
     preview = '发来一条新消息';
   }
 
+  const isFullPatSentence = Boolean(input.isPat && preview && preview !== '[拍了拍]');
   let composedBody = preview;
-  if (input.isPat && !rawSender) {
+  if (isFullPatSentence) {
     composedBody = preview;
+  } else if (input.isPat) {
+    composedBody = rawSender ? `${senderLabel} ${preview}` : preview;
   } else if (input.isAction) {
     composedBody = `${senderLabel} ${preview}`;
   } else {
@@ -392,7 +476,7 @@ export function buildRoomPushRequestBody(
     url: `/chat/${encodeURIComponent(cleanRoomId)}`,
     tag: `room-${cleanRoomId}`,
     data: {
-      messageType: msgType || 'text',
+      messageType: input.isPat ? 'pat' : msgType || 'text',
       senderName: senderLabel,
     },
   };
@@ -498,5 +582,245 @@ export function extractPushFailureSummary(data: unknown): string | null {
   }
   return null;
 }
+
+export interface GenericFcmPushRequestBody {
+  targetUserIds: string[];
+  title: string;
+  body: string;
+  senderName: string;
+  type: string;
+  url: string;
+  tag: string;
+  openMailbox?: boolean;
+  roomId?: string;
+  senderPersonaId?: string;
+  targetPersonaId?: string;
+  messageId?: string;
+  data?: Record<string, string>;
+}
+
+/**
+ * 构造角色私聊（DM）FCM 离线推送请求体。
+ */
+export function buildDmPushRequestBody(input: {
+  targetUserId: string;
+  senderPersonaId: string;
+  targetPersonaId?: string | null;
+  senderName?: string | null;
+  messageId?: string | null;
+  content?: string | null;
+  isAction?: boolean;
+  isAudio?: boolean;
+  audioDuration?: number | null;
+  isEmoji?: boolean;
+}): GenericFcmPushRequestBody {
+  const senderLabel = sanitizePushSenderName(input.senderName, '好友角色').slice(0, 48) || '好友角色';
+  const cleanContent = sanitizePushText(input.content);
+  let preview = cleanContent;
+  if (input.isAudio) {
+    const dur =
+      typeof input.audioDuration === 'number' &&
+      Number.isFinite(input.audioDuration) &&
+      input.audioDuration > 0
+        ? ` ${Math.round(input.audioDuration)}″`
+        : '';
+    preview = `[语音消息${dur}]`;
+  } else if (input.isEmoji) {
+    preview = '[表情包]';
+  } else if (!preview) {
+    preview = '发来一条私聊消息';
+  }
+
+  const body = (input.isAction ? `${senderLabel} ${preview}` : preview).slice(0, 400);
+  const cleanSenderId = input.senderPersonaId.trim();
+  const cleanTargetPersonaId = isValidPushUuid(input.targetPersonaId)
+    ? input.targetPersonaId.trim()
+    : undefined;
+  const cleanMessageId =
+    typeof input.messageId === 'string' && input.messageId.trim()
+      ? input.messageId.trim().slice(0, 128)
+      : undefined;
+
+  return {
+    targetUserIds: [input.targetUserId.trim()],
+    title: `${senderLabel} 发来私聊消息`.slice(0, 120),
+    body,
+    senderName: senderLabel,
+    type: 'dm',
+    url: `/private-chat/${encodeURIComponent(cleanSenderId)}`,
+    tag: `dm-${cleanSenderId}`,
+    openMailbox: false,
+    senderPersonaId: cleanSenderId,
+    ...(cleanTargetPersonaId ? { targetPersonaId: cleanTargetPersonaId } : {}),
+    ...(cleanMessageId ? { messageId: cleanMessageId } : {}),
+    data: {
+      senderName: senderLabel,
+      senderPersonaId: cleanSenderId,
+      ...(cleanTargetPersonaId ? { targetPersonaId: cleanTargetPersonaId } : {}),
+    },
+  };
+}
+
+/**
+ * 构造好友申请 / 好友通过 FCM 推送请求体。
+ */
+export function buildFriendEventPushRequestBody(input: {
+  event: 'friend_request' | 'friend_accepted';
+  targetUserId: string;
+  senderPersonaId: string;
+  targetPersonaId: string;
+  senderName?: string | null;
+  targetPersonaName?: string | null;
+  requestMessage?: string | null;
+  friendshipId?: string | null;
+}): GenericFcmPushRequestBody {
+  const fromName = sanitizePushSenderName(input.senderName, '旅人').slice(0, 40) || '旅人';
+  const toName = sanitizePushSenderName(input.targetPersonaName, '你的角色').slice(0, 40) || '你的角色';
+  const cleanNote = sanitizePushText(input.requestMessage).slice(0, 160);
+  const isRequest = input.event === 'friend_request';
+
+  const title = isRequest ? '收到新的好友申请' : '好友申请已通过';
+  const body = isRequest
+    ? `【${fromName}】申请添加【${toName}】为好友${cleanNote ? `：${cleanNote}` : ''}`.slice(0, 400)
+    : `【${fromName}】已同意【${toName}】的好友申请，快去私聊打个招呼吧 ✨`.slice(0, 400);
+
+  return {
+    targetUserIds: [input.targetUserId.trim()],
+    title,
+    body,
+    senderName: fromName,
+    type: input.event,
+    url: '/chat?mailbox=1',
+    tag: `friend-${input.friendshipId || input.senderPersonaId}`,
+    openMailbox: true,
+    senderPersonaId: input.senderPersonaId.trim(),
+    targetPersonaId: input.targetPersonaId.trim(),
+    ...(input.friendshipId ? { messageId: input.friendshipId.trim().slice(0, 128) } : {}),
+    data: {
+      event: input.event,
+      senderName: fromName,
+    },
+  };
+}
+
+/**
+ * 构造角色审核 / 角色申诉审核结果 FCM 推送请求体。
+ */
+export function buildPersonaReviewPushRequestBody(input: {
+  event: 'persona_approved' | 'persona_rejected' | 'persona_appeal';
+  targetUserId: string;
+  personaId?: string | null;
+  personaName?: string | null;
+  decision?: 'approved' | 'rejected';
+  comment?: string | null;
+  referenceId?: string | null;
+}): GenericFcmPushRequestBody {
+  const name = sanitizePushText(input.personaName, '角色').slice(0, 48) || '角色';
+  const cleanComment = sanitizePushText(input.comment).slice(0, 200);
+  const isAppeal = input.event === 'persona_appeal';
+  const approved = isAppeal ? input.decision === 'approved' : input.event === 'persona_approved';
+
+  const title = isAppeal
+    ? approved
+      ? '角色申诉已通过'
+      : '角色申诉未通过'
+    : approved
+      ? '角色审核已通过'
+      : '角色审核未通过';
+  const body = isAppeal
+    ? `你对角色「${name}」提交的申诉${approved ? '已通过审核，资料已同步。' : '暂未通过审核。'}${cleanComment ? ` 备注：${cleanComment}` : ''}`.slice(0, 400)
+    : `你提交的角色「${name}」${approved ? '已通过审核，现可切换出场。' : '暂未通过审核。'}${cleanComment ? ` ${approved ? '审核备注' : '原因'}：${cleanComment}` : ''}`.slice(0, 400);
+
+  return {
+    targetUserIds: [input.targetUserId.trim()],
+    title,
+    body,
+    senderName: '万物阁审核台',
+    type: input.event,
+    url: '/chat?mailbox=1',
+    tag: `persona-review-${input.referenceId || input.personaId || 'notice'}`,
+    openMailbox: true,
+    ...(isValidPushUuid(input.personaId) ? { targetPersonaId: input.personaId.trim() } : {}),
+    ...(input.referenceId ? { messageId: input.referenceId.trim().slice(0, 128) } : {}),
+  };
+}
+
+/**
+ * 构造系统公告/广播通知 FCM 推送请求体（单批 <= 20 目标用户）。
+ */
+export function buildSystemNotificationPushRequestBody(input: {
+  targetUserIds: string[];
+  title: string;
+  content: string;
+  tag?: string;
+}): GenericFcmPushRequestBody {
+  const cleanTitle = sanitizePushText(input.title, '万物阁系统通知').slice(0, 120) || '万物阁系统通知';
+  const cleanContent = sanitizePushText(input.content, '点击查看最新系统通知').slice(0, 400) || '点击查看最新系统通知';
+
+  return {
+    targetUserIds: input.targetUserIds,
+    title: cleanTitle,
+    body: cleanContent,
+    senderName: '万物阁系统通知',
+    type: 'system',
+    url: '/chat?mailbox=1',
+    tag: (input.tag || `system-${Date.now().toString(36)}`).slice(0, 120),
+    openMailbox: true,
+  };
+}
+
+/**
+ * 构造群入群申请与审批结果 FCM 推送请求体。
+ */
+export function buildRoomJoinPushRequestBody(input: {
+  event: 'room_join_request' | 'room_join_approved' | 'room_join_rejected';
+  targetUserIds: string[];
+  roomId: string;
+  roomName?: string | null;
+  applicantName?: string | null;
+  isAi?: boolean;
+  applicationMessage?: string | null;
+}): GenericFcmPushRequestBody {
+  const cleanRoomId = input.roomId.trim();
+  const roomLabel = sanitizePushText(input.roomName, '万物阁群聊').slice(0, 60) || '万物阁群聊';
+  const actorLabel = sanitizePushSenderName(input.applicantName, input.isAi ? 'AI 角色' : '新角色').slice(0, 48);
+  const note = sanitizePushText(input.applicationMessage).slice(0, 160);
+
+  if (input.event === 'room_join_request') {
+    return {
+      targetUserIds: input.targetUserIds,
+      title: `「${roomLabel}」收到新入群申请`.slice(0, 120),
+      body: `${actorLabel} 申请${input.isAi ? '作为 AI 成员' : ''}加入群聊${note ? `：${note}` : ''}`.slice(0, 400),
+      senderName: actorLabel,
+      type: 'room_join_request',
+      roomId: cleanRoomId,
+      url: `/room/${encodeURIComponent(cleanRoomId)}/pending`,
+      tag: `room-join-${cleanRoomId}`,
+      openMailbox: false,
+      data: {
+        isAi: input.isAi ? '1' : '0',
+      },
+    };
+  }
+
+  const approved = input.event === 'room_join_approved';
+  return {
+    targetUserIds: input.targetUserIds,
+    title: approved ? `入群申请已通过` : `入群申请未通过`,
+    body: approved
+      ? `「${actorLabel}」已获批加入群聊「${roomLabel}」，点击进入聊天。`.slice(0, 400)
+      : `「${actorLabel}」加入群聊「${roomLabel}」的申请已被拒绝。`.slice(0, 400),
+    senderName: roomLabel,
+    type: input.event,
+    roomId: cleanRoomId,
+    url: approved ? `/chat/${encodeURIComponent(cleanRoomId)}` : '/chat?mailbox=1',
+    tag: `room-join-result-${cleanRoomId}`,
+    openMailbox: !approved,
+    data: {
+      isAi: input.isAi ? '1' : '0',
+    },
+  };
+}
+
 
 

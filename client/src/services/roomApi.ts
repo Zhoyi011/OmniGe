@@ -27,6 +27,7 @@ import {
   extractPushFailureSummary,
   extractRoomPushTargetUserIds,
   isValidPushUuid,
+  resolveSafeRoomPushSenderName,
 } from './fcmPushHelpers';
 import type { Persona } from './api';
 
@@ -277,6 +278,7 @@ export async function dispatchGroupMessageFcmPush(params: {
   audioDuration?: number;
   isEmoji?: boolean;
   isPat?: boolean;
+  blockedAccountNames?: Array<string | null | undefined>;
 }): Promise<void> {
   if (!isValidPushUuid(params.roomId) || !isValidPushUuid(params.senderUserId)) {
     return;
@@ -1123,71 +1125,63 @@ export const roomApi = {
       };
 
       void (async () => {
-        const metaAiName = sanitizePushName(options?.metadata?.aiPersonaName);
-        let resolvedSenderName = '';
+        const metaObj = user.user_metadata as Record<string, unknown> | undefined;
+        // 仅在本地用于拦截意外泄露的账号名/邮箱，绝不会发送到服务端或推送内容中
+        const blockedAccountNames: Array<string | null | undefined> = [
+          typeof metaObj?.username === 'string' ? metaObj.username : null,
+          typeof user.email === 'string' ? user.email : null,
+        ];
 
-        if (resolvedAiPersonaId) {
-          resolvedSenderName =
-            metaAiName ||
-            sanitizePushName(msg.personaId?.displayName) ||
-            sanitizePushName(msg.personaId?.name) ||
-            'AI 伙伴';
-        } else if (resolvedSpeakMode === 'self') {
-          const metaObj = user.user_metadata as Record<string, unknown> | undefined;
-          resolvedSenderName =
-            sanitizePushName(metaObj?.display_name) ||
-            sanitizePushName(metaObj?.username) ||
-            sanitizePushName(metaObj?.name) ||
-            '';
-          if (!resolvedSenderName) {
-            try {
-              const { data: prof } = await supabase
-                .from('profiles')
-                .select('display_name, username')
-                .eq('id', user.id)
-                .maybeSingle();
-              resolvedSenderName =
-                sanitizePushName(prof?.display_name) || sanitizePushName(prof?.username) || '';
-            } catch {
-              // ignore profile lookup failure
-            }
-          }
-          resolvedSenderName = resolvedSenderName || '群成员';
-        } else {
-          const cleanName = sanitizePushName(personaName) || sanitizePushName(msg.personaId?.name);
-          const cleanDisplayName =
-            sanitizePushName(personaDisplayName) || sanitizePushName(msg.personaId?.displayName);
-          if (cleanDisplayName || cleanName) {
-            resolvedSenderName = formatPersonaNameWithNumber(
-              {
-                name: cleanName || undefined,
-                displayName: cleanDisplayName || undefined,
-                category:
-                  typeof personaCategory === 'string'
-                    ? personaCategory
-                    : msg.personaId?.category,
-                roleMode:
-                  typeof personaRoleMode === 'string'
-                    ? personaRoleMode
-                    : msg.personaId?.roleMode,
-                aiOrigin:
-                  typeof personaAiOrigin === 'string'
-                    ? personaAiOrigin
-                    : personaAiOrigin === null
-                    ? null
-                    : msg.personaId?.aiOrigin,
-                instanceNumber:
-                  typeof personaInstanceNumber === 'number' ||
-                  typeof personaInstanceNumber === 'string'
-                    ? personaInstanceNumber
-                    : msg.personaId?.instanceNumber ?? null,
-              },
-              '群成员'
-            );
-          } else {
-            resolvedSenderName = '群成员';
-          }
-        }
+        const metaAiName = sanitizePushName(options?.metadata?.aiPersonaName);
+        const cleanPersonaName =
+          sanitizePushName(personaName) || sanitizePushName(msg.personaId?.name);
+        const cleanPersonaDisplayName =
+          sanitizePushName(personaDisplayName) || sanitizePushName(msg.personaId?.displayName);
+        const formattedPersonaName =
+          cleanPersonaDisplayName || cleanPersonaName
+            ? formatPersonaNameWithNumber(
+                {
+                  name: cleanPersonaName || undefined,
+                  displayName: cleanPersonaDisplayName || undefined,
+                  category:
+                    typeof personaCategory === 'string'
+                      ? personaCategory
+                      : msg.personaId?.category,
+                  roleMode:
+                    typeof personaRoleMode === 'string'
+                      ? personaRoleMode
+                      : msg.personaId?.roleMode,
+                  aiOrigin:
+                    typeof personaAiOrigin === 'string'
+                      ? personaAiOrigin
+                      : personaAiOrigin === null
+                      ? null
+                      : msg.personaId?.aiOrigin,
+                  instanceNumber:
+                    typeof personaInstanceNumber === 'number' ||
+                    typeof personaInstanceNumber === 'string'
+                      ? personaInstanceNumber
+                      : msg.personaId?.instanceNumber ?? null,
+                },
+                ''
+              )
+            : '';
+
+        const resolvedSenderName = resolveSafeRoomPushSenderName({
+          isAiReply: Boolean(resolvedAiPersonaId),
+          aiPersonaName: metaAiName,
+          personaDisplayName:
+            resolvedSpeakMode === 'self'
+              ? cleanPersonaDisplayName
+              : sanitizePushName(msg.personaId?.displayName) || cleanPersonaDisplayName,
+          personaName:
+            resolvedSpeakMode === 'self'
+              ? cleanPersonaName
+              : sanitizePushName(msg.personaId?.name) || cleanPersonaName,
+          formattedPersonaName,
+          blockedAccountNames,
+          fallback: resolvedAiPersonaId ? 'AI 伙伴' : '群成员',
+        });
 
         await dispatchGroupMessageFcmPush({
           roomId,
@@ -1196,12 +1190,13 @@ export const roomApi = {
           senderName: resolvedSenderName,
           messageId: msg._id,
           content: cleanContent,
-          messageType: options?.type || 'text',
+          messageType: options?.isPat ? 'pat' : options?.type || 'text',
           isAction: Boolean(options?.isAction),
           isAudio: Boolean(options?.isAudio),
           audioDuration: options?.audioDuration,
           isEmoji: Boolean(options?.isEmoji),
           isPat: Boolean(options?.isPat),
+          blockedAccountNames,
         });
       })();
     }

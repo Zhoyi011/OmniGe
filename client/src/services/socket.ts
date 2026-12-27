@@ -80,6 +80,7 @@ class SocketService {
     this.disconnectUserChannel();
     this.connectedUserId = userId;
 
+    let hasSubscribedOnce = false;
     const channel = supabase
       .channel(`user-events:${userId}`)
       .on(
@@ -92,6 +93,30 @@ class SocketService {
         },
         (payload) => {
           this.emit('notification', payload.new);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          this.emit('notification-updated', payload.new);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          this.emit('notification-deleted', payload.old);
         }
       )
       .on(
@@ -128,6 +153,18 @@ class SocketService {
       .on(
         'postgres_changes',
         {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'private_messages',
+          filter: `receiver_user_id=eq.${userId}`,
+        },
+        (payload) => {
+          this.emit('dm-inbox-updated', payload.new);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
           event: 'INSERT',
           schema: 'public',
           table: 'messages',
@@ -139,7 +176,14 @@ class SocketService {
           void this.hydrateAndEmitMessage(raw, 'background-room-message');
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          if (hasSubscribedOnce) {
+            this.emit('user-channel-resync');
+          }
+          hasSubscribedOnce = true;
+        }
+      });
 
     this.userChannel = channel;
     return channel;

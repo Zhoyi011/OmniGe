@@ -12,6 +12,7 @@ import {
 } from './moderationService';
 import { socketService } from './socket';
 import { recordClientLog } from './clientLogService';
+import { dispatchDmFcmPush, dispatchFriendEventFcmPush } from './fcmPushDispatch';
 import {
   classifyFriendErrorMessage,
   expandFriendshipPerspectives,
@@ -632,6 +633,39 @@ export const friendApi = {
 
     if (!rpcError) {
       const payload = (rpcData || {}) as Record<string, any>;
+      const targetUserId = targetPersona?.user_id ? String(targetPersona.user_id) : '';
+      if (
+        targetUserId &&
+        targetUserId !== userId &&
+        !payload.autoAccepted &&
+        !payload.alreadyPending &&
+        !payload.alreadyFriends &&
+        resolvedFromId
+      ) {
+        void (async () => {
+          let senderName = '';
+          try {
+            const { data: fromRow } = await supabase
+              .from('personas')
+              .select('display_name, name')
+              .eq('id', resolvedFromId)
+              .maybeSingle();
+            senderName = String(fromRow?.display_name || fromRow?.name || '').trim();
+          } catch {
+            // ignore name lookup failure
+          }
+          await dispatchFriendEventFcmPush({
+            event: 'friend_request',
+            targetUserId,
+            senderPersonaId: resolvedFromId,
+            targetPersonaId: cleanToId,
+            senderName: senderName || undefined,
+            targetPersonaName: String(targetPersona?.display_name || targetPersona?.name || '').trim() || undefined,
+            requestMessage: cleanMessage,
+            friendshipId: payload.friendshipId ? String(payload.friendshipId) : undefined,
+          });
+        })();
+      }
       return {
         success: true,
         data: {
@@ -730,12 +764,60 @@ export const friendApi = {
     requestId: string,
     action: 'accept' | 'reject' | 'cancel'
   ): Promise<ApiResponse<null>> => {
+    let acceptMeta: {
+      requesterUserId: string;
+      requesterPersonaId: string;
+      accepterPersonaId: string;
+      accepterName: string;
+      requesterName: string;
+    } | null = null;
+
+    if (action === 'accept') {
+      try {
+        const { data: reqRow } = await supabase
+          .from('friendships')
+          .select('id, persona_id, friend_persona_id')
+          .eq('id', requestId)
+          .maybeSingle();
+        if (reqRow?.persona_id && reqRow?.friend_persona_id) {
+          const { data: pairRows } = await supabase
+            .from('personas')
+            .select('id, user_id, name, display_name')
+            .in('id', [String(reqRow.persona_id), String(reqRow.friend_persona_id)]);
+          const fromP = (pairRows || []).find((p) => String(p.id) === String(reqRow.persona_id));
+          const toP = (pairRows || []).find((p) => String(p.id) === String(reqRow.friend_persona_id));
+          if (fromP?.user_id && toP?.user_id && String(fromP.user_id) !== String(toP.user_id)) {
+            acceptMeta = {
+              requesterUserId: String(fromP.user_id),
+              requesterPersonaId: String(fromP.id),
+              accepterPersonaId: String(toP.id),
+              accepterName: String(toP.display_name || toP.name || '').trim(),
+              requesterName: String(fromP.display_name || fromP.name || '').trim(),
+            };
+          }
+        }
+      } catch {
+        // ignore pre-fetch error
+      }
+    }
+
     const { data: rpcData, error: rpcError } = await supabase.rpc('rpc_respond_friend_request', {
       p_request_id: requestId,
       p_action: action,
     });
 
     if (!rpcError) {
+      if (action === 'accept' && acceptMeta) {
+        void dispatchFriendEventFcmPush({
+          event: 'friend_accepted',
+          targetUserId: acceptMeta.requesterUserId,
+          senderPersonaId: acceptMeta.accepterPersonaId,
+          targetPersonaId: acceptMeta.requesterPersonaId,
+          senderName: acceptMeta.accepterName || undefined,
+          targetPersonaName: acceptMeta.requesterName || undefined,
+          friendshipId: requestId,
+        });
+      }
       const payload = (rpcData || {}) as Record<string, any>;
       return {
         success: true,
@@ -1015,6 +1097,30 @@ export const friendApi = {
     const row = data as Record<string, any>;
     if (row?.sender_persona && typeof row.sender_persona === 'object') {
       socketService.cachePersonaSummary(row.sender_persona as Record<string, any>);
+    }
+
+    const receiverUserId =
+      typeof row?.receiver_user_id === 'string' ? row.receiver_user_id.trim() : '';
+    const senderUserId =
+      typeof row?.sender_user_id === 'string' ? row.sender_user_id.trim() : '';
+    if (receiverUserId && receiverUserId !== senderUserId) {
+      const sp = row?.sender_persona as Record<string, unknown> | undefined;
+      const senderLabel =
+        (typeof sp?.display_name === 'string' && sp.display_name.trim()) ||
+        (typeof sp?.name === 'string' && sp.name.trim()) ||
+        undefined;
+      void dispatchDmFcmPush({
+        targetUserId: receiverUserId,
+        senderPersonaId: params.senderPersonaId,
+        targetPersonaId: params.receiverPersonaId,
+        senderName: senderLabel,
+        messageId: row?.id ? String(row.id) : undefined,
+        content: params.content,
+        isAction: params.isAction,
+        isAudio: params.isAudio,
+        audioDuration: params.audioDuration,
+        isEmoji: params.isEmoji,
+      });
     }
 
     return mapDbPrivateMessage(row);

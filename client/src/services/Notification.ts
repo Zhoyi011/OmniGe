@@ -106,6 +106,13 @@ interface NativeChatNotificationFallbackBridge {
     id: number;
     title: string;
     body: string;
+    type?: string;
+    roomId?: string;
+    senderPersonaId?: string;
+    targetPersonaId?: string;
+    senderName?: string;
+    tag?: string;
+    isPat?: boolean;
     group?: string;
     url?: string;
     openMailbox?: boolean;
@@ -634,10 +641,23 @@ class NotificationService {
       //    确保在 App 前台停留于其他页面或后台时也能弹出 Android 横幅通知
       if (fallback?.showChatNotification) {
         try {
+          const dataRec =
+            options?.data && typeof options.data === 'object'
+              ? (options.data as Record<string, unknown>)
+              : {};
           const res = await fallback.showChatNotification({
             id: notifId,
             title: safeTitle,
             body: safeBody,
+            type: typeof dataRec.type === 'string' ? dataRec.type : undefined,
+            roomId: typeof dataRec.roomId === 'string' ? dataRec.roomId : undefined,
+            senderPersonaId:
+              typeof dataRec.senderPersonaId === 'string' ? dataRec.senderPersonaId : undefined,
+            targetPersonaId:
+              typeof dataRec.targetPersonaId === 'string' ? dataRec.targetPersonaId : undefined,
+            senderName: typeof dataRec.senderName === 'string' ? dataRec.senderName : undefined,
+            isPat: Boolean(dataRec.isPat),
+            tag: options?.tag,
             group: options?.group || options?.tag,
             url: target.url,
             openMailbox: target.openMailbox,
@@ -765,6 +785,7 @@ class NotificationService {
     content: string;
     avatar?: string;
     messageId?: string;
+    isPat?: boolean;
   }): Promise<boolean> {
     if (params.messageId && !this.shownMessageDeduper.shouldProcess(`room:${params.messageId}`)) {
       return false;
@@ -779,7 +800,10 @@ class NotificationService {
       url: payload.url,
       silentAlert: false,
       data: {
+        type: 'room',
         roomId: params.roomId,
+        senderName: params.senderName,
+        isPat: Boolean(params.isPat),
         messageId: params.messageId,
       },
     });
@@ -805,6 +829,9 @@ class NotificationService {
       url: payload.url,
       silentAlert: false,
       data: {
+        type: 'dm',
+        senderPersonaId: params.senderPersonaId,
+        senderName: params.senderName,
         messageId: params.messageId,
       },
     });

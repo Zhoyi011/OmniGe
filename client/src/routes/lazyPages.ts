@@ -68,6 +68,9 @@ export const LazyP2PIncomingFeedOverlay = createLazyWithRetry(() =>
 export const LazyMailboxModal = createLazyWithRetry(() =>
   import('../components/common/MailboxModal').then((m) => ({ default: m.MailboxModal }))
 ).Component;
+export const LazyMiniChatDock = createLazyWithRetry(() =>
+  import('../components/common/MiniChatDock').then((m) => ({ default: m.MiniChatDock }))
+).Component;
 export const LazyAddFriendModal = createLazyWithRetry(() => import('../components/friends/AddFriendModal')).Component;
 export const LazyFriendList = createLazyWithRetry(() => import('../components/friends/FriendList')).Component;
 export const LazyFriendRequests = createLazyWithRetry(() => import('../components/friends/FriendRequests')).Component;

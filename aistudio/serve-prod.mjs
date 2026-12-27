@@ -89,14 +89,146 @@ function sendFile(req, res, filePath, urlPath, statusCode = 200) {
   stream.pipe(res);
 }
 
-const server = http.createServer((req, res) => {
-  const method = req.method || 'GET';
-  if (method !== 'GET' && method !== 'HEAD') {
-    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Method Not Allowed');
+const AI_PROXY_ROUTE = '/api/supabase-functions/ai-proxy';
+const MAX_PROXY_BODY_BYTES = 2 * 1024 * 1024;
+const PROXY_TIMEOUT_MS = 55_000;
+const FORWARDED_REQ_HEADERS = [
+  'authorization',
+  'apikey',
+  'content-type',
+  'x-client-info',
+  'x-supabase-api-version',
+];
+const FORWARDED_RES_HEADERS = ['content-type', 'retry-after'];
+
+function readEnvFileValue(filePath, key) {
+  if (!fs.existsSync(filePath)) return '';
+  try {
+    const lines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+      if (line.slice(0, eqIdx).trim() !== key) continue;
+      let val = line.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      return val.trim();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function resolveAiProxyUpstreamUrl() {
+  const raw = (
+    process.env.VITE_SUPABASE_URL ||
+    readEnvFileValue(path.join(rootDir, '.env'), 'VITE_SUPABASE_URL') ||
+    readEnvFileValue(path.join(rootDir, 'client', '.env'), 'VITE_SUPABASE_URL') ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return null;
+    return `${parsed.origin}/functions/v1/ai-proxy`;
+  } catch {
+    return null;
+  }
+}
+
+const AI_PROXY_UPSTREAM_URL = resolveAiProxyUpstreamUrl();
+
+function readRequestBodyLimited(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+async function handleAiProxyRelay(req, res) {
+  if (!AI_PROXY_UPSTREAM_URL) {
+    res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: 'Upstream AI proxy URL is not configured' }));
+    return;
+  }
+  let bodyBuffer;
+  try {
+    bodyBuffer = await readRequestBodyLimited(req, MAX_PROXY_BODY_BYTES);
+  } catch (err) {
+    const tooLarge = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE';
+    res.writeHead(tooLarge ? 413 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: tooLarge ? 'Request body too large' : 'Invalid request body' }));
     return;
   }
 
+  const upstreamHeaders = {};
+  for (const name of FORWARDED_REQ_HEADERS) {
+    const val = req.headers[name];
+    if (typeof val === 'string' && val.trim()) {
+      upstreamHeaders[name] = val;
+    }
+  }
+
+  try {
+    const upstreamRes = await fetch(AI_PROXY_UPSTREAM_URL, {
+      method: 'POST',
+      headers: upstreamHeaders,
+      body: bodyBuffer,
+      signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
+    });
+    const outHeaders = { 'Cache-Control': 'no-store' };
+    for (const name of FORWARDED_RES_HEADERS) {
+      const val = upstreamRes.headers.get(name);
+      if (val) outHeaders[name] = val;
+    }
+    if (!outHeaders['content-type']) {
+      outHeaders['content-type'] = 'application/json; charset=utf-8';
+    }
+    const payload = Buffer.from(await upstreamRes.arrayBuffer());
+    res.writeHead(upstreamRes.status, outHeaders);
+    res.end(payload);
+  } catch (err) {
+    const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    res.writeHead(isTimeout ? 504 : 502, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        error: isTimeout ? 'Upstream AI proxy timeout' : 'Failed to reach upstream AI proxy',
+      })
+    );
+  }
+}
+
+const server = http.createServer((req, res) => {
+  const method = req.method || 'GET';
   let pathname = '/';
   try {
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -104,6 +236,22 @@ const server = http.createServer((req, res) => {
   } catch {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Bad Request');
+    return;
+  }
+
+  if (pathname === AI_PROXY_ROUTE) {
+    if (method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+      return;
+    }
+    void handleAiProxyRelay(req, res);
+    return;
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
     return;
   }
 

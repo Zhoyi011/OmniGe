@@ -48,6 +48,7 @@ import {
   type UpdateCheckResult,
 } from '../../services/appUpdateService';
 import { supabase } from '../../lib/supabase';
+import { dispatchSystemBroadcastFcmPush } from '../../services/fcmPushDispatch';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 import {
@@ -682,14 +683,27 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     setBroadcasting(true);
     try {
       const targetUsers = allUsersCache.length > 0 ? allUsersCache : await adminApi.getUsers();
+      const cleanTitle = broadcastTitle.trim();
+      const cleanContent = broadcastContent.trim();
       const rows = targetUsers.map((u) => ({
         user_id: u._id,
         type: 'system',
-        message: `【${broadcastTitle.trim()}】${broadcastContent.trim()}`,
+        title: cleanTitle,
+        message: cleanContent,
+        content: cleanContent,
+        metadata: {
+          broadcast: true,
+          senderName: '万物阁官方',
+        },
       }));
       if (rows.length > 0) {
         const { error } = await supabase.from('notifications').insert(rows);
         if (error) throw error;
+        void dispatchSystemBroadcastFcmPush({
+          targetUserIds: targetUsers.map((u) => u._id),
+          title: broadcastTitle.trim(),
+          content: broadcastContent.trim(),
+        });
       }
       toast.success(`全站广播已推送给 ${rows.length} 位用户`);
       setBroadcastTitle('');

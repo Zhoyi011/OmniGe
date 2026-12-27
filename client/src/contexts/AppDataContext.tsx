@@ -53,6 +53,7 @@ import {
   writeUnreadMentionsMap,
 } from '../utils/mentionHelper';
 import { APP_RESUME_EVENT } from '../services/authLifecycleService';
+import { emitRealtimeMailToast } from '../utils/mailboxToast';
 
 export type { Room, Persona, User, Message };
 
@@ -82,9 +83,12 @@ export interface Friend {
 export interface Notification {
   _id: string;
   type: string;
+  title?: string;
   message: string;
+  content?: string;
   read: boolean;
   createdAt: string;
+  metadata?: Record<string, unknown>;
   [key: string]: any;
 }
 
@@ -141,8 +145,8 @@ export interface AppDataContextType extends AppData {
   setFriendRequests: React.Dispatch<React.SetStateAction<FriendRequest[]>>;
   setCurrentPersona: React.Dispatch<React.SetStateAction<Persona | null>>;
   setPersonas: React.Dispatch<React.SetStateAction<Persona[]>>;
-  markNotificationRead: (id: string) => void;
-  markAllNotificationsRead: () => void;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
   deleteNotification: (id: string) => Promise<void>;
   deleteReadNotifications: () => Promise<void>;
   deleteAllNotifications: () => Promise<void>;
@@ -338,6 +342,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   );
   const roomsRef = React.useRef<Room[]>(initialBootstrap.rooms);
   const pendingRoomsRef = React.useRef<Room[]>(initialBootstrap.pendingRooms);
+  const refreshNotificationsRef = React.useRef<() => Promise<void>>(async () => {});
+  const refreshFriendsRef = React.useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     userInfoRef.current = userInfo;
@@ -709,28 +715,55 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   }, [authSession?.user?.id]);
 
   const refreshNotifications = useCallback(async () => {
-    if (!isSupabaseConfigured || !authSession?.user?.id) {
+    const uid = authSession?.user?.id || currentUserIdRef.current;
+    if (!isSupabaseConfigured || !uid) {
       setNotifications([]);
       return;
     }
-    const { data } = await supabase
+    let { data, error } = await supabase
       .from('notifications')
-      .select('id,type,message,is_read,created_at,metadata')
-      .eq('user_id', authSession.user.id)
+      .select('id,type,title,message,content,is_read,created_at,metadata')
+      .eq('user_id', uid)
       .order('created_at', { ascending: false })
-      .limit(50);
+      .limit(120);
+
+    if (error) {
+      const retry = await supabase
+        .from('notifications')
+        .select('id,type,message,is_read,created_at,metadata')
+        .eq('user_id', uid)
+        .order('created_at', { ascending: false })
+        .limit(120);
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
+
+    if (error) {
+      console.warn('[AppDataContext] refreshNotifications failed:', error.message);
+      return;
+    }
 
     const list: Notification[] = (data || []).map((row: any) => ({
       _id: String(row.id),
       type: String(row.type || 'system'),
-      message: String(row.message || ''),
+      title: typeof row.title === 'string' && row.title.trim() ? row.title.trim() : undefined,
+      message: String(row.message || row.content || ''),
+      content: typeof row.content === 'string' ? row.content : undefined,
       read: Boolean(row.is_read),
       createdAt: String(row.created_at),
-      metadata: row.metadata || {},
+      metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
     }));
     setNotifications(list);
     setUnreadTotal(list.filter((n) => !n.read).length);
   }, [authSession?.user?.id]);
+
+  useEffect(() => {
+    refreshNotificationsRef.current = refreshNotifications;
+  }, [refreshNotifications]);
+
+  useEffect(() => {
+    refreshFriendsRef.current = refreshFriends;
+  }, [refreshFriends]);
 
   const syncUserFromSession = useCallback(
     async (session: Session | null, options?: { forceFullSync?: boolean }) => {
@@ -858,23 +891,40 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
           refreshPersonas(uid, mappedUser.activePersonaId || null),
           refreshRooms(uid),
           statsApi.getMyStats().then(setUserStats).catch(() => setUserStats(null)),
-          supabase
-            .from('notifications')
-            .select('id,type,message,is_read,created_at')
-            .eq('user_id', uid)
-            .order('created_at', { ascending: false })
-            .limit(50)
-            .then(({ data }) => {
-              const list = (data || []).map((row: any) => ({
-                _id: String(row.id),
-                type: String(row.type || 'system'),
-                message: String(row.message || ''),
-                read: Boolean(row.is_read),
-                createdAt: String(row.created_at),
-              }));
-              setNotifications(list);
-              setUnreadTotal(list.filter((n) => !n.read).length);
-            }),
+          (async () => {
+            let { data, error } = await supabase
+              .from('notifications')
+              .select('id,type,title,message,content,is_read,created_at,metadata')
+              .eq('user_id', uid)
+              .order('created_at', { ascending: false })
+              .limit(120);
+            if (error) {
+              const retry = await supabase
+                .from('notifications')
+                .select('id,type,message,is_read,created_at,metadata')
+                .eq('user_id', uid)
+                .order('created_at', { ascending: false })
+                .limit(120);
+              data = retry.data as typeof data;
+              error = retry.error;
+            }
+            if (error) {
+              console.warn('[AppDataContext] initial notifications fetch failed:', error.message);
+              return;
+            }
+            const list: Notification[] = (data || []).map((row: any) => ({
+              _id: String(row.id),
+              type: String(row.type || 'system'),
+              title: typeof row.title === 'string' && row.title.trim() ? row.title.trim() : undefined,
+              message: String(row.message || row.content || ''),
+              content: typeof row.content === 'string' ? row.content : undefined,
+              read: Boolean(row.is_read),
+              createdAt: String(row.created_at),
+              metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+            }));
+            setNotifications(list);
+            setUnreadTotal(list.filter((n) => !n.read).length);
+          })(),
           supabase
             .from('transactions')
             .select('id,type,amount,description,created_at')
@@ -1002,7 +1052,16 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     };
 
-    const handleRefreshEvent = () => {
+    const handleRefreshEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string }>)?.detail;
+      if (detail?.type === 'notifications') {
+        void refreshNotificationsRef.current();
+        return;
+      }
+      if (detail?.type === 'friends') {
+        void refreshFriendsRef.current();
+        return;
+      }
       void refreshUserInfo();
     };
 
@@ -1157,6 +1216,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             content: previewText,
             avatar: rawMsg.personaId?.avatar || undefined,
             messageId: msgId,
+            isPat: Boolean(rawMsg.isPat),
           })
           .then((shown) => {
             if (!shown) {
@@ -1211,25 +1271,90 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       const mappedNotif: Notification = {
         _id: notifId,
         type: String(row.type || 'system'),
-        message: String(row.message || ''),
+        title: typeof row.title === 'string' && row.title.trim() ? row.title.trim() : undefined,
+        message: String(row.message || row.content || ''),
+        content: typeof row.content === 'string' ? row.content : undefined,
         read: Boolean(row.is_read),
         createdAt: String(row.created_at || new Date().toISOString()),
-        metadata: row.metadata || {},
+        metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
       };
 
-      setNotifications((prev) => [mappedNotif, ...prev]);
-      if (!mappedNotif.read) {
+      let isNewlyInserted = false;
+      setNotifications((prev) => {
+        if (prev.some((n) => n._id === notifId)) return prev;
+        isNewlyInserted = true;
+        return [mappedNotif, ...prev];
+      });
+      if (!mappedNotif.read && isNewlyInserted) {
         setUnreadTotal((prev) => prev + 1);
+        emitRealtimeMailToast({
+          id: notifId,
+          type: mappedNotif.type,
+          title: mappedNotif.title,
+          message: mappedNotif.message,
+          content: mappedNotif.content,
+          metadata: mappedNotif.metadata,
+        });
         void notificationService.notifySystemNotice({
           id: notifId,
           type: mappedNotif.type,
-          title: typeof row.title === 'string' ? row.title : undefined,
+          title: mappedNotif.title,
           message: mappedNotif.message,
         });
       }
     };
 
+    const handleRealtimeNotifUpdated = (row: any) => {
+      if (!row?.id) return;
+      const notifId = String(row.id);
+      setNotifications((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          if (n._id !== notifId) return n;
+          changed = true;
+          return {
+            ...n,
+            type: row.type ? String(row.type) : n.type,
+            title:
+              typeof row.title === 'string' && row.title.trim() ? row.title.trim() : n.title,
+            message:
+              row.message !== undefined || row.content !== undefined
+                ? String(row.message || row.content || '')
+                : n.message,
+            content: typeof row.content === 'string' ? row.content : n.content,
+            read: row.is_read !== undefined ? Boolean(row.is_read) : n.read,
+            metadata:
+              row.metadata && typeof row.metadata === 'object' ? row.metadata : n.metadata,
+          };
+        });
+        if (changed) {
+          setUnreadTotal(next.filter((n) => !n.read).length);
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    const handleRealtimeNotifDeleted = (row: any) => {
+      if (!row?.id) return;
+      const notifId = String(row.id);
+      setNotifications((prev) => {
+        const next = prev.filter((n) => n._id !== notifId);
+        if (next.length !== prev.length) {
+          setUnreadTotal(next.filter((n) => !n.read).length);
+          return next;
+        }
+        return prev;
+      });
+    };
+
+    const handleUserChannelResync = () => {
+      void refreshNotificationsRef.current();
+    };
+
     socketService.on('notification', handleRealtimeNotif);
+    socketService.on('notification-updated', handleRealtimeNotifUpdated);
+    socketService.on('notification-deleted', handleRealtimeNotifDeleted);
+    socketService.on('user-channel-resync', handleUserChannelResync);
     socketService.on('new-message', handleRealtimeNewMessage);
     socketService.on('background-room-message', handleBackgroundRoomMessage);
     window.addEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
@@ -1244,6 +1369,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('refreshData', handleRefreshEvent);
       socketService.off('notification', handleRealtimeNotif);
+      socketService.off('notification-updated', handleRealtimeNotifUpdated);
+      socketService.off('notification-deleted', handleRealtimeNotifDeleted);
+      socketService.off('user-channel-resync', handleUserChannelResync);
       socketService.off('new-message', handleRealtimeNewMessage);
       socketService.off('background-room-message', handleBackgroundRoomMessage);
       window.removeEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
@@ -1279,50 +1407,127 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   );
 
   const markNotificationRead = useCallback(
-    (id: string) => {
-      setNotifications((prev) => prev.map((n) => (n._id === id ? { ...n, read: true } : n)));
-      if (isSupabaseConfigured && authSession?.user?.id) {
-        void supabase.from('notifications').update({ is_read: true }).eq('id', id);
+    async (id: string) => {
+      const uid = authSession?.user?.id || currentUserIdRef.current;
+      let prevSnapshot: Notification[] | null = null;
+      setNotifications((prev) => {
+        prevSnapshot = prev;
+        const next = prev.map((n) => (n._id === id ? { ...n, read: true } : n));
+        setUnreadTotal(next.filter((n) => !n.read).length);
+        return next;
+      });
+      if (isSupabaseConfigured && uid) {
+        const { error } = await supabase
+          .from('notifications')
+          .update({ is_read: true })
+          .eq('id', id)
+          .eq('user_id', uid);
+        if (error) {
+          if (prevSnapshot) {
+            setNotifications(prevSnapshot);
+            setUnreadTotal(prevSnapshot.filter((n) => !n.read).length);
+          }
+          throw error;
+        }
       }
     },
     [authSession?.user?.id]
   );
 
-  const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  const markAllNotificationsRead = useCallback(async () => {
+    const uid = authSession?.user?.id || currentUserIdRef.current;
+    let prevSnapshot: Notification[] | null = null;
+    setNotifications((prev) => {
+      prevSnapshot = prev;
+      return prev.map((n) => ({ ...n, read: true }));
+    });
     setUnreadTotal(0);
-    if (isSupabaseConfigured && authSession?.user?.id) {
-      void supabase
+    if (isSupabaseConfigured && uid) {
+      const { error } = await supabase
         .from('notifications')
         .update({ is_read: true })
-        .eq('user_id', authSession.user.id)
+        .eq('user_id', uid)
         .eq('is_read', false);
+      if (error) {
+        if (prevSnapshot) {
+          setNotifications(prevSnapshot);
+          setUnreadTotal(prevSnapshot.filter((n) => !n.read).length);
+        }
+        throw error;
+      }
     }
   }, [authSession?.user?.id]);
 
-  const deleteNotification = useCallback(async (id: string) => {
-    setNotifications((prev) => prev.filter((n) => n._id !== id));
-    if (isSupabaseConfigured) {
-      await supabase.from('notifications').delete().eq('id', id);
-    }
-  }, []);
+  const deleteNotification = useCallback(
+    async (id: string) => {
+      const uid = authSession?.user?.id || currentUserIdRef.current;
+      let prevSnapshot: Notification[] | null = null;
+      setNotifications((prev) => {
+        prevSnapshot = prev;
+        const next = prev.filter((n) => n._id !== id);
+        setUnreadTotal(next.filter((n) => !n.read).length);
+        return next;
+      });
+      if (isSupabaseConfigured && uid) {
+        const { error } = await supabase
+          .from('notifications')
+          .delete()
+          .eq('id', id)
+          .eq('user_id', uid);
+        if (error) {
+          if (prevSnapshot) {
+            setNotifications(prevSnapshot);
+            setUnreadTotal(prevSnapshot.filter((n) => !n.read).length);
+          }
+          throw error;
+        }
+      }
+    },
+    [authSession?.user?.id]
+  );
 
   const deleteReadNotifications = useCallback(async () => {
-    setNotifications((prev) => prev.filter((n) => !n.read));
-    if (isSupabaseConfigured && authSession?.user?.id) {
-      await supabase
+    const uid = authSession?.user?.id || currentUserIdRef.current;
+    let prevSnapshot: Notification[] | null = null;
+    setNotifications((prev) => {
+      prevSnapshot = prev;
+      const next = prev.filter((n) => !n.read);
+      setUnreadTotal(next.filter((n) => !n.read).length);
+      return next;
+    });
+    if (isSupabaseConfigured && uid) {
+      const { error } = await supabase
         .from('notifications')
         .delete()
-        .eq('user_id', authSession.user.id)
+        .eq('user_id', uid)
         .eq('is_read', true);
+      if (error) {
+        if (prevSnapshot) {
+          setNotifications(prevSnapshot);
+          setUnreadTotal(prevSnapshot.filter((n) => !n.read).length);
+        }
+        throw error;
+      }
     }
   }, [authSession?.user?.id]);
 
   const deleteAllNotifications = useCallback(async () => {
-    setNotifications([]);
+    const uid = authSession?.user?.id || currentUserIdRef.current;
+    let prevSnapshot: Notification[] | null = null;
+    setNotifications((prev) => {
+      prevSnapshot = prev;
+      return [];
+    });
     setUnreadTotal(0);
-    if (isSupabaseConfigured && authSession?.user?.id) {
-      await supabase.from('notifications').delete().eq('user_id', authSession.user.id);
+    if (isSupabaseConfigured && uid) {
+      const { error } = await supabase.from('notifications').delete().eq('user_id', uid);
+      if (error) {
+        if (prevSnapshot) {
+          setNotifications(prevSnapshot);
+          setUnreadTotal(prevSnapshot.filter((n) => !n.read).length);
+        }
+        throw error;
+      }
     }
   }, [authSession?.user?.id]);
 

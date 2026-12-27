@@ -2,19 +2,27 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDmPushRequestBody,
+  buildFriendEventPushRequestBody,
+  buildPersonaReviewPushRequestBody,
   buildPushNavigationTarget,
+  buildRoomJoinPushRequestBody,
   buildRoomPushRequestBody,
+  buildSystemNotificationPushRequestBody,
   chunkPushTargetUserIds,
   createNotificationDeduplicator,
   extractPushDedupeKey,
   extractPushFailureSummary,
   extractRoomPushTargetUserIds,
   isAndroidCapacitorPlatform,
+  isEmailLikePushLabel,
   isRetryablePushTokenUploadError,
   isValidPushUuid,
   normalizeFcmToken,
   resolveFcmAppVersion,
+  resolveSafeRoomPushSenderName,
   sanitizeDeviceId,
+  sanitizePushSenderName,
   shouldSuppressForegroundSystemNotification,
 } from './fcmPushHelpers.ts';
 
@@ -247,6 +255,202 @@ describe('group chat FCM push helpers', () => {
     );
     assert.equal(extractPushFailureSummary({ sent: 1, failed: 0 }), null);
   });
+
+  test('new FCM payload builders and navigation routes handle DM, friend, review, system, and group join flows', () => {
+    const dm = buildDmPushRequestBody({
+      targetUserId: targetA,
+      senderPersonaId: personaId,
+      senderName: '林晚',
+      messageId: 'dm-1',
+      content: '在吗？',
+    });
+    assert.equal(dm.type, 'dm');
+    assert.equal(dm.url, `/private-chat/${personaId}`);
+    assert.equal(dm.openMailbox, false);
+    assert.equal(dm.body, '在吗？');
+
+    const friendReq = buildFriendEventPushRequestBody({
+      event: 'friend_request',
+      targetUserId: targetA,
+      senderPersonaId: personaId,
+      targetPersonaId: targetB,
+      senderName: '林晚',
+      targetPersonaName: '白术',
+      requestMessage: '交个朋友',
+      friendshipId: 'fr-1',
+    });
+    assert.equal(friendReq.type, 'friend_request');
+    assert.equal(friendReq.openMailbox, true);
+    assert.equal(friendReq.url, '/chat?mailbox=1');
+    assert.match(friendReq.body, /林晚.*白术.*交个朋友/);
+
+    const review = buildPersonaReviewPushRequestBody({
+      event: 'persona_appeal',
+      targetUserId: targetA,
+      personaId,
+      personaName: '青梧',
+      decision: 'approved',
+      comment: '核验通过',
+    });
+    assert.equal(review.type, 'persona_appeal');
+    assert.equal(review.title, '角色申诉已通过');
+    assert.match(review.body, /青梧.*核验通过/);
+
+    const sys = buildSystemNotificationPushRequestBody({
+      targetUserIds: [targetA, targetB],
+      title: '停机维护公告',
+      content: '今晚 23:00 维护 10 分钟',
+      tag: 'sys-maint',
+    });
+    assert.equal(sys.type, 'system');
+    assert.equal(sys.openMailbox, true);
+    assert.equal(sys.tag, 'sys-maint');
+
+    const joinReq = buildRoomJoinPushRequestBody({
+      event: 'room_join_request',
+      targetUserIds: [targetA],
+      roomId,
+      roomName: '星海酒馆',
+      applicantName: '小狐狸',
+      isAi: true,
+      applicationMessage: '想来共演',
+    });
+    assert.equal(joinReq.url, `/room/${roomId}/pending`);
+    assert.match(joinReq.body, /AI 成员.*想来共演/);
+
+    const joinRejected = buildRoomJoinPushRequestBody({
+      event: 'room_join_rejected',
+      targetUserIds: [targetA],
+      roomId,
+      roomName: '星海酒馆',
+      applicantName: '小狐狸',
+    });
+    assert.equal(joinRejected.openMailbox, true);
+    assert.equal(joinRejected.url, '/chat?mailbox=1');
+
+    assert.deepEqual(
+      buildPushNavigationTarget({ roomId, type: 'room_join_request' }),
+      { url: `/room/${roomId}/pending`, openMailbox: false }
+    );
+    assert.deepEqual(
+      buildPushNavigationTarget({ senderPersonaId: personaId, type: 'friend_accepted' }),
+      { url: '/chat?mailbox=1', openMailbox: true }
+    );
+    assert.deepEqual(
+      buildPushNavigationTarget({ roomId, type: 'room_join_rejected' }),
+      { url: '/chat?mailbox=1', openMailbox: true }
+    );
+  });
+
+  test('never leaks account username or email in room, pat, DM, friend, or room join push payloads', () => {
+    assert.equal(isEmailLikePushLabel('member@example.com'), true);
+    assert.equal(isEmailLikePushLabel('泉安'), false);
+
+    assert.equal(
+      sanitizePushSenderName('secret_account_name', '群成员', ['secret_account_name']),
+      '群成员'
+    );
+    assert.equal(
+      sanitizePushSenderName('SECRET_ACCOUNT_NAME', '群成员', ['secret_account_name']),
+      '群成员'
+    );
+    assert.equal(sanitizePushSenderName('member@example.com', '群成员'), '群成员');
+    assert.equal(
+      sanitizePushSenderName('泉安', '群成员', ['secret_account_name']),
+      '泉安'
+    );
+
+    assert.equal(
+      resolveSafeRoomPushSenderName({
+        personaDisplayName: '泉安',
+        personaName: '泉安',
+        blockedAccountNames: ['secret_account_name'],
+      }),
+      '泉安'
+    );
+    assert.equal(
+      resolveSafeRoomPushSenderName({
+        personaDisplayName: 'secret_account_name',
+        personaName: 'member@example.com',
+        blockedAccountNames: ['secret_account_name'],
+      }),
+      '群成员'
+    );
+    assert.equal(
+      resolveSafeRoomPushSenderName({
+        isAiReply: true,
+        aiPersonaName: '小狐狸',
+        blockedAccountNames: ['secret_account_name'],
+      }),
+      '小狐狸'
+    );
+
+    // 拍一拍完整句式不再前置 "senderName: "，避免重复或泄露账号名
+    const patPayload = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      roomName: '测试群',
+      senderName: 'secret_account_name',
+      blockedAccountNames: ['secret_account_name'],
+      content: '泉安 偷偷戳了戳 雨星 的脸颊',
+      isPat: true,
+    });
+    assert.equal(patPayload.senderName, '群成员');
+    assert.equal(patPayload.data.senderName, '群成员');
+    assert.equal(patPayload.data.messageType, 'pat');
+    assert.equal(patPayload.body, '泉安 偷偷戳了戳 雨星 的脸颊');
+    assert.doesNotMatch(patPayload.body, /secret_account_name/);
+
+    // 拍一拍内容为空回退 [拍了拍] 时使用安全发送者名称
+    const fallbackPat = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: '泉安',
+      content: '',
+      isPat: true,
+    });
+    assert.equal(fallbackPat.body, '泉安 [拍了拍]');
+
+    // 普通消息拦截匹配账号名的发送者
+    const roomTextWithLeakedSender = buildRoomPushRequestBody({
+      targetUserIds: [targetA],
+      roomId,
+      senderName: 'secret_account_name',
+      blockedAccountNames: ['secret_account_name'],
+      content: '大家晚上好',
+    });
+    assert.equal(roomTextWithLeakedSender.senderName, '群成员');
+    assert.equal(roomTextWithLeakedSender.body, '群成员: 大家晚上好');
+
+    // 私聊 / 好友 / 入群申请拒绝邮箱形式发送者
+    const dmEmail = buildDmPushRequestBody({
+      targetUserId: targetA,
+      senderPersonaId: personaId,
+      senderName: 'member@example.com',
+      content: '你好',
+    });
+    assert.equal(dmEmail.senderName, '好友角色');
+    assert.equal(dmEmail.title, '好友角色 发来私聊消息');
+
+    const friendEmail = buildFriendEventPushRequestBody({
+      event: 'friend_request',
+      targetUserId: targetA,
+      senderPersonaId: personaId,
+      targetPersonaId: targetB,
+      senderName: 'member@example.com',
+      targetPersonaName: '白术',
+    });
+    assert.equal(friendEmail.senderName, '旅人');
+    assert.match(friendEmail.body, /【旅人】申请添加【白术】为好友/);
+
+    const joinEmail = buildRoomJoinPushRequestBody({
+      event: 'room_join_request',
+      targetUserIds: [targetA],
+      roomId,
+      roomName: '星海酒馆',
+      applicantName: 'member@example.com',
+    });
+    assert.equal(joinEmail.senderName, '新角色');
+    assert.match(joinEmail.body, /^新角色 申请加入群聊/);
+  });
 });
-
-

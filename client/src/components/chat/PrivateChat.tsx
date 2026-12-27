@@ -22,6 +22,8 @@ import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 import { resolveSelfSpeakerHintName } from '../../utils/personaIdentityHelpers';
 import { getEffectiveIdentityFallback } from '../../services/identitySnapshot';
 import { isGroupChatMessageSelf } from '../../services/notificationHelpers';
+import { useChatScrollAnchor } from '../../hooks/useChatScrollAnchor';
+import { shouldAutoScrollOnNewMessage } from '../../utils/scrollHelpers';
 import {
   buildWeimingKnowledgePrompt,
   isWeimingAiPersona,
@@ -91,9 +93,12 @@ import {
   Image as ImageIcon,
   CornerUpLeft,
   AlertCircle,
+  ChevronDown,
+  Maximize2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { notificationService } from '../../services/Notification';
+import { nativeChatReplyBridge } from '../../services/nativeChatReplyBridge';
 
 export interface Props {
   isOpen: boolean;
@@ -102,6 +107,7 @@ export interface Props {
   targetPersonaAvatar?: string;
   targetPersonaNumber?: number;
   embedded?: boolean;
+  miniMode?: boolean;
   onClose: () => void;
 }
 
@@ -651,6 +657,7 @@ const PrivateChat: React.FC<Props> = ({
   targetPersonaAvatar,
   targetPersonaNumber,
   embedded = false,
+  miniMode = false,
   onClose,
 }) => {
   const { t } = useI18n();
@@ -716,6 +723,18 @@ const PrivateChat: React.FC<Props> = ({
   const { openQuickByok } = useByokPrompt();
   const { getDraft, hasCropResult, clearDraft } = useCropDraft();
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const privateScrollContainerRef = useRef<HTMLDivElement>(null);
+  const [privateScrollContainerEl, setPrivateScrollContainerEl] = useState<HTMLDivElement | null>(null);
+  const [privateScrollContentEl, setPrivateScrollContentEl] = useState<HTMLDivElement | null>(null);
+  const handlePrivateScrollContainerRef = useCallback((el: HTMLDivElement | null) => {
+    privateScrollContainerRef.current = el;
+    setPrivateScrollContainerEl(el);
+  }, []);
+  const handlePrivateScrollContentRef = useCallback((el: HTMLDivElement | null) => {
+    setPrivateScrollContentEl(el);
+  }, []);
+  const prevPrivateMsgTailRef = useRef<string>('');
+  const prevPrivateConvKeyRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
@@ -1250,10 +1269,101 @@ const PrivateChat: React.FC<Props> = ({
     });
   }, [inputValue, isAiChat, currentPersona, privateRoomId, isFriend]);
 
-  // 自动滚动到底部
+  const privateConvKey = isOpen && (privateRoomId || targetPersonaId)
+    ? `${isAiChat ? 'ai' : 'dm'}:${privateRoomId || targetPersonaId}`
+    : null;
+  const activeMsgCount = isAiChat ? aiMessages.length : messages.length;
+  const activeLastMsgId = isAiChat
+    ? aiMessages.length > 0
+      ? aiMessages[aiMessages.length - 1].id
+      : ''
+    : messages.length > 0
+    ? messages[messages.length - 1]._id
+    : '';
+
+  const {
+    showScrollBottomBtn: showPrivateScrollBottomBtn,
+    isAtBottomRef: privateIsAtBottomRef,
+    getAnchor: getPrivateSavedAnchor,
+    recomputeScrollState: recomputePrivateScrollState,
+    scrollToBottom: scrollPrivateToBottom,
+    markPinnedBottom: markPrivatePinnedBottom,
+  } = useChatScrollAnchor({
+    conversationKey: privateConvKey,
+    containerEl: privateScrollContainerEl,
+    contentEl: privateScrollContentEl,
+    contentVersion: `${activeMsgCount}:${activeLastMsgId}:${isSending ? 1 : 0}`,
+    hasContent: activeMsgCount > 0,
+  });
+
+  // 智能滚动到底部：仅首次无锚点打开、自己发送或原本贴底时自动滚动，绝不打断历史阅读或滚动外层容器
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, aiMessages, isSending]);
+    if (!privateConvKey || activeMsgCount === 0) return;
+
+    const isConvChanged = prevPrivateConvKeyRef.current !== privateConvKey;
+    const isNewTail = activeLastMsgId !== prevPrivateMsgTailRef.current;
+    prevPrivateConvKeyRef.current = privateConvKey;
+    prevPrivateMsgTailRef.current = activeLastMsgId;
+
+    const container = privateScrollContainerRef.current;
+    if (!container) return;
+
+    if (isConvChanged) {
+      if (!getPrivateSavedAnchor(privateConvKey)) {
+        const rafId = window.requestAnimationFrame(() => {
+          if (container.isConnected) {
+            container.scrollTop = container.scrollHeight;
+            markPrivatePinnedBottom(privateConvKey);
+          }
+        });
+        return () => window.cancelAnimationFrame(rafId);
+      }
+      recomputePrivateScrollState(container, 'sync');
+      return;
+    }
+
+    if (isNewTail || isSending) {
+      const lastHuman = !isAiChat && messages.length > 0 ? messages[messages.length - 1] : null;
+      const lastAi = isAiChat && aiMessages.length > 0 ? aiMessages[aiMessages.length - 1] : null;
+      const myPersonaId = currentPersona?._id || currentPersona?.id;
+      const isSelfNew = lastAi
+        ? lastAi.role === 'user'
+        : lastHuman
+        ? isGroupChatMessageSelf({
+            rawMsg: lastHuman as unknown as Record<string, unknown>,
+            currentUserId: userId || null,
+            selectedPersonaId: myPersonaId ? String(myPersonaId) : null,
+            myPersonaIds: myPersonaIdSet,
+          })
+        : false;
+
+      if (shouldAutoScrollOnNewMessage({ isSelf: isSelfNew, isAtBottom: privateIsAtBottomRef.current })) {
+        const rafId = window.requestAnimationFrame(() => {
+          if (container.isConnected) {
+            container.scrollTop = container.scrollHeight;
+            markPrivatePinnedBottom(privateConvKey);
+          }
+        });
+        return () => window.cancelAnimationFrame(rafId);
+      }
+      recomputePrivateScrollState(container, 'sync');
+    }
+  }, [
+    privateConvKey,
+    activeMsgCount,
+    activeLastMsgId,
+    isSending,
+    isAiChat,
+    messages,
+    aiMessages,
+    currentPersona,
+    userId,
+    myPersonaIdSet,
+    getPrivateSavedAnchor,
+    privateIsAtBottomRef,
+    markPrivatePinnedBottom,
+    recomputePrivateScrollState,
+  ]);
 
   const persistAiMessage = useCallback(
     async (payload: {
@@ -2335,18 +2445,20 @@ const PrivateChat: React.FC<Props> = ({
     >
       {/* 头部 */}
       <div className="flex items-center gap-2 sm:gap-2.5 px-2.5 sm:px-3.5 py-2 sm:py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl flex-shrink-0 relative z-20">
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0"
-          aria-label="返回"
-        >
-          {embedded ? (
-            <ArrowLeft className="w-5 h-5 text-slate-600 dark:text-slate-300" />
-          ) : (
-            <X className="w-5 h-5 text-slate-500 dark:text-slate-400" />
-          )}
-        </button>
+        {!miniMode && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0"
+            aria-label="返回"
+          >
+            {embedded ? (
+              <ArrowLeft className="w-5 h-5 text-slate-600 dark:text-slate-300" />
+            ) : (
+              <X className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -2396,6 +2508,23 @@ const PrivateChat: React.FC<Props> = ({
 
         {/* 右侧操作按钮组：桌面全展开，窄屏仅保留独立点歌按钮与紧凑“更多”菜单，严禁挤压或遮挡角色徽章 */}
         <div className="flex items-center gap-1.5 shrink-0 ml-1">
+          {miniMode && (
+            <button
+              type="button"
+              onClick={async () => {
+                const fullRoute = `/private-chat/${targetPersonaId}`;
+                const opened = await nativeChatReplyBridge.openFullChatFromBubble(fullRoute);
+                if (!opened) {
+                  navigate(fullRoute, { replace: true });
+                }
+              }}
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-sky-600 dark:text-sky-400 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-slate-800 transition shrink-0"
+              title="展开到完整私聊"
+              aria-label="展开到完整私聊"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          )}
           {isAiChat && (
             <button
               type="button"
@@ -2594,7 +2723,12 @@ const PrivateChat: React.FC<Props> = ({
       )}
 
       {/* 消息列表 */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-4 py-3.5 space-y-3 bg-gradient-to-b from-slate-50/80 to-white dark:from-slate-950 dark:to-slate-900">
+      <div className="flex-1 min-h-0 relative flex flex-col overflow-hidden">
+        <div
+          ref={handlePrivateScrollContainerRef}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y px-3 sm:px-4 py-3.5 bg-gradient-to-b from-slate-50/80 to-white dark:from-slate-950 dark:to-slate-900"
+        >
+          <div ref={handlePrivateScrollContentRef} className="space-y-3">
         {loading ? (
           <div className="flex justify-center py-12">
             <div className="animate-spin rounded-full h-8 w-8 border-2 border-sky-500 border-t-transparent" />
@@ -2617,8 +2751,8 @@ const PrivateChat: React.FC<Props> = ({
           ) : (
             <>
               {filteredAiMessages.map((msg) => (
+                <div key={msg.id} data-message-id={msg.id}>
                 <PrivateAiBubble
-                  key={msg.id}
                   msg={msg}
                   roomKey={privateRoomId || targetPersonaId}
                   displayTargetName={displayTargetName}
@@ -2651,6 +2785,7 @@ const PrivateChat: React.FC<Props> = ({
                     inputRef.current?.focus();
                   }}
                 />
+                </div>
               ))}
               {isSending && (
                 <div className="flex justify-start">
@@ -2708,8 +2843,8 @@ const PrivateChat: React.FC<Props> = ({
                 nowTs - new Date(msg.createdAt).getTime() <= 5 * 60 * 1000;
 
               return (
+                <div key={msg._id} data-message-id={msg._id}>
                 <PrivateHumanBubble
-                  key={msg._id}
                   msg={msg}
                   isSelf={isSelf}
                   displayTargetName={displayTargetName}
@@ -2749,10 +2884,26 @@ const PrivateChat: React.FC<Props> = ({
                   onRecall={(m) => void handleRecallHumanMessage(m)}
                   onDelete={(m) => void handleDeleteHumanMessage(m)}
                 />
+                </div>
               );
             })}
             <div ref={messagesEndRef} />
           </>
+        )}
+          </div>
+        </div>
+
+        {showPrivateScrollBottomBtn && (
+          <button
+            type="button"
+            data-testid="private-scroll-to-bottom-btn"
+            onClick={() => scrollPrivateToBottom('smooth')}
+            className="absolute bottom-3 right-3 z-20 p-2.5 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-full shadow-lg border border-slate-200/80 dark:border-slate-700 transition-all transform hover:scale-110 active:scale-90 flex items-center justify-center select-none"
+            title="回到最底部"
+            aria-label="回到最底部"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
         )}
       </div>
 

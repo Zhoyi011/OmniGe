@@ -41,6 +41,7 @@ interface EmojiPickerProps {
   position?: 'top' | 'bottom';
   initialMode?: UnifiedPickerMainTab;
   isMobile?: boolean;
+  compact?: boolean;
 }
 
 export const EmojiPicker: React.FC<EmojiPickerProps> = ({
@@ -50,6 +51,7 @@ export const EmojiPicker: React.FC<EmojiPickerProps> = ({
   position = 'bottom',
   initialMode = 'unicode',
   isMobile = false,
+  compact = false,
 }) => {
   const navigate = useNavigate();
   const [mainTab, setMainTab] = useState<UnifiedPickerMainTab>(initialMode);
@@ -293,10 +295,14 @@ export const EmojiPicker: React.FC<EmojiPickerProps> = ({
 
   const containerClasses = isMobile
     ? 'fixed inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-1rem)] max-h-[min(450px,calc(100dvh-5.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col z-[9999] rounded-2xl shadow-2xl overflow-hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]'
+    : compact
+    ? 'w-full max-h-[340px] flex flex-col rounded-2xl shadow-xl overflow-hidden bg-white/98 dark:bg-slate-900/98 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/80'
     : 'w-[min(360px,calc(100vw-2rem))] flex flex-col rounded-2xl shadow-2xl overflow-hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800';
 
   const desktopPositionStyle = !isMobile
-    ? position === 'bottom'
+    ? compact
+      ? { bottom: '100%', marginBottom: '8px', left: '8px', right: '8px', width: 'auto' }
+      : position === 'bottom'
       ? { bottom: '100%', marginBottom: '8px', left: 0 }
       : { top: '100%', marginTop: '8px', left: 0 }
     : undefined;
@@ -378,7 +384,7 @@ export const EmojiPicker: React.FC<EmojiPickerProps> = ({
             }}
             theme={isDark ? Theme.DARK : Theme.LIGHT}
             width="100%"
-            height={isMobile ? mobileBodyHeight : 330}
+            height={isMobile ? mobileBodyHeight : compact ? 250 : 330}
             searchPlaceholder="搜索 Emoji..."
             previewConfig={{ showPreview: false }}
             lazyLoadEmojis
@@ -500,6 +506,8 @@ export const EmojiPicker: React.FC<EmojiPickerProps> = ({
             className={
               isMobile
                 ? 'flex-1 min-h-0 overflow-y-auto p-3'
+                : compact
+                ? 'h-[190px] overflow-y-auto p-2.5'
                 : 'h-[236px] overflow-y-auto p-3'
             }
           >
