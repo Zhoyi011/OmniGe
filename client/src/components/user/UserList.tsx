@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { adminApi, type User } from '../../services/api';
 import { useAppData } from '../../contexts/appDataContextShared';
 

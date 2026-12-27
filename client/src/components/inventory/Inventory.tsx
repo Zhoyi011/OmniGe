@@ -2,10 +2,10 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { personaApi, shopApi } from '../../services/api';
+import { personaApi, shopApi, type Persona } from '../../services/api';
 import {
   Search, Sparkles, Heart, Award, Check,
-  Loader2, Star, Clock, Send, Gift
+  Loader2, Star, Clock, Send
 } from 'lucide-react';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
@@ -106,13 +106,19 @@ const TYPE_CONFIG: Record<string, { label: string; icon: React.ReactNode; color:
   badge: { label: '专属徽章', icon: <Award className="w-3.5 h-3.5" />, color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' }
 };
 
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -134,7 +140,7 @@ const Inventory: React.FC = () => {
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
   
   // 角色选择相关状态
-  const [myPersonas, setMyPersonas] = useState<any[]>([]);
+  const [myPersonas, setMyPersonas] = useState<Persona[]>([]);
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>('all');
   
   // Gifting Modal State
@@ -175,8 +181,8 @@ const Inventory: React.FC = () => {
       if (isMountedRef.current) {
         setItems(data || []);
       }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
       console.error('加载背包失败:', error);
       if (isMountedRef.current) {
         toast.error('加载背包数据失败');
@@ -190,8 +196,8 @@ const Inventory: React.FC = () => {
       if (isMountedRef.current) {
         setReceivedGifts(data.gifts || []);
       }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
       console.error('加载收到的礼物失败:', error);
     }
   }, []);
@@ -202,8 +208,8 @@ const Inventory: React.FC = () => {
       if (isMountedRef.current) {
         setSentGifts(data.gifts || []);
       }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
       console.error('加载送出的礼物失败:', error);
     }
   }, []);
@@ -223,8 +229,8 @@ const Inventory: React.FC = () => {
         loadSentGifts(),
         loadMyPersonas()
       ]);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       console.error('加载背包总数据失败:', err);
     } finally {
       if (isMountedRef.current) {
@@ -261,9 +267,9 @@ const Inventory: React.FC = () => {
         setSelectedItem(prev => prev ? { ...prev, isEquipped: true } : null);
       }
       window.dispatchEvent(new Event('personaChanged'));
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (!isMountedRef.current) return;
-      toast.error(error.message || '装备失败');
+      toast.error(error instanceof Error ? error.message : '装备失败');
     } finally {
       if (isMountedRef.current) {
         setEquipping(null);
@@ -287,9 +293,9 @@ const Inventory: React.FC = () => {
         setSelectedItem(prev => prev ? { ...prev, isEquipped: false } : null);
       }
       window.dispatchEvent(new Event('personaChanged'));
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (!isMountedRef.current) return;
-      toast.error(error.message || '卸下失败');
+      toast.error(error instanceof Error ? error.message : '卸下失败');
     } finally {
       if (isMountedRef.current) {
         setEquipping(null);

@@ -1,12 +1,12 @@
 // client/src/hooks/useSmartPolling.ts
 import { useCallback } from 'react';
 
-interface SmartPollingConfig {
+interface SmartPollingConfig<T = unknown> {
   enabled?: boolean;
   activeInterval?: number;
   hiddenInterval?: number;
-  notifications?: any[];
-  setNotifications?: React.Dispatch<React.SetStateAction<any[]>>;
+  notifications?: T[];
+  setNotifications?: React.Dispatch<React.SetStateAction<T[]>>;
   setUnreadNotificationCount?: React.Dispatch<React.SetStateAction<number>>;
   diamonds?: number;
   setDiamonds?: React.Dispatch<React.SetStateAction<number>>;
@@ -15,7 +15,8 @@ interface SmartPollingConfig {
   setUnreadTotal?: React.Dispatch<React.SetStateAction<number>>;
 }
 
-export function useSmartPolling(_config: SmartPollingConfig = {}) {
+export function useSmartPolling<T = unknown>(_config: SmartPollingConfig<T> = {}) {
+  void _config;
   const performSync = useCallback(async () => {}, []);
   return { performSync };
 }

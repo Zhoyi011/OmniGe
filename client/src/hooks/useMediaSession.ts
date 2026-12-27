@@ -1,5 +1,5 @@
 // client/src/hooks/useMediaSession.ts
-import { useEffect, useRef, useCallback } from 'react';
+import { useRef, useCallback } from 'react';
 
 interface MediaMetadata {
   title: string;
@@ -82,12 +82,12 @@ export const useMediaSession = () => {
       });
     }
     if (handlers.onSeekBackward) {
-      navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+      navigator.mediaSession.setActionHandler('seekbackward', () => {
         handlers.onSeekBackward?.();
       });
     }
     if (handlers.onSeekForward) {
-      navigator.mediaSession.setActionHandler('seekforward', (details) => {
+      navigator.mediaSession.setActionHandler('seekforward', () => {
         handlers.onSeekForward?.();
       });
     }

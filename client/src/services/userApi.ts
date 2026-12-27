@@ -139,7 +139,7 @@ export const userApi = {
       .from('personas')
       .select('id')
       .eq('user_id', authUser.id);
-    const myPersonaIds = (myPersonas || []).map((p: any) => p.id);
+    const myPersonaIds = (myPersonas || []).map((p: { id: string }) => p.id);
 
     let friendRequestsCount = 0;
     if (myPersonaIds.length > 0 && (await getFastAuthSession())) {
@@ -317,7 +317,7 @@ export const userApi = {
       }
     }
 
-    let data: Record<string, any> | null = null;
+    let data: Record<string, unknown> | null = null;
     const fullRes = await supabase
       .from('user_secrets')
       .select('gemini_api_key, gemini_api_keys, ai_provider, ai_base_url, ai_model')
@@ -325,7 +325,7 @@ export const userApi = {
       .maybeSingle();
 
     if (!fullRes.error) {
-      data = fullRes.data as Record<string, any> | null;
+      data = fullRes.data as Record<string, unknown> | null;
     } else {
       const minRes = await supabase
         .from('user_secrets')
@@ -333,7 +333,7 @@ export const userApi = {
         .eq('user_id', authUser.id)
         .maybeSingle();
       if (minRes.error) throw minRes.error;
-      data = minRes.data as Record<string, any> | null;
+      data = minRes.data as Record<string, unknown> | null;
     }
 
     const primaryKey = typeof data?.gemini_api_key === 'string' ? data.gemini_api_key.trim() : '';

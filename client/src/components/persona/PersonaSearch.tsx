@@ -87,8 +87,8 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
       
       setPersonas(filteredPersonas);
       setTotalPages(data.totalPages);
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
       console.error('搜索失败:', error);
     } finally {
       if (isMountedRef.current) {

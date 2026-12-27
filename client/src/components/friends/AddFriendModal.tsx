@@ -11,10 +11,23 @@ import toast from 'react-hot-toast';
 import { type SearchPersonaResult } from '../../services/friendApi';
 import { useI18n } from '../../i18n/i18nContextShared';
 
+export interface AddFriendPersonaOption {
+  _id?: string;
+  id?: string;
+  name?: string;
+  displayName?: string;
+  avatar?: string;
+  status?: string;
+  avatarFrame?: string | null;
+  equipped?: {
+    avatarFrame?: string | null;
+  } | null;
+}
+
 export interface AddFriendModalProps {
   isOpen: boolean;
   onClose: () => void;
-  availablePersonas?: any[];
+  availablePersonas?: AddFriendPersonaOption[];
 }
 
 const AddFriendModal: React.FC<AddFriendModalProps> = ({
@@ -27,12 +40,12 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
   const { personas: appPersonas, currentPersona } = useAppData();
   const { t } = useI18n();
 
-  const allSourcePersonas = useMemo(() => {
+  const allSourcePersonas = useMemo<AddFriendPersonaOption[]>(() => {
     return availablePersonas && availablePersonas.length > 0 ? availablePersonas : appPersonas || [];
   }, [availablePersonas, appPersonas]);
 
   const approvedPersonas = useMemo(() => {
-    return allSourcePersonas.filter((p: any) => !p?.status || p.status === 'approved');
+    return allSourcePersonas.filter((p) => !p?.status || p.status === 'approved');
   }, [allSourcePersonas]);
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -43,7 +56,7 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [selectedTarget, setSelectedTarget] = useState<SearchPersonaResult | null>(null);
-  const [selectedPersona, setSelectedPersona] = useState<any | null>(null);
+  const [selectedPersona, setSelectedPersona] = useState<AddFriendPersonaOption | null>(null);
   const [step, setStep] = useState<'search' | 'confirm'>('search');
 
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -84,8 +97,8 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
       try {
         const data = await searchPersonas(trimmed);
         setResults(data);
-      } catch (err: any) {
-        setSearchError(err?.message || '搜索角色失败，请重试');
+      } catch (err: unknown) {
+        setSearchError(err instanceof Error ? err.message : '搜索角色失败，请重试');
         setResults([]);
       } finally {
         setSearching(false);
@@ -127,7 +140,7 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({
     if (pool.length > 0) {
       const preferred =
         (currentPersona &&
-          pool.find((p: any) => String(p._id || p.id) === String(currentPersona._id))) ||
+          pool.find((p) => String(p._id || p.id) === String(currentPersona._id))) ||
         pool[0];
       setSelectedPersona(preferred);
     } else {

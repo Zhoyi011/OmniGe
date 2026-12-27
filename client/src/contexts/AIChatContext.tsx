@@ -199,11 +199,11 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         .order('created_at', { ascending: true }),
     ]);
 
-    const mappedAIs = (aiRows || []).map((r) => mapDbAiPersona(r as Record<string, any>));
+    const mappedAIs = (aiRows || []).map((r) => mapDbAiPersona(r as Record<string, unknown>));
     setAiList(mappedAIs);
 
     const matchedPersona =
-      (myPersonas || []).find((p: any) => p.id === profileRow?.active_persona_id) ||
+      (myPersonas || []).find((p: { id: string }) => p.id === profileRow?.active_persona_id) ||
       (myPersonas || [])[0];
     if (matchedPersona) {
       setMyPersona({
@@ -383,7 +383,7 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             });
           }
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof ByokRequiredError) {
           openQuickByok({
             reason: '与 AI 对话需要配置您个人的 AI API Key（仅消耗个人额度）',
@@ -391,7 +391,7 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           });
           return;
         }
-        toast.error(err?.message || 'AI 回复失败，请检查密钥设置或稍后再试');
+        toast.error(err instanceof Error ? err.message : 'AI 回复失败，请检查密钥设置或稍后再试');
       } finally {
         setLoading(false);
       }
@@ -483,7 +483,7 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             });
           }
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof ByokRequiredError) {
           openQuickByok({
             reason: '使用 AI 推演功能需配置您个人的 AI API Key（仅消耗个人额度）',
@@ -491,7 +491,7 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           });
           return;
         }
-        toast.error(err?.message || 'AI 推演失败，请稍后重试');
+        toast.error(err instanceof Error ? err.message : 'AI 推演失败，请稍后重试');
       } finally {
         setLoading(false);
       }

@@ -8,6 +8,7 @@ import { useResponsive } from '../../hooks/useResponsive';
 import { useGroupPermission } from '../../hooks/useGroupPermission';
 import { ReportModal } from '../common/ReportModal';
 import { mapDbRoom } from '../../services/mappers';
+import type { Room } from '../../services/roomApi';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
 import { type AIPersona } from '../../types/ai';
@@ -42,7 +43,7 @@ const GroupDetail = () => {
   const { isLoading, members, creatorName, isOwner, isAdmin, currentPersonaId } =
     useGroupPermission(roomId);
   const { userInfo } = useAppData();
-  const [room, setRoom] = useState<any>(null);
+  const [room, setRoom] = useState<Room | null>(null);
   const [showAllMembers, setShowAllMembers] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [activeTab, setActiveTab] = useState<'info' | 'members' | 'announcement'>('info');
@@ -78,7 +79,7 @@ const GroupDetail = () => {
           groupAiService.getRoomAiMembers(roomId),
           groupAiService.getPendingAiMembers(roomId),
         ]);
-      if (roomRow) setRoom(mapDbRoom(roomRow as Record<string, any>));
+      if (roomRow) setRoom(mapDbRoom(roomRow as Record<string, unknown>));
       setPendingCount((memberPending || 0) + (aiPending || 0));
       setRoomAiMembers(activeAis);
       setPendingAiMembers(pendingAis);
@@ -145,8 +146,8 @@ const GroupDetail = () => {
           ? `已邀请「${ai.name}」加入群聊`
           : `已提交「${ai.name}」入群申请，等待群主或管理员审批`
       );
-    } catch (err: any) {
-      toast.error(err?.message || '发起 AI 邀请失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '发起 AI 邀请失败');
     } finally {
       setAiBusyId(null);
     }

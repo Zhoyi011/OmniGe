@@ -56,6 +56,19 @@ import {
   formatLocalizedDate,
 } from '../../utils/zodiacHelpers';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+type WindowWithInstallPrompt = Window & {
+  deferredPrompt?: BeforeInstallPromptEvent | null;
+};
+
+type NavigatorWithStandalone = Navigator & {
+  standalone?: boolean;
+};
+
 // 动画变体
 const pageVariants = {
   initial: { opacity: 0, y: 20 },
@@ -190,8 +203,8 @@ const Settings: React.FC = () => {
   const [tutorialVideoError, setTutorialVideoError] = useState(false);
 
   // 🚀 PWA & 跨平台版本更新检测 States & Effects
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(() =>
-    typeof window !== 'undefined' ? (window as any).deferredPrompt || null : null
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
+    typeof window !== 'undefined' ? (window as WindowWithInstallPrompt).deferredPrompt || null : null
   );
   const [isStandalone, setIsStandalone] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -223,7 +236,7 @@ const Settings: React.FC = () => {
     const checkStandalone = () => {
       const isStandaloneMode =
         window.matchMedia('(display-mode: standalone)').matches ||
-        (navigator as any).standalone ||
+        (navigator as NavigatorWithStandalone).standalone ||
         runtimePlatform === 'tauri' ||
         runtimePlatform === 'capacitor';
       setIsStandalone(!!isStandaloneMode);
@@ -232,8 +245,9 @@ const Settings: React.FC = () => {
     checkStandalone();
 
     const handleInstallable = () => {
-      if ((window as any).deferredPrompt) {
-        setDeferredPrompt((window as any).deferredPrompt);
+      const win = window as WindowWithInstallPrompt;
+      if (win.deferredPrompt) {
+        setDeferredPrompt(win.deferredPrompt);
       }
     };
 
@@ -505,8 +519,8 @@ const Settings: React.FC = () => {
       });
       setGeminiKeyInput('');
       toast.success('个人 BYOK 接口配置已加密保存至云端');
-    } catch (err: any) {
-      toast.error(err?.message || '保存密钥失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '保存密钥失败');
     } finally {
       setSavingGeminiKey(false);
     }
@@ -520,8 +534,8 @@ const Settings: React.FC = () => {
       setByokBaseUrlInput('');
       setByokModelInput('');
       toast.success('已清除个人 BYOK 密钥配置');
-    } catch (err: any) {
-      toast.error(err?.message || '清除密钥失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '清除密钥失败');
     } finally {
       setSavingGeminiKey(false);
     }
@@ -684,7 +698,7 @@ const Settings: React.FC = () => {
         soundEnabled: settings.soundEnabled,
       });
       toast.success('设置已保存');
-    } catch (error) {
+    } catch {
       toast.error('保存设置失败');
     } finally {
       setSaving(false);

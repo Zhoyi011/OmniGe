@@ -13,6 +13,9 @@ export function usePolling<T>(
   _onSuccess: (data: T) => void,
   _options: PollingOptions
 ): { refresh: () => void; isRunning: boolean } {
+  void _fn;
+  void _onSuccess;
+  void _options;
   const refresh = useCallback(() => {}, []);
   return { refresh, isRunning: false };
 }

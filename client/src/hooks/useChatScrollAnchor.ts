@@ -49,6 +49,8 @@ export interface UseChatScrollAnchorOptions {
   hasContent?: boolean;
   /** 滚动或尺寸变化重算后的回调（可用于触发加载更多、消除未读标记） */
   onMetricsUpdate?: (container: HTMLDivElement, metrics: ChatScrollMetrics, source: 'scroll' | 'resize' | 'sync') => void;
+  /** 可选：在历史消息前插等精确锚点补偿期间暂停 ResizeObserver 自动重对齐，避免竞争跳动 */
+  suspendResizeReconcileRef?: React.RefObject<boolean>;
 }
 
 export function useChatScrollAnchor({
@@ -58,6 +60,7 @@ export function useChatScrollAnchor({
   contentVersion,
   hasContent = true,
   onMetricsUpdate,
+  suspendResizeReconcileRef,
 }: UseChatScrollAnchorOptions) {
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const isAtBottomRef = useRef(true);
@@ -289,6 +292,7 @@ export function useChatScrollAnchor({
 
     const handleScroll = () => {
       if (!containerEl.isConnected || containerEl.clientHeight <= 0) return;
+      if (suspendResizeReconcileRef?.current) return;
       const saved = getStoredChatScrollAnchor(conversationKey);
 
       // 防止刚挂载/跨断点切换时浏览器的初始 scrollTop=0 事件覆盖已有历史锚点
@@ -324,6 +328,17 @@ export function useChatScrollAnchor({
       const nextWidth = containerEl.clientWidth;
       const nextHeight = containerEl.clientHeight;
       const nextScrollHeight = containerEl.scrollHeight;
+
+      // 历史消息前插期间暂停自动重对齐，交由前插锚点补偿精确接管
+      if (suspendResizeReconcileRef?.current) {
+        lastSizeRef.current = {
+          width: nextWidth,
+          height: nextHeight,
+          scrollHeight: nextScrollHeight,
+        };
+        return;
+      }
+
       const prev = lastSizeRef.current;
 
       const sizeChanged =
@@ -420,7 +435,7 @@ export function useChatScrollAnchor({
       visualViewport?.removeEventListener('resize', scheduleResizeReconcile);
       resizeObserver?.disconnect();
     };
-  }, [containerEl, contentEl, conversationKey, hasContent, recomputeScrollState]);
+  }, [containerEl, contentEl, conversationKey, hasContent, recomputeScrollState, suspendResizeReconcileRef]);
 
   return {
     showScrollBottomBtn: conversationKey ? showScrollBottomBtn : false,

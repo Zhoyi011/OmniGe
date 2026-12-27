@@ -1,5 +1,5 @@
 // client/src/components/common/LinkCard.tsx
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { openLink } from '../../utils/openLink';
 import { 
@@ -135,7 +135,7 @@ const platformConfig: Record<string, {
   }
 };
 
-const LinkCard: React.FC<LinkCardProps> = ({ url, isSelf = false, onClose }) => {
+const LinkCard: React.FC<LinkCardProps> = ({ url, isSelf = false }) => {
   const [embedInfo, setEmbedInfo] = useState<EmbedInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

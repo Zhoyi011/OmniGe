@@ -112,7 +112,7 @@ export function formatPersonaNameWithNumber(
  */
 export function formatMessageSenderWithNumber(params: {
   persona?: PersonaNumberInput | null;
-  metadata?: Record<string, any> | null;
+  metadata?: Record<string, unknown> | null;
   isAiReply?: boolean;
   fallbackName?: string;
 }): string {
@@ -128,11 +128,24 @@ export function formatMessageSenderWithNumber(params: {
       cleanPersonaLabel(meta.personaDisplayName) ||
       cleanPersonaLabel(meta.personaName) ||
       null,
-    category: isAi ? 'ai' : p?.category ?? meta.personaCategory ?? null,
-    roleMode: p?.roleMode ?? p?.role_mode ?? meta.personaRoleMode ?? null,
-    aiOrigin: p?.aiOrigin ?? p?.ai_origin ?? meta.personaAiOrigin ?? null,
+    category: isAi
+      ? 'ai'
+      : p?.category ?? (typeof meta.personaCategory === 'string' ? meta.personaCategory : null),
+    roleMode:
+      p?.roleMode ??
+      p?.role_mode ??
+      (typeof meta.personaRoleMode === 'string' ? meta.personaRoleMode : null),
+    aiOrigin:
+      p?.aiOrigin ??
+      p?.ai_origin ??
+      (typeof meta.personaAiOrigin === 'string' ? meta.personaAiOrigin : null),
     isAi,
-    instanceNumber: p?.instanceNumber ?? p?.instance_number ?? meta.personaInstanceNumber ?? null,
+    instanceNumber:
+      p?.instanceNumber ??
+      p?.instance_number ??
+      (typeof meta.personaInstanceNumber === 'number' || typeof meta.personaInstanceNumber === 'string'
+        ? meta.personaInstanceNumber
+        : null),
     sameNameNumber: p?.sameNameNumber ?? p?.same_name_number ?? null,
   };
 

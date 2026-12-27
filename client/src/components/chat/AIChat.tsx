@@ -58,7 +58,7 @@ const AIChat: React.FC<Props> = ({ persona, onClose }) => {
         timestamp: new Date(),
       };
       setMessages((prev) => [...prev, aiMsg]);
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (error instanceof ByokRequiredError) {
         openQuickByok({
           reason: '开启 AI 角色对话需配置您个人的 AI API Key（仅消耗个人额度）',
@@ -66,7 +66,7 @@ const AIChat: React.FC<Props> = ({ persona, onClose }) => {
         });
         return;
       }
-      toast.error(error?.message || 'AI 回复失败，请稍后重试');
+      toast.error(error instanceof Error ? error.message : 'AI 回复失败，请稍后重试');
     } finally {
       setLoading(false);
     }

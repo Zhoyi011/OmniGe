@@ -38,13 +38,44 @@ interface Member {
   joinedAt: string;
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
+interface RawRoomMemberPersona {
+  id?: unknown;
+  name?: string | null;
+  display_name?: string | null;
+  avatar_url?: string | null;
+  category?: string | null;
+  role_mode?: string | null;
+  ai_origin?: string | null;
+  instance_number?: number | null;
+  same_name_number?: number | null;
+  linked_ai_persona_id?: string | null;
+  equipped?: {
+    avatarFrame?: string | null;
+  } | null;
+}
+
+interface RawRoomMemberRow {
+  id: unknown;
+  user_id: unknown;
+  role?: string | null;
+  title?: string | null;
+  joined_at: unknown;
+  personas?: RawRoomMemberPersona | null;
+}
+
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -87,7 +118,7 @@ const RoomMembers = () => {
 
       if (error) throw error;
 
-      const mapped: Member[] = (data || []).map((row: any) => {
+      const mapped: Member[] = ((data || []) as unknown as RawRoomMemberRow[]).map((row) => {
         const p = row.personas;
         const equipped = p?.equipped && typeof p.equipped === 'object' ? p.equipped : {};
         const category = p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
@@ -136,8 +167,8 @@ const RoomMembers = () => {
       const rank: Record<Member['role'], number> = { owner: 3, admin: 2, member: 1 };
       myRows.sort((a, b) => (rank[b.role] || 0) - (rank[a.role] || 0));
       setUserRole(myRows[0]?.role || 'member');
-    } catch (err: any) {
-      toast.error(err?.message || '加载群成员失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载群成员失败');
     } finally {
       setLoading(false);
     }
@@ -196,8 +227,8 @@ const RoomMembers = () => {
       setMembers((prev) => prev.map((m) => (m._id === member._id ? { ...m, role: nextRole } : m)));
       toast.success(makeAdmin ? '已设为管理员' : '已取消管理员');
       setShowSetAdmin(null);
-    } catch (err: any) {
-      toast.error(err?.message || '操作失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '操作失败');
     }
   };
 
@@ -209,8 +240,8 @@ const RoomMembers = () => {
       setMembers((prev) => prev.filter((m) => m._id !== member._id));
       toast.success('已移出群聊');
       setShowKickConfirm(null);
-    } catch (err: any) {
-      toast.error(err?.message || '踢出成员失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '踢出成员失败');
     }
   };
 
@@ -233,7 +264,7 @@ const RoomMembers = () => {
           .maybeSingle();
         const prevSettings =
           roomRow?.settings && typeof roomRow.settings === 'object'
-            ? (roomRow.settings as Record<string, any>)
+            ? (roomRow.settings as Record<string, unknown>)
             : {};
         const nextPersonaName =
           targetMember.personaId?.displayName || targetMember.personaId?.name || '星海群主';
@@ -253,8 +284,8 @@ const RoomMembers = () => {
       await loadMembers();
       toast.success('群主已转让');
       setShowTransferConfirm(null);
-    } catch (err: any) {
-      toast.error(err?.message || '转让失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '转让失败');
     }
   };
 
@@ -380,7 +411,7 @@ const RoomMembers = () => {
             const isFriendWithMember = Boolean(targetPersonaId && friendsMap[targetPersonaId]);
             const incomingFromMember = targetPersonaId
               ? requests.find(
-                  (r: any) => String(r.fromPersona?.id || r.fromPersona?._id || '') === targetPersonaId
+                  (r) => String(r.fromPersona?.id || r.fromPersona?._id || '') === targetPersonaId
                 )
               : undefined;
             const outgoingToMember = targetPersonaId

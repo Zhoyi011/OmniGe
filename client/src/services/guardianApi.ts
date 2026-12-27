@@ -9,6 +9,34 @@ import type {
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
+type GuardianPersonaRow = {
+  id?: unknown;
+  user_id?: unknown;
+  name?: unknown;
+  display_name?: unknown;
+  avatar_url?: string | null;
+  category?: string | null;
+  guardian_value?: number | string | null;
+  equipped?: { avatarFrame?: string | null } | null;
+};
+
+type GiftSenderRelation = {
+  id?: unknown;
+  active_persona_id?: unknown;
+};
+
+type GiftTargetRelation = {
+  id?: unknown;
+  name?: unknown;
+  display_name?: unknown;
+  avatar_url?: string | null;
+};
+
+function unwrapRelation<T>(value: T | T[] | null | undefined): T | null {
+  if (!value) return null;
+  return Array.isArray(value) ? value[0] ?? null : value;
+}
+
 export const getGuardianRanking = async (limit = 50): Promise<{
   ranking: GuardianRankingItem[];
   total: number;
@@ -27,7 +55,7 @@ export const getGuardianRanking = async (limit = 50): Promise<{
 
   if (error) throw error;
 
-  const ranking: GuardianRankingItem[] = (data || []).map((row: any) => ({
+  const ranking: GuardianRankingItem[] = ((data || []) as unknown as GuardianPersonaRow[]).map((row) => ({
     _id: String(row.id),
     name: String(row.name),
     displayName: String(row.display_name || row.name),
@@ -57,16 +85,24 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
 
   if (error) throw error;
 
+  type GiftRecordWithSenderRow = {
+    sender_user_id?: unknown;
+    diamond_value?: number | string | null;
+    created_at?: unknown;
+    sender?: GiftSenderRelation | GiftSenderRelation[] | null;
+  };
+  const giftRows = (data || []) as unknown as GiftRecordWithSenderRow[];
+
   const senderUserIds = Array.from(
     new Set(
-      (data || [])
-        .map((r: any) => String(r.sender_user_id || ''))
+      giftRows
+        .map((r) => String(r.sender_user_id || ''))
         .filter(Boolean)
     )
   );
 
-  const personaById = new Map<string, any>();
-  const firstPersonaByUser = new Map<string, any>();
+  const personaById = new Map<string, GuardianPersonaRow>();
+  const firstPersonaByUser = new Map<string, GuardianPersonaRow>();
   if (senderUserIds.length > 0) {
     const { data: senderPersonas } = await supabase
       .from('personas')
@@ -75,7 +111,7 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
       .eq('status', 'approved')
       .order('created_at', { ascending: true });
 
-    for (const p of senderPersonas || []) {
+    for (const p of (senderPersonas || []) as unknown as GuardianPersonaRow[]) {
       const pid = String(p.id);
       const uid = String(p.user_id);
       personaById.set(pid, p);
@@ -102,8 +138,8 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
 
   let totalGuardValue = 0;
 
-  for (const row of data || []) {
-    const sender = (row as any).sender;
+  for (const row of giftRows) {
+    const sender = unwrapRelation(row.sender);
     const senderUid = String(row.sender_user_id || '');
     const activePid = sender?.active_persona_id ? String(sender.active_persona_id) : '';
     const senderPersona =
@@ -124,7 +160,7 @@ export const getPersonaGuardians = async (personaId?: string): Promise<GuardianL
         personaId: key,
         name: String(senderPersona?.display_name || senderPersona?.name || '神秘守护者'),
         avatar: senderPersona?.avatar_url || DEFAULT_AVATAR_URL,
-        avatarFrame: senderPersona?.equipped?.avatarFrame,
+        avatarFrame: senderPersona?.equipped?.avatarFrame || undefined,
         totalAmount: val,
         giftCount: 1,
         lastGiftAt: String(row.created_at),
@@ -160,17 +196,26 @@ export const getMySentGuardian = async (): Promise<MySentGuardianResponse> => {
 
   if (error) throw error;
 
-  const grouped = new Map<string, any>();
+  type SentGiftRow = {
+    target_persona_id?: unknown;
+    diamond_value?: number | string | null;
+    quantity?: number | string | null;
+    created_at?: unknown;
+    target?: GiftTargetRelation | GiftTargetRelation[] | null;
+  };
+  type SentListEntry = MySentGuardianResponse['sentList'][number];
+
+  const grouped = new Map<string, SentListEntry>();
   let totalSent = 0;
   let totalGifts = 0;
 
-  for (const row of data || []) {
+  for (const row of (data || []) as unknown as SentGiftRow[]) {
     const val = Number(row.diamond_value ?? 0);
     const qty = Number(row.quantity ?? 1);
     totalSent += val;
     totalGifts += qty;
     const pid = String(row.target_persona_id);
-    const target = (row as any).target;
+    const target = unwrapRelation(row.target);
 
     const existing = grouped.get(pid);
     if (existing) {

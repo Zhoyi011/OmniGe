@@ -70,10 +70,11 @@ export function subscribeCustomPatActions(
   };
 }
 
-function isMissingCustomPatColumnError(error: any): boolean {
-  if (!error) return false;
-  const code = String(error.code || '');
-  const msg = String(error.message || '').toLowerCase();
+function isMissingCustomPatColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = String(errObj.code ?? '');
+  const msg = String(errObj.message ?? '').toLowerCase();
   return (
     (code === 'PGRST204' || code === '42703') && msg.includes('custom_pat_actions')
   );

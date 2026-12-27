@@ -7,6 +7,7 @@ interface UsePersonaOptions {
 }
 
 export const usePersona = (_options: UsePersonaOptions = {}) => {
+  void _options;
   const { currentPersona, personas, isLoading, isAuthenticated, refreshPersonas } = useAppData();
 
   const refresh = useCallback(async () => {

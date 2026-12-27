@@ -2,30 +2,40 @@
 import React, { createContext, useContext } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { type Room, type Persona, type User, type Message } from '../services/api';
+import type { FriendPersona } from '../services/friendApi';
+import type { UserStats } from '../services/statsApi';
 
 export type { Room, Persona, User, Message };
+
+export type AppPersonaRef = Partial<FriendPersona> & {
+  id?: string;
+  _id?: string;
+  description?: string;
+  [key: string]: unknown;
+};
 
 export interface FriendRequest {
   _id?: string;
   id?: string;
-  fromPersona?: any;
-  fromPersonaId?: any;
-  toPersonaId?: any;
+  fromPersona?: AppPersonaRef;
+  fromPersonaId?: string | AppPersonaRef | null;
+  toPersonaId?: string | null;
   status?: string;
   message?: string;
   createdAt?: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface Friend {
   _id?: string;
   id?: string;
-  friend?: any;
-  friendPersonaId?: any;
-  personaId?: any;
+  myPersonaId?: string;
+  friend?: AppPersonaRef;
+  friendPersonaId?: string | AppPersonaRef | null;
+  personaId?: string | AppPersonaRef | null;
   status?: string;
   createdAt?: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface Notification {
@@ -37,16 +47,18 @@ export interface Notification {
   read: boolean;
   createdAt: string;
   metadata?: Record<string, unknown>;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface Transaction {
   _id: string;
   type: string;
   amount: number;
+  currency?: string;
+  balanceAfter?: number;
   description: string;
   createdAt: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface AppData {
@@ -56,7 +68,7 @@ export interface AppData {
   diamonds: number;
   paidDiamonds: number;
   freeDiamonds: number;
-  userStats: any;
+  userStats: UserStats | null;
   personas: Persona[];
   currentPersona: Persona | null;
   activePersonaId: string | null;
@@ -67,8 +79,8 @@ export interface AppData {
   friendRequests: FriendRequest[];
   friendRequestCount: number;
   transactions: Transaction[];
-  redeemHistory: any[];
-  walletStats: any;
+  redeemHistory: Record<string, unknown>[];
+  walletStats: Record<string, unknown> | null;
   notifications: Notification[];
   unreadNotificationCount: number;
   isLoading: boolean;
@@ -85,7 +97,7 @@ export interface AppDataContextType extends AppData {
   refreshWallet: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
   refreshUserInfo: () => Promise<void>;
-  refreshQuickSync: () => Promise<any>;
+  refreshQuickSync: () => Promise<{ success?: boolean } | void>;
   switchPersona: (persona: Persona) => Promise<boolean>;
   setRooms: React.Dispatch<React.SetStateAction<Room[]>>;
   setPendingRooms: React.Dispatch<React.SetStateAction<Room[]>>;
@@ -141,12 +153,12 @@ export const FALLBACK_APP_DATA: AppDataContextType = {
   refreshUserInfo: noopAsync,
   refreshQuickSync: noopAsync,
   switchPersona: async () => false,
-  setRooms: noop as any,
-  setPendingRooms: noop as any,
-  setUnreadTotal: noop as any,
-  setFriendRequests: noop as any,
-  setCurrentPersona: noop as any,
-  setPersonas: noop as any,
+  setRooms: noop,
+  setPendingRooms: noop,
+  setUnreadTotal: noop,
+  setFriendRequests: noop,
+  setCurrentPersona: noop,
+  setPersonas: noop,
   markNotificationRead: noopAsync,
   markAllNotificationsRead: noopAsync,
   deleteNotification: noopAsync,

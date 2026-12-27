@@ -6,15 +6,16 @@ import { Hash, TrendingUp, Check, Loader2 } from 'lucide-react';
 import AvatarFrame from '../common/AvatarFrame';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import type { CachedPopularTag } from './feedSnapshot';
+import type { Persona } from '../../services/api';
 
 interface FeedSidebarProps {
   popularTags: CachedPopularTag[];
   selectedTag: string | null;
   onSelectTag: (tag: string) => void;
-  personas: any[];
+  personas: Persona[];
   currentPersonaId?: string;
   switchingId: string | null;
-  onSwitchPersona: (persona: any) => void;
+  onSwitchPersona: (persona: Persona) => void;
 }
 
 export const FeedSidebar: React.FC<FeedSidebarProps> = ({

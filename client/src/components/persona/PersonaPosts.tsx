@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { personaApi, postApi } from '../../services/api';
 import toast from 'react-hot-toast';
@@ -14,13 +14,19 @@ import {
   type ModeratedImageItem,
 } from '../../services/moderationService';
 
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -37,12 +43,23 @@ interface Post {
   moderationStatus?: MediaModerationStatus;
   likes: string[];
   likeCount: number;
+  equippedAvatarFrame?: unknown;
+  personaId?: {
+    _id?: string;
+    name?: string;
+    displayName?: string;
+    avatar?: string;
+    avatarFrame?: string | null;
+    equipped?: {
+      avatarFrame?: unknown;
+    } | null;
+  };
   userId?: {
     _id: string;
     username: string;
     avatar?: string;
   };
-  comments: Array<{
+  comments?: Array<{
     userId: { _id: string; username: string; avatar?: string };
     content: string;
     createdAt: string;
@@ -224,7 +241,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
           ? { ...post, isLiked: result.isLiked, likeCount: result.likeCount }
           : post
       ));
-    } catch (error) {
+    } catch {
       toast.error('点赞失败');
     }
   };
@@ -349,14 +366,14 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
           >
             <div className="flex items-start gap-3">
               <AvatarFrame
-                avatarUrl={(post as any).personaId?.avatar || DEFAULT_AVATAR_URL}
-                frameName={getFrameNameFromUrl((post as any).personaId?.avatarFrame || (post as any).personaId?.equipped?.avatarFrame || (post as any).equippedAvatarFrame)}
+                avatarUrl={post.personaId?.avatar || DEFAULT_AVATAR_URL}
+                frameName={getFrameNameFromUrl(post.personaId?.avatarFrame || post.personaId?.equipped?.avatarFrame || post.equippedAvatarFrame)}
                 size="sm"
               />
               <div className="flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-gray-800 dark:text-gray-200">
-                    {(post as any).personaId?.displayName || (post as any).personaId?.name || '旅人'}
+                    {post.personaId?.displayName || post.personaId?.name || '旅人'}
                   </span>
                   <span className="text-xs text-gray-400 dark:text-gray-500">
                     {formatTimeAgo(post.createdAt)}

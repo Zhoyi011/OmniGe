@@ -1,7 +1,7 @@
 // client/src/components/shop/Shop.tsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Gift, ShoppingBag, Sparkles, Castle, Shield, Heart } from 'lucide-react';
+import { Gift, ShoppingBag, Sparkles } from 'lucide-react';
 import { GiftModal } from '../gift/GiftModal';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
@@ -76,8 +76,8 @@ export const Shop: React.FC = () => {
         setItems(itemsData || []);
         setInventory(inventoryData || []);
       }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
       console.error('加载商城数据失败:', error);
       if (isMountedRef.current) {
         toast.error('加载商城数据失败');
@@ -111,9 +111,9 @@ export const Shop: React.FC = () => {
 
       toast.success(res.message || `🎉 成功购买【${item.name}】！已入库至您的背包。`);
       await loadData(activeTab);
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (!isMountedRef.current) return;
-      toast.error(error.message || '购买失败');
+      toast.error(error instanceof Error ? error.message : '购买失败');
     } finally {
       if (isMountedRef.current) {
         setBuying(null);

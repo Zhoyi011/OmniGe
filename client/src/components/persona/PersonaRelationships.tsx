@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { personaApi } from '../../services/api';
 import toast from 'react-hot-toast';
 
 interface Relationship {
@@ -47,9 +46,8 @@ const typeColors = {
   apprentice: 'from-green-400 to-emerald-500'
 };
 
-const PersonaRelationships: React.FC<Props> = ({ personaId, relationships, isOwner, onUpdate }) => {
+const PersonaRelationships: React.FC<Props> = ({ relationships, isOwner }) => {
   const navigate = useNavigate();
-  const [showCreateModal, setShowCreateModal] = useState(false);
 
   const getAvatarColor = (name: string) => {
     const colors = [
@@ -70,7 +68,7 @@ const PersonaRelationships: React.FC<Props> = ({ personaId, relationships, isOwn
         </h3>
         {isOwner && (
           <button 
-            onClick={() => setShowCreateModal(true)}
+            onClick={() => toast('请前往「奇妙商城」购买关系卡，并在「我的背包」中使用建立关系', { icon: '💕' })}
             className="text-sm text-blue-500 hover:text-blue-600 transition flex items-center gap-1"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

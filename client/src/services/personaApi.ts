@@ -1,7 +1,7 @@
 // client/src/services/personaApi.ts
 // 角色卡 (Persona) 与角色动态 (Posts) 的 Supabase 真实云端接口
 
-import type { Persona } from './api';
+import type { Persona, Post } from './api';
 import type { SpeechStyleConfig } from '../types/ai';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -53,7 +53,7 @@ export interface PersonaUpdateSettingsPayload {
   displayName?: string;
   description?: string;
   tags?: string[];
-  homepage?: Record<string, any>;
+  homepage?: Persona['homepage'] | Record<string, unknown>;
   speechStyleConfig?: SpeechStyleConfig;
   isPublic?: boolean;
 }
@@ -65,7 +65,7 @@ export interface AddRelationshipPayload {
 }
 
 export interface PersonaPostsResponse {
-  posts: any[];
+  posts: Post[];
   total: number;
   page: number;
   totalPages: number;
@@ -178,7 +178,8 @@ export function normalizeCharacterKey(raw: string): string {
 }
 
 export const personaApi = {
-  getMyPersonas: async (_signal?: AbortSignal): Promise<Persona[]> => {
+  getMyPersonas: async (signal?: AbortSignal): Promise<Persona[]> => {
+    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
     const userId = await getCurrentUserId();
     const { data, error } = await supabase
       .from('personas')
@@ -187,7 +188,7 @@ export const personaApi = {
       .order('created_at', { ascending: false });
 
     if (error) throw error;
-    return (data || []).map((row) => mapDbPersona(row as Record<string, any>));
+    return (data || []).map((row) => mapDbPersona(row as Record<string, unknown>));
   },
 
   checkDuplicatePersonas: async (
@@ -493,7 +494,7 @@ export const personaApi = {
 
     if (error) throw error;
 
-    let finalRow = inserted as Record<string, any>;
+    let finalRow = inserted as Record<string, unknown>;
 
     // 若为 AI 角色，同步建立关联 ai_personas 记录，显式传入已分配的 instance_number 避免重复消耗序列
     if (category === 'ai') {
@@ -533,7 +534,7 @@ export const personaApi = {
         .single();
 
       if (updatedPersona) {
-        finalRow = updatedPersona as Record<string, any>;
+        finalRow = updatedPersona as Record<string, unknown>;
       }
     }
 
@@ -584,7 +585,8 @@ export const personaApi = {
     return hydrated.map((row) => mapDbPersona(row));
   },
 
-  getPending: async (_signal?: AbortSignal): Promise<Persona[]> => {
+  getPending: async (signal?: AbortSignal): Promise<Persona[]> => {
+    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
     return personaApi.getPersonasForReview('pending');
   },
 
@@ -770,14 +772,15 @@ export const personaApi = {
 
     const total = count || 0;
     return {
-      personas: (data || []).map((row) => mapDbPersona(row as Record<string, any>)),
+      personas: (data || []).map((row) => mapDbPersona(row as Record<string, unknown>)),
       total,
       page,
       totalPages: Math.max(1, Math.ceil(total / limit)),
     };
   },
 
-  getPersonaDetail: async (personaId: string, _signal?: AbortSignal): Promise<Persona> => {
+  getPersonaDetail: async (personaId: string, signal?: AbortSignal): Promise<Persona> => {
+    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
     const { data, error } = await supabase
       .from('personas')
       .select(PERSONA_SELECT)
@@ -785,7 +788,7 @@ export const personaApi = {
       .single();
 
     if (error) throw error;
-    return mapDbPersona(data as Record<string, any>);
+    return mapDbPersona(data as Record<string, unknown>);
   },
 
   addGuardian: async (personaId: string, amount: number) => {
@@ -845,7 +848,7 @@ export const personaApi = {
     if (error) throw error;
     const total = count || 0;
     return {
-      posts: (data || []).map((row) => mapDbPost(row as Record<string, any>, user?.id)),
+      posts: (data || []).map((row) => mapDbPost(row as Record<string, unknown>, user?.id)),
       total,
       page,
       totalPages: Math.max(1, Math.ceil(total / limit)),
@@ -888,7 +891,11 @@ export const personaApi = {
     if (error) throw error;
 
     // 若绑定了 ai_personas 记录，同步更新其配置
-    const linkedAiId = (updated as Record<string, any>)?.linked_ai_persona_id;
+    const updatedRow = updated as Record<string, unknown>;
+    const linkedAiId =
+      typeof updatedRow?.linked_ai_persona_id === 'string' && updatedRow.linked_ai_persona_id
+        ? updatedRow.linked_ai_persona_id
+        : null;
     if (linkedAiId) {
       const aiUpdates: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (data.avatar !== undefined) aiUpdates.avatar_url = data.avatar;
@@ -920,7 +927,7 @@ export const personaApi = {
     return {
       success: true,
       message: '角色档案已保存至云端',
-      persona: mapDbPersona(updated as Record<string, any>),
+      persona: mapDbPersona(updatedRow),
     };
   },
 
@@ -1093,7 +1100,7 @@ export const personaApi = {
     });
 
     if (!rpcErr && rpcRow && typeof rpcRow === 'object') {
-      const rowObj = rpcRow as Record<string, any>;
+      const rowObj = rpcRow as Record<string, unknown>;
       let persona: Persona;
       try {
         persona = await personaApi.getPersonaDetail(String(rowObj.id));
@@ -1142,7 +1149,7 @@ export const personaApi = {
     await supabase.from('profiles').update({ onboarded: true, active_persona_id: id }).eq('id', userId);
     return {
       message: '初始角色已就绪',
-      persona: mapDbPersona(data as Record<string, any>),
+      persona: mapDbPersona(data as Record<string, unknown>),
     };
   },
 };

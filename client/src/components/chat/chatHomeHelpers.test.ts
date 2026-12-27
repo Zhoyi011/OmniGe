@@ -2,8 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  formatBubbleTime,
   formatDividerTime,
   getFrameNameFromUrl,
+  getMessageTimestampMs,
   isGiftMessage,
   isMusicMessage,
   isRedPacketMessage,
@@ -24,7 +26,9 @@ test('getFrameNameFromUrl normalizes strings, URLs, and frame objects', () => {
 
 test('message type detectors identify music, gift, and red packet payloads safely', () => {
   assert.equal(isMusicMessage(JSON.stringify({ type: 'music', title: 'Song' })), true);
+  assert.equal(isMusicMessage(`  ${JSON.stringify({ type: 'music', title: 'Song' })}`), true);
   assert.equal(isMusicMessage('plain text'), false);
+  assert.equal(isMusicMessage('{not valid json "type":"music"}'), false);
   assert.equal(isGiftMessage(JSON.stringify({ type: 'gift' })), true);
   assert.equal(isGiftMessage(JSON.stringify({ type: 'music' })), false);
   assert.equal(isRedPacketMessage(JSON.stringify({ type: 'redpacket' })), true);
@@ -32,6 +36,15 @@ test('message type detectors identify music, gift, and red packet payloads safel
   assert.equal(isRedPacketMessage(JSON.stringify({ type: 'fixed' })), true);
   assert.equal(isRedPacketMessage(JSON.stringify({ type: 'personal' })), true);
   assert.equal(isRedPacketMessage(''), false);
+});
+
+test('getMessageTimestampMs and formatBubbleTime handle valid and invalid dates safely', () => {
+  const sample = new Date(2026, 11, 27, 8, 5, 0);
+  assert.equal(getMessageTimestampMs(''), 0);
+  assert.equal(getMessageTimestampMs('invalid-date'), 0);
+  assert.equal(getMessageTimestampMs(sample.toISOString()), sample.getTime());
+  assert.equal(formatBubbleTime(sample.toISOString()), '08:05');
+  assert.equal(formatBubbleTime(''), '');
 });
 
 test('shouldShowTimeDivider triggers on first message or gap over 30 minutes', () => {

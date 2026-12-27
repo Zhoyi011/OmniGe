@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, ShieldCheck, FileText, Sparkles, Lock, Coins, Cpu, Globe, ChevronRight, UserCheck } from 'lucide-react';
+import { X, ShieldCheck, Sparkles, Lock, Coins, Cpu, Globe, ChevronRight, UserCheck } from 'lucide-react';
 import { useI18n } from '../../i18n/i18nContextShared';
 import { LanguageSelector } from '../common/LanguageSelector';
 import SmartBackButton from '../common/SmartBackButton';

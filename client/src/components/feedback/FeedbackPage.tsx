@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   MessageSquare, AlertTriangle, CheckCircle, Clock, Trash2, 
-  Filter, ShieldAlert, Send, History, ChevronDown, ChevronUp, RefreshCw, Mail, Eye
+  Filter, ShieldAlert, Send, History, ChevronDown, ChevronUp, RefreshCw, Mail
 } from 'lucide-react';
-import { feedbackApi, authApi, type Feedback, type User } from '../../services/api';
+import { feedbackApi, type Feedback } from '../../services/api';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
 import SmartBackButton from '../common/SmartBackButton';
@@ -50,9 +50,9 @@ export const FeedbackPage: React.FC = () => {
       if (res.success) {
         setMyFeedbacks(res.feedbacks);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(err.message || '加载历史反馈失败');
+      toast.error(err instanceof Error ? err.message : '加载历史反馈失败');
     } finally {
       setLoadingHistory(false);
     }
@@ -72,9 +72,9 @@ export const FeedbackPage: React.FC = () => {
         setAllFeedbacks(res.feedbacks);
         setTotalPages(res.pagination.pages);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(err.message || '加载全部反馈失败');
+      toast.error(err instanceof Error ? err.message : '加载全部反馈失败');
     } finally {
       setLoadingAdmin(false);
     }
@@ -125,9 +125,9 @@ export const FeedbackPage: React.FC = () => {
         // Switch to history
         setActiveTab('history');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(err.message || '提交失败，请重试');
+      toast.error(err instanceof Error ? err.message : '提交失败，请重试');
     } finally {
       setSubmitting(false);
     }
@@ -154,9 +154,9 @@ export const FeedbackPage: React.FC = () => {
         toast.success('反馈记录更新成功');
         loadAllFeedbacks();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(err.message || '更新反馈失败');
+      toast.error(err instanceof Error ? err.message : '更新反馈失败');
     } finally {
       setUpdatingFeedbackId(null);
     }
@@ -170,9 +170,9 @@ export const FeedbackPage: React.FC = () => {
         toast.success('删除成功');
         loadAllFeedbacks();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(err.message || '删除反馈失败');
+      toast.error(err instanceof Error ? err.message : '删除反馈失败');
     }
   };
 
@@ -189,7 +189,7 @@ export const FeedbackPage: React.FC = () => {
   };
 
   const getStatusBadge = (status: string) => {
-    const map: Record<string, { label: string; style: string; icon: any }> = {
+    const map: Record<string, { label: string; style: string; icon: React.ComponentType<{ className?: string }> }> = {
       pending: { label: '待处理', style: 'bg-yellow-50 text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300 border-yellow-200 dark:border-yellow-850', icon: Clock },
       processing: { label: '处理中', style: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-850', icon: RefreshCw },
       resolved: { label: '已解决', style: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-850', icon: CheckCircle },
@@ -354,7 +354,7 @@ export const FeedbackPage: React.FC = () => {
                   <select
                     id="severity-select"
                     value={severity}
-                    onChange={(e) => setSeverity(e.target.value as any)}
+                    onChange={(e) => setSeverity(e.target.value as 'low' | 'medium' | 'high')}
                     className="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-800 text-gray-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm"
                   >
                     <option value="low">🟡 一般 (功能优化、小毛病)</option>
@@ -682,7 +682,7 @@ export const FeedbackPage: React.FC = () => {
                                 </label>
                                 <select
                                   value={adminStatusChanges[fb._id] || fb.status}
-                                  onChange={(e) => setAdminStatusChanges(prev => ({ ...prev, [fb._id]: e.target.value as any }))}
+                                  onChange={(e) => setAdminStatusChanges(prev => ({ ...prev, [fb._id]: e.target.value as 'pending' | 'processing' | 'resolved' | 'rejected' }))}
                                   className="w-full px-3 py-2 rounded-xl border border-gray-250 dark:border-gray-750 bg-white dark:bg-gray-800 text-xs text-gray-800 dark:text-gray-250 focus:outline-none"
                                 >
                                   <option value="pending">待处理</option>

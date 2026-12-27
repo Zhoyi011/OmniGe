@@ -1,7 +1,7 @@
 // client/src/components/redpacket/RedPacketDetail.tsx
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Gift, User, Clock, Crown, Loader2, CheckCircle, Coins } from 'lucide-react';
+import { X, Gift, User, Clock, Crown, Loader2, CheckCircle } from 'lucide-react';
 import { getRedPacketDetail, claimRedPacket, type RedPacketDetailResponse } from '../../services/redpacketApi';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
@@ -13,13 +13,24 @@ interface RedPacketDetailProps {
   onClaimSuccess?: () => void;
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
+type RedPacketRecordWithAvatar = RedPacketDetailResponse['records'][number] & {
+  avatar?: string;
+  avatarFrame?: unknown;
+};
+
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -74,8 +85,8 @@ export const RedPacketDetail: React.FC<RedPacketDetailProps> = ({
       toast.success(result.message);
       await loadDetail();
       onClaimSuccess?.();
-    } catch (error: any) {
-      toast.error(error.message || '领取失败');
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : '领取失败');
     } finally {
       setClaiming(false);
     }
@@ -200,17 +211,19 @@ export const RedPacketDetail: React.FC<RedPacketDetailProps> = ({
                         </span>
                       </div>
                       <div className="space-y-2">
-                        {data.records.map((record, index) => (
+                        {data.records.map((record, index) => {
+                          const rec: RedPacketRecordWithAvatar = record;
+                          return (
                           <div
                             key={index}
                             className="flex items-center justify-between py-2 border-b border-gray-100 dark:border-gray-700"
                           >
                             <div className="flex items-center gap-2">
                               {/* 使用 AvatarFrame size="sm" */}
-                              {(record as any).avatar ? (
+                              {rec.avatar ? (
                                 <AvatarFrame
-                                  avatarUrl={(record as any).avatar}
-                                  frameName={getFrameNameFromUrl((record as any).avatarFrame)}
+                                  avatarUrl={rec.avatar}
+                                  frameName={getFrameNameFromUrl(rec.avatarFrame)}
                                   size="sm"
                                   className="flex-shrink-0"
                                 />
@@ -233,7 +246,8 @@ export const RedPacketDetail: React.FC<RedPacketDetailProps> = ({
                               💎 {record.amount}
                             </span>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}

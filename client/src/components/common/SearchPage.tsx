@@ -84,7 +84,13 @@ const SearchPage = () => {
         const { data, error } = await query;
         if (error) throw error;
         setResults(
-          (data || []).map((r: any) => ({
+          ((data || []) as Array<{
+            id: unknown;
+            name?: string | null;
+            description?: string | null;
+            avatar_url?: string | null;
+            member_count?: number | string | null;
+          }>).map((r) => ({
             type: 'room' as const,
             _id: String(r.id),
             name: String(r.name || '未命名群组'),

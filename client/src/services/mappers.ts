@@ -14,10 +14,13 @@ import {
   type MediaModerationStatus,
 } from './moderationService';
 
-export function mapDbPersona(row: Record<string, any>): Persona {
-  const owner = row.profiles && typeof row.profiles === 'object' ? row.profiles : null;
-  const equippedObj =
-    row.equipped && typeof row.equipped === 'object' ? (row.equipped as Record<string, any>) : {};
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+}
+
+export function mapDbPersona(row: Record<string, unknown>): Persona {
+  const owner = asRecord(row.profiles);
+  const equippedObj = asRecord(row.equipped) || {};
 
   const rawCategory = row.category;
   const category: 'public' | 'original' | 'ai' =
@@ -111,29 +114,38 @@ export function mapDbPersona(row: Record<string, any>): Persona {
     totalGuardianAmount: Number(row.guardian_value ?? 0),
     relationships: Array.isArray(row.relationships) ? row.relationships : [],
     equipped: {
-      avatarFrame: equippedObj.avatarFrame,
-      ring: equippedObj.ring,
-      relationshipCard: equippedObj.relationshipCard,
-      avatarFrameUrl: equippedObj.avatarFrameUrl,
-      avatarFrameId: equippedObj.avatarFrameId,
+      avatarFrame: typeof equippedObj.avatarFrame === 'string' ? equippedObj.avatarFrame : undefined,
+      ring: typeof equippedObj.ring === 'string' ? equippedObj.ring : undefined,
+      relationshipCard:
+        typeof equippedObj.relationshipCard === 'string'
+          ? equippedObj.relationshipCard
+          : undefined,
+      avatarFrameUrl:
+        typeof equippedObj.avatarFrameUrl === 'string' ? equippedObj.avatarFrameUrl : undefined,
+      avatarFrameId:
+        typeof equippedObj.avatarFrameId === 'string' ? equippedObj.avatarFrameId : undefined,
     },
-    avatarFrame: equippedObj.avatarFrame || null,
+    avatarFrame: typeof equippedObj.avatarFrame === 'string' ? equippedObj.avatarFrame : null,
     level: Number(row.level ?? 1),
     exp: Number(row.exp ?? 0),
     title: String(row.title || '初入星海'),
   };
 }
 
-export function mapDbRoom(row: Record<string, any>): Room {
+export function mapDbRoom(row: Record<string, unknown>): Room {
   const members = Array.isArray(row.room_members) ? row.room_members : [];
-  const activeMembers = members.filter((m: any) => !m.status || m.status === 'active');
+  const activeMembers = members.filter((m) => {
+    const mr = asRecord(m);
+    return !mr?.status || mr.status === 'active';
+  });
   const ownerInfo = resolveRoomOwnerPersonaInfo(row);
 
   return {
     _id: String(row.id),
     name: String(row.name || '未命名房间'),
     description: String(row.description || ''),
-    avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+    avatar:
+      typeof row.avatar_url === 'string' && row.avatar_url ? row.avatar_url : DEFAULT_AVATAR_URL,
     announcement: String(row.announcement || ''),
     createdBy: row.creator_user_id ? String(row.creator_user_id) : undefined,
     creatorUserId: row.creator_user_id ? String(row.creator_user_id) : undefined,
@@ -156,12 +168,11 @@ export function mapDbRoom(row: Record<string, any>): Room {
   };
 }
 
-export function mapDbMessage(row: Record<string, any>): Message {
-  const persona = row.personas && typeof row.personas === 'object' ? row.personas : null;
-  const equipped =
-    persona?.equipped && typeof persona.equipped === 'object' ? persona.equipped : {};
-  const replyRow = row.reply_message && typeof row.reply_message === 'object' ? row.reply_message : null;
-  const metadata = row.metadata && typeof row.metadata === 'object' ? (row.metadata as Record<string, any>) : {};
+export function mapDbMessage(row: Record<string, unknown>): Message {
+  const persona = asRecord(row.personas);
+  const equipped = asRecord(persona?.equipped) || {};
+  const replyRow = asRecord(row.reply_message);
+  const metadata = asRecord(row.metadata) || {};
   const isAiReply = Boolean(metadata.isAiReply) || Boolean(row.ai_persona_id) || persona?.category === 'ai';
   const speakMode: 'character' | 'self' =
     row.speak_mode === 'self' || metadata.speakerMode === 'self' ? 'self' : 'character';
@@ -189,20 +200,23 @@ export function mapDbMessage(row: Record<string, any>): Message {
     ? rawMetaInstance
     : undefined;
 
-  const resolvedFrame = equipped.avatarFrame || metadata.personaAvatarFrame || null;
+  const resolvedFrame =
+    (typeof equipped.avatarFrame === 'string' && equipped.avatarFrame) ||
+    (typeof metadata.personaAvatarFrame === 'string' && metadata.personaAvatarFrame) ||
+    null;
 
   return {
     _id: String(row.id),
     content: String(row.content || ''),
     isAction: Boolean(row.is_action),
     isPat: Boolean(row.is_pat),
-    patData: row.pat_data && typeof row.pat_data === 'object' ? (row.pat_data as Record<string, any>) : null,
+    patData: asRecord(row.pat_data),
     mentions: Array.isArray(row.mentions) ? row.mentions : [],
     isAudio: Boolean(row.is_audio),
-    audioUrl: row.audio_url || undefined,
+    audioUrl: typeof row.audio_url === 'string' && row.audio_url ? row.audio_url : undefined,
     audioDuration: row.audio_duration != null ? Number(row.audio_duration) : undefined,
     isEmoji: Boolean(row.is_emoji),
-    emojiUrl: row.emoji_url || undefined,
+    emojiUrl: typeof row.emoji_url === 'string' && row.emoji_url ? row.emoji_url : undefined,
     speakMode,
     aiPersonaId: row.ai_persona_id
       ? String(row.ai_persona_id)
@@ -233,8 +247,8 @@ export function mapDbMessage(row: Record<string, any>): Message {
           instanceNumber: pInstanceNum ?? null,
           sameNameNumber: pInstanceNum,
           isAi: true,
-          avatarFrame: resolvedFrame,
-          equipped: { avatarFrame: resolvedFrame },
+          avatarFrame: resolvedFrame || undefined,
+          equipped: { avatarFrame: resolvedFrame || undefined },
           level: 1,
           title: 'AI 共演',
         }
@@ -266,8 +280,8 @@ export function mapDbMessage(row: Record<string, any>): Message {
           instanceNumber: pInstanceNum ?? null,
           sameNameNumber: pInstanceNum,
           isAi: isAiReply,
-          avatarFrame: resolvedFrame,
-          equipped: { avatarFrame: resolvedFrame },
+          avatarFrame: resolvedFrame || undefined,
+          equipped: { avatarFrame: resolvedFrame || undefined },
           level: Number(persona?.level ?? 1),
           title: String(persona?.title || '初入星海'),
         },
@@ -308,7 +322,7 @@ export function mapDbMessage(row: Record<string, any>): Message {
   };
 }
 
-export function mapDbPrivateMessage(row: Record<string, any>): Message & {
+export function mapDbPrivateMessage(row: Record<string, unknown>): Message & {
   dmKey: string;
   senderPersonaId: string;
   receiverPersonaId: string;
@@ -316,11 +330,9 @@ export function mapDbPrivateMessage(row: Record<string, any>): Message & {
   receiverUserId?: string;
   isRead: boolean;
 } {
-  const senderPersona =
-    (row.sender_persona && typeof row.sender_persona === 'object' ? row.sender_persona : null) ||
-    (row.personas && typeof row.personas === 'object' ? row.personas : null);
+  const senderPersona = asRecord(row.sender_persona) || asRecord(row.personas);
 
-  const normalizedRow = {
+  const normalizedRow: Record<string, unknown> = {
     ...row,
     room_id: row.dm_key || row.room_id || '',
     user_id: row.sender_user_id || row.user_id || '',
@@ -340,14 +352,11 @@ export function mapDbPrivateMessage(row: Record<string, any>): Message & {
   };
 }
 
-export function mapDbPost(row: Record<string, any>, currentUserId?: string): Post {
-  const persona = row.personas && typeof row.personas === 'object' ? row.personas : null;
-  const equipped =
-    persona?.equipped && typeof persona.equipped === 'object'
-      ? (persona.equipped as Record<string, any>)
-      : {};
+export function mapDbPost(row: Record<string, unknown>, currentUserId?: string): Post {
+  const persona = asRecord(row.personas);
+  const equipped = asRecord(persona?.equipped) || {};
   const likesArr = Array.isArray(row.post_likes) ? row.post_likes : [];
-  const likedUserIds = likesArr.map((l: any) => String(l.user_id));
+  const likedUserIds = likesArr.map((l) => String(asRecord(l)?.user_id ?? ''));
   const author = resolveForegroundPostAuthor(row);
 
   const modStatus: MediaModerationStatus =
@@ -394,16 +403,20 @@ export function mapDbPost(row: Record<string, any>, currentUserId?: string): Pos
             roleMode: pRoleMode,
             aiOrigin: pAiOrigin,
             isAi: pCategory === 'ai',
-            instanceNumber: persona.instance_number,
-            sameNameNumber: persona.same_name_number,
+            instanceNumber: persona.instance_number as number | string | null | undefined,
+            sameNameNumber: persona.same_name_number as number | string | null | undefined,
           });
+          const frame = typeof equipped.avatarFrame === 'string' && equipped.avatarFrame ? equipped.avatarFrame : undefined;
           return {
             _id: String(persona.id),
             name: String(persona.name || '旅人'),
             displayName: String(persona.display_name || persona.name || '旅人'),
-            avatar: persona.avatar_url || DEFAULT_AVATAR_URL,
-            avatarFrame: equipped.avatarFrame || undefined,
-            equipped: { avatarFrame: equipped.avatarFrame || undefined },
+            avatar:
+              typeof persona.avatar_url === 'string' && persona.avatar_url
+                ? persona.avatar_url
+                : DEFAULT_AVATAR_URL,
+            avatarFrame: frame,
+            equipped: { avatarFrame: frame },
             category: pCategory,
             roleMode: pRoleMode,
             aiOrigin: pAiOrigin,
@@ -429,10 +442,9 @@ export function mapDbPost(row: Record<string, any>, currentUserId?: string): Pos
   };
 }
 
-export function mapDbVoiceRoom(row: Record<string, any>): VoiceRoom {
-  const creator = row.personas && typeof row.personas === 'object' ? row.personas : null;
-  const equipped =
-    creator?.equipped && typeof creator.equipped === 'object' ? creator.equipped : {};
+export function mapDbVoiceRoom(row: Record<string, unknown>): VoiceRoom {
+  const creator = asRecord(row.personas);
+  const equipped = asRecord(creator?.equipped) || {};
 
   return {
     _id: String(row.id),
@@ -442,18 +454,24 @@ export function mapDbVoiceRoom(row: Record<string, any>): VoiceRoom {
     creatorId: String(row.creator_user_id || ''),
     creatorPersonaId: row.creator_persona_id ? String(row.creator_persona_id) : undefined,
     creatorName: String(creator?.display_name || creator?.name || '房主'),
-    creatorAvatar: creator?.avatar_url || DEFAULT_AVATAR_URL,
-    creatorAvatarFrame: equipped.avatarFrame || undefined,
+    creatorAvatar:
+      typeof creator?.avatar_url === 'string' && creator.avatar_url
+        ? creator.avatar_url
+        : DEFAULT_AVATAR_URL,
+    creatorAvatarFrame:
+      typeof equipped.avatarFrame === 'string' && equipped.avatarFrame
+        ? equipped.avatarFrame
+        : undefined,
     isPublic: row.is_public !== false,
     isActive: row.is_active !== false,
     memberCount: Number(row.member_count ?? 1),
-    state: row.state && typeof row.state === 'object' ? row.state : undefined,
+    state: asRecord(row.state) as VoiceRoom['state'],
     createdAt: String(row.created_at || new Date().toISOString()),
   };
 }
 
-export function mapDbFeedback(row: Record<string, any>): Feedback {
-  const profile = row.profiles && typeof row.profiles === 'object' ? row.profiles : null;
+export function mapDbFeedback(row: Record<string, unknown>): Feedback {
+  const profile = asRecord(row.profiles);
   return {
     _id: String(row.id),
     userId: row.user_id ? String(row.user_id) : null,

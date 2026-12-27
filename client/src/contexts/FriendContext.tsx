@@ -12,9 +12,8 @@ import {
   type DmLastMessageSummary,
   type OutgoingFriendRequest,
   type RelationshipDetails,
-  type SearchPersonaResult,
 } from '../services/friendApi';
-import { useAppData } from './appDataContextShared';
+import { useAppData, type Friend } from './appDataContextShared';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
 import {
@@ -53,9 +52,10 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const myPersonaIdSet = useMemo(() => {
     const ids = new Set<string>();
-    (personas || []).forEach((p: any) => {
+    (personas || []).forEach((p) => {
       if (p?._id) ids.add(String(p._id));
-      if (p?.id) ids.add(String(p.id));
+      const legacyId = (p as { id?: string } | null | undefined)?.id;
+      if (legacyId) ids.add(String(legacyId));
     });
     if (currentPersona?._id) ids.add(String(currentPersona._id));
     return ids;
@@ -167,7 +167,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         myPersonaIds: myPersonaIdsRef.current,
       });
 
-    const handleIncomingRequest = (row: any) => {
+    const handleIncomingRequest = (row: Record<string, unknown>) => {
       const { myPersonaIds } = resolveIdentity();
       if (row?.friend_persona_id && myPersonaIds.has(String(row.friend_persona_id))) {
         void Promise.all([refreshFriends(), fetchOutgoingRequests()]);
@@ -182,7 +182,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
     };
 
-    const handleAcceptedOrRemoved = (row: any) => {
+    const handleAcceptedOrRemoved = (row: Record<string, unknown>) => {
       const p1 = row?.persona_id ? String(row.persona_id) : '';
       const p2 = row?.friend_persona_id ? String(row.friend_persona_id) : '';
       if (!p1 && !p2) {
@@ -197,7 +197,22 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
     };
 
-    const handleDmInbox = (msg: any) => {
+    type DmInboxRealtimeMsg = Record<string, unknown> & {
+      _id?: string;
+      id?: string;
+      senderPersonaId?: string;
+      senderUserId?: string;
+      personaId?: { _id?: string; name?: string; displayName?: string; avatar?: string } | null;
+      userId?: { _id?: string } | null;
+      content?: unknown;
+      createdAt?: unknown;
+      isAction?: unknown;
+      isRecalled?: unknown;
+      isEmoji?: unknown;
+      isAudio?: unknown;
+    };
+
+    const handleDmInbox = (msg: DmInboxRealtimeMsg) => {
       const senderPid = String(msg?.senderPersonaId || msg?.personaId?._id || '').trim();
       const senderUid = String(msg?.senderUserId || msg?.userId?._id || '').trim();
       if (!senderPid) return;
@@ -320,7 +335,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [fetchOutgoingRequests, refreshDmSummaries, refreshFriends]);
 
   const friendsMap = useMemo(() => {
-    const map: Record<string, any> = {};
+    const map: Record<string, Friend> = {};
     (friends || []).forEach((f) => {
       if (f && f.friend) {
         const fid = String(f.friend.id || f.friend._id || '');
@@ -407,7 +422,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     async (requestId: string) => {
       try {
         const res = await friendApi.handleRequest(requestId, 'accept');
-        setFriendRequests((prev) => prev.filter((r: any) => (r.id || r._id) !== requestId));
+        setFriendRequests((prev) => prev.filter((r) => (r.id || r._id) !== requestId));
         await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         toast.success(res.message || '已同意好友申请 ✨');
         return true;
@@ -430,7 +445,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     async (requestId: string) => {
       try {
         await friendApi.handleRequest(requestId, 'reject');
-        setFriendRequests((prev) => prev.filter((r: any) => (r.id || r._id) !== requestId));
+        setFriendRequests((prev) => prev.filter((r) => (r.id || r._id) !== requestId));
         await Promise.all([refreshFriends(), fetchOutgoingRequests()]);
         toast.success('已忽略好友申请');
         return true;

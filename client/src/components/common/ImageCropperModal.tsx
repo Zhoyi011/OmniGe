@@ -225,8 +225,8 @@ export const ImageCropperModal: React.FC<Props> = ({
         mimeType: result.mimeType,
       });
       toast.success('图片处理完成');
-    } catch (e: any) {
-      toast.error(e?.message || '图片处理失败，请重试');
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : '图片处理失败，请重试');
     } finally {
       setIsSaving(false);
     }

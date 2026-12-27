@@ -12,13 +12,19 @@ import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/i18nContextShared';
 // 辅助函数：从 URL 中提取头像框文件名
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {

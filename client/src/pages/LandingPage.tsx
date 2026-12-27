@@ -109,8 +109,9 @@ export const LandingPage: React.FC = () => {
           .in('key', ['landing_config', 'portal_config']);
 
         if (cancelled || !data || data.length === 0) return;
-        const primary = data.find((r: any) => r.key === 'landing_config')?.value;
-        const fallback = data.find((r: any) => r.key === 'portal_config')?.value;
+        const rows = data as Array<{ key?: unknown; value?: unknown }>;
+        const primary = rows.find((r) => r.key === 'landing_config')?.value;
+        const fallback = rows.find((r) => r.key === 'portal_config')?.value;
         const raw = primary || fallback;
         if (raw && typeof raw === 'object') {
           const normalized = normalizeLandingConfig(raw as Partial<LandingConfig>);

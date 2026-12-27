@@ -25,7 +25,7 @@ import toast from 'react-hot-toast';
 export interface Props {
   isOpen: boolean;
   onClose: () => void;
-  currentUser?: any;
+  currentUser?: unknown;
   onScanSuccess?: (result: QRParseResult) => void;
   onRequireAuth?: (hint?: string) => void;
 }

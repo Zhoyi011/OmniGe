@@ -161,9 +161,71 @@ interface ApiResponse<T> {
   message?: string;
 }
 
-function isMissingRpcOrTableError(err: any): boolean {
-  const code = String(err?.code || '');
-  const msg = String(err?.message || '').toLowerCase();
+type DbRow = Record<string, unknown>;
+
+type FriendshipJoinRow = {
+  id: string;
+  persona_id: string;
+  friend_persona_id: string;
+  status?: string | null;
+  request_message?: string | null;
+  created_at: string;
+  requester?: DbRow | DbRow[] | null;
+  recipient?: DbRow | DbRow[] | null;
+};
+
+type FriendshipBasicRow = {
+  id?: unknown;
+  persona_id?: unknown;
+  friend_persona_id?: unknown;
+  status?: string | null;
+};
+
+type DmInboxMessageRow = {
+  sender_user_id?: unknown;
+  receiver_user_id?: unknown;
+  sender_persona_id?: unknown;
+  receiver_persona_id?: unknown;
+  content?: unknown;
+  is_action?: unknown;
+  is_emoji?: unknown;
+  is_audio?: unknown;
+  is_read?: unknown;
+  is_recalled?: unknown;
+  is_deleted_by_sender?: unknown;
+  is_deleted_by_receiver?: unknown;
+  created_at?: unknown;
+};
+
+type FeedPostRow = {
+  id?: unknown;
+  user_id?: unknown;
+  content?: unknown;
+  images?: unknown;
+  image_items?: unknown;
+  moderation_status?: unknown;
+  moderation_meta?: unknown;
+  likes_count?: unknown;
+  comments_count?: unknown;
+  created_at?: unknown;
+  post_likes?: Array<{ user_id?: unknown }> | null;
+  personas?: DbRow | null;
+};
+
+function asFrameObject(value: unknown): { name?: string; image?: string } | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  return {
+    name: typeof obj.name === 'string' ? obj.name : undefined,
+    image: typeof obj.image === 'string' ? obj.image : undefined,
+  };
+}
+
+function isMissingRpcOrTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const errObj = err as { code?: unknown; message?: unknown };
+  const code = String(errObj.code ?? '');
+  const msg = String(errObj.message ?? '').toLowerCase();
   return (
     code === 'PGRST202' ||
     code === '42883' ||
@@ -247,11 +309,11 @@ export async function getCurrentPersonaContext(requireAuth = true) {
   };
 }
 
-function mapFriendPersona(p: Record<string, any>): FriendPersona {
-  const rawFrame =
-    p.equipped && typeof p.equipped === 'object'
-      ? p.equipped.avatarFrame
-      : p.avatar_frame || null;
+function mapFriendPersona(p: DbRow): FriendPersona {
+  const equippedObj =
+    p.equipped && typeof p.equipped === 'object' ? (p.equipped as Record<string, unknown>) : null;
+  const rawFrame = equippedObj ? equippedObj.avatarFrame : p.avatar_frame || null;
+  const frameObj = asFrameObject(rawFrame);
   const roleMode: 'normal' | 'oc' = p.role_mode === 'oc' ? 'oc' : 'normal';
   const category: 'public' | 'original' | 'ai' =
     p.category === 'ai' || p.category === 'original' || p.category === 'public'
@@ -283,17 +345,14 @@ function mapFriendPersona(p: Record<string, any>): FriendPersona {
     avatarFrame:
       typeof rawFrame === 'string'
         ? rawFrame
-        : rawFrame && typeof rawFrame === 'object'
-        ? rawFrame.image || rawFrame.name || null
+        : frameObj
+        ? frameObj.image || frameObj.name || null
         : null,
     equipped:
-      rawFrame
-        ? {
-            avatarFrame:
-              typeof rawFrame === 'string'
-                ? { name: rawFrame, image: rawFrame }
-                : rawFrame,
-          }
+      typeof rawFrame === 'string'
+        ? { avatarFrame: { name: rawFrame, image: rawFrame } }
+        : frameObj
+        ? { avatarFrame: frameObj }
         : null,
     category,
     roleMode,
@@ -309,9 +368,9 @@ function mapFriendPersona(p: Record<string, any>): FriendPersona {
     status: p.status ? String(p.status) : undefined,
     isDefaultPinnedAi: pid === OFFICIAL_WEIMING_PERSONA_ID,
     signature: String(p.signature || p.description || ''),
-    friendCode: p.friend_code || undefined,
-    lastUsedAt: p.last_used_at || undefined,
-    createdAt: p.created_at || undefined,
+    friendCode: typeof p.friend_code === 'string' && p.friend_code ? p.friend_code : undefined,
+    lastUsedAt: typeof p.last_used_at === 'string' && p.last_used_at ? p.last_used_at : undefined,
+    createdAt: typeof p.created_at === 'string' && p.created_at ? p.created_at : undefined,
   };
 }
 
@@ -322,7 +381,7 @@ export const friendApi = {
 
     const seenPairKeys = new Set<string>();
     const list: Friend[] = [];
-    const rawPersonaRows: Record<string, any>[] = [];
+    const rawPersonaRows: DbRow[] = [];
 
     if (myPersonaIds.length > 0) {
       if (!(await ensureActiveFriendAuthSession())) {
@@ -352,8 +411,16 @@ export const friendApi = {
         throw new Error(friendly);
       }
 
-      const expanded = expandFriendshipPerspectives<Record<string, any>>({
-        rows: (data || []) as any[],
+      const expandableRows = ((data || []) as unknown as FriendshipJoinRow[]).filter(
+        (
+          row
+        ): row is FriendshipJoinRow & {
+          requester: DbRow | DbRow[];
+          recipient: DbRow | DbRow[];
+        } => Boolean(row.requester && row.recipient)
+      );
+      const expanded = expandFriendshipPerspectives<DbRow>({
+        rows: expandableRows,
         myPersonaIds,
         activePersonaId,
       });
@@ -384,7 +451,7 @@ export const friendApi = {
 
     const effectiveAiOwnerId = activePersonaId || myPersonaIds[0] || '';
     const aiPinnedList: Friend[] = [];
-    for (const row of (aiRows || []) as Record<string, any>[]) {
+    for (const row of (aiRows || []) as DbRow[]) {
       const pid = String(row.id);
       if (effectiveAiOwnerId && seenPairKeys.has(`${effectiveAiOwnerId}->${pid}`)) continue;
       // 如果当前激活角色刚好就是这个 AI 角色卡本身，不展示自己和自己私聊
@@ -437,17 +504,17 @@ export const friendApi = {
       }
       throw new Error(classifyFriendErrorMessage(error, '加载好友申请失败'));
     }
-    const rawRequesters: Record<string, any>[] = [];
-    const list: FriendRequest[] = (data || [])
-      .filter((row: any) => row.requester)
-      .map((row: any) => {
+    const rawRequesters: DbRow[] = [];
+    const list: FriendRequest[] = ((data || []) as unknown as FriendshipJoinRow[])
+      .filter((row) => Boolean(row.requester))
+      .map((row) => {
         const reqObj = Array.isArray(row.requester) ? row.requester[0] : row.requester;
-        if (reqObj) rawRequesters.push(reqObj as Record<string, any>);
+        if (reqObj) rawRequesters.push(reqObj);
         return {
           id: String(row.id),
           _id: String(row.id),
           toPersonaId: row.friend_persona_id ? String(row.friend_persona_id) : undefined,
-          fromPersona: mapFriendPersona(reqObj as Record<string, any>),
+          fromPersona: mapFriendPersona(reqObj || {}),
           message: String(row.request_message || '').trim() || '请求添加为角色好友',
           createdAt: String(row.created_at),
         };
@@ -481,10 +548,10 @@ export const friendApi = {
       throw new Error(classifyFriendErrorMessage(error, '加载发出的好友申请失败'));
     }
 
-    const rawPersonas: Record<string, any>[] = [];
-    const list: OutgoingFriendRequest[] = (data || [])
-      .filter((row: any) => row.recipient)
-      .map((row: any) => {
+    const rawPersonas: DbRow[] = [];
+    const list: OutgoingFriendRequest[] = ((data || []) as unknown as FriendshipJoinRow[])
+      .filter((row) => Boolean(row.recipient))
+      .map((row) => {
         const recObj = Array.isArray(row.recipient) ? row.recipient[0] : row.recipient;
         const reqObj = Array.isArray(row.requester) ? row.requester[0] : row.requester;
         if (recObj) rawPersonas.push(recObj);
@@ -494,7 +561,7 @@ export const friendApi = {
           _id: String(row.id),
           fromPersonaId: String(row.persona_id),
           fromPersona: reqObj ? mapFriendPersona(reqObj) : undefined,
-          toPersona: mapFriendPersona(recObj),
+          toPersona: mapFriendPersona(recObj || {}),
           message: String(row.request_message || '').trim() || '等待对方确认中',
           createdAt: String(row.created_at),
         };
@@ -676,7 +743,7 @@ export const friendApi = {
     });
 
     if (!rpcError) {
-      const payload = (rpcData || {}) as Record<string, any>;
+      const payload = (rpcData || {}) as DbRow;
       const targetUserId = targetPersona?.user_id ? String(targetPersona.user_id) : '';
       if (
         targetUserId &&
@@ -746,7 +813,7 @@ export const friendApi = {
 
     if (checkErr) throw checkErr;
 
-    const existing = (existingRows || [])[0] as any;
+    const existing = ((existingRows || [])[0] || null) as FriendshipBasicRow | null;
     if (existing) {
       if (existing.status === 'accepted') {
         return {
@@ -863,7 +930,7 @@ export const friendApi = {
           friendshipId: requestId,
         });
       }
-      const payload = (rpcData || {}) as Record<string, any>;
+      const payload = (rpcData || {}) as DbRow;
       return {
         success: true,
         data: null,
@@ -1000,7 +1067,7 @@ export const friendApi = {
         .in('status', ['accepted', 'pending'])
         .or(`persona_id.in.(${idList}),friend_persona_id.in.(${idList})`);
 
-      for (const rel of (rels || []) as any[]) {
+      for (const rel of (rels || []) as FriendshipBasicRow[]) {
         const reqId = String(rel.persona_id);
         const recId = String(rel.friend_persona_id);
         const isMineReq = scopeIds.includes(reqId);
@@ -1019,17 +1086,17 @@ export const friendApi = {
     }
 
     // 仅排除当前使用角色本身，允许搜索到同一账号下的其他角色并互相加好友
-    const filteredRows = (rows || []).filter((r: any) => {
+    const filteredRows = ((rows || []) as DbRow[]).filter((r) => {
       const rid = String(r.id);
       if (activePersonaId && rid === String(activePersonaId)) return false;
       const isOwnPersona = Boolean(userId && String(r.user_id) === userId);
       return r.is_public !== false || isOwnPersona;
     });
     if (filteredRows.length > 0) {
-      socketService.cachePersonaSummaries(filteredRows as Record<string, any>[]);
+      socketService.cachePersonaSummaries(filteredRows);
     }
 
-    const results: SearchPersonaResult[] = filteredRows.map((r: any) => {
+    const results: SearchPersonaResult[] = filteredRows.map((r) => {
       const pid = String(r.id);
       const isFriend = friendSet.has(pid) || pid === OFFICIAL_WEIMING_PERSONA_ID;
       const pendingRequestId = receivedMap.get(pid);
@@ -1083,8 +1150,8 @@ export const friendApi = {
       throw error;
     }
 
-    const rawSenders: Record<string, any>[] = [];
-    const visibleRows = (data || []).filter((row: any) => {
+    const rawSenders: DbRow[] = [];
+    const visibleRows = ((data || []) as unknown as DbRow[]).filter((row) => {
       if (userId && String(row.sender_user_id) === userId && row.is_deleted_by_sender) {
         return false;
       }
@@ -1092,7 +1159,7 @@ export const friendApi = {
         return false;
       }
       if (row.sender_persona && typeof row.sender_persona === 'object') {
-        rawSenders.push(row.sender_persona as Record<string, any>);
+        rawSenders.push(row.sender_persona as DbRow);
       }
       return true;
     });
@@ -1101,7 +1168,7 @@ export const friendApi = {
       socketService.cachePersonaSummaries(rawSenders);
     }
 
-    return visibleRows.reverse().map((row) => mapDbPrivateMessage(row as Record<string, any>));
+    return visibleRows.reverse().map((row) => mapDbPrivateMessage(row));
   },
 
   sendPrivateMessage: async (params: {
@@ -1116,7 +1183,7 @@ export const friendApi = {
     audioUrl?: string;
     audioDuration?: number;
     replyToId?: string;
-    metadata?: Record<string, any>;
+    metadata?: Record<string, unknown>;
   }): Promise<PrivateChatMessage> => {
     const { data, error } = await supabase.rpc('rpc_send_private_message', {
       p_sender_persona_id: params.senderPersonaId,
@@ -1140,9 +1207,9 @@ export const friendApi = {
       throw new Error(error.message || '发送私聊消息失败');
     }
 
-    const row = data as Record<string, any>;
+    const row = data as DbRow;
     if (row?.sender_persona && typeof row.sender_persona === 'object') {
-      socketService.cachePersonaSummary(row.sender_persona as Record<string, any>);
+      socketService.cachePersonaSummary(row.sender_persona as DbRow);
     }
 
     const receiverUserId =
@@ -1225,7 +1292,7 @@ export const friendApi = {
     const lastMessageByPersona: Record<string, DmLastMessageSummary> = {};
     let totalDmUnread = 0;
 
-    for (const row of (data || []) as any[]) {
+    for (const row of (data || []) as unknown as DmInboxMessageRow[]) {
       const isMeSender = String(row.sender_user_id) === userId;
       const isMeReceiver = String(row.receiver_user_id) === userId;
       if (isMeSender && row.is_deleted_by_sender) continue;
@@ -1300,13 +1367,18 @@ export const friendApi = {
     const { data, error } = await builder;
     if (error) throw error;
 
-    const posts: FeedPost[] = (data || []).map((row: any) => {
+    const posts: FeedPost[] = ((data || []) as unknown as FeedPostRow[]).map((row) => {
       const likes = Array.isArray(row.post_likes) ? row.post_likes : [];
-      const persona = row.personas;
-      if (persona && typeof persona === 'object') {
-        socketService.cachePersonaSummary(persona as Record<string, any>);
+      const persona = row.personas && typeof row.personas === 'object' ? row.personas : null;
+      if (persona) {
+        socketService.cachePersonaSummary(persona);
       }
-      const frame = persona?.equipped?.avatarFrame;
+      const equippedObj =
+        persona?.equipped && typeof persona.equipped === 'object'
+          ? (persona.equipped as Record<string, unknown>)
+          : null;
+      const frame = equippedObj?.avatarFrame;
+      const frameObj = asFrameObject(frame);
       const pCategory =
         persona?.category === 'ai' || persona?.category === 'original' || persona?.category === 'public'
           ? persona.category
@@ -1359,27 +1431,25 @@ export const friendApi = {
               avatarFrame:
                 typeof frame === 'string'
                   ? frame
-                  : frame && typeof frame === 'object'
-                  ? frame.image || frame.name || null
+                  : frameObj
+                  ? frameObj.image || frameObj.name || null
                   : null,
               category: pCategory,
               roleMode: persona.role_mode === 'oc' ? 'oc' : 'normal',
               aiOrigin: pAiOrigin,
               instanceNumber: pNum,
               sameNameNumber: pNum,
-              equipped: frame
-                ? {
-                    avatarFrame:
-                      typeof frame === 'string'
-                        ? { name: frame, image: frame }
-                        : frame,
-                  }
-                : null,
+              equipped:
+                typeof frame === 'string'
+                  ? { avatarFrame: { name: frame, image: frame } }
+                  : frameObj
+                  ? { avatarFrame: frameObj }
+                  : null,
             }
           : undefined,
         likeCount: Number(row.likes_count ?? likes.length ?? 0),
         commentCount: Number(row.comments_count ?? 0),
-        isLiked: userId ? likes.some((l: any) => String(l.user_id) === userId) : false,
+        isLiked: userId ? likes.some((l) => String(l.user_id) === userId) : false,
         createdAt: String(row.created_at),
       };
     });

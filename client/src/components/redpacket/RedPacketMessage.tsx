@@ -1,7 +1,7 @@
 // client/src/components/redpacket/RedPacketMessage.tsx
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Gift, Users, User, Clock, Coins } from 'lucide-react';
+import { Gift, Users, User, Coins } from 'lucide-react';
 
 interface RedPacketMessageProps {
   redPacketId: string;
@@ -20,7 +20,6 @@ interface RedPacketMessageProps {
 }
 
 export const RedPacketMessage: React.FC<RedPacketMessageProps> = ({
-  redPacketId,
   senderName,
   senderAvatar,
   type,

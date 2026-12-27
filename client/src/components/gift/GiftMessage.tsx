@@ -14,21 +14,6 @@ interface GiftMessageProps {
   timestamp: string;
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
-  if (!url) return null;
-  let urlStr = '';
-  if (typeof url === 'string') {
-    urlStr = url;
-  } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
-  }
-  if (!urlStr || typeof urlStr !== 'string') return null;
-  if (urlStr.includes('/') || urlStr.includes('http')) {
-    return urlStr;
-  }
-  return urlStr.toLowerCase();
-};
-
 export const GiftMessage: React.FC<GiftMessageProps> = ({
   fromPersonaName,
   fromPersonaAvatar,

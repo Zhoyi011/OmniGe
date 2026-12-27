@@ -12,6 +12,8 @@ export const buildFullUrl = (url: string): string => url || '';
 
 // 仅保留类型/签名兼容导出，避免任何孤立模块编译报错
 export const fetchWithAuth = async (_url: string, _options: RequestInit = {}) => {
+  void _url;
+  void _options;
   return new Response(JSON.stringify({ success: false, message: '请使用 Supabase 客户端接口' }), {
     status: 410,
     headers: { 'Content-Type': 'application/json' },
@@ -22,6 +24,8 @@ export async function request<T>(
   _endpoint: string,
   _options: RequestInit & { silent?: boolean; timeout?: number } = {}
 ): Promise<T> {
+  void _endpoint;
+  void _options;
   throw new Error('传统服务端 REST 接口已下线，请改用 Supabase 服务方法');
 }
 

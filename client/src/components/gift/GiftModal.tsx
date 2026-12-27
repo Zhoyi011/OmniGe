@@ -1,7 +1,7 @@
 // client/src/components/gift/GiftModal.tsx
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Gift, Send, Loader2, Heart, MessageCircle } from 'lucide-react';
+import { X, Gift, Send, Loader2, MessageCircle } from 'lucide-react';
 import { sendGift } from '../../services/giftApi';
 import { friendApi, type Friend } from '../../services/friendApi';
 import toast from 'react-hot-toast';
@@ -18,13 +18,19 @@ interface GiftModalProps {
   onSuccess?: () => void;
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -93,8 +99,8 @@ export const GiftModal: React.FC<GiftModalProps> = ({
       toast.success(result.message);
       onSuccess?.();
       onClose();
-    } catch (error: any) {
-      toast.error(error.message || '赠送失败');
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : '赠送失败');
     } finally {
       setSending(false);
     }

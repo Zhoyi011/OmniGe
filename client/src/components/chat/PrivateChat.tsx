@@ -1,7 +1,7 @@
 // client/src/components/chat/PrivateChat.tsx
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { type Message } from '../../services/api';
+import { type Message, type Persona } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { supabase } from '../../lib/supabase';
 import { useFriend } from '../../contexts/friendContextShared';
@@ -740,7 +740,9 @@ const PrivateChat: React.FC<Props> = ({
     personas: myPersonas,
     switchPersona,
   } = useAppData();
-  const [currentPersona, setCurrentPersona] = useState<any>(appPersona || null);
+  const [currentPersona, setCurrentPersona] = useState<(Persona & { id?: string }) | null>(
+    appPersona || null
+  );
   const { openQuickByok } = useByokPrompt();
   const { getDraft, hasCropResult, clearDraft } = useCropDraft();
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -772,14 +774,16 @@ const PrivateChat: React.FC<Props> = ({
   } = useFriend();
 
   const approvedMyPersonas = useMemo(
-    () => (myPersonas || []).filter((p: any) => !p.status || p.status === 'approved'),
+    () => (myPersonas || []).filter((p) => !p.status || p.status === 'approved'),
     [myPersonas]
   );
   const myPersonaIdSet = useMemo(() => {
     const fallback = getEffectiveIdentityFallback({
       currentUserId: userId || null,
       activePersonaId: currentPersona?._id || currentPersona?.id || null,
-      myPersonaIds: (myPersonas || []).map((p: any) => String(p?._id || p?.id || '')).filter(Boolean),
+      myPersonaIds: (myPersonas || [])
+        .map((p) => String(p?._id || (p as { id?: string })?.id || ''))
+        .filter(Boolean),
     });
     return fallback.myPersonaIds;
   }, [userId, currentPersona, myPersonas]);
@@ -787,12 +791,12 @@ const PrivateChat: React.FC<Props> = ({
   const resolvedFromPersonaId = (() => {
     if (
       selectedFromPersonaId &&
-      approvedMyPersonas.some((p: any) => p._id === selectedFromPersonaId)
+      approvedMyPersonas.some((p) => p._id === selectedFromPersonaId)
     ) {
       return selectedFromPersonaId;
     }
     const curId = currentPersona?._id || currentPersona?.id;
-    if (curId && approvedMyPersonas.some((p: any) => p._id === curId)) {
+    if (curId && approvedMyPersonas.some((p) => p._id === curId)) {
       return String(curId);
     }
     if (approvedMyPersonas[0]?._id) {
@@ -856,7 +860,9 @@ const PrivateChat: React.FC<Props> = ({
     }
   }, [isAiChat, currentPersona, targetPersonaId]);
 
-  const [prevAppPersona, setPrevAppPersona] = useState<any>(appPersona);
+  const [prevAppPersona, setPrevAppPersona] = useState<(Persona & { id?: string }) | null>(
+    appPersona
+  );
   if (appPersona !== prevAppPersona) {
     setPrevAppPersona(appPersona);
     if (appPersona) {
@@ -902,7 +908,7 @@ const PrivateChat: React.FC<Props> = ({
 
         let resolvedMeta: ResolvedTargetMeta | null = null;
         if (personaRow) {
-          socketService.cachePersonaSummary(personaRow as Record<string, any>);
+          socketService.cachePersonaSummary(personaRow as Record<string, unknown>);
           const cat: 'public' | 'original' | 'ai' =
             personaRow.category === 'ai' || personaRow.category === 'original' || personaRow.category === 'public'
               ? personaRow.category
@@ -967,7 +973,7 @@ const PrivateChat: React.FC<Props> = ({
         }
 
         // 2. 若目标是 AI 角色，或直接传入了 ai_personas.id
-        let resolvedAiRow: Record<string, any> | null = null;
+        let resolvedAiRow: Record<string, unknown> | null = null;
         if (!resolvedMeta || resolvedMeta.category === 'ai') {
           if (resolvedMeta?.linkedAiPersonaId) {
             const { data } = await supabase
@@ -975,7 +981,7 @@ const PrivateChat: React.FC<Props> = ({
               .select('*')
               .eq('id', resolvedMeta.linkedAiPersonaId)
               .maybeSingle();
-            if (data) resolvedAiRow = data as Record<string, any>;
+            if (data) resolvedAiRow = data as Record<string, unknown>;
           }
 
           if (!resolvedAiRow) {
@@ -985,7 +991,7 @@ const PrivateChat: React.FC<Props> = ({
               .or(`id.eq.${targetPersonaId},linked_persona_id.eq.${targetPersonaId}`)
               .limit(1)
               .maybeSingle();
-            if (data) resolvedAiRow = data as Record<string, any>;
+            if (data) resolvedAiRow = data as Record<string, unknown>;
           }
 
           if (!resolvedAiRow && targetPersonaId === OFFICIAL_WEIMING_PERSONA_ID) {
@@ -995,7 +1001,7 @@ const PrivateChat: React.FC<Props> = ({
               .eq('is_default', true)
               .limit(1)
               .maybeSingle();
-            if (data) resolvedAiRow = data as Record<string, any>;
+            if (data) resolvedAiRow = data as Record<string, unknown>;
           }
         }
 
@@ -1064,7 +1070,16 @@ const PrivateChat: React.FC<Props> = ({
           setIsChecking(false);
 
           if (canAccessAi && userId) {
-            let rows: any[] | null = null;
+            type AiMsgDbRow = {
+              id?: unknown;
+              role?: unknown;
+              content?: unknown;
+              created_at?: unknown;
+              moderation_status?: unknown;
+              moderation_meta?: unknown;
+              metadata?: unknown;
+            };
+            let rows: AiMsgDbRow[] | null = null;
             const richRes = await supabase
               .from('ai_messages')
               .select('id, role, content, created_at, moderation_status, moderation_meta, metadata')
@@ -1074,7 +1089,7 @@ const PrivateChat: React.FC<Props> = ({
               .limit(120);
 
             if (!richRes.error) {
-              rows = richRes.data;
+              rows = richRes.data as AiMsgDbRow[] | null;
             } else {
               const basicRes = await supabase
                 .from('ai_messages')
@@ -1083,12 +1098,12 @@ const PrivateChat: React.FC<Props> = ({
                 .eq('ai_persona_id', mappedAi._id)
                 .order('created_at', { ascending: true })
                 .limit(120);
-              rows = basicRes.data;
+              rows = basicRes.data as AiMsgDbRow[] | null;
             }
 
             if (!cancelled) {
               setAiMessages(
-                (rows || []).map((r: any) => {
+                (rows || []).map((r) => {
                   const rawMeta =
                     r.metadata && typeof r.metadata === 'object'
                       ? (r.metadata as Record<string, unknown>)
@@ -1227,7 +1242,7 @@ const PrivateChat: React.FC<Props> = ({
       );
     };
 
-    const handleDmUpdated = (updated: Record<string, any>) => {
+    const handleDmUpdated = (updated: Record<string, unknown>) => {
       if (updated.dm_key && updated.dm_key !== privateRoomId) return;
       const msgId = String(updated.id || '');
       const hiddenForMe =
@@ -1263,7 +1278,7 @@ const PrivateChat: React.FC<Props> = ({
       );
     };
 
-    const handleTyping = (data: any) => {
+    const handleTyping = (data: { roomId?: string; personaId?: string; isTyping?: boolean }) => {
       if (data.roomId === privateRoomId && data.personaId === targetPersonaId) {
         setIsTargetTyping(Boolean(data.isTyping));
       }
@@ -1634,7 +1649,7 @@ const PrivateChat: React.FC<Props> = ({
             );
           }
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof ByokRequiredError) {
           openQuickByok({
             reason: `与「${aiPersona.name}」对话前，请先配置您个人的 AI API Key（仅消耗个人额度）`,
@@ -1648,7 +1663,7 @@ const PrivateChat: React.FC<Props> = ({
           });
           return;
         }
-        const errMsg = err?.message || 'AI 回复失败，请稍后重试';
+        const errMsg = err instanceof Error ? err.message : 'AI 回复失败，请稍后重试';
         setAiError({
           message: errMsg,
           retrySnapshot: historySnapshot,
@@ -1863,7 +1878,7 @@ const PrivateChat: React.FC<Props> = ({
           isTyping: false,
         });
         void markDmConversationRead(privateRoomId, targetPersonaId);
-      } catch (error: any) {
+      } catch (error: unknown) {
         setMessages((prev) =>
           removeOptimisticMessage(prev, tempMsgId, clientMsgId, {
             getId: (m) => m._id,
@@ -1871,7 +1886,7 @@ const PrivateChat: React.FC<Props> = ({
           })
         );
         if (!overrideText) setInputValue((prev) => prev || rawContent);
-        toast.error(error?.message || '发送私聊消息失败');
+        toast.error(error instanceof Error ? error.message : '发送私聊消息失败');
       } finally {
         setIsSending(false);
       }
@@ -2037,8 +2052,8 @@ const PrivateChat: React.FC<Props> = ({
         } else {
           toast.success('图片已发送', { id: loadingToast });
         }
-      } catch (err: any) {
-        toast.error(err?.message || '图片处理失败，请重试', { id: loadingToast });
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : '图片处理失败，请重试', { id: loadingToast });
       } finally {
         setIsUploadingImage(false);
       }
@@ -2137,7 +2152,7 @@ const PrivateChat: React.FC<Props> = ({
     setRelActionLoading(true);
     try {
       const fromPersona =
-        approvedMyPersonas.find((p: any) => p._id === selectedFromPersonaId) || currentPersona;
+        approvedMyPersonas.find((p) => p._id === selectedFromPersonaId) || currentPersona;
       const name = fromPersona?.displayName || fromPersona?.name || '旅人';
       const defaultMsg = `你好，我是 ${name}，想和你成为好友`;
       const ok = await sendRequest(
@@ -2161,7 +2176,7 @@ const PrivateChat: React.FC<Props> = ({
       const ok = await acceptRequest(relationship.incomingRequestId);
       if (ok) {
         const matchedPersona = (myPersonas || []).find(
-          (p: any) => p._id === relationship.matchedMyPersonaId
+          (p) => p._id === relationship.matchedMyPersonaId
         );
         if (matchedPersona && (!currentPersona || currentPersona._id !== matchedPersona._id)) {
           await switchPersona(matchedPersona);
@@ -2187,7 +2202,7 @@ const PrivateChat: React.FC<Props> = ({
   const handleSwitchMatchedPersona = async () => {
     if (!relationship.matchedMyPersonaId || relActionLoading) return;
     const matched = (myPersonas || []).find(
-      (p: any) => String(p._id) === String(relationship.matchedMyPersonaId)
+      (p) => String(p._id) === String(relationship.matchedMyPersonaId)
     );
     if (!matched) {
       toast.error('未找到对应角色卡，请刷新后重试');
@@ -2229,8 +2244,8 @@ const PrivateChat: React.FC<Props> = ({
         prev.map((m) => (m._id === msg._id ? { ...m, isRecalled: true, content: '消息已撤回' } : m))
       );
       toast.success('消息已撤回');
-    } catch (err: any) {
-      toast.error(err?.message || '撤回失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '撤回失败');
     }
   };
 
@@ -2239,8 +2254,8 @@ const PrivateChat: React.FC<Props> = ({
       await friendApi.deletePrivateMessage(msg._id);
       setMessages((prev) => prev.filter((m) => m._id !== msg._id));
       toast.success('消息已删除');
-    } catch (err: any) {
-      toast.error(err?.message || '删除失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '删除失败');
     }
   };
 
@@ -2302,7 +2317,7 @@ const PrivateChat: React.FC<Props> = ({
   if (!isFriend) {
     const matchedPersonaObj = relationship.matchedMyPersonaId
       ? (myPersonas || []).find(
-          (p: any) => String(p._id) === String(relationship.matchedMyPersonaId)
+          (p) => String(p._id) === String(relationship.matchedMyPersonaId)
         )
       : null;
     const matchedPersonaName =
@@ -2467,7 +2482,7 @@ const PrivateChat: React.FC<Props> = ({
                     onChange={(e) => setSelectedFromPersonaId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                   >
-                    {approvedMyPersonas.map((p: any) => (
+                    {approvedMyPersonas.map((p) => (
                       <option key={p._id} value={p._id}>
                         {formatPersonaNameWithNumber(p)}
                       </option>

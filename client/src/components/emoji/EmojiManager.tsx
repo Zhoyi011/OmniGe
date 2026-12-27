@@ -2,8 +2,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-  Plus, Trash2, Edit2, FolderPlus, X, Check, 
-  Image, Search, Star, Upload, Loader2, AlertCircle, Grid3x3, Heart
+  Trash2, Edit2, FolderPlus, Check, 
+  Search, Upload, Loader2, AlertCircle, Grid3x3, Heart
 } from 'lucide-react';
 import { 
   getMyEmojis, getCategories, createCategory, updateCategory, 
@@ -34,7 +34,6 @@ export const EmojiManager: React.FC = () => {
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'recent' | 'favorite' | 'most-used'>('recent');
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -53,7 +52,6 @@ export const EmojiManager: React.FC = () => {
         sortBy
       });
       setEmojis(data.emojis);
-      setTotal(data.total);
       setHasMore(page < data.totalPages);
     } catch (error) {
       console.error('加载表情失败:', error);
@@ -98,8 +96,8 @@ export const EmojiManager: React.FC = () => {
       setNewCategoryName('');
       setShowCreateCategory(false);
       loadData();
-    } catch (error: any) {
-      toast.error(error.message || '创建失败');
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : '创建失败');
     }
   };
 
@@ -115,8 +113,8 @@ export const EmojiManager: React.FC = () => {
       setEditingCategory(null);
       setEditCategoryName('');
       loadData();
-    } catch (error: any) {
-      toast.error(error.message || '更新失败');
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : '更新失败');
     }
   };
 
@@ -126,7 +124,7 @@ export const EmojiManager: React.FC = () => {
       toast.success('分组已删除');
       if (selectedCategory === category._id) setSelectedCategory(null);
       loadData();
-    } catch (error) {
+    } catch {
       toast.error('删除失败');
     }
   };
@@ -135,7 +133,7 @@ export const EmojiManager: React.FC = () => {
     try {
       await updateEmoji(emoji._id, { isFavorite: !emoji.isFavorite });
       loadData();
-    } catch (error) {
+    } catch {
       toast.error('操作失败');
     }
   };
@@ -145,7 +143,7 @@ export const EmojiManager: React.FC = () => {
       await deleteEmoji(emoji._id);
       toast.success('已删除');
       loadData();
-    } catch (error) {
+    } catch {
       toast.error('删除失败');
     }
     setDeletingEmoji(null);
@@ -160,7 +158,7 @@ export const EmojiManager: React.FC = () => {
       setSelectedEmojis(new Set());
       setIsSelectionMode(false);
       loadData();
-    } catch (error) {
+    } catch {
       toast.error('删除失败');
     }
   };
@@ -265,7 +263,7 @@ export const EmojiManager: React.FC = () => {
               {/* 排序 */}
               <select
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
+                onChange={(e) => setSortBy(e.target.value as 'recent' | 'favorite' | 'most-used')}
                 className="px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
               >
                 <option value="recent">最新</option>

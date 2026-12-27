@@ -1,7 +1,7 @@
 // client/src/components/chat/AudioRecorderButton.tsx
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { audioRecorder, type AudioRecording } from '../../services/audioRecorderService';
+import { audioRecorder } from '../../services/audioRecorderService';
 import toast from 'react-hot-toast';
 
 interface AudioRecorderButtonProps {
@@ -138,7 +138,7 @@ const AudioRecorderButton: React.FC<AudioRecorderButtonProps> = ({ onSendAudio, 
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent) => {
+  const handlePointerUp = () => {
     // 清除长按定时器
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);

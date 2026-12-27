@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import {
   CHAT_AT_BOTTOM_THRESHOLD_PX,
   computeChatScrollMetrics,
+  computePrependCompensatedScrollTop,
   createPinnedBottomAnchor,
   prefersReducedMotion,
+  resolveBottomScrollPlan,
   resolveRestoredScrollTop,
   resolveScrollBehavior,
   scrollAppToTop,
@@ -182,4 +184,78 @@ test('shouldAutoScrollOnNewMessage and shouldPinBottomOnResize enforce consisten
   assert.equal(shouldPinBottomOnResize({ isAtBottom: true }, { isAtBottom: false }), true);
   assert.equal(shouldPinBottomOnResize({ isAtBottom: false }, { isAtBottom: true }), false);
   assert.equal(shouldPinBottomOnResize(null, { isAtBottom: true }), true);
+});
+
+test('computePrependCompensatedScrollTop prefers DOM anchor offset delta and falls back to scrollHeight delta', () => {
+  // 锚点元素从相对顶部 18px 偏移到 1218px，精确补偿 +1200px
+  assert.equal(
+    computePrependCompensatedScrollTop({
+      prevScrollHeight: 2000,
+      prevScrollTop: 40,
+      nextScrollHeight: 3500,
+      nextClientHeight: 600,
+      currentScrollTop: 40,
+      anchorPrevOffsetTop: 18,
+      anchorNextOffsetTop: 1218,
+    }),
+    1240
+  );
+
+  // 锚点元素缺失时退回 scrollHeight 增量补偿并按最大可滚动范围裁剪
+  assert.equal(
+    computePrependCompensatedScrollTop({
+      prevScrollHeight: 2000,
+      prevScrollTop: 60,
+      nextScrollHeight: 3200,
+      nextClientHeight: 600,
+      currentScrollTop: 60,
+      anchorPrevOffsetTop: null,
+      anchorNextOffsetTop: null,
+    }),
+    1260
+  );
+
+  // 不可滚动时安全归零
+  assert.equal(
+    computePrependCompensatedScrollTop({
+      prevScrollHeight: 400,
+      prevScrollTop: 0,
+      nextScrollHeight: 500,
+      nextClientHeight: 600,
+      currentScrollTop: 0,
+    }),
+    0
+  );
+});
+
+test('resolveBottomScrollPlan pre-jumps near bottom when far away on smooth scroll', () => {
+  // 距离底部 > 2.5 屏时先无感瞬移到距底部 1.4 屏位置再平滑收尾
+  const far = resolveBottomScrollPlan({
+    scrollHeight: 6000,
+    scrollTop: 500,
+    clientHeight: 600,
+    preferredBehavior: 'smooth',
+  });
+  assert.equal(far.jumpTop, 6000 - 600 - 600 * 1.4);
+  assert.equal(far.followBehavior, 'smooth');
+
+  // 距离底部较近时直接平滑滚动
+  const near = resolveBottomScrollPlan({
+    scrollHeight: 2000,
+    scrollTop: 900,
+    clientHeight: 600,
+    preferredBehavior: 'smooth',
+  });
+  assert.equal(near.jumpTop, null);
+  assert.equal(near.followBehavior, 'smooth');
+
+  // auto 模式不额外拆分
+  const instant = resolveBottomScrollPlan({
+    scrollHeight: 6000,
+    scrollTop: 500,
+    clientHeight: 600,
+    preferredBehavior: 'auto',
+  });
+  assert.equal(instant.jumpTop, null);
+  assert.equal(instant.followBehavior, 'auto');
 });

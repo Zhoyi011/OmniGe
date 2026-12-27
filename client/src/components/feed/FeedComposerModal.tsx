@@ -4,7 +4,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X, Image as ImageIcon, Loader2, Send, Hash, AlertCircle, ShieldAlert } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { postApi } from '../../services/api';
+import { postApi, type Persona } from '../../services/api';
 import {
   prepareAndModerateImage,
   type MediaModerationStatus,
@@ -35,7 +35,7 @@ interface UploadedDraftImage {
 
 interface FeedComposerModalProps {
   isOpen: boolean;
-  personas: any[];
+  personas: Persona[];
   defaultPersonaId?: string;
   onClose: () => void;
   onPublished: (post: FeedPost) => void;
@@ -248,8 +248,8 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
       setImages([]);
       onClose();
       toast.success('动态发布成功');
-    } catch (err: any) {
-      const msg = String(err?.message || '');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
       // 兼容尚未执行 migration 时回退到旧 createPost 接口
       if (
         readyImages.length === 0 ||
@@ -270,8 +270,8 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
           onClose();
           toast.success('动态发布成功');
           return;
-        } catch (fallbackErr: any) {
-          toast.error(fallbackErr?.message || '发布动态失败');
+        } catch (fallbackErr: unknown) {
+          toast.error(fallbackErr instanceof Error ? fallbackErr.message : '发布动态失败');
           return;
         }
       }

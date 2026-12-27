@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useAppData } from '../../contexts/appDataContextShared';
-import { roomApi } from '../../services/api';
+import { roomApi, type Room } from '../../services/api';
 import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
 import SmartBackButton from '../common/SmartBackButton';
@@ -32,7 +32,7 @@ const RoomSettings = () => {
   const { goBack } = useSmartBack(roomId ? `/chat/${roomId}` : '/chat');
   const { isMobile } = useResponsive();
   const { userInfo } = useAppData();
-  const [room, setRoom] = useState<any>(null);
+  const [room, setRoom] = useState<Room | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [members, setMembers] = useState<Member[]>([]);
@@ -74,7 +74,7 @@ const RoomSettings = () => {
       ]);
 
       if (roomRow) {
-        const mapped = mapDbRoom(roomRow as Record<string, any>);
+        const mapped = mapDbRoom(roomRow as Record<string, unknown>);
         setRoom(mapped);
         setFormData({
           name: mapped.name || '',
@@ -87,8 +87,22 @@ const RoomSettings = () => {
         });
       }
 
+      type RawRoomMemberRow = {
+        id?: unknown;
+        user_id?: unknown;
+        role?: string;
+        title?: unknown;
+        joined_at?: unknown;
+        personas?: {
+          id?: unknown;
+          name?: string;
+          display_name?: string;
+          avatar_url?: string | null;
+        } | null;
+      };
+
       setMembers(
-        (memberRows || []).map((row: any) => ({
+        ((memberRows || []) as unknown as RawRoomMemberRow[]).map((row) => ({
           _id: String(row.id),
           userId: String(row.user_id || ''),
           personaId: {
@@ -103,8 +117,8 @@ const RoomSettings = () => {
         }))
       );
       setPendingCount(pendCount || 0);
-    } catch (err: any) {
-      toast.error(err?.message || '加载群管理数据失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载群管理数据失败');
     } finally {
       setLoading(false);
     }
@@ -133,8 +147,8 @@ const RoomSettings = () => {
       setRoom(res.room);
       toast.success('保存成功');
       goBack();
-    } catch (err: any) {
-      toast.error(err?.message || '保存设置失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '保存设置失败');
     } finally {
       setSaving(false);
     }
@@ -156,8 +170,8 @@ const RoomSettings = () => {
       setShowTitleModal(false);
       setNewTitle('');
       setSelectedMember(null);
-    } catch (err: any) {
-      toast.error(err?.message || '设置头衔失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '设置头衔失败');
     }
   };
 
@@ -167,8 +181,8 @@ const RoomSettings = () => {
       if (error) throw error;
       setMembers((prev) => prev.filter((m) => m._id !== memberId));
       toast.success(`已将 ${username} 移出群聊`);
-    } catch (err: any) {
-      toast.error(err?.message || '移除成员失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '移除成员失败');
     }
   };
 
@@ -185,8 +199,8 @@ const RoomSettings = () => {
         prev.map((m) => (m._id === memberId ? { ...m, role: nextRole } : m))
       );
       toast.success(isAdminTarget ? '已设为管理员' : '已取消管理员权限');
-    } catch (err: any) {
-      toast.error(err?.message || '更新权限失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '更新权限失败');
     }
   };
 
@@ -396,8 +410,8 @@ const RoomSettings = () => {
                   }));
                   window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
                   toast.success('敏感词配置已保存');
-                } catch (err: any) {
-                  toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
+                } catch (err: unknown) {
+                  toast.error(err instanceof Error ? err.message : '保存敏感词失败，请确认数据库已执行最新迁移');
                 } finally {
                   setSaving(false);
                 }
@@ -431,8 +445,8 @@ const RoomSettings = () => {
                       ? '已开启群内高敏感图片隔离查看模式'
                       : '已关闭群内高敏感图片展示，并清理本地受限缓存'
                   );
-                } catch (err: any) {
-                  toast.error(err?.message || '保存图片安全策略失败，请确认数据库已执行最新迁移');
+                } catch (err: unknown) {
+                  toast.error(err instanceof Error ? err.message : '保存图片安全策略失败，请确认数据库已执行最新迁移');
                 } finally {
                   setSaving(false);
                 }

@@ -76,40 +76,91 @@ export function writePopularTagsSnapshot(tags: CachedPopularTag[]): void {
 /**
  * 将 postApi 返回的 Post 统一映射为 FeedPost 结构，保证三视图共用一套卡片组件
  */
-export function normalizeToFeedPost(raw: any): FeedPost {
+interface RawFeedPostPersonaInput {
+  _id?: unknown;
+  id?: unknown;
+  name?: unknown;
+  displayName?: unknown;
+  avatar?: string;
+  avatarFrame?: string | null;
+  category?: FeedPost['personaId'] extends infer P
+    ? P extends { category?: infer C }
+      ? C
+      : never
+    : never;
+  roleMode?: FeedPost['personaId'] extends infer P
+    ? P extends { roleMode?: infer R }
+      ? R
+      : never
+    : never;
+  aiOrigin?: FeedPost['personaId'] extends infer P
+    ? P extends { aiOrigin?: infer A }
+      ? A
+      : never
+    : never;
+  instanceNumber?: number | null;
+  sameNameNumber?: number | null;
+  equipped?: NonNullable<FeedPost['personaId']>['equipped'];
+}
+
+export interface RawFeedPostInput {
+  _id?: unknown;
+  id?: unknown;
+  userId?: string | { _id?: unknown } | null;
+  content?: unknown;
+  images?: unknown;
+  imageItems?: unknown;
+  moderationStatus?: FeedPost['moderationStatus'];
+  moderationMeta?: FeedPost['moderationMeta'];
+  personaId?: RawFeedPostPersonaInput | null;
+  likeCount?: number | string | null;
+  likesCount?: number | string | null;
+  likes?: unknown[] | null;
+  commentCount?: number | string | null;
+  commentsCount?: number | string | null;
+  isLiked?: unknown;
+  createdAt?: unknown;
+}
+
+export function normalizeToFeedPost(raw: RawFeedPostInput | unknown): FeedPost {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as RawFeedPostInput;
   const ownerId =
-    typeof raw?.userId === 'string'
-      ? raw.userId
-      : raw?.userId && typeof raw.userId === 'object'
-      ? String(raw.userId._id || '')
+    typeof input.userId === 'string'
+      ? input.userId
+      : input.userId && typeof input.userId === 'object'
+      ? String(input.userId._id || '')
       : undefined;
 
   return {
-    _id: String(raw?._id || raw?.id || ''),
+    _id: String(input._id || input.id || ''),
     userId: ownerId || undefined,
-    content: String(raw?.content || ''),
-    images: Array.isArray(raw?.images) ? raw.images : [],
-    imageItems: Array.isArray(raw?.imageItems) ? raw.imageItems : undefined,
-    moderationStatus: raw?.moderationStatus || 'safe',
-    moderationMeta: raw?.moderationMeta || {},
-    personaId: raw?.personaId
+    content: String(input.content || ''),
+    images: Array.isArray(input.images) ? (input.images as string[]) : [],
+    imageItems: Array.isArray(input.imageItems)
+      ? (input.imageItems as FeedPost['imageItems'])
+      : undefined,
+    moderationStatus: input.moderationStatus || 'safe',
+    moderationMeta: input.moderationMeta || {},
+    personaId: input.personaId
       ? {
-          _id: String(raw.personaId._id || raw.personaId.id || ''),
-          name: String(raw.personaId.name || '旅人'),
-          displayName: String(raw.personaId.displayName || raw.personaId.name || '旅人'),
-          avatar: raw.personaId.avatar,
-          avatarFrame: raw.personaId.avatarFrame || null,
-          category: raw.personaId.category,
-          roleMode: raw.personaId.roleMode,
-          aiOrigin: raw.personaId.aiOrigin,
-          instanceNumber: raw.personaId.instanceNumber,
-          sameNameNumber: raw.personaId.sameNameNumber,
-          equipped: raw.personaId.equipped || null,
+          _id: String(input.personaId._id || input.personaId.id || ''),
+          name: String(input.personaId.name || '旅人'),
+          displayName: String(input.personaId.displayName || input.personaId.name || '旅人'),
+          avatar: input.personaId.avatar,
+          avatarFrame: input.personaId.avatarFrame || null,
+          category: input.personaId.category,
+          roleMode: input.personaId.roleMode,
+          aiOrigin: input.personaId.aiOrigin,
+          instanceNumber: input.personaId.instanceNumber,
+          sameNameNumber: input.personaId.sameNameNumber,
+          equipped: input.personaId.equipped || null,
         }
       : undefined,
-    likeCount: Number(raw?.likeCount ?? raw?.likesCount ?? raw?.likes?.length ?? 0),
-    commentCount: Number(raw?.commentCount ?? raw?.commentsCount ?? 0),
-    isLiked: Boolean(raw?.isLiked),
-    createdAt: String(raw?.createdAt || new Date().toISOString()),
+    likeCount: Number(
+      input.likeCount ?? input.likesCount ?? (Array.isArray(input.likes) ? input.likes.length : 0)
+    ),
+    commentCount: Number(input.commentCount ?? input.commentsCount ?? 0),
+    isLiked: Boolean(input.isLiked),
+    createdAt: String(input.createdAt || new Date().toISOString()),
   };
 }

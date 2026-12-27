@@ -22,9 +22,11 @@ export interface ReportItem {
   createdAt: string;
 }
 
-function mapDbReport(row: Record<string, any>): ReportItem {
+function mapDbReport(row: Record<string, unknown>): ReportItem {
   const reporter =
-    row.reporter && typeof row.reporter === 'object' ? row.reporter : null;
+    row.reporter && typeof row.reporter === 'object'
+      ? (row.reporter as Record<string, unknown>)
+      : null;
   return {
     _id: String(row.id),
     reporterUserId: String(row.reporter_user_id || ''),
@@ -72,7 +74,7 @@ export const reportApi = {
       .single();
 
     if (error) throw error;
-    return mapDbReport(data as Record<string, any>);
+    return mapDbReport(data as Record<string, unknown>);
   },
 
   listReports: async (status?: ReportStatus | 'all'): Promise<ReportItem[]> => {
@@ -89,7 +91,7 @@ export const reportApi = {
 
     const { data, error } = await query;
     if (error) throw error;
-    return (data || []).map((row) => mapDbReport(row as Record<string, any>));
+    return (data || []).map((row) => mapDbReport(row as Record<string, unknown>));
   },
 
   reviewReport: async (
@@ -117,6 +119,6 @@ export const reportApi = {
       .single();
 
     if (error) throw error;
-    return mapDbReport(data as Record<string, any>);
+    return mapDbReport(data as Record<string, unknown>);
   },
 };

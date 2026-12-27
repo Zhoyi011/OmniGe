@@ -19,7 +19,12 @@ import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import CodeBundleCard from './CodeBundleCard';
-import { getFrameNameFromUrl, messageVariants } from './chatHomeHelpers';
+import {
+  formatBubbleTime,
+  getFrameNameFromUrl,
+  isMusicMessage,
+  messageVariants,
+} from './chatHomeHelpers';
 
 export interface MessageBubbleProps {
   message: Message;
@@ -50,6 +55,10 @@ export interface MessageBubbleProps {
     sameNameNumber?: number | null;
   }) => void;
   onJumpToMessage?: (messageId: string) => void;
+  /** 仅对实时新到达的消息播放弹簧入场动画，虚拟化回滚挂载的历史行使用零开销静态容器 */
+  shouldAnimate?: boolean;
+  /** 历史消息图片启用 lazy 加载，降低长列表滚动时的解码与内存压力 */
+  preferLazyImage?: boolean;
 }
 
 const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
@@ -65,12 +74,14 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
   onOpenImageLightbox,
   onOpenPat,
   onJumpToMessage,
+  shouldAnimate = false,
+  preferLazyImage = false,
 }) => {
   const maskedContent = useMemo(
     () => applyRoomWordFilter(message.content, roomBannedWords),
     [message.content, roomBannedWords]
   );
-  const urls = extractUrls(maskedContent);
+  const urls = useMemo(() => extractUrls(maskedContent), [maskedContent]);
   const dragRef = useRef<HTMLDivElement>(null);
   const swipeIconRef = useRef<HTMLDivElement>(null);
   const swipeStateRef = useRef<{
@@ -118,14 +129,18 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
     };
   }, [message._id, onRegisterTranslate, toggleTranslateMessage, isTranslatable, isTranslated]);
 
+  useEffect(() => {
+    return () => {
+      if (clickTimeoutRef.current) {
+        clearTimeout(clickTimeoutRef.current);
+        clickTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
   const musicCheck = useMemo(() => {
     if (codeBundle) return false;
-    try {
-      const parsed = JSON.parse(message.content);
-      return parsed?.type === 'music';
-    } catch {
-      return false;
-    }
+    return isMusicMessage(message.content);
   }, [codeBundle, message.content]);
   const isRichCard = musicCheck || Boolean(codeBundle);
 
@@ -138,7 +153,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
     },
   });
 
-  const getSenderDisplayName = useCallback(() => {
+  const senderDisplayName = useMemo(() => {
     const pObj =
       typeof message.personaId === 'object' && message.personaId !== null
         ? message.personaId
@@ -151,16 +166,14 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
     );
   }, [message.personaId, message.metadata?.aiPersonaName]);
 
-  const formatBubbleTime = useCallback((date: Date): string => {
-    return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-  }, []);
+  const formattedTime = useMemo(() => formatBubbleTime(message.createdAt), [message.createdAt]);
 
   const replyPreview = useMemo(
     () => (message.replyTo ? parseReplyPreview(message.replyTo) : null),
     [message.replyTo]
   );
 
-  const getFrameName = useCallback((): string | null => {
+  const frameName = useMemo((): string | null => {
     const pObj =
       typeof message.personaId === 'object' && message.personaId !== null
         ? message.personaId
@@ -231,7 +244,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
 
       onOpenPat?.({
         id: targetId,
-        name: getSenderDisplayName(),
+        name: senderDisplayName,
         userId: isAiReply ? undefined : targetUserId,
         isAi: isAiReply,
         category: isAiReply ? 'ai' : pObj?.category,
@@ -246,7 +259,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
         isDoubleClickRef.current = false;
       }, 400);
     },
-    [message, getSenderDisplayName, isAiReply, onOpenPat]
+    [message, senderDisplayName, isAiReply, onOpenPat]
   );
 
   // ========== 轴锁定丝滑滑动回复（零 React 重渲染，不抢占纵向滚动，不回弹打架） ==========
@@ -350,14 +363,9 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
     return `${baseClasses} bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-md shadow-sm hover:shadow-md`;
   }, [isSelf, isRichCard]);
 
-  return (
-    <motion.div
-      variants={messageVariants}
-      initial="hidden"
-      animate="visible"
-      exit="exit"
-      className={`flex items-start gap-2 ${isSelf ? 'justify-end' : ''} group relative`}
-    >
+  const rowClassName = `flex items-start gap-2 ${isSelf ? 'justify-end' : ''} group relative`;
+  const bubbleBody = (
+    <>
       {!isSelf && (
         <AvatarFrame
           avatarUrl={
@@ -365,7 +373,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
               ? message.personaId?.avatar || DEFAULT_AVATAR_URL
               : DEFAULT_AVATAR_URL
           }
-          frameName={getFrameName()}
+          frameName={frameName}
           size="sm"
           className="flex-shrink-0 cursor-pointer hover:scale-105 transition"
           onClick={handleClick}
@@ -387,7 +395,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
             className={`flex items-center flex-wrap gap-1.5 mb-1 ml-1 ${isAiReply ? '' : 'cursor-pointer hover:text-blue-600 transition'}`}
           >
             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
-              {getSenderDisplayName()}
+              {senderDisplayName}
             </span>
             {typeof message.personaId === 'object' && message.personaId && (
               <RoleIdentityBadges
@@ -416,7 +424,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
               />
             )}
             <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
-              {getSenderDisplayName()}
+              {senderDisplayName}
             </span>
           </div>
         )}
@@ -567,13 +575,13 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
                     roomId={msgRoomId}
                     targetId={message._id}
                     aspectClassName="aspect-[4/3]"
-                    loading="eager"
+                    loading={preferLazyImage ? 'lazy' : 'eager'}
                     onClick={
                       canOpenLightbox
                         ? () =>
                             onOpenImageLightbox?.(
                               safeImgSrc,
-                              `${getSenderDisplayName()} 发送的图片`
+                              `${senderDisplayName} 发送的图片`
                             )
                         : undefined
                     }
@@ -622,7 +630,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
                     : 'text-gray-400'
                 }`}
               >
-                {formatBubbleTime(new Date(message.createdAt))}
+                {formattedTime}
               </span>
             </div>
           </div>
@@ -643,7 +651,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
             DEFAULT_AVATAR_URL
           }
           frameName={
-            getFrameName() ||
+            frameName ||
             getFrameNameFromUrl(
               selectedPersona?.avatarFrame || selectedPersona?.equipped?.avatarFrame
             )
@@ -654,6 +662,22 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
           onDoubleClick={handleDoubleClick}
         />
       )}
+    </>
+  );
+
+  if (!shouldAnimate) {
+    return <div className={rowClassName}>{bubbleBody}</div>;
+  }
+
+  return (
+    <motion.div
+      variants={messageVariants}
+      initial="hidden"
+      animate="visible"
+      exit="exit"
+      className={rowClassName}
+    >
+      {bubbleBody}
     </motion.div>
   );
 };

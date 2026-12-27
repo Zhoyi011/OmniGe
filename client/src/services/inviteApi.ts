@@ -58,7 +58,8 @@ function normalizeInviteType(raw?: string | null): InviteCodeType {
 }
 
 export const inviteApi = {
-  async bindInviteCode(code: string, _signal?: AbortSignal) {
+  async bindInviteCode(code: string, signal?: AbortSignal) {
+    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
     if (!isSupabaseConfigured) throw new Error('Supabase 未配置');
     const clean = code.trim().toUpperCase();
     if (!clean) throw new Error('请输入邀请码');
@@ -108,7 +109,7 @@ export const inviteApi = {
 
     const list: ReferralRecordItem[] =
       !refErr && Array.isArray(referrals)
-        ? referrals.map((r: any) => ({
+        ? referrals.map((r: { id?: unknown; username?: unknown; created_at?: unknown }) => ({
             _id: String(r.id),
             username: String(r.username || '旅人'),
             createdAt: String(r.created_at),
@@ -293,7 +294,20 @@ export const inviteApi = {
       .order('created_at', { ascending: false });
 
     if (error) throw error;
-    return (data || []).map((row: any) => ({
+    type InviteCodeRow = {
+      id?: unknown;
+      code?: unknown;
+      type?: string | null;
+      creator?: { username?: unknown; role?: unknown } | null;
+      consumer?: { username?: unknown; email?: unknown } | null;
+      used_at?: string | null;
+      is_active?: unknown;
+      expires_at?: unknown;
+      created_at?: unknown;
+      max_uses?: unknown;
+      uses_count?: unknown;
+    };
+    return ((data || []) as InviteCodeRow[]).map((row) => ({
       _id: String(row.id),
       code: String(row.code),
       type: normalizeInviteType(row.type),

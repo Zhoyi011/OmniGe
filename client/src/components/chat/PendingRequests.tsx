@@ -11,6 +11,26 @@ import { useSmartBack } from '../../hooks/useSmartBack';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
 import { dispatchRoomJoinDecisionFcmPush } from '../../services/fcmPushDispatch';
 
+interface RawPendingMemberPersona {
+  id?: unknown;
+  name?: string | null;
+  display_name?: string | null;
+  avatar_url?: string | null;
+  category?: string | null;
+  role_mode?: string | null;
+  ai_origin?: string | null;
+  instance_number?: number | null;
+  same_name_number?: number | null;
+}
+
+interface RawPendingMemberRow {
+  id: unknown;
+  user_id?: unknown;
+  application_message?: string | null;
+  joined_at: unknown;
+  personas?: RawPendingMemberPersona | null;
+}
+
 interface PendingMember {
   _id: string;
   userId?: string;
@@ -62,7 +82,7 @@ const PendingRequests = () => {
       setRoomName(String(roomRow?.name || '万物阁群聊'));
       setPendingAiRequests(pendingAis);
       setRequests(
-        (pendRows || []).map((row: any) => {
+        ((pendRows || []) as unknown as RawPendingMemberRow[]).map((row) => {
           const p = row.personas;
           const category: 'public' | 'original' | 'ai' =
             p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
@@ -93,8 +113,8 @@ const PendingRequests = () => {
           };
         })
       );
-    } catch (err: any) {
-      toast.error(err?.message || '加载待审核申请失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载待审核申请失败');
     } finally {
       setLoading(false);
     }
@@ -144,8 +164,8 @@ const PendingRequests = () => {
       toast.success(approve ? '已批准加入' : '已拒绝申请');
       setShowDetail(false);
       window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
-    } catch (err: any) {
-      toast.error(err?.message || '处理申请失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '处理申请失败');
     } finally {
       setProcessingId(null);
     }
@@ -173,8 +193,8 @@ const PendingRequests = () => {
           : `已拒绝「${item.aiPersona.name}」进群申请`
       );
       window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
-    } catch (err: any) {
-      toast.error(err?.message || '审批 AI 入群申请失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '审批 AI 入群申请失败');
     } finally {
       setProcessingId(null);
     }

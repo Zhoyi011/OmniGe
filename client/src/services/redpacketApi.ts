@@ -46,10 +46,12 @@ export interface RedPacketDetailResponse {
 export const sendRedPacket = async (
   _data: SendRedPacketRequest
 ): Promise<SendRedPacketResponse> => {
+  void _data;
   throw new Error('聊天室红包功能暂未开放云端派发');
 };
 
 export const claimRedPacket = async (_redPacketId?: string): Promise<ClaimRedPacketResponse> => {
+  void _redPacketId;
   throw new Error('暂无可领取的云端红包');
 };
 

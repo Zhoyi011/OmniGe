@@ -236,8 +236,8 @@ const MaintenanceScheduler: React.FC = () => {
         repeatDays: [],
         note: ''
       });
-    } catch (err: any) {
-      toast.error(err?.message || '保存维护计划失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '保存维护计划失败');
     }
   };
 
@@ -248,8 +248,8 @@ const MaintenanceScheduler: React.FC = () => {
       setSchedules(next);
       toast.success('计划已删除');
       void evaluateSchedulesNow(true);
-    } catch (err: any) {
-      toast.error(err?.message || '删除维护计划失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '删除维护计划失败');
     }
   };
 
@@ -262,8 +262,8 @@ const MaintenanceScheduler: React.FC = () => {
       setSchedules(next);
       toast.success(schedule.isActive ? '计划已停用' : '计划已启用');
       void evaluateSchedulesNow(true);
-    } catch (err: any) {
-      toast.error(err?.message || '更新计划状态失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '更新计划状态失败');
     }
   };
 

@@ -15,7 +15,7 @@ import {
 import { useNavigate, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { friendApi, type FeedPost } from '../../services/friendApi';
-import { personaApi, postApi, type PostComment } from '../../services/api';
+import { personaApi, postApi, type Persona, type PostComment } from '../../services/api';
 import { useAppData } from '../../contexts/appDataContextShared';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { normalizeModeratedImages } from '../../services/moderationService';
@@ -199,7 +199,7 @@ export const MobileFeed: React.FC = () => {
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'posts' },
         (payload) => {
-          const row = payload.new as Record<string, any> | undefined;
+          const row = payload.new as Record<string, unknown> | undefined;
           if (!row?.id) return;
           const id = String(row.id);
           if (row.is_deleted) {
@@ -278,7 +278,7 @@ export const MobileFeed: React.FC = () => {
         writeFeedSnapshot(scopeKey, next);
         return next;
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       // 回滚
       setPosts((prev) =>
         prev.map((p) =>
@@ -287,7 +287,7 @@ export const MobileFeed: React.FC = () => {
             : p
         )
       );
-      toast.error(err?.message || '操作失败');
+      toast.error(err instanceof Error ? err.message : '操作失败');
     }
   };
 
@@ -300,12 +300,12 @@ export const MobileFeed: React.FC = () => {
         return next;
       });
       toast.success('动态已删除');
-    } catch (err: any) {
-      toast.error(err?.message || '删除动态失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '删除动态失败');
     }
   };
 
-  const handleSwitchPersona = async (persona: any) => {
+  const handleSwitchPersona = async (persona: Persona) => {
     if (!persona?._id || persona._id === currentPersona?._id) return;
     setSwitchingId(persona._id);
     try {

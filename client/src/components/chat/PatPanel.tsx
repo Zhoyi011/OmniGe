@@ -38,7 +38,7 @@ import {
   subscribeCustomPatActions,
 } from '../../services/patActionService';
 import { useAppData } from '../../contexts/appDataContextShared';
-import { RoleIdentityBadges } from '../common/RoleBadge';
+import { RoleIdentityBadges, type RoleCategory } from '../common/RoleBadge';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
 
 export interface PatSendPayload {
@@ -311,9 +311,9 @@ export const PatPanel: React.FC<PatPanelProps> = ({
       await onSendPat(payload);
       onSuccess?.();
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('发送拍一拍失败:', err);
-      toast.error(err?.message || '拍一拍发送失败，请稍后重试');
+      toast.error(err instanceof Error ? err.message : '拍一拍发送失败，请稍后重试');
     } finally {
       setIsSending(false);
     }
@@ -372,9 +372,9 @@ export const PatPanel: React.FC<PatPanelProps> = ({
                   </h3>
                   {(targetCategory || targetRoleMode || targetIsAi) && (
                     <RoleIdentityBadges
-                      category={targetIsAi ? 'ai' : (targetCategory as any)}
-                      roleMode={targetRoleMode as any}
-                      aiOrigin={targetAiOrigin as any}
+                      category={targetIsAi ? 'ai' : (targetCategory as RoleCategory | null | undefined)}
+                      roleMode={targetRoleMode as 'normal' | 'oc' | null | undefined}
+                      aiOrigin={targetAiOrigin as 'public' | 'original' | null | undefined}
                       instanceNumber={targetInstanceNumber ?? undefined}
                       sameNameNumber={targetSameNameNumber ?? undefined}
                     />

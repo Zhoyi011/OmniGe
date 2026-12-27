@@ -61,7 +61,31 @@ export interface RoomAiMember {
   createdAt: string;
 }
 
-export function mapDbAiPersona(row: Record<string, any>): AIPersona {
+type RoomAiMemberJoinRow = {
+  id?: unknown;
+  room_id?: unknown;
+  ai_persona_id?: unknown;
+  application_message?: unknown;
+  added_by_user_id?: unknown;
+  created_at?: unknown;
+  ai_personas?: Record<string, unknown> | null;
+};
+
+type GroupMessageHistoryRow = {
+  id?: unknown;
+  content?: unknown;
+  type?: string | null;
+  is_action?: unknown;
+  is_recalled?: unknown;
+  moderation_status?: string | null;
+  moderation_meta?: Record<string, unknown> | null;
+  speak_mode?: string | null;
+  metadata?: Record<string, unknown> | null;
+  personas?: { name?: unknown; display_name?: unknown } | null;
+  created_at?: unknown;
+};
+
+export function mapDbAiPersona(row: Record<string, unknown>): AIPersona {
   const rawConfig =
     row.speech_style_config && typeof row.speech_style_config === 'object'
       ? (row.speech_style_config as SpeechStyleConfig)
@@ -141,7 +165,7 @@ export const groupAiService = {
       .order('is_default', { ascending: false })
       .order('created_at', { ascending: false });
     if (error) throw error;
-    return (data || []).map((row) => mapDbAiPersona(row as Record<string, any>));
+    return (data || []).map((row) => mapDbAiPersona(row as Record<string, unknown>));
   },
 
   async createAiPersona(payload: CreateAiPersonaPayload): Promise<AIPersona> {
@@ -182,7 +206,7 @@ export const groupAiService = {
       .single();
 
     if (error) throw error;
-    const aiRow = data as Record<string, any>;
+    const aiRow = data as Record<string, unknown>;
 
     // 2. 创建伴生 personas 行（便于社交搜索、好友与群成员统一展示）
     const friendCode = `AI-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
@@ -269,7 +293,11 @@ export const groupAiService = {
 
     if (error) throw error;
 
-    const linkedPersonaId = (data as Record<string, any>)?.linked_persona_id;
+    const dataRecord = data as Record<string, unknown>;
+    const linkedPersonaId =
+      typeof dataRecord?.linked_persona_id === 'string' && dataRecord.linked_persona_id
+        ? dataRecord.linked_persona_id
+        : null;
     if (linkedPersonaId) {
       const pUpdates: Record<string, unknown> = {
         updated_at: new Date().toISOString(),
@@ -285,7 +313,7 @@ export const groupAiService = {
       await supabase.from('personas').update(pUpdates).eq('id', linkedPersonaId);
     }
 
-    return mapDbAiPersona(data as Record<string, any>);
+    return mapDbAiPersona(dataRecord);
   },
 
   async deleteAiPersona(id: string): Promise<void> {
@@ -320,13 +348,15 @@ export const groupAiService = {
       .order('created_at', { ascending: true });
 
     if (error) return [];
-    return (data || [])
-      .filter((row: any) => row.ai_personas)
-      .map((row: any) => ({
+    return ((data || []) as unknown as RoomAiMemberJoinRow[])
+      .filter((row): row is RoomAiMemberJoinRow & { ai_personas: Record<string, unknown> } =>
+        Boolean(row.ai_personas && typeof row.ai_personas === 'object')
+      )
+      .map((row) => ({
         _id: String(row.id),
         roomId: String(row.room_id),
         aiPersonaId: String(row.ai_persona_id),
-        aiPersona: mapDbAiPersona(row.ai_personas as Record<string, any>),
+        aiPersona: mapDbAiPersona(row.ai_personas),
         role: 'member' as const,
         status: 'active' as const,
         applicationMessage: row.application_message ? String(row.application_message) : '',
@@ -345,13 +375,15 @@ export const groupAiService = {
       .order('created_at', { ascending: true });
 
     if (error) return [];
-    return (data || [])
-      .filter((row: any) => row.ai_personas)
-      .map((row: any) => ({
+    return ((data || []) as unknown as RoomAiMemberJoinRow[])
+      .filter((row): row is RoomAiMemberJoinRow & { ai_personas: Record<string, unknown> } =>
+        Boolean(row.ai_personas && typeof row.ai_personas === 'object')
+      )
+      .map((row) => ({
         _id: String(row.id),
         roomId: String(row.room_id),
         aiPersonaId: String(row.ai_persona_id),
-        aiPersona: mapDbAiPersona(row.ai_personas as Record<string, any>),
+        aiPersona: mapDbAiPersona(row.ai_personas),
         role: 'member' as const,
         status: 'pending' as const,
         applicationMessage: row.application_message ? String(row.application_message) : '',
@@ -385,16 +417,17 @@ export const groupAiService = {
       .single();
 
     if (error) throw error;
+    const joined = data as unknown as RoomAiMemberJoinRow;
     return {
-      _id: String(data.id),
-      roomId: String(data.room_id),
-      aiPersonaId: String(data.ai_persona_id),
-      aiPersona: mapDbAiPersona((data as any).ai_personas as Record<string, any>),
+      _id: String(joined.id),
+      roomId: String(joined.room_id),
+      aiPersonaId: String(joined.ai_persona_id),
+      aiPersona: mapDbAiPersona((joined.ai_personas || {}) as Record<string, unknown>),
       role: 'member',
       status,
-      applicationMessage: data.application_message ? String(data.application_message) : '',
-      addedByUserId: data.added_by_user_id ? String(data.added_by_user_id) : null,
-      createdAt: String(data.created_at),
+      applicationMessage: joined.application_message ? String(joined.application_message) : '',
+      addedByUserId: joined.added_by_user_id ? String(joined.added_by_user_id) : null,
+      createdAt: String(joined.created_at),
     };
   },
 
@@ -474,8 +507,8 @@ export const groupAiService = {
       .order('created_at', { ascending: false })
       .limit(20);
 
-    const chronological = (rawHistory || []).slice().reverse();
-    const candidates: VisionContextImageCandidate[] = chronological.map((row: any) => {
+    const chronological = ((rawHistory || []) as unknown as GroupMessageHistoryRow[]).slice().reverse();
+    const candidates: VisionContextImageCandidate[] = chronological.map((row) => {
       const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
       const personaObj = row.personas && typeof row.personas === 'object' ? row.personas : null;
       const speakerName = meta.isAiReply
@@ -483,11 +516,11 @@ export const groupAiService = {
         : String(personaObj?.display_name || personaObj?.name || '群成员');
       return {
         id: String(row.id),
-        content: row.content,
-        type: row.type,
+        content: typeof row.content === 'string' ? row.content : String(row.content ?? ''),
+        type: row.type ?? undefined,
         isRecalled: Boolean(row.is_recalled),
-        moderationStatus: row.moderation_status,
-        moderationMeta: row.moderation_meta,
+        moderationStatus: row.moderation_status ?? undefined,
+        moderationMeta: row.moderation_meta ?? null,
         metadata: meta,
         speakerLabel: speakerName,
         isReplyTarget: Boolean(replyToMessage && String(row.id) === replyToMessage._id),
@@ -537,7 +570,7 @@ export const groupAiService = {
       maxImages: 3,
     });
 
-    const historyLines = chronological.map((row: any) => {
+    const historyLines = chronological.map((row) => {
       const rowId = String(row.id);
       const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
       const personaObj = row.personas && typeof row.personas === 'object' ? row.personas : null;

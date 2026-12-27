@@ -26,7 +26,7 @@ import {
 } from '../lib/supabase';
 import { mapDbPersona, mapDbRoom } from '../services/mappers';
 import { friendApi } from '../services/friendApi';
-import { statsApi } from '../services/statsApi';
+import { statsApi, type UserStats } from '../services/statsApi';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
 import {
@@ -77,6 +77,85 @@ export type {
   AppDataContextType,
 };
 
+interface MyMembershipRow {
+  room_id?: unknown;
+  status?: string | null;
+  last_read_at?: string | null;
+}
+
+interface LatestMessagePersonaRow {
+  name?: string;
+  display_name?: string;
+  category?: string;
+  role_mode?: string;
+  ai_origin?: string;
+  instance_number?: number | string | null;
+  same_name_number?: number | string | null;
+}
+
+interface LatestMessageRow {
+  id?: unknown;
+  content?: string;
+  created_at?: unknown;
+  is_action?: boolean;
+  is_recalled?: boolean;
+  is_emoji?: boolean;
+  is_audio?: boolean;
+  ai_persona_id?: unknown;
+  metadata?: Record<string, unknown> | null;
+  personas?: LatestMessagePersonaRow | null;
+}
+
+interface TransactionRow {
+  id?: unknown;
+  type?: unknown;
+  amount?: unknown;
+  currency?: unknown;
+  balance_after?: unknown;
+  description?: unknown;
+  created_at?: unknown;
+}
+
+interface NotificationRow {
+  id?: unknown;
+  type?: unknown;
+  title?: unknown;
+  message?: unknown;
+  content?: unknown;
+  is_read?: unknown;
+  created_at?: unknown;
+  metadata?: Record<string, unknown> | null;
+}
+
+type RoomActivityRawMsg = Record<string, unknown> & {
+  _id?: string;
+  id?: string;
+  roomId?: string | { _id?: string; name?: string };
+  room_id?: string;
+  roomName?: string;
+  personaId?: {
+    _id?: string;
+    avatar?: string;
+    name?: string;
+    displayName?: string;
+    category?: string;
+    roleMode?: string;
+    aiOrigin?: string;
+    instanceNumber?: number;
+    sameNameNumber?: number;
+  } | string | null;
+  aiPersonaId?: string;
+  ai_persona_id?: string;
+  metadata?: Record<string, unknown> | null;
+  content?: unknown;
+  isAction?: unknown;
+  isRecalled?: unknown;
+  isEmoji?: unknown;
+  isAudio?: unknown;
+  isPat?: unknown;
+  createdAt?: unknown;
+};
+
 const noop = () => {};
 
 function createInitialBootstrapState() {
@@ -117,7 +196,7 @@ function createInitialBootstrapState() {
   const roomsSnap = readCachedRoomsSnapshot(stored.userId);
   const cachedPersonas = snapshot?.personas || [];
   if (cachedPersonas.length > 0) {
-    socketService.cachePersonaSummaries(cachedPersonas as unknown as Record<string, any>[]);
+    socketService.cachePersonaSummaries(cachedPersonas as unknown as Record<string, unknown>[]);
   }
 
   let storedPreferredId: string | null = null;
@@ -165,7 +244,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [initialBootstrap] = useState(createInitialBootstrapState);
   const [authSession, setAuthSession] = useState<Session | null>(initialBootstrap.authSession);
   const [userInfo, setUserInfo] = useState<User | null>(initialBootstrap.userInfo);
-  const [userStats, setUserStats] = useState<any>(null);
+  const [userStats, setUserStats] = useState<UserStats | null>(null);
   const [personas, setPersonas] = useState<Persona[]>(initialBootstrap.personas);
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(
     initialBootstrap.currentPersona
@@ -289,7 +368,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return;
       }
 
-      const rawRows = (data || []) as Record<string, any>[];
+      const rawRows = (data || []) as Record<string, unknown>[];
       socketService.cachePersonaSummaries(rawRows);
       const mapped = rawRows.map((r) => mapDbPersona(r));
       const nextIdSet = new Set<string>();
@@ -344,14 +423,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       const activeIdSet = new Set<string>();
       const pendingIdSet = new Set<string>();
       const lastReadByRoom = new Map<string, string>();
-      for (const m of myMemberships || []) {
-        const rid = String((m as any).room_id);
-        if ((m as any).status === 'pending') {
+      for (const m of (myMemberships || []) as MyMembershipRow[]) {
+        const rid = String(m.room_id);
+        if (m.status === 'pending') {
           pendingIdSet.add(rid);
         } else {
           activeIdSet.add(rid);
-          if ((m as any).last_read_at) {
-            const nextRead = String((m as any).last_read_at);
+          if (m.last_read_at) {
+            const nextRead = String(m.last_read_at);
             const prevRead = lastReadByRoom.get(rid);
             if (!prevRead || Date.parse(nextRead) > Date.parse(prevRead)) {
               lastReadByRoom.set(rid, nextRead);
@@ -385,10 +464,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       const pending: Room[] = [];
 
       for (const r of roomRows || []) {
-        const mapped = mapDbRoom(r as Record<string, any>);
+        const mapped = mapDbRoom(r as Record<string, unknown>);
         const lastReadAt = lastReadByRoom.get(mapped._id);
         if (lastReadAt) {
-          (mapped as any).lastReadAt = lastReadAt;
+          (mapped as Room & { lastReadAt?: string }).lastReadAt = lastReadAt;
         }
         if (activeIdSet.has(mapped._id)) {
           joined.push(mapped);
@@ -436,14 +515,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                     .neq('user_id', uid)
                     .order('created_at', { ascending: false })
                     .limit(60)
-                : Promise.resolve({ data: [] as any[] }),
+                : Promise.resolve({ data: [] as Record<string, unknown>[] }),
             ]);
 
             if (typeof countRes.count === 'number') {
               room.messageCount = countRes.count;
             }
-            const unreadRows = Array.isArray((unreadRowsRes as any)?.data)
-              ? ((unreadRowsRes as any).data as Record<string, any>[])
+            const unreadRows = Array.isArray(unreadRowsRes.data)
+              ? (unreadRowsRes.data as Record<string, unknown>[])
               : [];
             if (lastReadAt) {
               room.unreadCount = unreadRows.length;
@@ -491,7 +570,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
               nextMentionsMap[room._id] = unreadMentionsMapRef.current[room._id];
             }
 
-            const last = latestRes.data as any;
+            const last = latestRes.data as unknown as LatestMessageRow | null;
             if (last) {
               const lastId = String(last.id);
               seenRoomMsgIdsRef.current.add(lastId);
@@ -574,7 +653,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       .limit(50);
 
     setTransactions(
-      (data || []).map((row: any) => ({
+      ((data || []) as TransactionRow[]).map((row) => ({
         _id: String(row.id),
         type: String(row.type),
         amount: Number(row.amount ?? 0),
@@ -615,7 +694,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       return;
     }
 
-    const list: Notification[] = (data || []).map((row: any) => ({
+    const list: Notification[] = ((data || []) as NotificationRow[]).map((row) => ({
       _id: String(row.id),
       type: String(row.type || 'system'),
       title: typeof row.title === 'string' && row.title.trim() ? row.title.trim() : undefined,
@@ -785,7 +864,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
               console.warn('[AppDataContext] initial notifications fetch failed:', error.message);
               return;
             }
-            const list: Notification[] = (data || []).map((row: any) => ({
+            const list: Notification[] = ((data || []) as NotificationRow[]).map((row) => ({
               _id: String(row.id),
               type: String(row.type || 'system'),
               title: typeof row.title === 'string' && row.title.trim() ? row.title.trim() : undefined,
@@ -806,7 +885,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             .limit(50)
             .then(({ data }) => {
               setTransactions(
-                (data || []).map((row: any) => ({
+                ((data || []) as TransactionRow[]).map((row) => ({
                   _id: String(row.id),
                   type: String(row.type),
                   amount: Number(row.amount ?? 0),
@@ -951,7 +1030,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('refreshData', handleRefreshEvent);
 
-    const handleRoomActivityMessage = (rawMsg: any, fromSelfEvent = false) => {
+    const handleRoomActivityMessage = (rawMsg: RoomActivityRawMsg, fromSelfEvent = false) => {
       if (!rawMsg) return;
       const msgRoomId =
         typeof rawMsg.roomId === 'string' ? rawMsg.roomId : rawMsg.roomId?._id || rawMsg.room_id;
@@ -997,11 +1076,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         fallbackName: '旅人',
       });
       const previewText = formatRoomLastMessagePreview({
-        content: rawMsg.content,
-        isAction: rawMsg.isAction,
-        isRecalled: rawMsg.isRecalled,
-        isEmoji: rawMsg.isEmoji,
-        isAudio: rawMsg.isAudio,
+        content: typeof rawMsg.content === 'string' ? rawMsg.content : undefined,
+        isAction: Boolean(rawMsg.isAction),
+        isRecalled: Boolean(rawMsg.isRecalled),
+        isEmoji: Boolean(rawMsg.isEmoji),
+        isAudio: Boolean(rawMsg.isAudio),
       });
       const createdAt = String(rawMsg.createdAt || new Date().toISOString());
 
@@ -1094,7 +1173,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             roomName: matchedRoomName,
             senderName,
             content: previewText,
-            avatar: rawMsg.personaId?.avatar || undefined,
+            avatar:
+              typeof rawMsg.personaId === 'object' && rawMsg.personaId
+                ? rawMsg.personaId.avatar || undefined
+                : undefined,
             messageId: msgId,
             isPat: Boolean(rawMsg.isPat),
           })
@@ -1114,8 +1196,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     };
 
-    const handleRealtimeNewMessage = (msg: any) => handleRoomActivityMessage(msg, false);
-    const handleBackgroundRoomMessage = (msg: any) => handleRoomActivityMessage(msg, false);
+    const handleRealtimeNewMessage = (msg: RoomActivityRawMsg) => handleRoomActivityMessage(msg, false);
+    const handleBackgroundRoomMessage = (msg: RoomActivityRawMsg) => handleRoomActivityMessage(msg, false);
     const handleLocalRoomMessageSent = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (detail) handleRoomActivityMessage(detail, true);
@@ -1142,7 +1224,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
     };
 
-    const handleRealtimeNotif = (row: any) => {
+    const handleRealtimeNotif = (row: NotificationRow) => {
       if (!row) return;
       const notifId = String(row.id || `notif-${Date.now()}`);
       if (seenNotifIdsRef.current.has(notifId)) return;
@@ -1184,7 +1266,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     };
 
-    const handleRealtimeNotifUpdated = (row: any) => {
+    const handleRealtimeNotifUpdated = (row: NotificationRow) => {
       if (!row?.id) return;
       const notifId = String(row.id);
       setNotifications((prev) => {
@@ -1214,7 +1296,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
     };
 
-    const handleRealtimeNotifDeleted = (row: any) => {
+    const handleRealtimeNotifDeleted = (row: NotificationRow) => {
       if (!row?.id) return;
       const notifId = String(row.id);
       setNotifications((prev) => {

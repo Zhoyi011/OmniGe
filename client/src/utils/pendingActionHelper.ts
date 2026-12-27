@@ -50,7 +50,7 @@ export function getPendingAction(): PendingAction | null {
       return null;
     }
     return parsed;
-  } catch (err) {
+  } catch {
     return null;
   }
 }
@@ -62,7 +62,7 @@ export function clearPendingAction(): void {
   try {
     sessionStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(STORAGE_KEY);
-  } catch (err) {
+  } catch {
     // ignore
   }
 }

@@ -1,9 +1,12 @@
 // client/src/components/guardian/GuardianRanking.tsx
 import React, { useState, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { Crown, Heart, Gift, Trophy, Medal, Star, ChevronRight, Loader2 } from 'lucide-react';
 import { getGuardianRanking, getPersonaGuardians, getMySentGuardian } from '../../services/guardianApi';
-import type { GuardianRankingItem } from '../../types/gift';
+import type {
+  GuardianRankingItem,
+  GuardianListResponse,
+  MySentGuardianResponse,
+} from '../../types/gift';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
 
@@ -12,13 +15,19 @@ interface GuardianRankingProps {
   onClose?: () => void;
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -43,11 +52,14 @@ const RankBadge: React.FC<{ rank: number }> = ({ rank }) => {
 
 export const GuardianRanking: React.FC<GuardianRankingProps> = ({ personaId, onClose }) => {
   const [ranking, setRanking] = useState<GuardianRankingItem[]>([]);
-  const [guardians, setGuardians] = useState<any[]>([]);
-  const [mySent, setMySent] = useState<{ totalSent: number; totalGifts: number; sentList: any[] } | null>(null);
+  const [guardians, setGuardians] = useState<GuardianListResponse['guardians']>([]);
+  const [mySent, setMySent] = useState<MySentGuardianResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'global' | 'my'>('global');
-  const [selectedPersonaGuardians, setSelectedPersonaGuardians] = useState<any>(null);
+  const [selectedPersonaGuardians, setSelectedPersonaGuardians] = useState<{
+    totalGuardValue: number;
+    totalGuardians: number;
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -391,7 +403,7 @@ export const GuardianRanking: React.FC<GuardianRankingProps> = ({ personaId, onC
               </div>
             ) : (
               <div className="space-y-2">
-                {mySent?.sentList.map((item, index) => {
+                {mySent?.sentList.map((item) => {
                   const frameName = getFrameNameFromUrl(item.avatarFrame);
                   return (
                     <div

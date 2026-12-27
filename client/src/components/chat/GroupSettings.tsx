@@ -3,8 +3,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useResponsive } from '../../hooks/useResponsive';
-import { useGroupPermission } from '../../hooks/useGroupPermission';
-import { roomApi, uploadApi } from '../../services/api';
+import { useGroupPermission, type GroupMember } from '../../hooks/useGroupPermission';
+import { roomApi, uploadApi, type Room } from '../../services/api';
 import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
@@ -36,11 +36,6 @@ const cardVariants = {
     transition: { duration: 0.4, type: 'spring' as const, stiffness: 100 } 
   },
   exit: { opacity: 0, scale: 0.95, transition: { duration: 0.2 } }
-};
-
-const itemVariants = {
-  hidden: { opacity: 0, x: -20 },
-  visible: { opacity: 1, x: 0, transition: { duration: 0.3 } }
 };
 
 const modalVariants = {
@@ -75,7 +70,7 @@ const GroupSettings = () => {
   const draftKey = `${GROUP_SETTINGS_DRAFT_PREFIX}${roomId || 'default'}`;
   const cropScope = `${GROUP_SETTINGS_CROP_PREFIX}${roomId || 'default'}`;
 
-  const [room, setRoom] = useState<any>(null);
+  const [room, setRoom] = useState<Room | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -85,7 +80,7 @@ const GroupSettings = () => {
       ? 'ai'
       : 'basic';
   });
-  const [selectedMember, setSelectedMember] = useState<any>(null);
+  const [selectedMember, setSelectedMember] = useState<GroupMember | null>(null);
   const [showTitleModal, setShowTitleModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [roomAiMembers, setRoomAiMembers] = useState<RoomAiMember[]>([]);
@@ -148,7 +143,7 @@ const GroupSettings = () => {
         if (error) throw error;
         if (!active) return;
         if (data) {
-          const mapped = mapDbRoom(data as Record<string, any>);
+          const mapped = mapDbRoom(data as Record<string, unknown>);
           setRoom(mapped);
           const draft = getDraft<typeof formData>(draftKey);
           setFormData({
@@ -172,8 +167,8 @@ const GroupSettings = () => {
                 : Boolean(mapped.allowSensitiveImages),
           });
         }
-      } catch (err: any) {
-        toast.error(err?.message || '加载群设置失败');
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : '加载群设置失败');
       } finally {
         if (active) setLoading(false);
       }
@@ -299,8 +294,8 @@ const GroupSettings = () => {
       setPendingAiMembers((prev) => prev.filter((m) => m.aiPersonaId !== ai._id));
       window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
       toast.success(`已邀请「${ai.name}」作为普通 AI 成员加入群聊，群内可 @${ai.name} 召唤接戏`);
-    } catch (err: any) {
-      toast.error(err?.message || '添加 AI 角色失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '添加 AI 角色失败');
     } finally {
       setAiActionBusyId(null);
     }
@@ -331,8 +326,8 @@ const GroupSettings = () => {
       }
       window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
       toast.success(approve ? `已批准「${item.aiPersona.name}」入群` : `已拒绝「${item.aiPersona.name}」入群`);
-    } catch (err: any) {
-      toast.error(err?.message || '处理 AI 入群申请失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '处理 AI 入群申请失败');
     } finally {
       setAiActionBusyId(null);
     }
@@ -346,8 +341,8 @@ const GroupSettings = () => {
       setRoomAiMembers((prev) => prev.filter((m) => m.aiPersonaId !== aiPersonaId));
       window.dispatchEvent(new CustomEvent('omnige:room-ai-updated'));
       toast.success(`已将「${aiName}」移出群聊`);
-    } catch (err: any) {
-      toast.error(err?.message || '移出 AI 角色失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '移出 AI 角色失败');
     } finally {
       setAiActionBusyId(null);
     }
@@ -365,8 +360,8 @@ const GroupSettings = () => {
       clearDraft(draftKey);
       toast.success('保存成功');
       window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
-    } catch (err: any) {
-      toast.error(err?.message || '保存设置失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '保存设置失败');
     } finally {
       setSaving(false);
     }
@@ -385,12 +380,12 @@ const GroupSettings = () => {
       setNewTitle('');
       setSelectedMember(null);
       refresh();
-    } catch (err: any) {
-      toast.error(err?.message || '设置头衔失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '设置头衔失败');
     }
   };
 
-  const handleSetAdmin = async (member: any, name: string, makeAdmin: boolean) => {
+  const handleSetAdmin = async (member: GroupMember, name: string, makeAdmin: boolean) => {
     if (!roomId) return;
     if (makeAdmin && member.personaId?.category === 'ai') {
       toast.error('AI 角色仅可作为普通成员，不能设为群管理员');
@@ -404,8 +399,8 @@ const GroupSettings = () => {
       if (error) throw error;
       toast.success(makeAdmin ? `已将 ${name} 设为管理员` : `已取消 ${name} 的管理员权限`);
       refresh();
-    } catch (err: any) {
-      toast.error(err?.message || '更新权限失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '更新权限失败');
     }
   };
 
@@ -419,8 +414,8 @@ const GroupSettings = () => {
       if (error) throw error;
       toast.success(`已将 ${name} 移出群聊`);
       refresh();
-    } catch (err: any) {
-      toast.error(err?.message || '移出成员失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '移出成员失败');
     }
   };
 
@@ -430,7 +425,7 @@ const GroupSettings = () => {
     return <span className="bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 text-xs px-2 py-0.5 rounded-full">成员</span>;
   };
 
-  const getDisplayName = (member: any) => {
+  const getDisplayName = (member: GroupMember) => {
     return member.personaId?.displayName || member.personaId?.name || '未知角色';
   };
 
@@ -1028,8 +1023,8 @@ const GroupSettings = () => {
                     clearDraft(draftKey);
                     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
                     toast.success('敏感词配置已保存，全员生效');
-                  } catch (err: any) {
-                    toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
+                  } catch (err: unknown) {
+                    toast.error(err instanceof Error ? err.message : '保存敏感词失败，请确认数据库已执行最新迁移');
                   } finally {
                     setSaving(false);
                   }
@@ -1068,8 +1063,8 @@ const GroupSettings = () => {
                         ? '已开启群内高敏感图片隔离查看模式'
                         : '已关闭群内高敏感图片展示，并清理本地受限缓存'
                     );
-                  } catch (err: any) {
-                    toast.error(err?.message || '保存图片安全策略失败，请确认数据库已执行最新迁移');
+                  } catch (err: unknown) {
+                    toast.error(err instanceof Error ? err.message : '保存图片安全策略失败，请确认数据库已执行最新迁移');
                   } finally {
                     setSaving(false);
                   }

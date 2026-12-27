@@ -18,13 +18,19 @@ interface Props {
   align?: 'left' | 'right';
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -41,7 +47,6 @@ const PersonaSwitchPanel: React.FC<Props> = ({
   onApplyNewPersona,
   applyButtonLabel = '申请新角色入群',
   emptyHint = '暂无已入群角色',
-  position = 'bottom',
   align = 'left'
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -146,8 +151,6 @@ const PersonaSwitchPanel: React.FC<Props> = ({
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
   }, [onClose]);
-
-  const positionClass = `persona-switch-panel ${position} ${align === 'right' ? 'right-align' : 'left-align'}`;
 
   return (
     <motion.div

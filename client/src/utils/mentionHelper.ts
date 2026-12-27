@@ -138,8 +138,12 @@ export function buildMentionPayload(params: {
  * 精准判定某条群消息是否 `@` 到了“我”（含当前账号、当前激活角色、名下所有角色、以及回复我的消息）。
  * 兼容 CamelCase（前端消息对象）与 snake_case（Supabase 原始行）。
  */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+}
+
 export function isMessageMentioningMe(
-  rawMsg: Record<string, any> | null | undefined,
+  rawMsg: Record<string, unknown> | null | undefined,
   identity: MentionIdentityContext
 ): boolean {
   if (!rawMsg) return false;
@@ -164,30 +168,33 @@ export function isMessageMentioningMe(
     }
   }
 
+  const userObj = asRecord(rawMsg.userId);
+  const personaObj = asRecord(rawMsg.personaId);
+  const meta = asRecord(rawMsg.metadata) || {};
+
   // 如果自己发的消息，不算“有人 @ 我”
   const msgUserId = String(
-    rawMsg.userId?._id ||
+    userObj?._id ||
       rawMsg.user_id ||
       rawMsg.sender_user_id ||
       ''
   ).trim();
   const msgPersonaId = String(
-    (typeof rawMsg.personaId === 'object' ? rawMsg.personaId?._id : rawMsg.personaId) ||
+    (personaObj ? personaObj._id : rawMsg.personaId) ||
       rawMsg.persona_id ||
       ''
   ).trim();
   const isAiReply = Boolean(
-    rawMsg.metadata?.isAiReply ||
+    meta.isAiReply ||
       rawMsg.aiPersonaId ||
       rawMsg.ai_persona_id ||
-      (typeof rawMsg.personaId === 'object' && rawMsg.personaId?.isAi)
+      personaObj?.isAi
   );
   if (!isAiReply && ((uid && msgUserId && msgUserId === uid) || (msgPersonaId && personaIds.has(msgPersonaId)))) {
     return false;
   }
 
   // 1) 结构化 mentions 数组判定
-  const meta = rawMsg.metadata && typeof rawMsg.metadata === 'object' ? rawMsg.metadata : {};
   const mentionsList: unknown[] = Array.isArray(rawMsg.mentions)
     ? rawMsg.mentions
     : Array.isArray(meta.mentions)
@@ -205,7 +212,7 @@ export function isMessageMentioningMe(
       continue;
     }
     if (typeof item === 'object') {
-      const m = item as Record<string, any>;
+      const m = item as Record<string, unknown>;
       const mUid = String(m.userId || m.user_id || '').trim();
       const mPid = String(m.personaId || m.persona_id || m.id || m._id || '').trim();
       const mName = String(m.name || m.displayName || m.display_name || '').trim().toLowerCase();
@@ -216,16 +223,13 @@ export function isMessageMentioningMe(
   }
 
   // 2) 引用回复的目标是我 / 我名下角色（兼容自动带 @ 或用户删改文字后仍引用了我）
-  const replyObj =
-    rawMsg.replyTo && typeof rawMsg.replyTo === 'object'
-      ? rawMsg.replyTo
-      : rawMsg.reply_message && typeof rawMsg.reply_message === 'object'
-      ? rawMsg.reply_message
-      : null;
+  const replyObj = asRecord(rawMsg.replyTo) || asRecord(rawMsg.reply_message);
   if (replyObj) {
-    const rUid = String(replyObj.userId?._id || replyObj.user_id || replyObj.senderUserId || '').trim();
+    const replyUserObj = asRecord(replyObj.userId);
+    const replyPersonaObj = asRecord(replyObj.personaId);
+    const rUid = String(replyUserObj?._id || replyObj.user_id || replyObj.senderUserId || '').trim();
     const rPid = String(
-      (typeof replyObj.personaId === 'object' ? replyObj.personaId?._id : replyObj.personaId) ||
+      (replyPersonaObj ? replyPersonaObj._id : replyObj.personaId) ||
         replyObj.persona_id ||
         ''
     ).trim();
@@ -251,8 +255,8 @@ export function isMessageMentioningMe(
 
   // 4) 拍一拍了我 / 我名下角色
   if (rawMsg.isPat || rawMsg.is_pat) {
-    const patData = rawMsg.patData || rawMsg.pat_data || meta.patData;
-    if (patData && typeof patData === 'object') {
+    const patData = asRecord(rawMsg.patData) || asRecord(rawMsg.pat_data) || asRecord(meta.patData);
+    if (patData) {
       const targetPid = String(patData.targetPersonaId || patData.targetId || '').trim();
       const targetUid = String(patData.targetUserId || '').trim();
       if (targetPid && personaIds.has(targetPid)) return true;

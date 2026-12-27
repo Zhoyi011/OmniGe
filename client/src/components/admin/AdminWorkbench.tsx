@@ -231,8 +231,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         pendingPersonas: pendingPersonaCount || 0,
         pendingReports: reportsPendingRes.count || 0,
       });
-    } catch (err: any) {
-      toast.error(err?.message || '加载全站统计失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载全站统计失败');
     } finally {
       setStatsLoading(false);
     }
@@ -271,8 +271,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       const all = await adminApi.getUsers();
       setAllUsersCache(all);
       applyUserFilters(all, page);
-    } catch (err: any) {
-      toast.error(err?.message || '加载用户列表失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载用户列表失败');
     } finally {
       setUsersLoading(false);
     }
@@ -364,8 +364,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         });
       }
       setAvailableChars(chars);
-    } catch (err: any) {
-      toast.error(err?.message || '加载落地页配置失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载落地页配置失败');
     } finally {
       setLandingLoading(false);
     }
@@ -380,8 +380,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       ]);
       setInviteCodes(codes as InviteCodeRecord[]);
       if (quota) setInviteQuota(quota);
-    } catch (err: any) {
-      toast.error(err?.message || '加载运维与邀请码数据失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加载运维与邀请码数据失败');
     } finally {
       setLoadingInvites(false);
     }
@@ -602,8 +602,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       if (!res.ok) throw new Error(res.errorMessage);
       setLandingConfig(normalized);
       toast.success('落地页配置已保存并同步全站');
-    } catch (err: any) {
-      toast.error(err?.message || '保存落地页配置失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '保存落地页配置失败');
     } finally {
       setSavingLanding(false);
     }
@@ -672,8 +672,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       await adminApi.deleteInviteCode(codeId);
       setInviteCodes((prev) => prev.filter((c) => c._id !== codeId));
       toast.success('邀请码已删除');
-    } catch (err: any) {
-      toast.error(err?.message || '删除邀请码失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '删除邀请码失败');
     }
   };
 
@@ -722,8 +722,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
       toast.success(`全站广播已推送给 ${rows.length} 位用户`);
       setBroadcastTitle('');
       setBroadcastContent('');
-    } catch (err: any) {
-      toast.error(err?.message || '发送全站广播失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '发送全站广播失败');
     } finally {
       setBroadcasting(false);
     }
@@ -1053,7 +1053,9 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
                   <select
                     value={roleFilter}
                     onChange={(e) => {
-                      setRoleFilter(e.target.value as any);
+                      setRoleFilter(
+                        e.target.value as 'all' | 'owner' | 'super_admin' | 'admin' | 'user'
+                      );
                       setPage(1);
                     }}
                     className="min-h-[40px] px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-700 dark:text-slate-200 outline-none"

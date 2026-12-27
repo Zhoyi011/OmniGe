@@ -6,6 +6,7 @@ import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/i18nContextShared';
 import { Check, X, Clock, UserPlus, MessageCircle, RefreshCw, Undo2 } from 'lucide-react';
+import type { FriendRequest } from '../../contexts/appDataContextShared';
 
 export interface FriendRequestsProps {
   isOpen?: boolean;
@@ -36,8 +37,8 @@ const FriendRequests: React.FC<FriendRequestsProps> = ({
 
   const myPersonaNameById = useMemo(() => {
     const map = new Map<string, string>();
-    (personas || []).forEach((p: any) => {
-      const pid = String(p._id || p.id || '');
+    (personas || []).forEach((p) => {
+      const pid = String(p._id || '');
       if (pid) map.set(pid, p.displayName || p.name || '我的角色');
     });
     return map;
@@ -45,7 +46,7 @@ const FriendRequests: React.FC<FriendRequestsProps> = ({
 
   if (isOpen === false) return null;
 
-  const handleAccept = async (request: any, openChatAfter = false) => {
+  const handleAccept = async (request: FriendRequest, openChatAfter = false) => {
     const reqId = request.id || request._id;
     if (!reqId) return;
     setProcessingId(reqId);

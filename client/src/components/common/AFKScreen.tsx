@@ -456,7 +456,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     performSmoothTransitionRef.current = performSmoothTransition;
   }, [forcePlayVideo, performSmoothTransition]);
 
-  const startProgressCheck = useCallback((video: HTMLVideoElement) => {
+  const startProgressCheck = useCallback(() => {
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);
     if (forceTransitionTimerRef.current) clearTimeout(forceTransitionTimerRef.current);
     forceTransitionTimerRef.current = setTimeout(() => {
@@ -517,14 +517,14 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     const handleCanPlay = () => {
       stopProgressCheck();
       stopHealthCheck();
-      startProgressCheck(currentVideo);
+      startProgressCheck();
       startHealthCheck();
     };
     
     currentVideo.addEventListener('ended', handleEnded);
     currentVideo.addEventListener('canplay', handleCanPlay);
     if (currentVideo.readyState >= 2) {
-      startProgressCheck(currentVideo);
+      startProgressCheck();
       startHealthCheck();
     }
     

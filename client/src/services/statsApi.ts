@@ -34,7 +34,7 @@ function expForLevel(level: number): number {
   return Math.max(100, level * 150);
 }
 
-function buildStatsFromPersonaRow(row?: Record<string, any> | null): UserStats {
+function buildStatsFromPersonaRow(row?: Record<string, unknown> | null): UserStats {
   if (!row) {
     return {
       level: 1,
@@ -63,7 +63,7 @@ function buildStatsFromPersonaRow(row?: Record<string, any> | null): UserStats {
     hasPersona: true,
     personaId: String(row.id),
     personaName: String(row.display_name || row.name),
-    avatar: row.avatar_url || DEFAULT_AVATAR_URL,
+    avatar: typeof row.avatar_url === 'string' && row.avatar_url ? row.avatar_url : DEFAULT_AVATAR_URL,
   };
 }
 
@@ -88,7 +88,7 @@ export const statsApi = {
         .eq('id', profile.active_persona_id)
         .maybeSingle();
       if (activeRow) {
-        return buildStatsFromPersonaRow(activeRow as Record<string, any>);
+        return buildStatsFromPersonaRow(activeRow as Record<string, unknown>);
       }
     }
 
@@ -100,7 +100,7 @@ export const statsApi = {
       .limit(1)
       .maybeSingle();
 
-    return buildStatsFromPersonaRow(firstRow as Record<string, any> | null);
+    return buildStatsFromPersonaRow(firstRow as Record<string, unknown> | null);
   },
 
   getPersonaStats: async (personaId: string): Promise<UserStats & { personaId: string }> => {
@@ -114,7 +114,7 @@ export const statsApi = {
       .maybeSingle();
 
     return {
-      ...buildStatsFromPersonaRow(data as Record<string, any> | null),
+      ...buildStatsFromPersonaRow(data as Record<string, unknown> | null),
       personaId,
     };
   },
@@ -130,16 +130,19 @@ export const statsApi = {
       .limit(30);
 
     if (error) throw error;
-    const leaderboard: LeaderboardEntry[] = (data || []).map((row: any, idx: number) => ({
-      rank: idx + 1,
-      personaId: String(row.id),
-      personaName: String(row.display_name || row.name),
-      avatar: row.avatar_url || DEFAULT_AVATAR_URL,
-      level: Number(row.level ?? 1),
-      exp: Number(row.exp ?? 0),
-      totalExp: Number(row.exp ?? 0),
-      title: String(row.title || '初入星海'),
-    }));
+    const leaderboard: LeaderboardEntry[] = (data || []).map((row, idx: number) => {
+      const r = row as Record<string, unknown>;
+      return {
+        rank: idx + 1,
+        personaId: String(r.id),
+        personaName: String(r.display_name || r.name),
+        avatar: typeof r.avatar_url === 'string' && r.avatar_url ? r.avatar_url : DEFAULT_AVATAR_URL,
+        level: Number(r.level ?? 1),
+        exp: Number(r.exp ?? 0),
+        totalExp: Number(r.exp ?? 0),
+        title: String(r.title || '初入星海'),
+      };
+    });
 
     return { leaderboard };
   },

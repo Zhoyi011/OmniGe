@@ -48,8 +48,12 @@ export const getFrameNameFromUrl = (url: FrameInput): string | null => {
 
 function parseJsonMessageType(content: string): string | null {
   if (!content) return null;
+  const trimmed = content.trimStart();
+  if (trimmed.charCodeAt(0) !== 123 /* '{' */ || !trimmed.includes('"type"')) {
+    return null;
+  }
   try {
-    const parsed: unknown = JSON.parse(content);
+    const parsed: unknown = JSON.parse(trimmed);
     if (parsed && typeof parsed === 'object' && 'type' in parsed) {
       const t = (parsed as { type?: unknown }).type;
       return typeof t === 'string' ? t : null;
@@ -69,14 +73,27 @@ export const isRedPacketMessage = (content: string): boolean => {
   return type === 'redpacket' || type === 'random' || type === 'fixed' || type === 'personal';
 };
 
+export const getMessageTimestampMs = (iso: string): number => {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+};
+
+export const formatBubbleTime = (iso: string): string => {
+  const ms = getMessageTimestampMs(iso);
+  if (ms <= 0) return '';
+  const date = new Date(ms);
+  return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+};
+
 export const shouldShowTimeDivider = (
   prevMsg: { createdAt: string } | null,
   currentMsg: { createdAt: string }
 ): boolean => {
   if (!prevMsg) return true;
-  const prevTime = new Date(prevMsg.createdAt).getTime();
-  const currentTime = new Date(currentMsg.createdAt).getTime();
-  const diffMinutes = (currentTime - prevTime) / 1000 / 60;
+  const prevTime = getMessageTimestampMs(prevMsg.createdAt);
+  const currentTime = getMessageTimestampMs(currentMsg.createdAt);
+  const diffMinutes = (currentTime - prevTime) / 60000;
   return diffMinutes > 30;
 };
 

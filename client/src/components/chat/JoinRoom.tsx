@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { Clock, CheckCircle2, MessageSquare } from 'lucide-react';
 import { personaApi, type Persona } from '../../services/personaApi';
 import { mapDbRoom } from '../../services/mappers';
+import type { Room } from '../../services/roomApi';
 import { supabase } from '../../lib/supabase';
 import { useAppData } from '../../contexts/appDataContextShared';
 import SmartBackButton from '../common/SmartBackButton';
@@ -19,11 +20,19 @@ interface MyMembershipState {
   applicationMessage?: string;
 }
 
+interface RawMyMemberRow {
+  id: unknown;
+  status?: string | null;
+  role?: string | null;
+  persona_id?: unknown;
+  application_message?: string | null;
+}
+
 const JoinRoom = () => {
   const { roomId } = useParams();
   const navigate = useNavigate();
   const { refreshRooms } = useAppData();
-  const [room, setRoom] = useState<any>(null);
+  const [room, setRoom] = useState<Room | null>(null);
   const [message, setMessage] = useState('');
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [selectedPersona, setSelectedPersona] = useState('');
@@ -45,7 +54,7 @@ const JoinRoom = () => {
       ]);
       if (roomErr) throw roomErr;
       if (roomRow) {
-        setRoom(mapDbRoom(roomRow as Record<string, any>));
+        setRoom(mapDbRoom(roomRow as Record<string, unknown>));
       }
 
       let loadedMemberships: MyMembershipState[] = [];
@@ -58,7 +67,7 @@ const JoinRoom = () => {
 
         if (memErr) throw memErr;
 
-        loadedMemberships = (myMemberRows || []).map((row: any) => ({
+        loadedMemberships = ((myMemberRows || []) as unknown as RawMyMemberRow[]).map((row) => ({
           id: String(row.id),
           status: (row.status as MyMembershipState['status']) || 'pending',
           personaId: row.persona_id ? String(row.persona_id) : null,
@@ -92,9 +101,9 @@ const JoinRoom = () => {
           return (firstUnjoined || approved[0])._id;
         });
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('加载失败:', error);
-      toast.error(error?.message || '加载群组信息失败');
+      toast.error(error instanceof Error ? error.message : '加载群组信息失败');
     } finally {
       setLoading(false);
     }
@@ -225,8 +234,8 @@ const JoinRoom = () => {
         toast.success('该角色已成功加入群组！');
         navigate(`/chat/${roomId}`);
       }
-    } catch (err: any) {
-      toast.error(err?.message || '加入群组失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '加入群组失败');
     } finally {
       setSubmitting(false);
     }
@@ -244,8 +253,8 @@ const JoinRoom = () => {
       await refreshRooms();
       toast.success('已撤回该角色的入群申请');
       await loadRoomAndPersonas();
-    } catch (err: any) {
-      toast.error(err?.message || '撤回失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '撤回失败');
     } finally {
       setSubmitting(false);
     }

@@ -55,10 +55,10 @@ const InviteCode = () => {
       setTimeout(() => {
         navigate('/onboarding', { replace: true });
       }, 500);
-    } catch (err: any) {
-      if (err.name === 'AbortError') return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       console.error('验证邀请码失败:', err);
-      setError(err.message || '验证失败，请检查网络后重试');
+      setError(err instanceof Error ? err.message : '验证失败，请检查网络后重试');
     } finally {
       setLoading(false);
     }

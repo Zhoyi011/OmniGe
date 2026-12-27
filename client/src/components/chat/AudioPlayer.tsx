@@ -45,7 +45,6 @@ const CompactSoundWave: React.FC<{ isPlaying: boolean; isOwn: boolean }> = ({ is
 const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = false }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(duration);
 
   // 获取实际时长
@@ -64,20 +63,6 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = f
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
     };
   }, [audioUrl]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    
-    const handleTimeUpdate = () => {
-      setCurrentTime(audio.currentTime);
-    };
-    
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    return () => {
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-    };
-  }, []);
 
   const togglePlay = (e: React.MouseEvent) => {
     e.stopPropagation();

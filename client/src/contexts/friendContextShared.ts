@@ -6,6 +6,7 @@ import {
   type RelationshipDetails,
   type SearchPersonaResult,
 } from '../services/friendApi';
+import type { Friend, FriendRequest } from './appDataContextShared';
 
 export const getCompositeKey = (
   userId: string | undefined | null,
@@ -15,8 +16,8 @@ export const getCompositeKey = (
 };
 
 export interface FriendContextType {
-  friends: any[];
-  requests: any[];
+  friends: Friend[];
+  requests: FriendRequest[];
   outgoingRequests: OutgoingFriendRequest[];
   unreadCount: number;
   loading: boolean;
@@ -38,7 +39,7 @@ export interface FriendContextType {
     targetPersonaId: string,
     activePersonaIdOverride?: string | null
   ) => Promise<RelationshipDetails>;
-  friendsMap: Record<string, any>;
+  friendsMap: Record<string, Friend>;
   checkFriendship: (userId: string, personaId: string) => boolean;
   getCompositeKey: (
     userId: string | undefined | null,

@@ -9,9 +9,17 @@ interface Props {
   onUpdate?: () => void;
 }
 
-export const PersonaEquipments: React.FC<Props> = ({ persona, isOwner, onUpdate }) => {
+interface EquippedItemDisplay {
+  name?: string;
+  title?: string;
+  image?: string;
+  iconUrl?: string;
+  url?: string;
+}
+
+export const PersonaEquipments: React.FC<Props> = ({ persona, isOwner }) => {
   const navigate = useNavigate();
-  const [equippedDict, setEquippedDict] = useState<Record<string, any>>({});
+  const [equippedDict, setEquippedDict] = useState<Record<string, EquippedItemDisplay>>({});
 
   useEffect(() => {
     let isMounted = true;

@@ -3,9 +3,28 @@
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import type { Message } from './api';
 import { mapDbMessage, mapDbPrivateMessage } from './mappers';
+import {
+  DEFAULT_MAX_PERSONA_CACHE_ENTRIES,
+  DEFAULT_RECOVERY_COOLDOWN_MS,
+  computeReconnectDelayMs,
+  evaluateRoomChannelAction,
+  isCooldownElapsed,
+  setBoundedMapEntry,
+  shouldReconnectChannel,
+} from './socketResilience';
 
-type Listener = (...args: any[]) => void;
+type AnyArgsFn = (...args: never[]) => void;
+type PersonaSummaryRow = Record<string, unknown>;
+
+interface ChannelMeta {
+  userId: string;
+  personaId: string;
+  hasSubscribedOnce: boolean;
+  retryCount: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+}
 
 const PERSONA_SUMMARY_SELECT =
   'id, name, display_name, avatar_url, role_mode, category, ai_origin, instance_number, same_name_number, equipped, level, title';
@@ -13,42 +32,122 @@ const PERSONA_SUMMARY_SELECT =
 const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class SocketService {
-  private listeners: Map<string, Set<Listener>> = new Map();
+  private listeners: Map<string, Set<AnyArgsFn>> = new Map();
   private roomChannels: Map<string, RealtimeChannel> = new Map();
+  private roomMeta: Map<string, ChannelMeta> = new Map();
   private dmChannels: Map<string, RealtimeChannel> = new Map();
-  private personaSummaryCache: Map<string, Record<string, any>> = new Map();
+  private dmMeta: Map<string, ChannelMeta> = new Map();
+  private personaSummaryCache: Map<string, PersonaSummaryRow> = new Map();
   private hydratedMessageIds: Set<string> = new Set();
   private userChannel: RealtimeChannel | null = null;
+  private userRetryCount = 0;
+  private userRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private userHasSubscribedOnce = false;
   private connectedUserId: string | null = null;
   private currentRoomId: string | null = null;
+  private lifecycleAttached = false;
+  private lastRecoveryAtMs = 0;
 
-  cachePersonaSummary(persona: Record<string, any> | null | undefined) {
+  private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  private attachLifecycleListeners() {
+    if (this.lifecycleAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    this.lifecycleAttached = true;
+    window.addEventListener('online', this.handleWakeRecovery);
+    document.addEventListener('visibilitychange', this.handleVisibilityRecovery);
+  }
+
+  private handleVisibilityRecovery = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.handleWakeRecovery();
+    }
+  };
+
+  private handleWakeRecovery = () => {
+    const now = Date.now();
+    if (!isCooldownElapsed(this.lastRecoveryAtMs, now, DEFAULT_RECOVERY_COOLDOWN_MS)) {
+      return;
+    }
+    this.lastRecoveryAtMs = now;
+
+    // 恢复用户事件通道
+    if (this.connectedUserId) {
+      const state = this.userChannel?.state;
+      if (!this.userChannel || state === 'closed' || state === 'errored') {
+        const uid = this.connectedUserId;
+        this.userRetryTimer = this.clearTimer(this.userRetryTimer);
+        this.openUserChannel(uid);
+      }
+    }
+
+    // 恢复当前房间通道
+    for (const [roomId, meta] of this.roomMeta.entries()) {
+      const ch = this.roomChannels.get(roomId);
+      const action = evaluateRoomChannelAction({
+        hasChannel: Boolean(ch),
+        channelState: ch?.state ?? null,
+        prevPersonaId: meta.personaId,
+        nextPersonaId: meta.personaId,
+      });
+      if (action === 'join' || action === 'rejoin') {
+        meta.retryTimer = this.clearTimer(meta.retryTimer);
+        this.reopenRoomChannel(roomId, meta.userId, meta.personaId);
+      }
+    }
+
+    // 恢复活跃私聊通道
+    for (const [dmKey, meta] of this.dmMeta.entries()) {
+      const ch = this.dmChannels.get(dmKey);
+      const state = ch?.state;
+      if (!ch || state === 'closed' || state === 'errored') {
+        meta.retryTimer = this.clearTimer(meta.retryTimer);
+        this.reopenDmChannel(dmKey, meta.userId, meta.personaId);
+      }
+    }
+  };
+
+  cachePersonaSummary(persona: PersonaSummaryRow | null | undefined) {
     if (!persona) return;
     const pid = persona.id || persona._id;
     if (!pid) return;
-    this.personaSummaryCache.set(String(pid), {
-      id: String(pid),
-      name: persona.name || '旅人',
-      display_name: persona.display_name || persona.displayName || persona.name || '旅人',
-      avatar_url: persona.avatar_url || persona.avatar || '',
-      role_mode: persona.role_mode || persona.roleMode || 'normal',
-      category: persona.category || (persona.role_mode === 'oc' || persona.roleMode === 'oc' ? 'original' : 'public'),
-      ai_origin: persona.ai_origin ?? persona.aiOrigin ?? null,
-      instance_number: persona.instance_number ?? persona.instanceNumber ?? null,
-      same_name_number: persona.same_name_number ?? persona.sameNameNumber ?? null,
-      equipped: persona.equipped || (persona.avatarFrame ? { avatarFrame: persona.avatarFrame } : {}),
-      level: persona.level ?? 1,
-      title: persona.title || '初入星海',
-    });
+    setBoundedMapEntry(
+      this.personaSummaryCache,
+      String(pid),
+      {
+        id: String(pid),
+        name: persona.name || '旅人',
+        display_name: persona.display_name || persona.displayName || persona.name || '旅人',
+        avatar_url: persona.avatar_url || persona.avatar || '',
+        role_mode: persona.role_mode || persona.roleMode || 'normal',
+        category:
+          persona.category ||
+          (persona.role_mode === 'oc' || persona.roleMode === 'oc' ? 'original' : 'public'),
+        ai_origin: persona.ai_origin ?? persona.aiOrigin ?? null,
+        instance_number: persona.instance_number ?? persona.instanceNumber ?? null,
+        same_name_number: persona.same_name_number ?? persona.sameNameNumber ?? null,
+        equipped:
+          persona.equipped || (persona.avatarFrame ? { avatarFrame: persona.avatarFrame } : {}),
+        level: persona.level ?? 1,
+        title: persona.title || '初入星海',
+      },
+      DEFAULT_MAX_PERSONA_CACHE_ENTRIES
+    );
   }
 
-  cachePersonaSummaries(list: Array<Record<string, any> | null | undefined>) {
+  cachePersonaSummaries(list: Array<PersonaSummaryRow | null | undefined>) {
     for (const item of list) {
       this.cachePersonaSummary(item);
     }
   }
 
-  private async resolvePersonaRow(personaId: string): Promise<Record<string, any> | null> {
+  private async resolvePersonaRow(personaId: string): Promise<PersonaSummaryRow | null> {
     if (!personaId) return null;
     const cached = this.personaSummaryCache.get(String(personaId));
     if (cached && cached.name && cached.name !== '旅人') {
@@ -62,8 +161,9 @@ class SocketService {
         .eq('id', personaId)
         .maybeSingle();
       if (data) {
-        this.cachePersonaSummary(data as Record<string, any>);
-        return data as Record<string, any>;
+        const row = data as unknown as PersonaSummaryRow;
+        this.cachePersonaSummary(row);
+        return row;
       }
     } catch {
       // ignore and fall back to cache
@@ -73,14 +173,32 @@ class SocketService {
 
   connect(_token: string, userId?: string) {
     if (!isSupabaseConfigured || !userId) return null;
-    if (this.connectedUserId === userId && this.userChannel) {
+    this.attachLifecycleListeners();
+
+    if (
+      this.connectedUserId === userId &&
+      this.userChannel &&
+      this.userChannel.state !== 'closed' &&
+      this.userChannel.state !== 'errored'
+    ) {
       return this.userChannel;
     }
 
     this.disconnectUserChannel();
     this.connectedUserId = userId;
+    this.userRetryCount = 0;
+    this.userHasSubscribedOnce = false;
+    return this.openUserChannel(userId);
+  }
 
-    let hasSubscribedOnce = false;
+  private openUserChannel(userId: string): RealtimeChannel | null {
+    if (!isSupabaseConfigured || !userId || this.connectedUserId !== userId) return null;
+
+    if (this.userChannel) {
+      void supabase.removeChannel(this.userChannel);
+      this.userChannel = null;
+    }
+
     const channel = supabase
       .channel(`user-events:${userId}`)
       .on(
@@ -127,7 +245,7 @@ class SocketService {
           table: 'friendships',
         },
         (payload) => {
-          const row = (payload.new || payload.old) as Record<string, any> | undefined;
+          const row = (payload.new || payload.old) as Record<string, unknown> | undefined;
           if (!row) return;
           if (payload.eventType === 'INSERT' && row.status === 'pending') {
             this.emit('friend-request-received', row);
@@ -147,7 +265,10 @@ class SocketService {
           filter: `receiver_user_id=eq.${userId}`,
         },
         (payload) => {
-          void this.hydrateAndEmitPrivateMessage(payload.new as Record<string, any>, 'dm-inbox-message');
+          void this.hydrateAndEmitPrivateMessage(
+            payload.new as Record<string, unknown>,
+            'dm-inbox-message'
+          );
         }
       )
       .on(
@@ -170,18 +291,30 @@ class SocketService {
           table: 'messages',
         },
         (payload) => {
-          const raw = payload.new as Record<string, any> | undefined;
+          const raw = payload.new as Record<string, unknown> | undefined;
           if (!raw?.id || !raw?.room_id) return;
           if (String(raw.room_id) === this.currentRoomId) return;
           void this.hydrateAndEmitMessage(raw, 'background-room-message');
         }
       )
       .subscribe((status) => {
+        if (this.userChannel !== channel || this.connectedUserId !== userId) return;
         if (status === 'SUBSCRIBED') {
-          if (hasSubscribedOnce) {
+          this.userRetryCount = 0;
+          this.userRetryTimer = this.clearTimer(this.userRetryTimer);
+          if (this.userHasSubscribedOnce) {
             this.emit('user-channel-resync');
           }
-          hasSubscribedOnce = true;
+          this.userHasSubscribedOnce = true;
+        } else if (shouldReconnectChannel(status)) {
+          if (this.userRetryTimer !== null) return;
+          const delay = computeReconnectDelayMs(this.userRetryCount++);
+          this.userRetryTimer = setTimeout(() => {
+            this.userRetryTimer = null;
+            if (this.connectedUserId === userId) {
+              this.openUserChannel(userId);
+            }
+          }, delay);
         }
       });
 
@@ -190,19 +323,30 @@ class SocketService {
   }
 
   private disconnectUserChannel() {
+    this.userRetryTimer = this.clearTimer(this.userRetryTimer);
     if (this.userChannel) {
       void supabase.removeChannel(this.userChannel);
       this.userChannel = null;
     }
     this.connectedUserId = null;
+    this.userHasSubscribedOnce = false;
+    this.userRetryCount = 0;
   }
 
   disconnect() {
     this.disconnectUserChannel();
+    for (const meta of this.roomMeta.values()) {
+      this.clearTimer(meta.retryTimer);
+    }
+    this.roomMeta.clear();
     for (const ch of this.roomChannels.values()) {
       void supabase.removeChannel(ch);
     }
     this.roomChannels.clear();
+    for (const meta of this.dmMeta.values()) {
+      this.clearTimer(meta.retryTimer);
+    }
+    this.dmMeta.clear();
     for (const ch of this.dmChannels.values()) {
       void supabase.removeChannel(ch);
     }
@@ -211,27 +355,27 @@ class SocketService {
     this.listeners.clear();
   }
 
-  on(event: string, callback: Listener) {
+  on<T extends unknown[] = unknown[]>(event: string, callback: (...args: T) => void) {
     if (!this.listeners.has(event)) {
       this.listeners.set(event, new Set());
     }
-    this.listeners.get(event)!.add(callback);
+    this.listeners.get(event)!.add(callback as unknown as AnyArgsFn);
   }
 
-  off(event: string, callback?: Listener) {
+  off<T extends unknown[] = unknown[]>(event: string, callback?: (...args: T) => void) {
     if (!callback) {
       this.listeners.delete(event);
       return;
     }
-    this.listeners.get(event)?.delete(callback);
+    this.listeners.get(event)?.delete(callback as unknown as AnyArgsFn);
   }
 
-  emit(event: string, ...args: any[]) {
+  emit(event: string, ...args: unknown[]) {
     const set = this.listeners.get(event);
     if (!set) return;
     set.forEach((fn) => {
       try {
-        fn(...args);
+        (fn as (...a: unknown[]) => void)(...args);
       } catch {
         // isolate listener errors
       }
@@ -250,7 +394,7 @@ class SocketService {
   }
 
   private async hydrateAndEmitMessage(
-    rawRow: Record<string, any>,
+    rawRow: Record<string, unknown>,
     eventName: 'new-message' | 'background-room-message' = 'new-message'
   ) {
     const rawId = rawRow?.id ? String(rawRow.id) : '';
@@ -259,7 +403,7 @@ class SocketService {
     }
 
     try {
-      let hydratedRow: Record<string, any> | null = null;
+      let hydratedRow: Record<string, unknown> | null = null;
       const { data } = await supabase
         .from('messages')
         .select(`*, personas:persona_id(${PERSONA_SUMMARY_SELECT})`)
@@ -267,7 +411,7 @@ class SocketService {
         .maybeSingle();
 
       if (data) {
-        hydratedRow = data as Record<string, any>;
+        hydratedRow = data as unknown as Record<string, unknown>;
       } else {
         await waitMs(150);
         const retry = await supabase
@@ -276,13 +420,13 @@ class SocketService {
           .eq('id', rawRow.id)
           .maybeSingle();
         if (retry.data) {
-          hydratedRow = retry.data as Record<string, any>;
+          hydratedRow = retry.data as unknown as Record<string, unknown>;
         }
       }
 
       const targetRow = hydratedRow || { ...rawRow };
       if (targetRow.personas && typeof targetRow.personas === 'object') {
-        this.cachePersonaSummary(targetRow.personas as Record<string, any>);
+        this.cachePersonaSummary(targetRow.personas as PersonaSummaryRow);
       } else if (targetRow.persona_id) {
         const resolvedPersona = await this.resolvePersonaRow(String(targetRow.persona_id));
         if (resolvedPersona) {
@@ -307,7 +451,7 @@ class SocketService {
   }
 
   private async hydrateAndEmitPrivateMessage(
-    rawRow: Record<string, any>,
+    rawRow: Record<string, unknown>,
     eventName: 'dm-message' | 'dm-inbox-message' = 'dm-message'
   ) {
     try {
@@ -317,9 +461,9 @@ class SocketService {
         .eq('id', rawRow.id)
         .maybeSingle();
 
-      const targetRow = (data as Record<string, any> | null) || { ...rawRow };
+      const targetRow = (data as unknown as Record<string, unknown> | null) || { ...rawRow };
       if (targetRow.sender_persona && typeof targetRow.sender_persona === 'object') {
-        this.cachePersonaSummary(targetRow.sender_persona as Record<string, any>);
+        this.cachePersonaSummary(targetRow.sender_persona as PersonaSummaryRow);
       } else if (targetRow.sender_persona_id) {
         const resolvedPersona = await this.resolvePersonaRow(String(targetRow.sender_persona_id));
         if (resolvedPersona) {
@@ -345,6 +489,7 @@ class SocketService {
 
   joinRoom(roomId: string, userId: string, personaId: string) {
     if (!isSupabaseConfigured || !roomId) return;
+    this.attachLifecycleListeners();
 
     if (roomId.startsWith('dm:')) {
       this.joinDmRoom(roomId, userId, personaId);
@@ -356,9 +501,53 @@ class SocketService {
     }
     this.currentRoomId = roomId;
 
-    if (this.roomChannels.has(roomId)) {
+    const existingChannel = this.roomChannels.get(roomId);
+    const existingMeta = this.roomMeta.get(roomId);
+    const action = evaluateRoomChannelAction({
+      hasChannel: Boolean(existingChannel),
+      channelState: existingChannel?.state ?? null,
+      prevPersonaId: existingMeta?.personaId ?? null,
+      nextPersonaId: personaId,
+    });
+
+    if (action === 'noop') {
       return;
     }
+    if (action === 'retrack' && existingChannel && existingMeta) {
+      existingMeta.personaId = personaId;
+      existingMeta.userId = userId;
+      if (existingChannel.state === 'joined' && userId) {
+        void existingChannel.track({ userId, personaId, onlineAt: new Date().toISOString() });
+      }
+      return;
+    }
+
+    this.reopenRoomChannel(roomId, userId, personaId);
+  }
+
+  private reopenRoomChannel(roomId: string, userId: string, personaId: string) {
+    const prevChannel = this.roomChannels.get(roomId);
+    if (prevChannel) {
+      void supabase.removeChannel(prevChannel);
+      this.roomChannels.delete(roomId);
+    }
+
+    const prevMeta = this.roomMeta.get(roomId);
+    const meta: ChannelMeta = prevMeta
+      ? {
+          ...prevMeta,
+          userId,
+          personaId,
+          retryTimer: this.clearTimer(prevMeta.retryTimer),
+        }
+      : {
+          userId,
+          personaId,
+          hasSubscribedOnce: false,
+          retryCount: 0,
+          retryTimer: null,
+        };
+    this.roomMeta.set(roomId, meta);
 
     const channel = supabase.channel(`room:${roomId}`, {
       config: { presence: { key: `${userId}:${personaId}` } },
@@ -374,7 +563,7 @@ class SocketService {
           filter: `room_id=eq.${roomId}`,
         },
         (payload) => {
-          void this.hydrateAndEmitMessage(payload.new as Record<string, any>);
+          void this.hydrateAndEmitMessage(payload.new as Record<string, unknown>);
         }
       )
       .on(
@@ -386,7 +575,7 @@ class SocketService {
           filter: `room_id=eq.${roomId}`,
         },
         (payload) => {
-          const updated = payload.new as Record<string, any>;
+          const updated = payload.new as Record<string, unknown>;
           if (updated.is_recalled) {
             this.emit('message-recalled', { messageId: updated.id, roomId });
           } else if (updated.is_deleted) {
@@ -403,8 +592,34 @@ class SocketService {
         this.emit('user-typing', payload.payload);
       })
       .subscribe(async (status) => {
-        if (status === 'SUBSCRIBED' && userId) {
-          await channel.track({ userId, personaId, onlineAt: new Date().toISOString() });
+        if (this.roomChannels.get(roomId) !== channel) return;
+        const currentMeta = this.roomMeta.get(roomId);
+        if (!currentMeta) return;
+
+        if (status === 'SUBSCRIBED') {
+          currentMeta.retryCount = 0;
+          currentMeta.retryTimer = this.clearTimer(currentMeta.retryTimer);
+          if (currentMeta.userId) {
+            await channel.track({
+              userId: currentMeta.userId,
+              personaId: currentMeta.personaId,
+              onlineAt: new Date().toISOString(),
+            });
+          }
+          if (currentMeta.hasSubscribedOnce) {
+            this.emit('room-channel-resync', { roomId });
+            this.emit('reconnect', { roomId });
+          }
+          currentMeta.hasSubscribedOnce = true;
+        } else if (shouldReconnectChannel(status)) {
+          if (currentMeta.retryTimer !== null) return;
+          const delay = computeReconnectDelayMs(currentMeta.retryCount++);
+          currentMeta.retryTimer = setTimeout(() => {
+            currentMeta.retryTimer = null;
+            if (this.roomMeta.has(roomId) && this.currentRoomId === roomId) {
+              this.reopenRoomChannel(roomId, currentMeta.userId, currentMeta.personaId);
+            }
+          }, delay);
         }
       });
 
@@ -418,6 +633,11 @@ class SocketService {
       this.leaveDmRoom(targetId);
       return;
     }
+    const meta = this.roomMeta.get(targetId);
+    if (meta) {
+      this.clearTimer(meta.retryTimer);
+      this.roomMeta.delete(targetId);
+    }
     const ch = this.roomChannels.get(targetId);
     if (ch) {
       void supabase.removeChannel(ch);
@@ -430,7 +650,39 @@ class SocketService {
 
   joinDmRoom(dmKey: string, userId: string, personaId: string) {
     if (!isSupabaseConfigured || !dmKey) return;
-    if (this.dmChannels.has(dmKey)) return;
+    this.attachLifecycleListeners();
+
+    const existing = this.dmChannels.get(dmKey);
+    if (existing && existing.state !== 'closed' && existing.state !== 'errored') {
+      return;
+    }
+
+    this.reopenDmChannel(dmKey, userId, personaId);
+  }
+
+  private reopenDmChannel(dmKey: string, userId: string, personaId: string) {
+    const prevChannel = this.dmChannels.get(dmKey);
+    if (prevChannel) {
+      void supabase.removeChannel(prevChannel);
+      this.dmChannels.delete(dmKey);
+    }
+
+    const prevMeta = this.dmMeta.get(dmKey);
+    const meta: ChannelMeta = prevMeta
+      ? {
+          ...prevMeta,
+          userId,
+          personaId,
+          retryTimer: this.clearTimer(prevMeta.retryTimer),
+        }
+      : {
+          userId,
+          personaId,
+          hasSubscribedOnce: false,
+          retryCount: 0,
+          retryTimer: null,
+        };
+    this.dmMeta.set(dmKey, meta);
 
     const channel = supabase.channel(`dm:${dmKey}`, {
       config: { presence: { key: `${userId}:${personaId}` } },
@@ -446,7 +698,10 @@ class SocketService {
           filter: `dm_key=eq.${dmKey}`,
         },
         (payload) => {
-          void this.hydrateAndEmitPrivateMessage(payload.new as Record<string, any>, 'dm-message');
+          void this.hydrateAndEmitPrivateMessage(
+            payload.new as Record<string, unknown>,
+            'dm-message'
+          );
         }
       )
       .on(
@@ -458,7 +713,7 @@ class SocketService {
           filter: `dm_key=eq.${dmKey}`,
         },
         (payload) => {
-          const updated = payload.new as Record<string, any>;
+          const updated = payload.new as Record<string, unknown>;
           if (updated.is_recalled) {
             this.emit('dm-recalled', { messageId: updated.id, dmKey });
           } else {
@@ -469,13 +724,40 @@ class SocketService {
       .on('broadcast', { event: 'user-typing' }, (payload) => {
         this.emit('dm-typing', payload.payload);
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (this.dmChannels.get(dmKey) !== channel) return;
+        const currentMeta = this.dmMeta.get(dmKey);
+        if (!currentMeta) return;
+
+        if (status === 'SUBSCRIBED') {
+          currentMeta.retryCount = 0;
+          currentMeta.retryTimer = this.clearTimer(currentMeta.retryTimer);
+          if (currentMeta.hasSubscribedOnce) {
+            this.emit('dm-channel-resync', { dmKey });
+          }
+          currentMeta.hasSubscribedOnce = true;
+        } else if (shouldReconnectChannel(status)) {
+          if (currentMeta.retryTimer !== null) return;
+          const delay = computeReconnectDelayMs(currentMeta.retryCount++);
+          currentMeta.retryTimer = setTimeout(() => {
+            currentMeta.retryTimer = null;
+            if (this.dmMeta.has(dmKey)) {
+              this.reopenDmChannel(dmKey, currentMeta.userId, currentMeta.personaId);
+            }
+          }, delay);
+        }
+      });
 
     this.dmChannels.set(dmKey, channel);
   }
 
   leaveDmRoom(dmKey: string) {
     if (!dmKey) return;
+    const meta = this.dmMeta.get(dmKey);
+    if (meta) {
+      this.clearTimer(meta.retryTimer);
+      this.dmMeta.delete(dmKey);
+    }
     const ch = this.dmChannels.get(dmKey);
     if (ch) {
       void supabase.removeChannel(ch);
@@ -498,47 +780,51 @@ class SocketService {
     }
   }
 
-  sendMessage(..._args: any[]) {}
-  switchPersona(..._args: any[]) {}
+  sendMessage(..._args: unknown[]) {
+    void _args;
+  }
+  switchPersona(..._args: unknown[]) {
+    void _args;
+  }
 
-  onNewMessage(callback: (message: any) => void) {
+  onNewMessage(callback: (message: Message) => void) {
     this.on('new-message', callback);
   }
-  onUserJoined(callback: (data: any) => void) {
+  onUserJoined(callback: (data: Record<string, unknown>) => void) {
     this.on('user-joined', callback);
   }
-  onUserLeft(callback: (data: any) => void) {
+  onUserLeft(callback: (data: Record<string, unknown>) => void) {
     this.on('user-left', callback);
   }
-  onPersonaSwitched(callback: (data: any) => void) {
+  onPersonaSwitched(callback: (data: Record<string, unknown>) => void) {
     this.on('persona-switched', callback);
   }
   onRoomOnlineCount(callback: (data: { roomId: string; count: number }) => void) {
     this.on('room-online-count', callback);
   }
-  onFriendRequestReceived(callback: (data: any) => void) {
+  onFriendRequestReceived(callback: (data: Record<string, unknown>) => void) {
     this.on('friend-request-received', callback);
   }
-  onFriendRequestAccepted(callback: (data: any) => void) {
+  onFriendRequestAccepted(callback: (data: Record<string, unknown>) => void) {
     this.on('friend-request-accepted', callback);
   }
-  onFriendRemoved(callback: (data: any) => void) {
+  onFriendRemoved(callback: (data: Record<string, unknown>) => void) {
     this.on('friend-removed', callback);
   }
 
-  offNewMessage(callback?: (message: any) => void) {
+  offNewMessage(callback?: (message: Message) => void) {
     this.off('new-message', callback);
   }
   offRoomOnlineCount(callback?: (data: { roomId: string; count: number }) => void) {
     this.off('room-online-count', callback);
   }
-  offFriendRequestReceived(callback?: (data: any) => void) {
+  offFriendRequestReceived(callback?: (data: Record<string, unknown>) => void) {
     this.off('friend-request-received', callback);
   }
-  offFriendRequestAccepted(callback?: (data: any) => void) {
+  offFriendRequestAccepted(callback?: (data: Record<string, unknown>) => void) {
     this.off('friend-request-accepted', callback);
   }
-  offFriendRemoved(callback?: (data: any) => void) {
+  offFriendRemoved(callback?: (data: Record<string, unknown>) => void) {
     this.off('friend-removed', callback);
   }
 
@@ -554,7 +840,7 @@ class SocketService {
     return this.connectedUserId || undefined;
   }
 
-  getSocketInstance(): any {
+  getSocketInstance(): RealtimeChannel | null {
     return this.userChannel;
   }
 }

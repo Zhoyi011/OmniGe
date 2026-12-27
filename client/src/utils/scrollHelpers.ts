@@ -299,3 +299,116 @@ export function scrollElementToCenterInContainer(
   return true;
 }
 
+export interface PrependCompensationInput {
+  prevScrollHeight: number;
+  prevScrollTop: number;
+  nextScrollHeight: number;
+  nextClientHeight: number;
+  currentScrollTop: number;
+  anchorPrevOffsetTop?: number | null;
+  anchorNextOffsetTop?: number | null;
+}
+
+/**
+ * 历史消息前插后计算无视觉跳动的 scrollTop：
+ * 优先使用可视区锚点元素相对视口顶部的精确位移差；若锚点不可用，则退回 scrollHeight 增量补偿。
+ */
+export function computePrependCompensatedScrollTop(input: PrependCompensationInput): number {
+  const safeNextHeight = Number.isFinite(input.nextScrollHeight) ? Math.max(0, input.nextScrollHeight) : 0;
+  const safeClientHeight = Number.isFinite(input.nextClientHeight) ? Math.max(0, input.nextClientHeight) : 0;
+  const maxScrollTop = Math.max(0, safeNextHeight - safeClientHeight);
+  if (maxScrollTop === 0) return 0;
+
+  const clamp = (value: number) => Math.min(maxScrollTop, Math.max(0, value));
+
+  if (
+    typeof input.anchorPrevOffsetTop === 'number' &&
+    Number.isFinite(input.anchorPrevOffsetTop) &&
+    typeof input.anchorNextOffsetTop === 'number' &&
+    Number.isFinite(input.anchorNextOffsetTop) &&
+    Number.isFinite(input.currentScrollTop)
+  ) {
+    return clamp(input.currentScrollTop + (input.anchorNextOffsetTop - input.anchorPrevOffsetTop));
+  }
+
+  const safePrevHeight = Number.isFinite(input.prevScrollHeight) ? Math.max(0, input.prevScrollHeight) : 0;
+  const safePrevTop = Number.isFinite(input.prevScrollTop) ? Math.max(0, input.prevScrollTop) : 0;
+  return clamp(safePrevTop + (safeNextHeight - safePrevHeight));
+}
+
+export interface BottomScrollPlan {
+  /** 若距离底部过远（跨越多屏未测量虚拟行），先无感瞬移到靠近底部的位置，避免 smooth 滚动中途卡顿或停偏 */
+  jumpTop: number | null;
+  followBehavior: ScrollBehavior;
+}
+
+export function resolveBottomScrollPlan(params: {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+  preferredBehavior: ScrollBehavior;
+}): BottomScrollPlan {
+  const safeScrollHeight = Number.isFinite(params.scrollHeight) ? Math.max(0, params.scrollHeight) : 0;
+  const safeClientHeight = Number.isFinite(params.clientHeight) ? Math.max(0, params.clientHeight) : 0;
+  const maxScrollTop = Math.max(0, safeScrollHeight - safeClientHeight);
+  const safeScrollTop = Number.isFinite(params.scrollTop) ? Math.min(maxScrollTop, Math.max(0, params.scrollTop)) : 0;
+  const distanceFromBottom = Math.max(0, maxScrollTop - safeScrollTop);
+
+  if (params.preferredBehavior === 'smooth' && safeClientHeight > 0 && distanceFromBottom > safeClientHeight * 2.5) {
+    const jumpTop = Math.max(0, maxScrollTop - safeClientHeight * 1.4);
+    return { jumpTop, followBehavior: 'smooth' };
+  }
+
+  return { jumpTop: null, followBehavior: params.preferredBehavior };
+}
+
+export interface VisibleRowAnchor {
+  messageId: string;
+  offsetTop: number;
+}
+
+/**
+ * 在滚动容器内查找首个底部进入可视区（top >= 8px）的消息行作为无跳动锚点。
+ */
+export function captureFirstVisibleRowAnchor(
+  container: HTMLElement | null | undefined
+): VisibleRowAnchor | null {
+  if (!container || !container.isConnected || container.clientHeight <= 0) {
+    return null;
+  }
+  const containerRect = container.getBoundingClientRect();
+  const visibleThresholdTop = containerRect.top + 8;
+  const candidates = container.querySelectorAll<HTMLElement>('[data-message-id], [id^="msg-"]');
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i];
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (rect.bottom > visibleThresholdTop) {
+      const msgId = extractMessageIdFromElement(el);
+      if (msgId) {
+        return {
+          messageId: msgId,
+          offsetTop: rect.top - containerRect.top,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 读取指定锚点消息相对滚动容器顶部的实时 offsetTop（px），若当前未挂载则返回 null。
+ */
+export function measureAnchorOffsetTop(
+  container: HTMLElement | null | undefined,
+  messageId: string | null | undefined
+): number | null {
+  if (!container || !messageId || !container.isConnected) return null;
+  const el = findAnchorElement(container, messageId);
+  if (!el) return null;
+  const containerRect = container.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  return elRect.top - containerRect.top;
+}
+
+

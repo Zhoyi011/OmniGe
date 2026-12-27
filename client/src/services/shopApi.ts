@@ -124,10 +124,61 @@ const UI_TO_DB_CATEGORY: Record<string, string> = {
   consumable: 'consumable',
 };
 
-function mapDbShopItem(row: Record<string, any>): ShopItem {
-  const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
-  const uiType = DB_TO_UI_TYPE[row.category] || row.category || 'badge';
+type GiftRecordRow = {
+  id?: unknown;
+  diamond_value?: number | string | null;
+  message?: unknown;
+  created_at?: unknown;
+  target_persona?: {
+    id?: unknown;
+    name?: unknown;
+    display_name?: unknown;
+    avatar_url?: string | null;
+  } | null;
+  shop_items?: {
+    id?: unknown;
+    name?: unknown;
+    image_url?: string | null;
+    category?: unknown;
+  } | null;
+};
+
+function mapDbGiftRecord(row: GiftRecordRow): GiftRecord {
+  return {
+    _id: String(row.id),
+    toPersonaId: row.target_persona
+      ? {
+          _id: String(row.target_persona.id),
+          name: String(row.target_persona.name),
+          displayName: String(row.target_persona.display_name || row.target_persona.name),
+          avatar: row.target_persona.avatar_url || DEFAULT_AVATAR_URL,
+        }
+      : undefined,
+    itemId: row.shop_items
+      ? {
+          _id: String(row.shop_items.id),
+          name: String(row.shop_items.name),
+          image: row.shop_items.image_url || '',
+        }
+      : undefined,
+    itemName: String(row.shop_items?.name || '星辰礼物'),
+    itemType: String(row.shop_items?.category || 'gift'),
+    diamondCost: Number(row.diamond_value ?? 0),
+    guardValue: Number(row.diamond_value ?? 0),
+    message: String(row.message || ''),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapDbShopItem(row: Record<string, unknown>): ShopItem {
+  const meta =
+    row.metadata && typeof row.metadata === 'object'
+      ? (row.metadata as Record<string, unknown>)
+      : {};
+  const categoryKey = typeof row.category === 'string' ? row.category : '';
+  const uiType = DB_TO_UI_TYPE[categoryKey] || categoryKey || 'badge';
   const code = typeof meta.code === 'string' && meta.code ? meta.code : String(row.id);
+  const imageUrl = typeof row.image_url === 'string' && row.image_url ? row.image_url : '';
 
   return {
     _id: String(row.id),
@@ -136,8 +187,8 @@ function mapDbShopItem(row: Record<string, any>): ShopItem {
     price: Number(row.price_diamonds ?? 0),
     currency: 'diamonds',
     rarity: (meta.rarity as ShopItem['rarity']) || 'rare',
-    image: row.image_url || code,
-    previewImage: row.image_url || undefined,
+    image: imageUrl || code,
+    previewImage: imageUrl || undefined,
     description: String(row.description || ''),
     code,
     isLimited: Boolean(meta.isLimited),
@@ -146,8 +197,11 @@ function mapDbShopItem(row: Record<string, any>): ShopItem {
   };
 }
 
-function mapDbInventoryItem(row: Record<string, any>): InventoryItem {
-  const itemRow = row.shop_items && typeof row.shop_items === 'object' ? row.shop_items : null;
+function mapDbInventoryItem(row: Record<string, unknown>): InventoryItem {
+  const itemRow =
+    row.shop_items && typeof row.shop_items === 'object'
+      ? (row.shop_items as Record<string, unknown>)
+      : null;
   const shopItem = itemRow ? mapDbShopItem(itemRow) : undefined;
   const itemType = shopItem?.type || 'badge';
 
@@ -184,7 +238,7 @@ export const shopApi = {
     const { data, error } = await query;
     if (error) throw error;
     return (data || [])
-      .map((row) => mapDbShopItem(row as Record<string, any>))
+      .map((row) => mapDbShopItem(row as Record<string, unknown>))
       .filter((item) => item.type !== 'ring');
   },
 
@@ -195,7 +249,7 @@ export const shopApi = {
       .eq('id', itemId)
       .single();
     if (error) throw error;
-    return mapDbShopItem(data as Record<string, any>);
+    return mapDbShopItem(data as Record<string, unknown>);
   },
 
   buy: async (itemId: string, quantity = 1): Promise<BuyResult> => {
@@ -205,7 +259,7 @@ export const shopApi = {
     });
     if (error) throw error;
 
-    const wallet = (data?.wallet || {}) as Record<string, any>;
+    const wallet = ((data as { wallet?: unknown } | null)?.wallet || {}) as Record<string, unknown>;
     const freeDiamonds = Number(wallet.freeDiamonds ?? 0);
     const paidDiamonds = Number(wallet.paidDiamonds ?? 0);
     const totalDiamonds = Number(wallet.totalDiamonds ?? freeDiamonds + paidDiamonds);
@@ -275,7 +329,7 @@ export const shopApi = {
       .order('acquired_at', { ascending: false });
 
     if (error) throw error;
-    return (data || []).map((row) => mapDbInventoryItem(row as Record<string, any>));
+    return (data || []).map((row) => mapDbInventoryItem(row as Record<string, unknown>));
   },
 
   getMyEquipped: async (): Promise<Record<string, ShopItem>> => {
@@ -331,7 +385,7 @@ export const shopApi = {
       .from('personas')
       .select('id')
       .eq('user_id', user.id);
-    const ids = (myPersonas || []).map((p: any) => p.id);
+    const ids = (myPersonas || []).map((p: { id: string }) => p.id);
     if (ids.length === 0) return { gifts: [], total: 0, page, totalPages: 1 };
 
     const from = (page - 1) * limit;
@@ -348,30 +402,7 @@ export const shopApi = {
 
     if (error) throw error;
     const total = count || 0;
-    const gifts: GiftRecord[] = (data || []).map((row: any) => ({
-      _id: String(row.id),
-      toPersonaId: row.target_persona
-        ? {
-            _id: String(row.target_persona.id),
-            name: String(row.target_persona.name),
-            displayName: String(row.target_persona.display_name || row.target_persona.name),
-            avatar: row.target_persona.avatar_url || DEFAULT_AVATAR_URL,
-          }
-        : undefined,
-      itemId: row.shop_items
-        ? {
-            _id: String(row.shop_items.id),
-            name: String(row.shop_items.name),
-            image: row.shop_items.image_url || '',
-          }
-        : undefined,
-      itemName: String(row.shop_items?.name || '星辰礼物'),
-      itemType: String(row.shop_items?.category || 'gift'),
-      diamondCost: Number(row.diamond_value ?? 0),
-      guardValue: Number(row.diamond_value ?? 0),
-      message: String(row.message || ''),
-      createdAt: String(row.created_at),
-    }));
+    const gifts: GiftRecord[] = ((data || []) as unknown as GiftRecordRow[]).map(mapDbGiftRecord);
 
     return {
       gifts,
@@ -401,30 +432,7 @@ export const shopApi = {
 
     if (error) throw error;
     const total = count || 0;
-    const gifts: GiftRecord[] = (data || []).map((row: any) => ({
-      _id: String(row.id),
-      toPersonaId: row.target_persona
-        ? {
-            _id: String(row.target_persona.id),
-            name: String(row.target_persona.name),
-            displayName: String(row.target_persona.display_name || row.target_persona.name),
-            avatar: row.target_persona.avatar_url || DEFAULT_AVATAR_URL,
-          }
-        : undefined,
-      itemId: row.shop_items
-        ? {
-            _id: String(row.shop_items.id),
-            name: String(row.shop_items.name),
-            image: row.shop_items.image_url || '',
-          }
-        : undefined,
-      itemName: String(row.shop_items?.name || '星辰礼物'),
-      itemType: String(row.shop_items?.category || 'gift'),
-      diamondCost: Number(row.diamond_value ?? 0),
-      guardValue: Number(row.diamond_value ?? 0),
-      message: String(row.message || ''),
-      createdAt: String(row.created_at),
-    }));
+    const gifts: GiftRecord[] = ((data || []) as unknown as GiftRecordRow[]).map(mapDbGiftRecord);
 
     return {
       gifts,

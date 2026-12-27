@@ -67,8 +67,28 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
 
       if (error) throw error;
 
-      const mapped: GroupMember[] = (rows || []).map((row: any) => {
-        const p = row.personas;
+      type RoomMemberPersonaRow = {
+        id?: unknown;
+        name?: unknown;
+        display_name?: unknown;
+        avatar_url?: string | null;
+        category?: string | null;
+        role_mode?: string | null;
+        ai_origin?: string | null;
+        instance_number?: number | string | null;
+        same_name_number?: number | string | null;
+      };
+      type RoomMemberJoinRow = {
+        id?: unknown;
+        user_id?: unknown;
+        role?: string | null;
+        title?: unknown;
+        joined_at?: unknown;
+        personas?: RoomMemberPersonaRow | RoomMemberPersonaRow[] | null;
+      };
+
+      const mapped: GroupMember[] = ((rows || []) as unknown as RoomMemberJoinRow[]).map((row) => {
+        const p = Array.isArray(row.personas) ? row.personas[0] || null : row.personas || null;
         const category: 'public' | 'original' | 'ai' =
           p?.category === 'ai' || p?.category === 'original' || p?.category === 'public'
             ? p.category

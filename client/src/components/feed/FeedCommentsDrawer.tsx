@@ -8,7 +8,7 @@ import { postApi, type PostComment } from '../../services/api';
 import type { FeedPost } from '../../services/friendApi';
 import AvatarFrame from '../common/AvatarFrame';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
-import { RoleIdentityBadges } from '../common/RoleBadge';
+import { RoleIdentityBadges, type RoleCategory } from '../common/RoleBadge';
 import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 
 interface FeedCommentsDrawerProps {
@@ -60,9 +60,13 @@ export const FeedCommentsDrawer: React.FC<FeedCommentsDrawerProps> = ({
     try {
       const res = await postApi.getComments(postId);
       setComments(res.comments || []);
-    } catch (err: any) {
-      const msg = String(err?.message || '');
-      if (msg.toLowerCase().includes('post_comments') || err?.code === 'PGRST205') {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (msg.toLowerCase().includes('post_comments') || errCode === 'PGRST205') {
         setLoadError('评论数据表尚未执行迁移，请先在数据库执行最新迁移脚本');
       } else {
         setLoadError('加载评论失败，请稍后重试');
@@ -117,8 +121,8 @@ export const FeedCommentsDrawer: React.FC<FeedCommentsDrawerProps> = ({
       setDraft('');
       onCommentCountChange(post._id, 1);
       toast.success('评论已发送');
-    } catch (err: any) {
-      toast.error(err?.message || '发送评论失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '发送评论失败');
     } finally {
       setSubmitting(false);
     }
@@ -130,8 +134,8 @@ export const FeedCommentsDrawer: React.FC<FeedCommentsDrawerProps> = ({
       setComments((prev) => prev.filter((c) => c._id !== commentId));
       onCommentCountChange(post._id, -1);
       toast.success('已删除评论');
-    } catch (err: any) {
-      toast.error(err?.message || '删除评论失败');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : '删除评论失败');
     }
   };
 
@@ -206,9 +210,9 @@ export const FeedCommentsDrawer: React.FC<FeedCommentsDrawerProps> = ({
                         </span>
                         {p && (
                           <RoleIdentityBadges
-                            category={p.category as any}
-                            roleMode={p.roleMode as any}
-                            aiOrigin={p.aiOrigin as any}
+                            category={p.category as RoleCategory | null | undefined}
+                            roleMode={p.roleMode as 'normal' | 'oc' | null | undefined}
+                            aiOrigin={p.aiOrigin as 'public' | 'original' | null | undefined}
                             instanceNumber={p.instanceNumber ?? undefined}
                             sameNameNumber={p.sameNameNumber ?? undefined}
                           />

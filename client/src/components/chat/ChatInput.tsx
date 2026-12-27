@@ -1,5 +1,5 @@
 // client/src/components/chat/ChatInput.tsx
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { EmojiPicker } from '../emoji/EmojiPicker';
 import { simplifiedToTraditional, traditionalToSimplified } from '../../services/translateApi';
@@ -10,10 +10,9 @@ import AvatarFrame from '../common/AvatarFrame';
 import { GiftModal } from '../gift/GiftModal';
 import toast from 'react-hot-toast';
 import { Gift, Music2, Send, Mic, Loader2, Sparkles, Plus, X, Languages, Smile, Bot, Drama, User, UserPlus, Image as ImageIcon, Code2 } from 'lucide-react';
-import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
 import { type RoomAiMember } from '../../services/groupAiService';
-import { RoleIdentityBadges } from '../common/RoleBadge';
+import { RoleIdentityBadges, type RoleCategory } from '../common/RoleBadge';
 import { useI18n } from '../../i18n/i18nContextShared';
 import { prependMentionWithoutDuplicate } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
@@ -66,13 +65,37 @@ interface MentionableMember {
   sameNameNumber?: number | null;
 }
 
-const getFrameNameFromUrl = (url: any): string | null => {
+interface RawMentionPersona {
+  id?: unknown;
+  name?: string | null;
+  display_name?: string | null;
+  avatar_url?: string | null;
+  title?: string | null;
+  category?: string | null;
+  role_mode?: string | null;
+  ai_origin?: string | null;
+  instance_number?: number | null;
+  same_name_number?: number | null;
+}
+
+interface RawMentionMemberRow {
+  role?: string | null;
+  personas?: RawMentionPersona | null;
+}
+
+const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
   let urlStr = '';
   if (typeof url === 'string') {
     urlStr = url;
   } else if (typeof url === 'object') {
-    urlStr = url.image || url.name || '';
+    const frameObj = url as { image?: unknown; name?: unknown };
+    urlStr =
+      typeof frameObj.image === 'string'
+        ? frameObj.image
+        : typeof frameObj.name === 'string'
+        ? frameObj.name
+        : '';
   }
   if (!urlStr || typeof urlStr !== 'string') return null;
   if (urlStr.includes('/') || urlStr.includes('http')) {
@@ -141,8 +164,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
   // 礼物相关状态
   const [showGiftModal, setShowGiftModal] = useState(false);
   const [selectedItemForGift, setSelectedItemForGift] = useState<{ id: string; name: string; image: string; price: number } | null>(null);
-  const [userItems, setUserItems] = useState<any[]>([]);
-  const [loadingItems, setLoadingItems] = useState(false);
   
   // 录音相关
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -233,20 +254,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
-  // 加载用户背包物品
-  const loadUserItems = async () => {
-    setLoadingItems(true);
-    try {
-      const items = await shopApi.getMyItems();
-      setUserItems(items);
-    } catch (err) {
-      console.error('加载背包物品失败:', err);
-      setUserItems([]);
-    } finally {
-      setLoadingItems(false);
-    }
-  };
-
   // 点击外部关闭更多菜单
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -297,26 +304,26 @@ const ChatInput: React.FC<ChatInputProps> = ({
           .eq('status', 'active')
           .limit(30);
 
-        const members: MentionableMember[] = (data || [])
-          .filter((row: any) => row.personas)
-          .map((row: any) => {
+        const members: MentionableMember[] = ((data || []) as unknown as RawMentionMemberRow[])
+          .filter((row): row is RawMentionMemberRow & { personas: RawMentionPersona } => Boolean(row.personas))
+          .map((row) => {
             const p = row.personas;
-            const rawName = String(p.display_name || p.name);
+            const rawName = String(p.display_name || p.name || '');
             return {
               _id: String(p.id),
               displayName: rawName,
               insertText: formatPersonaNameWithNumber({
-                name: p.name,
-                displayName: p.display_name,
-                category: p.category,
-                roleMode: p.role_mode,
-                aiOrigin: p.ai_origin,
-                instanceNumber: p.instance_number,
-                sameNameNumber: p.same_name_number,
+                name: p.name ?? undefined,
+                displayName: p.display_name ?? undefined,
+                category: p.category ?? undefined,
+                roleMode: p.role_mode ?? undefined,
+                aiOrigin: p.ai_origin ?? undefined,
+                instanceNumber: p.instance_number ?? undefined,
+                sameNameNumber: p.same_name_number ?? undefined,
               }),
               avatar: p.avatar_url || undefined,
               title: p.title || undefined,
-              role: row.role,
+              role: row.role || undefined,
               category: p.category || undefined,
               roleMode: p.role_mode || undefined,
               aiOrigin: p.ai_origin || null,
@@ -613,17 +620,16 @@ const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   // 打开礼物弹窗
-  const handleOpenGift = () => {
+  const handleOpenGift = useCallback(() => {
     setShowMoreMenu(false);
-    loadUserItems();
     setShowGiftModal(true);
-  };
+  }, []);
 
   // 打开音乐搜索
-  const handleOpenMusic = () => {
+  const handleOpenMusic = useCallback(() => {
     setShowMoreMenu(false);
     onOpenMusicSearch?.();
-  };
+  }, [onOpenMusicSearch]);
 
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -632,10 +638,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   // 更多菜单项（图片、音乐、礼物、红包）
-  const handlePickImage = () => {
+  const handlePickImage = useCallback(() => {
     setShowMoreMenu(false);
     imageFileInputRef.current?.click();
-  };
+  }, []);
 
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -657,18 +663,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
-  const handleMoreMenuAction = (action: 'image' | 'music' | 'code' | 'gift') => {
-    if (action === 'image') {
-      handlePickImage();
-    } else if (action === 'music') {
-      handleOpenMusic();
-    } else if (action === 'code') {
-      setShowMoreMenu(false);
-      onOpenCodeUpload?.();
-    } else {
-      handleOpenGift();
-    }
-  };
+  const handleOpenCode = useCallback(() => {
+    setShowMoreMenu(false);
+    onOpenCodeUpload?.();
+  }, [onOpenCodeUpload]);
 
   const moreMenuItems: Array<{
     action: 'image' | 'music' | 'code' | 'gift';
@@ -1036,7 +1034,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     moreMenuItems.map((item) => (
                       <button
                         key={item.action}
-                        onClick={() => handleMoreMenuAction(item.action)}
+                        onClick={
+                          item.action === 'image'
+                            ? handlePickImage
+                            : item.action === 'music'
+                            ? handleOpenMusic
+                            : item.action === 'code'
+                            ? handleOpenCode
+                            : handleOpenGift
+                        }
                         disabled={item.disabled}
                         className={`w-full px-4 py-2.5 flex items-center gap-3 transition text-left ${item.disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                       >
@@ -1259,9 +1265,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5 flex-wrap">
                             <span className="truncate">{member.displayName}</span>
                             <RoleIdentityBadges
-                              category={member.isAi ? 'ai' : (member.category as any)}
-                              roleMode={member.roleMode as any}
-                              aiOrigin={member.aiOrigin as any}
+                              category={member.isAi ? 'ai' : (member.category as RoleCategory | null | undefined)}
+                              roleMode={member.roleMode as 'normal' | 'oc' | null | undefined}
+                              aiOrigin={member.aiOrigin as 'public' | 'original' | null | undefined}
                               instanceNumber={member.instanceNumber ?? undefined}
                               sameNameNumber={member.sameNameNumber ?? undefined}
                             />
@@ -1332,7 +1338,6 @@ const ChatInput: React.FC<ChatInputProps> = ({
         onSuccess={() => {
           setShowGiftModal(false);
           setSelectedItemForGift(null);
-          loadUserItems();
         }}
       />
 
