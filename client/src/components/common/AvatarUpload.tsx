@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 
 interface Props {
   currentAvatar?: string;

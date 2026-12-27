@@ -23,8 +23,8 @@ import {
   updateAccountCredentials,
 } from '../../lib/supabase';
 import { validatePasswordPair } from '../../utils/authSecurity';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useWaveTransition } from '../common/WaveTransition';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useWaveTransition } from '../common/waveTransitionContext';
 
 type RecoveryState = 'verifying' | 'ready' | 'success' | 'invalid';
 

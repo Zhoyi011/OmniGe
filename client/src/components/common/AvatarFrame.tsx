@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useMemo, useState } from 'react';
 import { normalizeCloudinaryOriginalUrl } from '../../utils/cloudinaryMedia';
 
 export type FrameNameInput = string | { image?: string; name?: string } | null | undefined;
@@ -24,39 +24,85 @@ const sizeMap = {
 };
 
 // 使用比例系数（相对于 containerSize）进行精细微调，确保所有尺寸下完美等比对齐
-const frameScaleAdjustments: Record<string, { frameScale: number; avatarScale: number; offsetXScale?: number; offsetYScale?: number }> = {
-  'cat': { frameScale: 1.10, avatarScale: 0.62 },
-  'demon': { frameScale: 1.18, avatarScale: 0.59, offsetYScale: 0.03 },
-  'purple': { frameScale: 1.20, avatarScale: 0.65 },
-  'img_2659_qfxcil': { frameScale: 1.20, avatarScale: 0.98, offsetXScale: 0.0016, offsetYScale: 0.0304 },
-  'cat_svf77h': { frameScale: 1.20, avatarScale: 0.52, offsetXScale: 0.0090, offsetYScale: 0.0113 },
-  'default': { frameScale: 1.18, avatarScale: 0.64 }, // 通用高质量比例，适配绝大多数 4000x4000 和 2000x2000 标准圆形头像框
+const frameScaleAdjustments: Record<
+  string,
+  { frameScale: number; avatarScale: number; offsetXScale?: number; offsetYScale?: number }
+> = {
+  cat: { frameScale: 1.1, avatarScale: 0.62 },
+  demon: { frameScale: 1.18, avatarScale: 0.59, offsetYScale: 0.03 },
+  purple: { frameScale: 1.2, avatarScale: 0.65 },
+  img_2659_qfxcil: {
+    frameScale: 1.2,
+    avatarScale: 0.98,
+    offsetXScale: 0.0016,
+    offsetYScale: 0.0304,
+  },
+  cat_svf77h: {
+    frameScale: 1.2,
+    avatarScale: 0.52,
+    offsetXScale: 0.009,
+    offsetYScale: 0.0113,
+  },
+  default: { frameScale: 1.18, avatarScale: 0.64 },
 };
 
 // CSS Sprite 布局映射 (3x3 网格)
 const spriteFrames: Record<string, { x: number; y: number }> = {
-  'cat': { x: 0, y: 0 },
-  'demon': { x: 1, y: 0 },
-  'purple': { x: 2, y: 0 },
-  'star': { x: 0, y: 1 },
-  'frame_star': { x: 0, y: 1 },
-  'sakura': { x: 1, y: 1 },
-  'frame_sakura': { x: 1, y: 1 },
-  'simple': { x: 2, y: 1 },
-  'frame_simple': { x: 2, y: 1 },
-  'img_2659_qfxcil': { x: 0, y: 2 },
-  'cat_svf77h': { x: 1, y: 2 },
-  'default': { x: 2, y: 2 },
+  cat: { x: 0, y: 0 },
+  demon: { x: 1, y: 0 },
+  purple: { x: 2, y: 0 },
+  star: { x: 0, y: 1 },
+  frame_star: { x: 0, y: 1 },
+  sakura: { x: 1, y: 1 },
+  frame_sakura: { x: 1, y: 1 },
+  simple: { x: 2, y: 1 },
+  frame_simple: { x: 2, y: 1 },
+  img_2659_qfxcil: { x: 0, y: 2 },
+  cat_svf77h: { x: 1, y: 2 },
+  default: { x: 2, y: 2 },
 };
 
 const frameUrlMap: Record<string, string> = {
-  'img_2659_qfxcil': 'https://res.cloudinary.com/dz8luzlsg/image/upload/v1784024102/IMG_2659_qfxcil.png',
-  'cat_svf77h': 'https://res.cloudinary.com/dz8luzlsg/image/upload/v1779520053/cat_svf77h.png',
+  img_2659_qfxcil:
+    'https://res.cloudinary.com/dz8luzlsg/image/upload/v1784024102/IMG_2659_qfxcil.png',
+  cat_svf77h: 'https://res.cloudinary.com/dz8luzlsg/image/upload/v1779520053/cat_svf77h.png',
 };
 
-const AvatarFrame: React.FC<Props> = ({ 
-  avatarUrl, 
-  frameName, 
+const DEFAULT_FALLBACK_AVATAR =
+  'https://ui-avatars.com/api/?name=U&background=3b82f6&color=fff&size=128';
+
+function getCleanFrameKey(nameOrUrl: FrameNameInput): string {
+  if (!nameOrUrl) return 'default';
+  let str = '';
+  if (typeof nameOrUrl === 'string') {
+    str = nameOrUrl;
+  } else if (typeof nameOrUrl === 'object') {
+    str = nameOrUrl.image || nameOrUrl.name || '';
+  }
+  if (!str || typeof str !== 'string') return 'default';
+
+  const lowerStr = str.toLowerCase();
+  if (lowerStr.includes('img_2659_qfxcil') || lowerStr.includes('小猫')) {
+    return 'img_2659_qfxcil';
+  }
+  if (
+    lowerStr.includes('cat_svf77h') ||
+    lowerStr.includes('元老') ||
+    lowerStr.includes('authority')
+  ) {
+    return 'cat_svf77h';
+  }
+
+  if (str.includes('/') || str.includes('http')) {
+    const match = str.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
+    return match ? match[1].toLowerCase() : 'default';
+  }
+  return str.toLowerCase();
+}
+
+const AvatarFrameBase: React.FC<Props> = ({
+  avatarUrl,
+  frameName,
   size = 'md',
   className = '',
   onClick,
@@ -67,160 +113,124 @@ const AvatarFrame: React.FC<Props> = ({
   offsetY: propOffsetY,
 }) => {
   const containerSize = sizeMap[size];
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [inView, setInView] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const [failedFrameUrl, setFailedFrameUrl] = useState<string | null>(null);
 
-  // 1. Intersection Observer 延迟加载
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) {
-      setInView(true); // 降级：若 ref 没获取到则直接显示
-      return;
-    }
+  const normalizedAvatarUrl = useMemo(
+    () => (avatarUrl ? normalizeCloudinaryOriginalUrl(avatarUrl) : ''),
+    [avatarUrl]
+  );
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting) {
-          setInView(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '80px' } // 提前 80px 像素开始加载，消除用户滚动时的白块感
-    );
+  const effectiveAvatarSrc =
+    normalizedAvatarUrl && failedAvatarUrl !== normalizedAvatarUrl
+      ? normalizedAvatarUrl
+      : DEFAULT_FALLBACK_AVATAR;
 
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  
-  // 智能提取精简头像框标识符，用于匹配自定义调整样式
-  const getCleanFrameKey = (nameOrUrl: FrameNameInput): string => {
-    if (!nameOrUrl) return 'default';
-    let str = '';
-    if (typeof nameOrUrl === 'string') {
-      str = nameOrUrl;
-    } else if (typeof nameOrUrl === 'object') {
-      str = nameOrUrl.image || nameOrUrl.name || '';
-    }
-    if (!str || typeof str !== 'string') return 'default';
-    
-    const lowerStr = str.toLowerCase();
-    if (lowerStr.includes('img_2659_qfxcil') || lowerStr.includes('小猫')) {
-      return 'img_2659_qfxcil';
-    }
-    if (lowerStr.includes('cat_svf77h') || lowerStr.includes('元老') || lowerStr.includes('authority')) {
-      return 'cat_svf77h';
-    }
-    
-    if (str.includes('/') || str.includes('http')) {
-      const match = str.match(/\/([^/]+)\.(png|webp|jpg|jpeg|gif|svg)$/i);
-      return match ? match[1].toLowerCase() : 'default';
-    }
-    return str.toLowerCase();
-  };
+  const { frameKey, frameUrl, useSprite, spriteStyle } = useMemo(() => {
+    const key = getCleanFrameKey(frameName);
+    let url: string | null = null;
+    let spriteMode = false;
+    let style: React.CSSProperties = {};
 
-  const frameKey = getCleanFrameKey(frameName);
-  
-  // 获取该头像框的比例系数，若无则使用通用的 default 比例
-  const adjustment = frameScaleAdjustments[frameKey] || frameScaleAdjustments.default;
-  
-  // 根据比例动态计算绝对像素大小
-  const calculatedFrameSize = containerSize * adjustment.frameScale;
-  const calculatedAvatarSize = containerSize * adjustment.avatarScale;
-  const calculatedOffsetX = adjustment.offsetXScale ? containerSize * adjustment.offsetXScale : 0;
-  const calculatedOffsetY = adjustment.offsetYScale ? containerSize * adjustment.offsetYScale : 0;
-  
-  const frameSize = propFrameSize ?? calculatedFrameSize;
-  const avatarSize = propAvatarSize ?? calculatedAvatarSize;
-  const offsetX = propOffsetX ?? calculatedOffsetX;
-  const offsetY = propOffsetY ?? calculatedOffsetY;
-  
-  // 智能解析最终的头像框图片 URL 路径
-  let frameUrl: string | null = null;
-  let useSprite = false;
-  let spriteStyle: React.CSSProperties = {};
+    if (frameName) {
+      let frameNameStr = '';
+      if (typeof frameName === 'string') {
+        frameNameStr = frameName;
+      } else if (typeof frameName === 'object') {
+        frameNameStr = frameName.image || frameName.name || '';
+      }
 
-  if (frameName) {
-    let frameNameStr = '';
-    if (typeof frameName === 'string') {
-      frameNameStr = frameName;
-    } else if (typeof frameName === 'object') {
-      frameNameStr = frameName.image || frameName.name || '';
-    }
-
-    if (frameNameStr) {
-      if (frameKey === 'img_2659_qfxcil' || frameKey === 'cat_svf77h') {
-        useSprite = false;
-        frameUrl = frameUrlMap[frameKey];
-      } else if (spriteFrames[frameKey]) {
-        useSprite = true;
-        const sprite = spriteFrames[frameKey];
-        const posX = sprite.x === 0 ? 0 : sprite.x === 1 ? 50 : 100;
-        const posY = sprite.y === 0 ? 0 : sprite.y === 1 ? 50 : 100;
-        
-        spriteStyle = {
-          backgroundImage: `url('/frames/sprite.png')`,
-          backgroundPosition: `${posX}% ${posY}%`,
-          backgroundSize: '300% 300%', // 3x3 宫格
-          backgroundRepeat: 'no-repeat',
-        };
-      } else {
-        if (frameNameStr.includes('/') || frameNameStr.includes('http')) {
-          frameUrl = normalizeCloudinaryOriginalUrl(frameNameStr);
+      if (frameNameStr) {
+        if (key === 'img_2659_qfxcil' || key === 'cat_svf77h') {
+          spriteMode = false;
+          url = frameUrlMap[key];
+        } else if (spriteFrames[key]) {
+          spriteMode = true;
+          const sprite = spriteFrames[key];
+          const posX = sprite.x === 0 ? 0 : sprite.x === 1 ? 50 : 100;
+          const posY = sprite.y === 0 ? 0 : sprite.y === 1 ? 50 : 100;
+          style = {
+            backgroundImage: `url('/frames/sprite.png')`,
+            backgroundPosition: `${posX}% ${posY}%`,
+            backgroundSize: '300% 300%',
+            backgroundRepeat: 'no-repeat',
+          };
+        } else if (frameNameStr.includes('/') || frameNameStr.includes('http')) {
+          url = normalizeCloudinaryOriginalUrl(frameNameStr);
         } else {
-          frameUrl = `/frames/${frameNameStr}.png`;
+          url = `/frames/${frameNameStr}.png`;
         }
       }
     }
-  }
 
-  const normalizedAvatarUrl = avatarUrl ? normalizeCloudinaryOriginalUrl(avatarUrl) : '';
-  const defaultAvatar = `https://ui-avatars.com/api/?name=U&background=3b82f6&color=fff&size=128`;
-  
-  // 未进入视图时的骨架占位，避免布局抖动 (CLS)
-  if (!inView) {
-    return (
-      <div 
-        ref={containerRef}
-        className={`rounded-full shrink-0 aspect-square bg-zinc-800/40 border border-zinc-800 animate-pulse ${className}`}
-        style={{ width: containerSize, height: containerSize }}
-      />
-    );
-  }
+    return { frameKey: key, frameUrl: url, useSprite: spriteMode, spriteStyle: style };
+  }, [frameName]);
 
+  const adjustment = frameScaleAdjustments[frameKey] || frameScaleAdjustments.default;
+  const frameSize = propFrameSize ?? containerSize * adjustment.frameScale;
+  const avatarSize = propAvatarSize ?? containerSize * adjustment.avatarScale;
+  const offsetX =
+    propOffsetX ?? (adjustment.offsetXScale ? containerSize * adjustment.offsetXScale : 0);
+  const offsetY =
+    propOffsetY ?? (adjustment.offsetYScale ? containerSize * adjustment.offsetYScale : 0);
+
+  // 高频小图直接 eager 渲染，不再使用会卡在灰底占位的 IntersectionObserver
   if (!frameName && !frameUrl) {
     return (
-      <div 
-        ref={containerRef}
-        className={`rounded-full shrink-0 aspect-square overflow-hidden ${className}`}
+      <div
+        className={`rounded-full shrink-0 aspect-square overflow-hidden bg-slate-200/70 dark:bg-slate-800 ${className}`}
         style={{ width: containerSize, height: containerSize }}
         onClick={onClick}
         onDoubleClick={onDoubleClick}
       >
-        <img src={normalizedAvatarUrl || defaultAvatar} alt="头像" className="w-full h-full object-cover rounded-full" />
+        <img
+          src={effectiveAvatarSrc}
+          alt="头像"
+          loading="eager"
+          decoding="sync"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (normalizedAvatarUrl && failedAvatarUrl !== normalizedAvatarUrl) {
+              setFailedAvatarUrl(normalizedAvatarUrl);
+            }
+          }}
+          className="w-full h-full object-cover rounded-full"
+        />
       </div>
     );
   }
-  
+
+  const showFrameImg = Boolean(frameUrl && failedFrameUrl !== frameUrl);
+
   return (
-    <div 
-      ref={containerRef}
+    <div
       className={`relative shrink-0 aspect-square avatar-frame-container ${className}`}
-      style={{ 
-        width: containerSize, 
-        height: containerSize, 
-        overflow: 'visible',
-        '--avatar-size': `${avatarSize}px`,
-        '--frame-size': `${frameSize}px`,
-        '--offset-x': `${offsetX}px`,
-        '--offset-y': `${offsetY}px`,
-      } as React.CSSProperties}
+      style={
+        {
+          width: containerSize,
+          height: containerSize,
+          overflow: 'visible',
+          '--avatar-size': `${avatarSize}px`,
+          '--frame-size': `${frameSize}px`,
+          '--offset-x': `${offsetX}px`,
+          '--offset-y': `${offsetY}px`,
+        } as React.CSSProperties
+      }
       onClick={onClick}
       onDoubleClick={onDoubleClick}
     >
       <img
-        src={normalizedAvatarUrl || defaultAvatar}
+        src={effectiveAvatarSrc}
         alt="头像"
-        className="absolute top-1/2 left-1/2 z-[1] object-cover avatar-frame-avatar"
+        loading="eager"
+        decoding="sync"
+        referrerPolicy="no-referrer"
+        onError={() => {
+          if (normalizedAvatarUrl && failedAvatarUrl !== normalizedAvatarUrl) {
+            setFailedAvatarUrl(normalizedAvatarUrl);
+          }
+        }}
+        className="absolute top-1/2 left-1/2 z-[1] object-cover avatar-frame-avatar bg-slate-200/70 dark:bg-slate-800"
         style={{
           transform: `translate(calc(-50% + ${offsetX}px), calc(-50% + ${offsetY}px))`,
         }}
@@ -230,15 +240,26 @@ const AvatarFrame: React.FC<Props> = ({
           className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[2] pointer-events-none avatar-frame-border"
           style={spriteStyle}
         />
-      ) : frameUrl ? (
+      ) : showFrameImg && frameUrl ? (
         <img
           src={frameUrl}
           alt="头像框"
+          loading="eager"
+          decoding="sync"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (frameUrl && failedFrameUrl !== frameUrl) {
+              setFailedFrameUrl(frameUrl);
+            }
+          }}
           className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[2] pointer-events-none object-contain avatar-frame-border"
         />
       ) : null}
     </div>
   );
 };
+
+const AvatarFrame = React.memo(AvatarFrameBase);
+AvatarFrame.displayName = 'AvatarFrame';
 
 export default AvatarFrame;

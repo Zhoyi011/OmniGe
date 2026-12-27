@@ -4,7 +4,7 @@ import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Sparkles, MessageSquare, Mail, Settings, LogIn } from 'lucide-react';
 import type { User } from '../../services/api';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { PWAInstallButton } from '../common/PWAStatusPrompt';
 import { getPrefetchHandlers } from '../../routes/lazyPages';
 import { formatMailboxBadgeLabel } from '../../utils/mailboxHelpers';
@@ -55,7 +55,7 @@ export const PortalNavbar: React.FC<PortalNavbarProps> = ({
           className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group min-w-0 shrink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-xl"
         >
           <div className="p-1 sm:p-1.5 bg-sky-50 dark:bg-slate-800 rounded-xl border border-sky-200/70 dark:border-slate-700 transition-transform duration-200 group-hover:scale-105 shrink-0">
-            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-5 h-5 sm:w-6 sm:h-6" />
+            <img src="/icons/favicon.png" alt={t('common.appName')} className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
           <span className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight whitespace-nowrap truncate">
             {t('common.appName')}

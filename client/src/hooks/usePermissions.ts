@@ -1,6 +1,6 @@
 // client/src/hooks/usePermissions.ts
 import type { User } from '../services/api';
-import { useAppData } from '../contexts/AppDataContext';
+import { useAppData } from '../contexts/appDataContextShared';
 
 type UserRole = 'owner' | 'super_admin' | 'admin' | 'user';
 

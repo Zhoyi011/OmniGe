@@ -5,7 +5,7 @@ import { personaApi } from '../../services/personaApi';
 import { supabase } from '../../lib/supabase';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges, type RoleCategory } from '../common/RoleBadge';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { Search, Users, Sparkles, ChevronRight } from 'lucide-react';
 
 interface SearchResult {
@@ -38,12 +38,15 @@ const SearchPage = () => {
   const navigate = useNavigate();
   const { t } = useI18n();
 
-  useEffect(() => {
-    const tabParam = searchParams.get('tab');
+  const tabParam = searchParams.get('tab');
+  const [prevTabParam, setPrevTabParam] = useState(tabParam);
+
+  if (tabParam !== prevTabParam) {
+    setPrevTabParam(tabParam);
     if (tabParam === 'room' || tabParam === 'persona') {
       setActiveTab(tabParam);
     }
-  }, [searchParams]);
+  }
 
   const search = useCallback(async () => {
     setLoading(true);
@@ -99,14 +102,28 @@ const SearchPage = () => {
     }
   }, [debouncedSearch, activeTab]);
 
-  useEffect(() => {
-    if (debouncedSearch.length >= 1 || activeTab === 'room') {
-      void search();
-    } else {
+  const shouldAutoSearch = debouncedSearch.length >= 1 || activeTab === 'room';
+  const [prevShouldAutoSearch, setPrevShouldAutoSearch] = useState(shouldAutoSearch);
+  if (shouldAutoSearch !== prevShouldAutoSearch) {
+    setPrevShouldAutoSearch(shouldAutoSearch);
+    if (!shouldAutoSearch) {
       setResults([]);
       setHasSearched(false);
     }
-  }, [debouncedSearch, activeTab, search]);
+  }
+
+  useEffect(() => {
+    if (!shouldAutoSearch) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void search();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [shouldAutoSearch, search]);
 
   const handleResultClick = (result: SearchResult) => {
     if (result.type === 'persona') {

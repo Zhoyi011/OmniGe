@@ -23,6 +23,7 @@ import {
   updateIdentitySnapshot,
 } from '../../services/identitySnapshot';
 import { roomApi, personaApi, authApi, uploadApi, aiApi, type Room, type Persona, type Message, type ReplyToInfo } from '../../services/api';
+import { syncRoomBannedWordsCache } from '../../services/roomApi';
 import { socketService } from '../../services/socket';
 import { extractStandaloneMusicUrl } from '../../utils/linkParser';
 import AvatarFrame from '../common/AvatarFrame';
@@ -56,24 +57,36 @@ import { RedPacketModal } from '../redpacket/RedPacketModal';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { OnboardingModal } from '../onboarding/OnboardingModal';
 import { useChatOnboarding } from '../../hooks/useChatOnboarding';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useFriend } from '../../contexts/FriendContext';
-import { useCropDraft } from '../../contexts/CropDraftContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { AiRateLimitError, ByokRequiredError } from '../../utils/aiProxyClient';
 import { supabase } from '../../lib/supabase';
 import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import AddFriendModal from '../friends/AddFriendModal';
-import { applyRoomWordFilter, maskBannedWords } from '../../utils/bannedWordFilter';
-import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
 import {
-  requestMediaModeration,
+  applyRoomWordFilter,
+  areBannedWordListsEqual,
+  maskBannedWords,
+  normalizeBannedWords,
+} from '../../utils/bannedWordFilter';
+import {
+  createClientMsgId,
+  createTempMessageId,
+  getMessageClientMsgId,
+  reconcileIncomingMessage,
+  removeOptimisticMessage,
+} from '../../utils/optimisticMessageHelpers';
+import {
+  prepareAndModerateImage,
   type MediaModerationStatus,
 } from '../../services/moderationService';
+import { mediaCacheService } from '../../services/mediaCacheService';
 import ImageLightbox, { type LightboxImage } from '../common/ImageLightbox';
 import FriendRequests from '../friends/FriendRequests';
 import {
@@ -109,6 +122,7 @@ const ChatHome = () => {
   // 🔥 从全局获取数据（自动轮询）
   const {
     rooms,
+    setRooms,
     pendingRooms,
     unreadTotal,
     friends,
@@ -281,7 +295,7 @@ const ChatHome = () => {
     images: [],
   });
 
-  // 实时监听当前房间消息更新（例如后端敏感图审核从 pending -> warning/blocked + 自动撤回）
+  // 实时监听当前房间消息更新与群敏感图片策略变更
   useEffect(() => {
     const activeRoomId = selectedRoom?._id;
     if (!activeRoomId || !/^[0-9a-f-]{36}$/i.test(activeRoomId)) return;
@@ -297,7 +311,7 @@ const ChatHome = () => {
           filter: `room_id=eq.${activeRoomId}`,
         },
         (payload) => {
-          const row = payload.new as Record<string, any> | undefined;
+          const row = payload.new as Record<string, unknown> | undefined;
           if (!row?.id) return;
           const msgId = String(row.id);
           const rawStatus = String(row.moderation_status || 'safe');
@@ -308,6 +322,14 @@ const ChatHome = () => {
             rawStatus === 'safe'
               ? rawStatus
               : 'safe';
+          const isRevoked =
+            Boolean(row.is_recalled) ||
+            Boolean(row.is_deleted) ||
+            (status === 'blocked' && !selectedRoomRef.current?.allowSensitiveImages);
+          if (isRevoked) {
+            void mediaCacheService.invalidateByTarget(msgId);
+            setChatLightbox((prev) => (prev.isOpen ? { isOpen: false, images: [] } : prev));
+          }
           setMessages((prev) =>
             prev.map((m) =>
               m._id === msgId
@@ -322,7 +344,7 @@ const ChatHome = () => {
                         : m.moderationMeta,
                     metadata:
                       row.metadata && typeof row.metadata === 'object'
-                        ? (row.metadata as Record<string, any>)
+                        ? (row.metadata as Record<string, unknown>)
                         : m.metadata,
                   }
                 : m
@@ -330,12 +352,61 @@ const ChatHome = () => {
           );
         }
       )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'rooms',
+          filter: `id=eq.${activeRoomId}`,
+        },
+        (payload) => {
+          const row = payload.new as Record<string, unknown> | undefined;
+          if (!row) return;
+          const hasAllowFlag = typeof row.allow_sensitive_images === 'boolean';
+          const hasBannedWords = Array.isArray(row.banned_words);
+          if (!hasAllowFlag && !hasBannedWords) return;
+
+          const nextAllow = hasAllowFlag ? Boolean(row.allow_sensitive_images) : undefined;
+          const nextBannedWords = hasBannedWords
+            ? syncRoomBannedWordsCache(activeRoomId, normalizeBannedWords(row.banned_words))
+            : undefined;
+
+          setSelectedRoom((prev) => {
+            if (!prev || prev._id !== activeRoomId) return prev;
+            const allowChanged = nextAllow !== undefined && prev.allowSensitiveImages !== nextAllow;
+            const wordsChanged =
+              nextBannedWords !== undefined &&
+              !areBannedWordListsEqual(prev.bannedWords, nextBannedWords);
+            if (!allowChanged && !wordsChanged) return prev;
+            return {
+              ...prev,
+              ...(nextAllow !== undefined ? { allowSensitiveImages: nextAllow } : {}),
+              ...(nextBannedWords !== undefined ? { bannedWords: nextBannedWords } : {}),
+            };
+          });
+          setRooms((prev) =>
+            prev.map((r) => {
+              if (r._id !== activeRoomId) return r;
+              return {
+                ...r,
+                ...(nextAllow !== undefined ? { allowSensitiveImages: nextAllow } : {}),
+                ...(nextBannedWords !== undefined ? { bannedWords: nextBannedWords } : {}),
+              };
+            })
+          );
+          if (nextAllow === false) {
+            void mediaCacheService.invalidateByRoom(activeRoomId, { onlyRestricted: true });
+            setChatLightbox((prev) => (prev.isOpen ? { isOpen: false, images: [] } : prev));
+          }
+        }
+      )
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [selectedRoom?._id]);
+  }, [selectedRoom?._id, setRooms]);
 
   // 监听 typingUsers 定时清除过期状态
   useEffect(() => {
@@ -358,15 +429,23 @@ const ChatHome = () => {
 
   // 同步当前聊天室的置顶消息列表，并在切换聊天室时重置搜索状态
   useEffect(() => {
-    if (selectedRoom) {
-      setPinnedMessages(selectedRoom.pinnedMessages || []);
-      setSearchQuery('');
-      setShowSearchBar(false);
-      setTypingUsers({});
-    } else {
-      setPinnedMessages([]);
-      setTypingUsers({});
-    }
+    const room = selectedRoomRef.current;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (room) {
+        setPinnedMessages(room.pinnedMessages || []);
+        setSearchQuery('');
+        setShowSearchBar(false);
+        setTypingUsers({});
+      } else {
+        setPinnedMessages([]);
+        setTypingUsers({});
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedRoom?._id]);
 
   const handlePinMessage = useCallback(async (messageId: string) => {
@@ -863,6 +942,19 @@ const ChatHome = () => {
     setReplyToMessage(null);
   }, []);
 
+  const triggerAiMemberSafelyRef = useRef<
+    (params: {
+      member: RoomAiMember;
+      callerDisplayName: string;
+      callerSpeakerMode: 'character' | 'self';
+      userMessageText: string;
+      reasonLabel: string;
+      cooldownMs?: number;
+      replyToMessage?: Message | null;
+      triggerMessage?: Message | null;
+    }) => Promise<'ok' | 'byok_required' | 'rate_limited' | 'error' | 'skipped'>
+  >(async () => 'skipped');
+
   const triggerAiMemberSafely = useCallback(
     async (params: {
       member: RoomAiMember;
@@ -945,7 +1037,7 @@ const ChatHome = () => {
               lastAiTriggerAtRef.current.delete(guardKey);
               roomAiRateLimitUntilRef.current.delete(roomId);
               if (msgDedupKey) triggeredMessageKeysRef.current.delete(msgDedupKey);
-              void triggerAiMemberSafely(params);
+              void triggerAiMemberSafelyRef.current(params);
             },
           });
           return 'byok_required';
@@ -980,6 +1072,10 @@ const ChatHome = () => {
     },
     [selectedRoom, selectedPersona, openQuickByok]
   );
+
+  useEffect(() => {
+    triggerAiMemberSafelyRef.current = triggerAiMemberSafely;
+  }, [triggerAiMemberSafely]);
 
   const handleSendPat = useCallback(
     async (payload: PatSendPayload) => {
@@ -1158,53 +1254,20 @@ const ChatHome = () => {
     }
 
     // 群敏感词发送前拦截替换（全员生效，含群主/管理员，等长 * 替换）
+    let locallyMaskedByBannedWords = false;
     const activeBannedWords = selectedRoom?.bannedWords;
     if (!isEmoji && Array.isArray(activeBannedWords) && activeBannedWords.length > 0) {
       const maskResult = maskBannedWords(messageContent, activeBannedWords);
       if (maskResult.hitCount > 0) {
         messageContent = maskResult.masked;
+        locallyMaskedByBannedWords = true;
         toast('部分内容命中本群敏感词，已自动替换为 *', { duration: 2200 });
       }
     }
 
     const standaloneMusicUrl =
       !isEmoji && !isAction && !forcePlainLink ? extractStandaloneMusicUrl(content) : null;
-    if (standaloneMusicUrl) {
-      const resolved = await musicApi.resolveMediaUrl(standaloneMusicUrl).catch(() => null);
-      const fallbackPlatform =
-        standaloneMusicUrl.includes('b23.tv') || standaloneMusicUrl.includes('bilibili.com')
-          ? 'bilibili'
-          : standaloneMusicUrl.includes('youtu')
-          ? 'youtube'
-          : 'audio';
-      messageContent = JSON.stringify(
-        resolved
-          ? {
-              type: 'music',
-              id: resolved.id,
-              title: resolved.title,
-              artist: resolved.artist,
-              channelName: resolved.channelName || resolved.artist,
-              publishDate: resolved.publishDate || null,
-              coverUrl: resolved.coverUrl,
-              videoUrl: resolved.videoUrl,
-              platform: resolved.platform,
-              duration: resolved.duration,
-              durationSeconds: resolved.durationSeconds,
-              cleanTitle: resolved.cleanTitle,
-            }
-          : {
-              type: 'music',
-              id: standaloneMusicUrl,
-              title: standaloneMusicUrl,
-              artist: fallbackPlatform === 'youtube' ? 'YouTube' : fallbackPlatform === 'bilibili' ? 'Bilibili' : '音乐链接',
-              coverUrl: '',
-              videoUrl: standaloneMusicUrl,
-              platform: fallbackPlatform,
-            }
-      );
-    }
-    
+
     const currentReplyMsg = replyToMessage;
     const currentReplyId = currentReplyMsg?._id;
     setReplyToMessage(null);
@@ -1249,6 +1312,22 @@ const ChatHome = () => {
         ? currentReplyMsg?.aiPersonaId || (currentReplyMsg?.metadata?.aiPersonaId as string | undefined)
         : undefined) || replyTargetPersonaObj?._id;
 
+    const replyPreviewPayload = currentReplyMsg
+      ? {
+          _id: currentReplyMsg._id,
+          content: currentReplyMsg.content,
+          isRecalled: Boolean(currentReplyMsg.isRecalled),
+          isDeleted: Boolean(currentReplyMsg.isDeleted),
+          isAudio: Boolean(currentReplyMsg.isAudio),
+          isEmoji: Boolean(currentReplyMsg.isEmoji),
+          emojiUrl: currentReplyMsg.emojiUrl,
+          senderName: replyTargetName || undefined,
+          type: currentReplyMsg.type,
+          moderationStatus: currentReplyMsg.moderationStatus,
+          metadata: currentReplyMsg.metadata as Record<string, unknown> | undefined,
+        }
+      : null;
+
     const mentionCandidates = [
       ...roomAiMembers.map((m) => ({
         personaId: m.aiPersona._id,
@@ -1283,51 +1362,191 @@ const ChatHome = () => {
           candidates: mentionCandidates,
         });
 
+    const clientMsgId = createClientMsgId();
+    const tempMsgId = createTempMessageId(clientMsgId);
+    const activeUid = String(user.uid || user._id || '');
+    const optimisticPersona = joinedSpeakerPersona || selectedPersona;
+    const optimisticMessage: Message = {
+      _id: tempMsgId,
+      content: messageContent,
+      isAction,
+      isEmoji,
+      emojiUrl: isEmoji ? content : undefined,
+      speakMode: effectiveMode,
+      createdAt: new Date().toISOString(),
+      roomId: selectedRoom._id,
+      userId: { _id: activeUid, firebaseUid: user.uid || undefined },
+      personaId: optimisticPersona
+        ? {
+            _id: optimisticPersona._id,
+            name: optimisticPersona.name,
+            displayName: optimisticPersona.displayName || optimisticPersona.name,
+            avatar: optimisticPersona.avatar,
+            category: optimisticPersona.category,
+            roleMode: optimisticPersona.roleMode,
+            aiOrigin: optimisticPersona.aiOrigin ?? null,
+            instanceNumber: optimisticPersona.instanceNumber ?? optimisticPersona.sameNameNumber ?? null,
+            sameNameNumber: optimisticPersona.sameNameNumber,
+            avatarFrame: optimisticPersona.avatarFrame || optimisticPersona.equipped?.avatarFrame || null,
+            equipped: optimisticPersona.equipped,
+          }
+        : {
+            _id: '',
+            name: effectiveMode === 'self' ? '本色发言' : '旅人',
+            displayName: effectiveMode === 'self' ? '本色发言' : '旅人',
+            avatar: DEFAULT_AVATAR_URL,
+          },
+      replyTo: replyPreviewPayload,
+      type: 'text',
+      moderationStatus: 'safe',
+      metadata: {
+        speakerMode: effectiveMode,
+        clientMsgId,
+        sendStatus: 'sending',
+        ...(currentReplyMsg
+          ? {
+              replyToUserId: replyTargetIsAi ? null : replyTargetUserId || null,
+              replyToPersonaId: replyTargetPersonaId || null,
+            }
+          : {}),
+        ...(optimisticPersona
+          ? {
+              personaName: optimisticPersona.name,
+              personaDisplayName: optimisticPersona.displayName || optimisticPersona.name,
+              personaAvatar: optimisticPersona.avatar,
+              personaCategory: optimisticPersona.category,
+              personaRoleMode: optimisticPersona.roleMode,
+              personaAiOrigin: optimisticPersona.aiOrigin ?? null,
+              personaInstanceNumber:
+                optimisticPersona.instanceNumber ?? optimisticPersona.sameNameNumber ?? null,
+              personaAvatarFrame:
+                optimisticPersona.avatarFrame || optimisticPersona.equipped?.avatarFrame || null,
+            }
+          : {}),
+      },
+    };
+
+    // 乐观更新：发送瞬间立即上屏并滚到底部，不阻塞等待后端落库或音乐解析
+    setMessages((prev) => [...prev, optimisticMessage]);
+
     try {
+      let finalOutboundContent = messageContent;
+      if (standaloneMusicUrl) {
+        const resolved = await musicApi.resolveMediaUrl(standaloneMusicUrl).catch(() => null);
+        const fallbackPlatform =
+          standaloneMusicUrl.includes('b23.tv') || standaloneMusicUrl.includes('bilibili.com')
+            ? 'bilibili'
+            : standaloneMusicUrl.includes('youtu')
+            ? 'youtube'
+            : 'audio';
+        finalOutboundContent = JSON.stringify(
+          resolved
+            ? {
+                type: 'music',
+                id: resolved.id,
+                title: resolved.title,
+                artist: resolved.artist,
+                channelName: resolved.channelName || resolved.artist,
+                publishDate: resolved.publishDate || null,
+                coverUrl: resolved.coverUrl,
+                videoUrl: resolved.videoUrl,
+                platform: resolved.platform,
+                duration: resolved.duration,
+                durationSeconds: resolved.durationSeconds,
+                cleanTitle: resolved.cleanTitle,
+              }
+            : {
+                type: 'music',
+                id: standaloneMusicUrl,
+                title: standaloneMusicUrl,
+                artist:
+                  fallbackPlatform === 'youtube'
+                    ? 'YouTube'
+                    : fallbackPlatform === 'bilibili'
+                    ? 'Bilibili'
+                    : '音乐链接',
+                coverUrl: '',
+                videoUrl: standaloneMusicUrl,
+                platform: fallbackPlatform,
+              }
+        );
+        setMessages((prev) =>
+          prev.map((m) => (m._id === tempMsgId ? { ...m, content: finalOutboundContent } : m))
+        );
+      }
+
       if (selectedPersona) {
         socketService.cachePersonaSummary(selectedPersona as unknown as Record<string, any>);
       }
-      const { message } = await roomApi.sendMessageWithReply(selectedRoom._id, messageContent, pid, {
-        isAction,
-        replyToId: currentReplyId,
-        mentions: mentionsPayload,
-        isEmoji,
-        emojiUrl: isEmoji ? content : undefined,
-        speakMode: effectiveMode,
-        metadata: {
-          speakerMode: effectiveMode,
-          ...(currentReplyMsg
-            ? {
-                replyToUserId: replyTargetIsAi ? null : replyTargetUserId || null,
-                replyToPersonaId: replyTargetPersonaId || null,
-              }
-            : {}),
-          ...(selectedPersona
-            ? {
-                personaName: selectedPersona.name,
-                personaDisplayName: selectedPersona.displayName || selectedPersona.name,
-                personaAvatar: selectedPersona.avatar,
-                personaCategory: selectedPersona.category,
-                personaRoleMode: selectedPersona.roleMode,
-                personaAiOrigin: selectedPersona.aiOrigin ?? null,
-                personaInstanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
-                personaAvatarFrame:
-                  selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
-              }
-            : {}),
-        },
-      });
-
-      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
-      setMessages((prev) => {
-        const next = prev.some((m) => m._id === message._id) ? prev : [...prev, message];
-        try {
-          localStorage.setItem(`cached_messages_${selectedRoom._id}`, JSON.stringify(next.slice(-40)));
-        } catch {
-          // ignore cache failure
+      const { message } = await roomApi.sendMessageWithReply(
+        selectedRoom._id,
+        finalOutboundContent,
+        pid,
+        {
+          isAction,
+          replyToId: currentReplyId,
+          replyPreview: replyPreviewPayload,
+          clientMsgId,
+          mentions: mentionsPayload,
+          isEmoji,
+          emojiUrl: isEmoji ? content : undefined,
+          speakMode: effectiveMode,
+          metadata: {
+            speakerMode: effectiveMode,
+            clientMsgId,
+            ...(currentReplyMsg
+              ? {
+                  replyToUserId: replyTargetIsAi ? null : replyTargetUserId || null,
+                  replyToPersonaId: replyTargetPersonaId || null,
+                }
+              : {}),
+            ...(selectedPersona
+              ? {
+                  personaName: selectedPersona.name,
+                  personaDisplayName: selectedPersona.displayName || selectedPersona.name,
+                  personaAvatar: selectedPersona.avatar,
+                  personaCategory: selectedPersona.category,
+                  personaRoleMode: selectedPersona.roleMode,
+                  personaAiOrigin: selectedPersona.aiOrigin ?? null,
+                  personaInstanceNumber:
+                    selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
+                  personaAvatarFrame:
+                    selectedPersona.avatarFrame || selectedPersona.equipped?.avatarFrame || null,
+                }
+              : {}),
+          },
         }
+      );
+
+      if (
+        !isEmoji &&
+        !standaloneMusicUrl &&
+        !locallyMaskedByBannedWords &&
+        typeof message.content === 'string' &&
+        message.content !== finalOutboundContent
+      ) {
+        toast('部分内容命中本群敏感词，已自动替换为 *', { duration: 2200 });
+      }
+
+      setMessages((prev) => {
+        const next = reconcileIncomingMessage(prev, message, {
+          getId: (m) => m._id,
+          getClientId: (m) => getMessageClientMsgId(m),
+          merge: (existing, incoming) => ({
+            ...incoming,
+            replyTo: incoming.replyTo || existing.replyTo || null,
+          }),
+        });
+        window.setTimeout(() => {
+          try {
+            localStorage.setItem(`cached_messages_${selectedRoom._id}`, JSON.stringify(next.slice(-40)));
+          } catch {
+            // ignore cache failure
+          }
+        }, 0);
         return next;
       });
+      void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
 
       // 检测是否 @ 了群内 AI，或引用回复了群内 AI 消息（去重、单条最多触发 2 位）
       if (!isEmoji && roomAiMembers.length > 0) {
@@ -1409,6 +1628,12 @@ const ChatHome = () => {
         }
       }
     } catch (error: any) {
+      setMessages((prev) =>
+        removeOptimisticMessage(prev, tempMsgId, clientMsgId, {
+          getId: (m) => m._id,
+          getClientId: (m) => getMessageClientMsgId(m),
+        })
+      );
       console.error('发送消息失败:', error);
       toast.error(error?.message || '发送失败，请稍后重试');
     }
@@ -1479,10 +1704,18 @@ const ChatHome = () => {
     }
   }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode]);
 
-  // ========== 🖼️ 发送图片消息（直传 Cloudinary + 自动触发 Sightengine 审核） ==========
+  // ========== 🖼️ 发送图片消息（先压缩预检分流：安全图传图床，敏感/群允许高敏图存 ≤500KB Base64） ==========
   const handleSendImage = useCallback(async (file: File) => {
     if (!selectedRoom || !user) {
       toast.error('请先选择聊天室');
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      toast.error('请选择图片文件');
+      return;
+    }
+    if (file.type === 'image/svg+xml') {
+      toast.error('为保障安全，不支持上传 SVG 矢量图');
       return;
     }
     const joinedSpeaker = selectedPersona
@@ -1493,11 +1726,20 @@ const ChatHome = () => {
       return;
     }
 
-    const loadingToast = toast.loading('正在上传图片...');
+    const loadingToast = toast.loading('正在安全检测并处理图片...');
     try {
-      const uploaded = await uploadPostImageToCloudinary(file, {
+      const prep = await prepareAndModerateImage(file, {
+        targetType: 'message',
+        roomId: selectedRoom._id,
+        folder: 'general',
         tags: ['chat-image'],
       });
+
+      if (prep.storageMode === 'rejected' || !prep.displayUrl) {
+        toast.error('该图片涉嫌严重违规，已被系统拦截并移除', { id: loadingToast });
+        return;
+      }
+
       const currentReplyId = replyToMessage?._id;
       if (joinedSpeaker) {
         socketService.cachePersonaSummary(joinedSpeaker as unknown as Record<string, any>);
@@ -1512,14 +1754,22 @@ const ChatHome = () => {
           replyToId: currentReplyId,
           speakMode: speakerMode,
           type: 'image',
-          moderationStatus: 'pending',
-          mediaPublicIds: uploaded.publicId ? [uploaded.publicId] : [],
+          moderationStatus: prep.status,
+          mediaPublicIds: prep.publicId ? [prep.publicId] : [],
+          moderationMeta: {
+            reason: prep.reason,
+            storageMode: prep.storageMode,
+            highSensitiveAllowed: prep.highSensitiveAllowed,
+          },
           metadata: {
             speakerMode,
-            imageUrl: uploaded.url,
-            imagePublicId: uploaded.publicId,
-            imageWidth: uploaded.width,
-            imageHeight: uploaded.height,
+            imageUrl: prep.displayUrl,
+            imagePublicId: prep.publicId,
+            imageReason: prep.reason,
+            imageWidth: prep.width,
+            imageHeight: prep.height,
+            moderationStatus: prep.status,
+            highSensitiveAllowed: prep.highSensitiveAllowed,
             ...(joinedSpeaker
               ? {
                   personaName: joinedSpeaker.name,
@@ -1541,37 +1791,15 @@ const ChatHome = () => {
       void chatArchiveDb.upsertMessages(selectedRoom._id, [message], 'cloud', { silent: true });
       setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
       setReplyToMessage(null);
-      toast.success('图片已发送，正在进行安全检测', { id: loadingToast });
 
-      // 异步调用 Sightengine 分级审核与自动处置
-      void requestMediaModeration({
-        targetType: 'message',
-        targetId: message._id,
-        items: [{ url: uploaded.url, publicId: uploaded.publicId }],
-      }).then((modRes) => {
-        const first = modRes.items[0];
-        setMessages((prev) =>
-          prev.map((m) =>
-            m._id === message._id
-              ? {
-                  ...m,
-                  moderationStatus: modRes.overallStatus,
-                  isRecalled: modRes.recalled ? true : m.isRecalled,
-                  content: modRes.recalled ? '[图片因违规已被系统自动撤回]' : m.content,
-                  moderationMeta: {
-                    ...(m.moderationMeta || {}),
-                    reason: first?.reason,
-                  },
-                }
-              : m
-          )
-        );
-        if (modRes.overallStatus === 'blocked') {
-          toast.error('该图片涉嫌严重违规，已被系统自动清除并撤回');
-        } else if (modRes.overallStatus === 'warning') {
-          toast('该图片被标记为敏感内容，已自动启用毛玻璃遮罩');
-        }
-      });
+      if (prep.status === 'blocked' && prep.highSensitiveAllowed) {
+        // 群聊开启允许高敏感图片时不弹违规警告，直接以高敏感遮罩呈现在消息区
+        toast.success('图片已发送', { id: loadingToast });
+      } else if (prep.status === 'warning') {
+        toast.success('敏感图片已启用本地加密遮罩（未上传图床）', { id: loadingToast });
+      } else {
+        toast.success('图片已发送', { id: loadingToast });
+      }
     } catch (error: any) {
       toast.error(error?.message || '图片发送失败，请重试', { id: loadingToast });
     }
@@ -1711,9 +1939,11 @@ const ChatHome = () => {
 
   // ========== 加载消息 ==========
   const loadInitialMessages = useCallback(async () => {
-    if (!selectedRoom || !user) return;
-    
-    const targetRoomId = selectedRoom._id;
+    const activeRoomId = selectedRoom?._id;
+    const activeUserUid = user?.uid;
+    if (!activeRoomId || !activeUserUid) return;
+
+    const targetRoomId = activeRoomId;
     const isRoomChanged = currentRoomIdRef.current !== targetRoomId;
     currentRoomIdRef.current = targetRoomId;
 
@@ -1742,7 +1972,7 @@ const ChatHome = () => {
     
     try {
       // 🆕 动态计算拉取的消息数量：确保所有未读消息均一次性拉取成功
-      const unreadCount = selectedRoom.unreadCount || initialUnreadCount || 0;
+      const unreadCount = selectedRoomRef.current?.unreadCount || initialUnreadCount || 0;
       const fetchLimit = Math.max(40, Math.min(unreadCount + 10, 150));
       
       const response = await roomApi.getMessagesWithLimit(targetRoomId, fetchLimit);
@@ -1822,7 +2052,7 @@ const ChatHome = () => {
             setInitialLoadEpoch((n) => n + 1);
           }
         }
-        socketService.joinRoom(targetRoomId, user.uid, selectedPersonaRef.current?._id || '');
+        socketService.joinRoom(targetRoomId, activeUserUid, selectedPersonaRef.current?._id || '');
       }
     } catch (err) { 
       console.error('❌ [loadInitialMessages] 加载消息失败:', err); 
@@ -1831,7 +2061,12 @@ const ChatHome = () => {
         setLoading(false);
       }
     }
-  }, [selectedRoom?._id, user?.uid, initialUnreadCount]);
+  }, [selectedRoom?._id, user?.uid, initialUnreadCount, setLocalArchiveStats]);
+
+  const loadInitialMessagesRef = useRef(loadInitialMessages);
+  useEffect(() => {
+    loadInitialMessagesRef.current = loadInitialMessages;
+  }, [loadInitialMessages]);
 
   const loadMoreMessages = useCallback(async () => {
     if (!selectedRoom || isLoadingMore || !hasMoreMessages || !oldestMessageDate) {
@@ -1926,15 +2161,20 @@ const ChatHome = () => {
   useEffect(() => {
     let cancelled = false;
     if (userInfo) {
-      setUser({ ...userInfo, uid: userInfo._id });
-      setAuthChecked(true);
-      setLoading(false);
       try {
         localStorage.setItem('userId', userInfo._id);
       } catch {
         // ignore
       }
-      return;
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        setUser({ ...userInfo, uid: userInfo._id });
+        setAuthChecked(true);
+        setLoading(false);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
     authApi
       .getCurrentUser()
@@ -1966,125 +2206,183 @@ const ChatHome = () => {
     if (roomId) {
       const room = rooms.find(r => r._id === roomId);
       if (room) {
-        if (!selectedRoom || selectedRoom._id !== roomId) {
-          // 保存进入房间前的最后阅读时间和未读消息数
-          setLastSeenAt((room as any).lastReadAt || null);
-          setInitialUnreadCount(room.unreadCount || 0);
-          initialScrollSettledRef.current = Boolean(getSavedRoomScrollAnchor(`room:${room._id}`));
-          
-          roomApi.markRead(room._id).catch(() => {});
-          
-          setSelectedRoom(room);
-          setSelectedPrivateChat(null);
-          setShowUserList(false);
-          setReplyToMessage(null);
-          setAiSuggestion(null);
-          if (isMobile) setShowChatWindow(true);
+        syncRoomBannedWordsCache(room._id, room.bannedWords);
+        const currentSelected = selectedRoomRef.current;
+        if (!currentSelected || currentSelected._id !== roomId) {
+          let active = true;
+          void Promise.resolve().then(() => {
+            if (!active) return;
+            // 保存进入房间前的最后阅读时间和未读消息数
+            setLastSeenAt((room as any).lastReadAt || null);
+            setInitialUnreadCount(room.unreadCount || 0);
+            initialScrollSettledRef.current = Boolean(getSavedRoomScrollAnchor(`room:${room._id}`));
+
+            roomApi.markRead(room._id).catch(() => {});
+
+            setSelectedRoom(room);
+            setSelectedPrivateChat(null);
+            setShowUserList(false);
+            setReplyToMessage(null);
+            setAiSuggestion(null);
+            if (isMobile) setShowChatWindow(true);
+          });
+          return () => {
+            active = false;
+          };
+        } else {
+          const wordsChanged = !areBannedWordListsEqual(currentSelected.bannedWords, room.bannedWords);
+          const allowChanged =
+            Boolean(currentSelected.allowSensitiveImages) !== Boolean(room.allowSensitiveImages);
+          if (wordsChanged || allowChanged) {
+            let active = true;
+            void Promise.resolve().then(() => {
+              if (!active) return;
+              setSelectedRoom((prev) =>
+                prev && prev._id === room._id
+                  ? {
+                      ...prev,
+                      bannedWords: room.bannedWords,
+                      allowSensitiveImages: room.allowSensitiveImages,
+                    }
+                  : prev
+              );
+            });
+            return () => {
+              active = false;
+            };
+          }
         }
       } else if (!appLoading) {
         // 未加入或已退出该群：若是待审批群跳转入群状态页，否则返回大厅避免越权拉取消息
+        let active = true;
         currentRoomIdRef.current = null;
-        setSelectedRoom(null);
-        setMessages([]);
-        const isPending = (pendingRooms || []).some((pr) => pr._id === roomId);
-        navigate(isPending ? `/join/${roomId}` : '/chat', { replace: true });
+        void Promise.resolve().then(() => {
+          if (!active) return;
+          setSelectedRoom(null);
+          setMessages([]);
+          const isPending = (pendingRooms || []).some((pr) => pr._id === roomId);
+          navigate(isPending ? `/join/${roomId}` : '/chat', { replace: true });
+        });
+        return () => {
+          active = false;
+        };
       }
     }
-  }, [isInitialized, appLoading, roomId, rooms, pendingRooms, isMobile, selectedRoom?._id, navigate]);
+  }, [
+    isInitialized,
+    appLoading,
+    roomId,
+    rooms,
+    pendingRooms,
+    isMobile,
+    selectedRoom?._id,
+    navigate,
+    getSavedRoomScrollAnchor,
+  ]);
 
   // 监听 URL 参数 targetPersonaId，自动加载/选择对应的私聊
+  const selectedPrivateChatId = selectedPrivateChat?.id;
   useEffect(() => {
-    if (targetPersonaId) {
-      if (!selectedPrivateChat || selectedPrivateChat.id !== targetPersonaId) {
-        // 先看是不是在好友 / AI 伙伴列表里
-        const friend = friends?.find(f => f.friend && (f.friend._id === targetPersonaId || f.friend.id === targetPersonaId));
-        if (friend && friend.friend) {
-          setSelectedPrivateChat({
-            id: targetPersonaId,
-            name: friend.friend.displayName || friend.friend.name,
-            avatar: friend.friend.avatar,
-            number: friend.friend.instanceNumber ?? friend.friend.sameNameNumber
-          });
-          setSelectedRoom(null);
-          setShowUserList(true);
-          setReplyToMessage(null);
-          setAiSuggestion(null);
-          if (isMobile) setShowChatWindow(true);
-        } else {
-          // 否则，从 personaApi 加载该角色或 AI 伙伴的信息
-          const fetchTargetPersona = async () => {
-            try {
-              const data = await personaApi.getPersonaDetail(targetPersonaId);
-              if (data) {
-                setSelectedPrivateChat({
-                  id: targetPersonaId,
-                  name: data.displayName || data.name,
-                  avatar: data.avatar,
-                  number: data.instanceNumber ?? data.sameNameNumber
-                });
-                setSelectedRoom(null);
-                setShowUserList(true);
-                setReplyToMessage(null);
-                setAiSuggestion(null);
-                if (isMobile) setShowChatWindow(true);
-              }
-            } catch {
-              const aiRes = await supabase
-                .from('ai_personas')
-                .select('id, name, avatar_url, instance_number, is_default, linked_persona_id')
-                .eq('id', targetPersonaId)
-                .maybeSingle();
-              if (aiRes.data) {
-                setSelectedPrivateChat({
-                  id: aiRes.data.id,
-                  name: aiRes.data.name,
-                  avatar: resolvePersonaAvatar({
-                    id: aiRes.data.id,
-                    linkedId: aiRes.data.linked_persona_id,
-                    name: aiRes.data.name,
-                    category: 'ai',
-                    isAi: true,
-                    isDefault: Boolean(aiRes.data.is_default),
-                    avatarUrl: aiRes.data.avatar_url,
-                  }),
-                  number: aiRes.data.instance_number ?? undefined
-                });
-                setSelectedRoom(null);
-                setShowUserList(true);
-                setReplyToMessage(null);
-                setAiSuggestion(null);
-                if (isMobile) setShowChatWindow(true);
-              }
-            }
-          };
-          fetchTargetPersona();
+    if (!targetPersonaId || selectedPrivateChatId === targetPersonaId) return;
+    let active = true;
+
+    const friend = friends?.find(
+      (f) => f.friend && (f.friend._id === targetPersonaId || f.friend.id === targetPersonaId)
+    );
+    if (friend && friend.friend) {
+      const friendTarget = friend.friend;
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        setSelectedPrivateChat({
+          id: targetPersonaId,
+          name: friendTarget.displayName || friendTarget.name,
+          avatar: friendTarget.avatar,
+          number: friendTarget.instanceNumber ?? friendTarget.sameNameNumber,
+        });
+        setSelectedRoom(null);
+        setShowUserList(true);
+        setReplyToMessage(null);
+        setAiSuggestion(null);
+        if (isMobile) setShowChatWindow(true);
+      });
+    } else {
+      // 否则，从 personaApi 加载该角色或 AI 伙伴的信息
+      const fetchTargetPersona = async () => {
+        try {
+          const data = await personaApi.getPersonaDetail(targetPersonaId);
+          if (active && data) {
+            setSelectedPrivateChat({
+              id: targetPersonaId,
+              name: data.displayName || data.name,
+              avatar: data.avatar,
+              number: data.instanceNumber ?? data.sameNameNumber,
+            });
+            setSelectedRoom(null);
+            setShowUserList(true);
+            setReplyToMessage(null);
+            setAiSuggestion(null);
+            if (isMobile) setShowChatWindow(true);
+          }
+        } catch {
+          const aiRes = await supabase
+            .from('ai_personas')
+            .select('id, name, avatar_url, instance_number, is_default, linked_persona_id')
+            .eq('id', targetPersonaId)
+            .maybeSingle();
+          if (active && aiRes.data) {
+            setSelectedPrivateChat({
+              id: aiRes.data.id,
+              name: aiRes.data.name,
+              avatar: resolvePersonaAvatar({
+                id: aiRes.data.id,
+                linkedId: aiRes.data.linked_persona_id,
+                name: aiRes.data.name,
+                category: 'ai',
+                isAi: true,
+                isDefault: Boolean(aiRes.data.is_default),
+                avatarUrl: aiRes.data.avatar_url,
+              }),
+              number: aiRes.data.instance_number ?? undefined,
+            });
+            setSelectedRoom(null);
+            setShowUserList(true);
+            setReplyToMessage(null);
+            setAiSuggestion(null);
+            if (isMobile) setShowChatWindow(true);
+          }
         }
-      }
+      };
+      void fetchTargetPersona();
     }
-  }, [targetPersonaId, friends, isMobile, selectedPrivateChat?.id]);
+
+    return () => {
+      active = false;
+    };
+  }, [targetPersonaId, friends, isMobile, selectedPrivateChatId]);
 
   // 当 URL 中既没有 roomId 也没有 targetPersonaId 时，根据 tabParam 同步 Tab 视图状态
   useEffect(() => {
-    if (!roomId && !targetPersonaId) {
-      if (tabParam === 'ai') {
-        const targetAiId = searchParams.get('aiId');
-        if (targetAiId) {
-          navigate(`/private-chat/${targetAiId}`, { replace: true });
-        } else {
-          navigate('/chat?tab=private', { replace: true });
-        }
-      } else if (tabParam === 'private') {
-        setShowUserList(true);
-        setSelectedRoom(null);
-        setSelectedPrivateChat(null);
-        if (isMobile) setShowChatWindow(false);
+    if (roomId || targetPersonaId) return;
+    if (tabParam === 'ai') {
+      const targetAiId = searchParams.get('aiId');
+      if (targetAiId) {
+        navigate(`/private-chat/${targetAiId}`, { replace: true });
       } else {
-        setShowUserList(false);
-        setSelectedRoom(null);
-        setSelectedPrivateChat(null);
-        if (isMobile) setShowChatWindow(false);
+        navigate('/chat?tab=private', { replace: true });
       }
+      return;
     }
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setShowUserList(tabParam === 'private');
+      setSelectedRoom(null);
+      setSelectedPrivateChat(null);
+      if (isMobile) setShowChatWindow(false);
+    });
+    return () => {
+      active = false;
+    };
   }, [roomId, targetPersonaId, tabParam, isMobile, navigate, searchParams]);
 
   // 窄屏/全屏缩放联动兜底：大屏进入会话后缩窄至移动端保持在当前会话；若无活跃会话则收敛回列表，杜绝空态死锁
@@ -2099,9 +2397,16 @@ const ChatHome = () => {
       hasSelectedPrivateChat: Boolean(selectedPrivateChat),
       showUserList,
     });
-    if (nextVisible !== null) {
-      setShowChatWindow(nextVisible);
-    }
+    if (nextVisible === null) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        setShowChatWindow(nextVisible);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [
     isMobile,
     showChatWindow,
@@ -2176,9 +2481,12 @@ const ChatHome = () => {
     };
   }, [selectedRoom?._id]);
 
+  const selectedRoomId = selectedRoom?._id;
+  const selectedRoomCreatorUserId = selectedRoom?.creatorUserId;
+  const permissionUserId = user?.uid || user?._id;
+
   const loadRoomPermissions = useCallback(async () => {
-    const uid = user?.uid || user?._id;
-    if (!selectedRoom?._id || !uid || !/^[0-9a-f-]{36}$/i.test(selectedRoom._id)) {
+    if (!selectedRoomId || !permissionUserId || !/^[0-9a-f-]{36}$/i.test(selectedRoomId)) {
       setIsRoomAdmin(false);
       setIsRoomOwner(false);
       setPendingCount(0);
@@ -2190,20 +2498,20 @@ const ChatHome = () => {
         supabase
           .from('rooms')
           .select('creator_user_id')
-          .eq('id', selectedRoom._id)
+          .eq('id', selectedRoomId)
           .maybeSingle(),
         supabase
           .from('room_members')
           .select('role')
-          .eq('room_id', selectedRoom._id)
-          .eq('user_id', uid)
+          .eq('room_id', selectedRoomId)
+          .eq('user_id', permissionUserId)
           .eq('status', 'active'),
       ]);
 
       const roles = (memberRows || []).map((r: any) => String(r.role || 'member'));
       const ownerFlag =
-        roomRow?.creator_user_id === uid ||
-        selectedRoom.creatorUserId === uid ||
+        roomRow?.creator_user_id === permissionUserId ||
+        selectedRoomCreatorUserId === permissionUserId ||
         roles.includes('owner');
       const adminFlag = ownerFlag || roles.includes('admin');
       setIsRoomOwner(Boolean(ownerFlag));
@@ -2214,12 +2522,12 @@ const ChatHome = () => {
           supabase
             .from('room_members')
             .select('id', { count: 'exact', head: true })
-            .eq('room_id', selectedRoom._id)
+            .eq('room_id', selectedRoomId)
             .eq('status', 'pending'),
           supabase
             .from('room_ai_members')
             .select('id', { count: 'exact', head: true })
-            .eq('room_id', selectedRoom._id)
+            .eq('room_id', selectedRoomId)
             .eq('status', 'pending'),
         ]);
         setPendingCount((memberPending || 0) + (aiPending || 0));
@@ -2231,37 +2539,52 @@ const ChatHome = () => {
       setIsRoomAdmin(false);
       setPendingCount(0);
     }
-  }, [selectedRoom?._id, selectedRoom?.creatorUserId, user?.uid, user?._id]);
+  }, [selectedRoomId, selectedRoomCreatorUserId, permissionUserId]);
 
   useEffect(() => {
-    void loadRoomPermissions();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadRoomPermissions();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadRoomPermissions]);
 
   // selectedPersonaRef 已在上方同步维护
 
   const loadRoomAiMembers = useCallback(async () => {
-    if (!selectedRoom?._id) {
+    if (!selectedRoomId) {
       setRoomAiMembers([]);
       return;
     }
     try {
-      const members = await groupAiService.getRoomAiMembers(selectedRoom._id);
+      const members = await groupAiService.getRoomAiMembers(selectedRoomId);
       setRoomAiMembers(members);
     } catch (error) {
       console.error('加载群内 AI 角色失败:', error);
     }
-  }, [selectedRoom?._id]);
+  }, [selectedRoomId]);
 
   useEffect(() => {
-    if (selectedRoom?._id) {
-      void loadRoomPersonas();
-      void loadRoomAiMembers();
-    } else {
-      setRoomPersonas([]);
-      setAvailablePersonas([]);
-      setSelectedPersona(null);
-      setRoomAiMembers([]);
-    }
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (selectedRoom?._id) {
+        void loadRoomPersonas();
+        void loadRoomAiMembers();
+      } else {
+        setRoomPersonas([]);
+        setAvailablePersonas([]);
+        setSelectedPersona(null);
+        setRoomAiMembers([]);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedRoom?._id, loadRoomPersonas, loadRoomAiMembers]);
 
   useEffect(() => {
@@ -2280,16 +2603,18 @@ const ChatHome = () => {
 
   // ========== Socket 连接与事件（不破坏全局 Friend / AppData 监听器） ==========
   useEffect(() => {
-    if (!authChecked || !user) return;
+    const userUid = user?.uid || user?._id;
+    if (!authChecked || !userUid) return;
     const token = localStorage.getItem('token') || '';
-    const userId = user.uid || user._id || localStorage.getItem('userId');
+    const userId = userUid || localStorage.getItem('userId');
     if (!userId) return;
 
     socketService.connect(token, String(userId));
   }, [authChecked, user?.uid, user?._id]);
 
   useEffect(() => {
-    if (!authChecked || !user) return;
+    const userUid = user?.uid || user?._id;
+    if (!authChecked || !userUid) return;
 
     const handleNewMessage = (message: any) => {
       const activeRoom = selectedRoomRef.current;
@@ -2302,40 +2627,47 @@ const ChatHome = () => {
           void chatArchiveDb.upsertMessages(activeRoom._id, [message], 'cloud', { silent: true });
         }
         setMessages((prev) => {
-          const existingIdx = prev.findIndex((m) => m._id === message._id);
-          let updated: Message[];
-          if (existingIdx >= 0) {
-            const oldMsg = prev[existingIdx];
-            const oldIsFallback =
-              !oldMsg.personaId?.name || oldMsg.personaId.name === '旅人' || !oldMsg.personaId.avatar;
-            const incomingIsRich = Boolean(
-              message.personaId?.name && message.personaId.name !== '旅人'
-            );
-            if (!oldIsFallback || !incomingIsRich) {
-              return prev;
-            }
-            updated = [...prev];
-            updated[existingIdx] = message;
-          } else {
-            updated = [...prev, message];
-          }
-
-          if (activeRoom) {
-            try {
-              localStorage.setItem(
-                `cached_messages_${activeRoom._id}`,
-                JSON.stringify(updated.slice(-40))
+          const updated = reconcileIncomingMessage(prev, message, {
+            getId: (m) => m._id,
+            getClientId: (m) => getMessageClientMsgId(m),
+            merge: (oldMsg, incoming) => {
+              const oldIsTemp = oldMsg._id.startsWith('temp:') || oldMsg.metadata?.sendStatus === 'sending';
+              if (oldIsTemp) {
+                return {
+                  ...incoming,
+                  replyTo: incoming.replyTo || oldMsg.replyTo || null,
+                };
+              }
+              const oldIsFallback =
+                !oldMsg.personaId?.name || oldMsg.personaId.name === '旅人' || !oldMsg.personaId.avatar;
+              const incomingIsRich = Boolean(
+                incoming.personaId?.name && incoming.personaId.name !== '旅人'
               );
-            } catch {
-              // ignore storage errors
-            }
+              if (!oldIsFallback || !incomingIsRich) {
+                return oldMsg;
+              }
+              return incoming;
+            },
+          });
+
+          if (activeRoom && updated !== prev) {
+            window.setTimeout(() => {
+              try {
+                localStorage.setItem(
+                  `cached_messages_${activeRoom._id}`,
+                  JSON.stringify(updated.slice(-40))
+                );
+              } catch {
+                // ignore storage errors
+              }
+            }, 0);
           }
           return updated;
         });
       }
 
       const effectiveIdentity = getEffectiveIdentityFallback({
-        currentUserId: currentUserIdRef.current || user?.uid || user?._id || null,
+        currentUserId: currentUserIdRef.current || userUid || null,
         activePersonaId: activePersona?._id || null,
         myPersonaIds: myPersonaIdsRef.current,
       });
@@ -2406,7 +2738,7 @@ const ChatHome = () => {
 
     const handleReconnect = () => {
       if (currentRoomIdRef.current) {
-        loadInitialMessages();
+        void loadInitialMessagesRef.current();
       }
     };
 
@@ -2531,17 +2863,21 @@ const ChatHome = () => {
     const uidStr = user?.uid;
 
     if (!roomIdStr || !uidStr) return;
-    
+
     initialScrollSettledRef.current = false;
-    setHasMoreMessages(true);
-    setIsLoadingMore(false);
-    setOldestMessageDate(null);
-    
-    loadInitialMessages();
-    
-    return () => { 
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setHasMoreMessages(true);
+      setIsLoadingMore(false);
+      setOldestMessageDate(null);
+      void loadInitialMessages();
+    });
+
+    return () => {
+      active = false;
       if (roomIdStr) {
-        socketService.leaveRoom(roomIdStr); 
+        socketService.leaveRoom(roomIdStr);
       }
     };
   }, [selectedRoom?._id, user?.uid, loadInitialMessages]);
@@ -3412,6 +3748,7 @@ const ChatHome = () => {
                 getSavedScrollAnchor={getSavedRoomScrollAnchor}
                 onScrollMetricsChange={handleMessageListMetricsChange}
                 roomBannedWords={selectedRoom?.bannedWords}
+                roomAllowSensitiveImages={Boolean(selectedRoom?.allowSensitiveImages)}
                 onOpenImageLightbox={(url, alt) =>
                   setChatLightbox({ isOpen: true, images: [{ url, alt }] })
                 }

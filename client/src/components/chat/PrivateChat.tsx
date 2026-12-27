@@ -4,10 +4,10 @@ import { useNavigate } from 'react-router-dom';
 import { type Message } from '../../services/api';
 import { socketService } from '../../services/socket';
 import { supabase } from '../../lib/supabase';
-import { useFriend } from '../../contexts/FriendContext';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import {
   friendApi,
   OFFICIAL_WEIMING_PERSONA_ID,
@@ -25,6 +25,15 @@ import { isGroupChatMessageSelf } from '../../services/notificationHelpers';
 import { useChatScrollAnchor } from '../../hooks/useChatScrollAnchor';
 import { shouldAutoScrollOnNewMessage } from '../../utils/scrollHelpers';
 import {
+  createClientMsgId,
+  createTempMessageId,
+  getMessageClientMsgId,
+  getStableMessageRenderKey,
+  isMessageSending,
+  reconcileIncomingMessage,
+  removeOptimisticMessage,
+} from '../../utils/optimisticMessageHelpers';
+import {
   buildWeimingKnowledgePrompt,
   isWeimingAiPersona,
 } from '../../data/omnigeKnowledgeBase';
@@ -34,16 +43,16 @@ import {
 } from '../../utils/aiRichReply';
 import {
   extractVisionContextFromMessages,
-  parseStructuredImageFromMessage,
+  parseStructuredImageForDisplay,
   type VisionContextImageCandidate,
 } from '../../utils/aiVisionContext';
 import { resolveAiMusicRecommendations } from '../../services/aiMusicResolver';
 import { parseReplyPreview, type ParsedReplyPreview } from '../../utils/replyPreview';
-import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
 import {
-  requestMediaModeration,
+  prepareAndModerateImage,
   type MediaModerationStatus,
 } from '../../services/moderationService';
+import { mediaCacheService } from '../../services/mediaCacheService';
 import AvatarFrame from '../common/AvatarFrame';
 import SafeImage from '../common/SafeImage';
 import ImageLightbox from '../common/ImageLightbox';
@@ -62,7 +71,7 @@ import {
 } from '../../utils/codeSandboxHelpers';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { extractUrls, extractStandaloneMusicUrl } from '../../utils/linkParser';
 import { ChatOriginProvider } from '../../contexts/ChatOriginContext';
 import { musicApi } from '../../services/musicApi';
@@ -231,7 +240,7 @@ const PrivateAiBubble: React.FC<{
   const isSelf = msg.role === 'user';
   const parsedImage = useMemo(
     () =>
-      parseStructuredImageFromMessage({
+      parseStructuredImageForDisplay({
         content: msg.content,
         moderationStatus: msg.moderationStatus,
         moderationMeta: msg.moderationReason ? { reason: msg.moderationReason } : undefined,
@@ -309,6 +318,8 @@ const PrivateAiBubble: React.FC<{
                   alt="聊天图片"
                   status={parsedImage.status}
                   reason={parsedImage.reason}
+                  targetId={msg.id}
+                  isPrivateOrPersonal
                   aspectClassName="aspect-[4/3]"
                   onClick={
                     parsedImage.status === 'blocked' ||
@@ -384,7 +395,7 @@ const PrivateHumanBubble: React.FC<{
   }) => {
     const parsedImage = useMemo(
       () =>
-        parseStructuredImageFromMessage({
+        parseStructuredImageForDisplay({
           content: msg.content,
           type: msg.type,
           isRecalled: msg.isRecalled,
@@ -544,6 +555,8 @@ const PrivateHumanBubble: React.FC<{
                       alt="聊天图片"
                       status={parsedImage.status}
                       reason={parsedImage.reason}
+                      targetId={msg._id}
+                      isPrivateOrPersonal
                       aspectClassName="aspect-[4/3]"
                       onClick={
                         parsedImage.status === 'blocked' ||
@@ -573,14 +586,22 @@ const PrivateHumanBubble: React.FC<{
                   </div>
                 )}
                 <div
-                  className={`text-[10px] mt-1 ${
+                  className={`flex items-center gap-1.5 text-[10px] mt-1 ${
                     isRichCard ? 'text-slate-400 px-1' : isSelf ? 'text-sky-100' : 'text-slate-400'
                   }`}
                 >
-                  {new Date(msg.createdAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  {isMessageSending(msg) && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin" />
+                      <span>发送中</span>
+                    </span>
+                  )}
+                  <span>
+                    {new Date(msg.createdAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
                 </div>
               </div>
             )}
@@ -763,19 +784,28 @@ const PrivateChat: React.FC<Props> = ({
     return fallback.myPersonaIds;
   }, [userId, currentPersona, myPersonas]);
 
-  useEffect(() => {
-    if (selectedFromPersonaId && approvedMyPersonas.some((p: any) => p._id === selectedFromPersonaId)) {
-      return;
+  const resolvedFromPersonaId = (() => {
+    if (
+      selectedFromPersonaId &&
+      approvedMyPersonas.some((p: any) => p._id === selectedFromPersonaId)
+    ) {
+      return selectedFromPersonaId;
     }
     const curId = currentPersona?._id || currentPersona?.id;
     if (curId && approvedMyPersonas.some((p: any) => p._id === curId)) {
-      setSelectedFromPersonaId(String(curId));
-    } else if (approvedMyPersonas[0]?._id) {
-      setSelectedFromPersonaId(String(approvedMyPersonas[0]._id));
-    } else if (curId) {
-      setSelectedFromPersonaId(String(curId));
+      return String(curId);
     }
-  }, [approvedMyPersonas, currentPersona, selectedFromPersonaId]);
+    if (approvedMyPersonas[0]?._id) {
+      return String(approvedMyPersonas[0]._id);
+    }
+    if (curId) {
+      return String(curId);
+    }
+    return selectedFromPersonaId;
+  })();
+  if (resolvedFromPersonaId && resolvedFromPersonaId !== selectedFromPersonaId) {
+    setSelectedFromPersonaId(resolvedFromPersonaId);
+  }
 
   const isAiChat = Boolean(aiPersona || targetMeta?.category === 'ai');
 
@@ -799,15 +829,21 @@ const PrivateChat: React.FC<Props> = ({
     }
   };
 
-  useEffect(() => {
-    const draft = getDraft<{ isOpen?: boolean; aiPersonaId?: string | null }>(AI_SETTINGS_DRAFT_KEY);
-    if (
-      aiPersona &&
-      ((draft?.isOpen && draft?.aiPersonaId === aiPersona._id) || hasCropResult(AI_SETTINGS_CROP_SCOPE))
-    ) {
+  const aiSettingsDraft = getDraft<{ isOpen?: boolean; aiPersonaId?: string | null }>(
+    AI_SETTINGS_DRAFT_KEY
+  );
+  const shouldAutoOpenAiSettings = Boolean(
+    aiPersona &&
+      ((aiSettingsDraft?.isOpen && aiSettingsDraft?.aiPersonaId === aiPersona._id) ||
+        hasCropResult(AI_SETTINGS_CROP_SCOPE))
+  );
+  const [prevAutoOpenAiSettings, setPrevAutoOpenAiSettings] = useState(false);
+  if (shouldAutoOpenAiSettings !== prevAutoOpenAiSettings) {
+    setPrevAutoOpenAiSettings(shouldAutoOpenAiSettings);
+    if (shouldAutoOpenAiSettings) {
       setShowAiSettings(true);
     }
-  }, [aiPersona, getDraft, hasCropResult]);
+  }
 
   const privateRoomId = useMemo(() => {
     if (isAiChat) return '';
@@ -820,11 +856,13 @@ const PrivateChat: React.FC<Props> = ({
     }
   }, [isAiChat, currentPersona, targetPersonaId]);
 
-  useEffect(() => {
+  const [prevAppPersona, setPrevAppPersona] = useState<any>(appPersona);
+  if (appPersona !== prevAppPersona) {
+    setPrevAppPersona(appPersona);
     if (appPersona) {
       setCurrentPersona(appPersona);
     }
-  }, [appPersona]);
+  }
 
   useEffect(() => {
     if (!showMobileActions) return;
@@ -1163,7 +1201,16 @@ const PrivateChat: React.FC<Props> = ({
     const handleNewDm = (message: Message & { dmKey?: string; senderPersonaId?: string }) => {
       const msgKey = message.dmKey || (typeof message.roomId === 'string' ? message.roomId : '');
       if (msgKey && msgKey !== privateRoomId) return;
-      setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
+      setMessages((prev) =>
+        reconcileIncomingMessage(prev, message, {
+          getId: (m) => m._id,
+          getClientId: (m) => getMessageClientMsgId(m),
+          merge: (existing, incoming) => ({
+            ...incoming,
+            replyTo: incoming.replyTo || existing.replyTo || null,
+          }),
+        })
+      );
       notificationService.clearRoomUnread(privateRoomId);
       if (String(message.senderPersonaId || '') !== myPid) {
         void markDmConversationRead(privateRoomId, targetPersonaId);
@@ -1172,6 +1219,7 @@ const PrivateChat: React.FC<Props> = ({
 
     const handleDmRecalled = (data: { messageId: string; dmKey?: string }) => {
       if (data.dmKey && data.dmKey !== privateRoomId) return;
+      void mediaCacheService.invalidateByTarget(String(data.messageId));
       setMessages((prev) =>
         prev.map((m) =>
           m._id === data.messageId ? { ...m, isRecalled: true, content: '消息已撤回' } : m
@@ -1181,11 +1229,15 @@ const PrivateChat: React.FC<Props> = ({
 
     const handleDmUpdated = (updated: Record<string, any>) => {
       if (updated.dm_key && updated.dm_key !== privateRoomId) return;
+      const msgId = String(updated.id || '');
       const hiddenForMe =
         (String(updated.sender_user_id) === userId && updated.is_deleted_by_sender) ||
         (String(updated.receiver_user_id) === userId && updated.is_deleted_by_receiver);
+      if (updated.is_recalled || hiddenForMe || updated.moderation_status === 'blocked') {
+        void mediaCacheService.invalidateByTarget(msgId);
+      }
       if (hiddenForMe) {
-        setMessages((prev) => prev.filter((m) => m._id !== String(updated.id)));
+        setMessages((prev) => prev.filter((m) => m._id !== msgId));
         return;
       }
       setMessages((prev) =>
@@ -1667,8 +1719,9 @@ const PrivateChat: React.FC<Props> = ({
       const activeQuote = replyTarget;
 
       if (isAiChat && aiPersona) {
+        const tempAiEntryId = `user-${Date.now()}`;
         const userEntry: AiChatEntry = {
-          id: `user-${Date.now()}`,
+          id: tempAiEntryId,
           role: 'user',
           content,
           speakMode,
@@ -1701,8 +1754,13 @@ const PrivateChat: React.FC<Props> = ({
           metadata: userEntry.metadata || null,
         });
         if (saved) {
-          userEntry.id = saved.id;
-          userEntry.createdAt = saved.createdAt;
+          setAiMessages((prev) =>
+            prev.map((item) =>
+              item.id === tempAiEntryId
+                ? { ...item, id: saved.id, createdAt: saved.createdAt }
+                : item
+            )
+          );
         }
 
         if (content.includes('"code_bundle"') && parseCodeBundleContent(content)) {
@@ -1714,9 +1772,61 @@ const PrivateChat: React.FC<Props> = ({
       }
 
       if (!currentPersona || !privateRoomId) return;
+      const senderPid = String(currentPersona._id || currentPersona.id);
+      const clientMsgId = createClientMsgId();
+      const tempMsgId = createTempMessageId(clientMsgId);
+      const optimisticDm: Message = {
+        _id: tempMsgId,
+        content,
+        isAction: false,
+        speakMode,
+        createdAt: new Date().toISOString(),
+        roomId: privateRoomId,
+        userId: { _id: String(userId || '') },
+        personaId: {
+          _id: senderPid,
+          name: currentPersona.name,
+          displayName: currentPersona.displayName || currentPersona.name,
+          avatar: currentPersona.avatar,
+          category: currentPersona.category,
+          roleMode: currentPersona.roleMode,
+          aiOrigin: currentPersona.aiOrigin ?? null,
+          instanceNumber: currentPersona.instanceNumber ?? currentPersona.sameNameNumber ?? null,
+          sameNameNumber: currentPersona.sameNameNumber,
+          avatarFrame: currentPersona.avatarFrame || currentPersona.equipped?.avatarFrame || null,
+          equipped: currentPersona.equipped,
+        },
+        replyTo: activeQuote
+          ? {
+              _id: activeQuote.id,
+              content: activeQuote.preview.text,
+              isRecalled: false,
+              isDeleted: false,
+              senderName: activeQuote.senderName,
+            }
+          : null,
+        metadata: {
+          speakerMode: speakMode,
+          clientMsgId,
+          sendStatus: 'sending',
+          ...(activeQuote
+            ? {
+                replyTo: {
+                  id: activeQuote.id,
+                  senderName: activeQuote.senderName,
+                  previewText: activeQuote.preview.text,
+                },
+              }
+            : {}),
+        },
+      };
+
+      // 乐观更新：私聊点击发送立即上屏并清空输入框
+      setMessages((prev) => [...prev, optimisticDm]);
+      if (!overrideText) setInputValue('');
+      setReplyTarget(null);
       setIsSending(true);
       try {
-        const senderPid = String(currentPersona._id || currentPersona.id);
         const message = await friendApi.sendPrivateMessage({
           senderPersonaId: senderPid,
           receiverPersonaId: targetPersonaId,
@@ -1725,6 +1835,7 @@ const PrivateChat: React.FC<Props> = ({
           replyToId: activeQuote?.id,
           metadata: {
             speakerMode: speakMode,
+            clientMsgId,
             ...(activeQuote
               ? {
                   replyTo: {
@@ -1736,9 +1847,16 @@ const PrivateChat: React.FC<Props> = ({
               : {}),
           },
         });
-        setMessages((prev) => (prev.some((m) => m._id === message._id) ? prev : [...prev, message]));
-        if (!overrideText) setInputValue('');
-        setReplyTarget(null);
+        setMessages((prev) =>
+          reconcileIncomingMessage(prev, message, {
+            getId: (m) => m._id,
+            getClientId: (m) => getMessageClientMsgId(m),
+            merge: (existing, incoming) => ({
+              ...incoming,
+              replyTo: incoming.replyTo || existing.replyTo || null,
+            }),
+          })
+        );
         socketService.sendTyping(privateRoomId, {
           personaId: senderPid,
           personaName: currentPersona.displayName || currentPersona.name,
@@ -1746,6 +1864,13 @@ const PrivateChat: React.FC<Props> = ({
         });
         void markDmConversationRead(privateRoomId, targetPersonaId);
       } catch (error: any) {
+        setMessages((prev) =>
+          removeOptimisticMessage(prev, tempMsgId, clientMsgId, {
+            getId: (m) => m._id,
+            getClientId: (m) => getMessageClientMsgId(m),
+          })
+        );
+        if (!overrideText) setInputValue((prev) => prev || rawContent);
         toast.error(error?.message || '发送私聊消息失败');
       } finally {
         setIsSending(false);
@@ -1766,6 +1891,7 @@ const PrivateChat: React.FC<Props> = ({
       requestAiReply,
       speakMode,
       targetPersonaId,
+      userId,
     ]
   );
 
@@ -1776,40 +1902,58 @@ const PrivateChat: React.FC<Props> = ({
         toast.error('请选择图片文件');
         return;
       }
+      if (file.type === 'image/svg+xml') {
+        toast.error('为保障安全，不支持发送 SVG 矢量图');
+        return;
+      }
       if (file.size > 15 * 1024 * 1024) {
         toast.error('单张图片不能超过 15MB');
         return;
       }
 
       setIsUploadingImage(true);
-      const loadingToast = toast.loading('正在上传图片...');
+      const loadingToast = toast.loading('正在安全检测并处理图片...');
       try {
-        const uploaded = await uploadPostImageToCloudinary(file, {
+        const prep = await prepareAndModerateImage(file, {
+          targetType: isAiChat ? 'ai_message' : 'private_message',
+          folder: 'general',
           tags: ['private-chat-image'],
         });
+
+        if (prep.storageMode === 'rejected' || !prep.displayUrl) {
+          toast.error('该图片涉嫌严重违规，已被系统拦截并移除', { id: loadingToast });
+          return;
+        }
+
         const activeQuote = replyTarget;
 
         if (isAiChat && aiPersona) {
-          const initialPayload = {
+          const finalStatus = prep.status;
+          const finalReason = prep.reason;
+          const finalJson = JSON.stringify({
             type: 'image',
-            imageUrl: uploaded.url,
-            imagePublicId: uploaded.publicId,
-            moderationStatus: 'pending' as MediaModerationStatus,
-            width: uploaded.width,
-            height: uploaded.height,
-          };
-          const initialJson = JSON.stringify(initialPayload);
+            imageUrl: prep.displayUrl,
+            imagePublicId: prep.publicId || '',
+            moderationStatus: finalStatus,
+            storageMode: prep.storageMode,
+            reason: finalReason,
+            width: prep.width,
+            height: prep.height,
+          });
           const tempId = `user-img-${Date.now()}`;
           const userEntry: AiChatEntry = {
             id: tempId,
             role: 'user',
-            content: initialJson,
+            content: finalJson,
             speakMode,
-            moderationStatus: 'pending',
+            moderationStatus: finalStatus,
+            moderationReason: finalReason,
             metadata: {
-              imageUrl: uploaded.url,
-              imagePublicId: uploaded.publicId,
-              moderationStatus: 'pending',
+              imageUrl: prep.displayUrl,
+              imagePublicId: prep.publicId,
+              storageMode: prep.storageMode,
+              moderationStatus: finalStatus,
+              reason: finalReason,
             },
             replyTo: activeQuote
               ? {
@@ -1822,84 +1966,33 @@ const PrivateChat: React.FC<Props> = ({
           };
           setAiMessages((prev) => [...prev, userEntry]);
           setReplyTarget(null);
-          toast.success('图片已上传，正在进行安全检测...', { id: loadingToast });
 
           const saved = await persistAiMessage({
             role: 'user',
-            content: initialJson,
+            content: finalJson,
             type: 'image',
-            moderationStatus: 'pending',
+            moderationStatus: finalStatus,
             metadata: userEntry.metadata || null,
           });
           const resolvedId = saved?.id || tempId;
+          const finalizedEntry: AiChatEntry = saved
+            ? { ...userEntry, id: saved.id, createdAt: saved.createdAt }
+            : userEntry;
           if (saved) {
-            userEntry.id = saved.id;
-            userEntry.createdAt = saved.createdAt;
+            setAiMessages((prev) =>
+              prev.map((m) => (m.id === tempId || m.id === resolvedId ? finalizedEntry : m))
+            );
           }
 
-          // 等待审核完成后再触发 AI 看图，确保绝不向模型泄露未过审或违规原图
-          let finalStatus: MediaModerationStatus = 'safe';
-          let finalReason: string | undefined;
-          if (saved?.id) {
-            const modRes = await requestMediaModeration({
-              targetType: 'ai_message',
-              targetId: saved.id,
-              items: [{ url: uploaded.url, publicId: uploaded.publicId }],
-            });
-            finalStatus = modRes.overallStatus;
-            finalReason = modRes.items[0]?.reason;
-          }
-
-          const finalJson = JSON.stringify({
-            type: 'image',
-            imageUrl: finalStatus === 'blocked' ? '' : uploaded.url,
-            imagePublicId: finalStatus === 'blocked' ? '' : uploaded.publicId,
-            moderationStatus: finalStatus,
-            reason: finalReason,
-            width: uploaded.width,
-            height: uploaded.height,
-          });
-
-          const updatedEntry: AiChatEntry = {
-            ...userEntry,
-            id: resolvedId,
-            content: finalJson,
-            moderationStatus: finalStatus,
-            moderationReason: finalReason,
-            metadata:
-              finalStatus === 'blocked'
-                ? { moderationStatus: 'blocked', reason: finalReason }
-                : {
-                    imageUrl: uploaded.url,
-                    imagePublicId: uploaded.publicId,
-                    moderationStatus: finalStatus,
-                  },
-          };
-
-          setAiMessages((prev) =>
-            prev.map((m) => (m.id === tempId || m.id === resolvedId ? updatedEntry : m))
-          );
-
-          if (saved?.id) {
-            try {
-              await supabase
-                .from('ai_messages')
-                .update({ content: finalJson })
-                .eq('id', saved.id);
-            } catch {
-              // ignore content sync error
-            }
-          }
-
-          if (finalStatus === 'blocked') {
-            toast.error('该图片涉嫌严重违规，已被系统移除');
-            return;
-          }
           if (finalStatus === 'warning') {
-            toast('该图片已启用敏感内容遮罩');
+            toast.success('敏感图片已启用本地遮罩保护（未上传图床，AI 不可见）', {
+              id: loadingToast,
+            });
+          } else {
+            toast.success('图片已发送', { id: loadingToast });
           }
 
-          const snapshotForAi = [...aiMessages, updatedEntry];
+          const snapshotForAi = [...aiMessages, finalizedEntry];
           await requestAiReply(snapshotForAi, speakMode, undefined, activeQuote);
           return;
         }
@@ -1914,57 +2007,38 @@ const PrivateChat: React.FC<Props> = ({
           replyToId: activeQuote?.id,
           metadata: {
             speakerMode: speakMode,
-            imageUrl: uploaded.url,
-            imagePublicId: uploaded.publicId,
-            imageWidth: uploaded.width,
-            imageHeight: uploaded.height,
-            moderationStatus: 'pending',
+            imageUrl: prep.displayUrl,
+            imagePublicId: prep.publicId,
+            imageWidth: prep.width,
+            imageHeight: prep.height,
+            moderationStatus: prep.status,
+            storageMode: prep.storageMode,
+            imageReason: prep.reason,
           },
         });
-        const pendingMsg: Message = {
+        const finalMsg: Message = {
           ...sent,
           type: 'image',
-          moderationStatus: 'pending',
+          moderationStatus: prep.status,
+          moderationMeta: {
+            ...(sent.moderationMeta || {}),
+            reason: prep.reason,
+            storageMode: prep.storageMode,
+          },
         };
         setMessages((prev) =>
-          prev.some((m) => m._id === pendingMsg._id) ? prev : [...prev, pendingMsg]
+          prev.some((m) => m._id === finalMsg._id) ? prev : [...prev, finalMsg]
         );
         setReplyTarget(null);
-        toast.success('图片已发送，正在进行安全检测', { id: loadingToast });
         void markDmConversationRead(privateRoomId, targetPersonaId);
 
-        void requestMediaModeration({
-          targetType: 'private_message',
-          targetId: pendingMsg._id,
-          items: [{ url: uploaded.url, publicId: uploaded.publicId }],
-        }).then((modRes) => {
-          const first = modRes.items[0];
-          setMessages((prev) =>
-            prev.map((m) =>
-              m._id === pendingMsg._id
-                ? {
-                    ...m,
-                    moderationStatus: modRes.overallStatus,
-                    isRecalled: modRes.recalled ? true : m.isRecalled,
-                    content: modRes.recalled
-                      ? '[图片因违规已被系统自动撤回]'
-                      : m.content,
-                    moderationMeta: {
-                      ...(m.moderationMeta || {}),
-                      reason: first?.reason,
-                    },
-                  }
-                : m
-            )
-          );
-          if (modRes.overallStatus === 'blocked') {
-            toast.error('该图片涉嫌严重违规，已被系统自动清除并撤回');
-          } else if (modRes.overallStatus === 'warning') {
-            toast('该图片被标记为敏感内容，已自动启用毛玻璃遮罩');
-          }
-        });
+        if (prep.status === 'warning') {
+          toast.success('敏感图片已启用本地加密遮罩（未上传图床）', { id: loadingToast });
+        } else {
+          toast.success('图片已发送', { id: loadingToast });
+        }
       } catch (err: any) {
-        toast.error(err?.message || '图片上传失败，请重试', { id: loadingToast });
+        toast.error(err?.message || '图片处理失败，请重试', { id: loadingToast });
       } finally {
         setIsUploadingImage(false);
       }
@@ -2843,7 +2917,7 @@ const PrivateChat: React.FC<Props> = ({
                 nowTs - new Date(msg.createdAt).getTime() <= 5 * 60 * 1000;
 
               return (
-                <div key={msg._id} data-message-id={msg._id}>
+                <div key={getStableMessageRenderKey(msg)} data-message-id={msg._id}>
                 <PrivateHumanBubble
                   msg={msg}
                   isSelf={isSelf}

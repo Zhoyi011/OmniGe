@@ -929,26 +929,37 @@ export function onSupabaseAuthStateChange(
 }
 
 /**
- * 快速获取当前已登录的 Supabase Auth User：
- * 优先读取本地会话（<1ms），仅当本地无会话或需刷新兜底时回退至远程 auth.getUser()，消除进群与高频查询的重复网络往返。
+ * 快速获取当前有效的 Supabase Session：
+ * 严格要求同时存在 user.id 与非空 access_token，避免刷新失败或已退出时以 anon 身份查询受保护表。
  */
-export async function getFastAuthUser(): Promise<SupabaseUser | null> {
+export async function getFastAuthSession(): Promise<Session | null> {
   if (!isSupabaseConfigured) return null;
   try {
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    if (session?.user) {
-      return session.user;
+    if (
+      session?.user?.id &&
+      typeof session.access_token === 'string' &&
+      session.access_token.trim().length > 0
+    ) {
+      return session;
     }
+    return null;
   } catch {
-    // fallback to remote auth.getUser() below
+    return null;
   }
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-  if (error || !user) return null;
-  return user;
+}
+
+/**
+ * 快速获取当前已登录的 Supabase Auth User：
+ * 仅在存在有效本地会话（含非空 access_token）时返回 user，避免后续 PostgREST 查询回退至 anon 角色。
+ */
+export async function getFastAuthUser(): Promise<SupabaseUser | null> {
+  const session = await getFastAuthSession();
+  if (session?.user) {
+    return session.user;
+  }
+  return null;
 }
 

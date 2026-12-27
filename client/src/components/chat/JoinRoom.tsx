@@ -5,7 +5,7 @@ import { Clock, CheckCircle2, MessageSquare } from 'lucide-react';
 import { personaApi, type Persona } from '../../services/personaApi';
 import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
@@ -101,7 +101,15 @@ const JoinRoom = () => {
   }, [roomId]);
 
   useEffect(() => {
-    void loadRoomAndPersonas();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadRoomAndPersonas();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadRoomAndPersonas]);
 
   const getSelectedPersona = () => personas.find((p) => p._id === selectedPersona);

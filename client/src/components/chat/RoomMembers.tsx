@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useTheme } from '../../contexts/ThemeContext';
+import { useTheme } from '../../contexts/themeContext';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
 import { DEFAULT_AVATAR_URL, resolvePersonaAvatar } from '../../constants/assets';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { supabase } from '../../lib/supabase';
 import { groupAiService, type RoomAiMember } from '../../services/groupAiService';
-import { useFriend } from '../../contexts/FriendContext';
+import { useFriend } from '../../contexts/friendContextShared';
 import { Bot, UserPlus, MessageCircle, Check, Clock, Archive } from 'lucide-react';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
@@ -69,6 +69,8 @@ const RoomMembers = () => {
   const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
   const [roomName, setRoomName] = useState<string>('本群');
   const [showArchiveModal, setShowArchiveModal] = useState(false);
+  const currentPersonaId = currentPersona?._id;
+  const currentUserId = userInfo?._id;
 
   const loadMembers = useCallback(async () => {
     if (!roomId) return;
@@ -129,7 +131,7 @@ const RoomMembers = () => {
 
       setMembers(mapped);
       const myRows = mapped.filter(
-        (m) => (userInfo?._id && m.userId === userInfo._id) || (!userInfo?._id && m.personaId?._id === currentPersona?._id)
+        (m) => (currentUserId && m.userId === currentUserId) || (!currentUserId && m.personaId?._id === currentPersonaId)
       );
       const rank: Record<Member['role'], number> = { owner: 3, admin: 2, member: 1 };
       myRows.sort((a, b) => (rank[b.role] || 0) - (rank[a.role] || 0));
@@ -139,21 +141,33 @@ const RoomMembers = () => {
     } finally {
       setLoading(false);
     }
-  }, [roomId, currentPersona?._id, userInfo?._id]);
+  }, [roomId, currentPersonaId, currentUserId]);
 
   useEffect(() => {
-    void loadMembers();
-    if (roomId) {
-      void groupAiService.getRoomAiMembers(roomId).then(setAiMembers).catch(() => {});
-      void supabase
-        .from('rooms')
-        .select('name')
-        .eq('id', roomId)
-        .maybeSingle()
-        .then(({ data }) => {
-          if (data?.name) setRoomName(String(data.name));
-        });
-    }
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      void loadMembers();
+      if (roomId) {
+        void groupAiService
+          .getRoomAiMembers(roomId)
+          .then((members) => {
+            if (active) setAiMembers(members);
+          })
+          .catch(() => {});
+        void supabase
+          .from('rooms')
+          .select('name')
+          .eq('id', roomId)
+          .maybeSingle()
+          .then(({ data }) => {
+            if (active && data?.name) setRoomName(String(data.name));
+          });
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadMembers, roomId]);
 
   useEffect(() => {

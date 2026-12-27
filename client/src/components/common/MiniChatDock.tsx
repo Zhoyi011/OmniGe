@@ -23,12 +23,12 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useFriend } from '../../contexts/FriendContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
 import { useMiniChatDock } from '../../contexts/MiniChatDockContext';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { useMaintenance } from '../../contexts/MaintenanceContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { useResponsive } from '../../hooks/useResponsive';
 import { roomApi, type Message, type Room } from '../../services/roomApi';
 import {
@@ -43,6 +43,15 @@ import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { formatDmRoomId } from '../../utils/chatHelpers';
 import { computeChatScrollMetrics, resolveScrollBehavior } from '../../utils/scrollHelpers';
 import { formatMessageSenderWithNumber } from '../../utils/personaNumber';
+import { maskBannedWords } from '../../utils/bannedWordFilter';
+import {
+  createClientMsgId,
+  createTempMessageId,
+  getMessageClientMsgId,
+  getStableMessageRenderKey,
+  reconcileIncomingMessage,
+  removeOptimisticMessage,
+} from '../../utils/optimisticMessageHelpers';
 import { buildSpeakerAwareSuggestContext } from '../../utils/replySuggestHelpers';
 import {
   buildMiniConversationList,
@@ -76,17 +85,19 @@ const AvatarWithFallback: React.FC<{
   name: string;
   isRoom?: boolean;
   sizeClass?: string;
-}> = ({ src, name, isRoom = false, sizeClass = 'w-10 h-10' }) => {
-  const [failed, setFailed] = useState(false);
+}> = React.memo(({ src, name, isRoom = false, sizeClass = 'w-10 h-10' }) => {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const initial = (name || (isRoom ? '群' : '友')).trim().slice(0, 1).toUpperCase();
 
-  if (src && !failed) {
+  if (src && failedUrl !== src) {
     return (
       <img
         src={src}
         alt={name}
+        loading="eager"
+        decoding="sync"
         referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
+        onError={() => setFailedUrl(src)}
         className={`${sizeClass} rounded-full object-cover shrink-0 bg-slate-100 dark:bg-slate-800`}
       />
     );
@@ -104,7 +115,8 @@ const AvatarWithFallback: React.FC<{
       {isRoom ? <Users className="w-4 h-4" /> : initial}
     </div>
   );
-};
+});
+AvatarWithFallback.displayName = 'AvatarWithFallback';
 
 function mapRoomMessageToMini(
   msg: Message,
@@ -247,6 +259,7 @@ function mapPrivateMessageToMini(
         }
       : null,
     moderationStatus: msg.moderationStatus,
+    moderationMeta: msg.moderationMeta || null,
     metadata: rawMeta,
     createdAt: String(msg.createdAt || new Date().toISOString()),
     speakMode: msg.speakMode === 'self' ? 'self' : 'character',
@@ -383,6 +396,12 @@ export const MiniChatDock: React.FC = () => {
     if (activeTarget?.type !== 'room') return undefined;
     const matched = (rooms || []).find((r) => r._id === activeTarget.roomId);
     return matched?.bannedWords;
+  }, [activeTarget, rooms]);
+
+  const activeRoomAllowSensitiveImages = useMemo(() => {
+    if (activeTarget?.type !== 'room') return false;
+    const matched = (rooms || []).find((r) => r._id === activeTarget.roomId);
+    return Boolean(matched?.allowSensitiveImages);
   }, [activeTarget, rooms]);
 
   const activeConversationTitle = activeConversation?.title || '好友';
@@ -686,10 +705,12 @@ export const MiniChatDock: React.FC = () => {
           typeof raw?.roomId === 'string' ? raw.roomId : raw?.roomId?._id || '';
         if (msgRoomId !== targetRoomId) return;
         const mapped = mapRoomMessageToMini(raw, currentUserId, myPersonaIds, blockedAccountNames);
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === mapped.id)) return prev;
-          return [...prev, mapped];
-        });
+        setMessages((prev) =>
+          reconcileIncomingMessage(prev, mapped, {
+            getId: (m) => m.id,
+            getClientId: (m) => getMessageClientMsgId(m),
+          })
+        );
         if (!mapped.isSelf) {
           void roomApi.markRead(targetRoomId);
         }
@@ -749,10 +770,12 @@ export const MiniChatDock: React.FC = () => {
         peerFallbackName,
         blockedAccountNames
       );
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === mapped.id)) return prev;
-        return [...prev, mapped];
-      });
+      setMessages((prev) =>
+        reconcileIncomingMessage(prev, mapped, {
+          getId: (m) => m.id,
+          getClientId: (m) => getMessageClientMsgId(m),
+        })
+      );
       if (!mapped.isSelf) {
         void markDmConversationRead(resolvedDmKey, targetPeerId);
       }
@@ -847,33 +870,82 @@ export const MiniChatDock: React.FC = () => {
       if (!params.isEmoji && !content.trim()) return false;
 
       setSending(true);
+      const clientMsgId = createClientMsgId();
+      const tempMsgId = createTempMessageId(clientMsgId);
+      const targetKeyForRollback = activeKey;
       try {
         if (activeTarget.type === 'room') {
+          let outgoingContent = content;
+          let locallyMasked = false;
+          if (!params.isEmoji && Array.isArray(activeRoomBannedWords) && activeRoomBannedWords.length > 0) {
+            const maskRes = maskBannedWords(content, activeRoomBannedWords);
+            if (maskRes.hitCount > 0) {
+              outgoingContent = maskRes.masked;
+              locallyMasked = true;
+              toast('部分内容命中本群敏感词，已自动替换为 *', { duration: 2200 });
+            }
+          }
+          const optimisticRoomMsg: MiniThreadMessage = {
+            id: tempMsgId,
+            content: outgoingContent,
+            userId: currentUserId || undefined,
+            senderName: sanitizeMiniSenderLabel(roomSender.label || '我', '我', blockedAccountNames),
+            senderAvatar: currentPersona?.avatar || undefined,
+            isSelf: true,
+            isEmoji: Boolean(params.isEmoji),
+            emojiUrl: params.emojiUrl,
+            metadata: {
+              speakerMode: roomSender.speakMode,
+              clientMsgId,
+              sendStatus: 'sending',
+              ...(params.emojiId ? { emojiId: params.emojiId } : {}),
+              ...(params.forcePlainLink ? { forcePlainLink: true } : {}),
+            },
+            createdAt: new Date().toISOString(),
+            speakMode: roomSender.speakMode,
+          };
+          setMessages((prev) => [...prev, optimisticRoomMsg]);
+          if (params.clearInput) clearDraft(activeKey);
+          window.requestAnimationFrame(() => scrollToBottom('smooth'));
+
           const res = await roomApi.sendMessageWithReply(
             activeTarget.roomId,
-            content,
+            outgoingContent,
             roomSender.personaId,
             {
               speakMode: roomSender.speakMode,
+              clientMsgId,
               isEmoji: params.isEmoji,
               emojiUrl: params.emojiUrl,
               metadata: {
                 speakerMode: roomSender.speakMode,
+                clientMsgId,
                 ...(params.emojiId ? { emojiId: params.emojiId } : {}),
                 ...(params.forcePlainLink ? { forcePlainLink: true } : {}),
               },
             }
           );
+          if (
+            !params.isEmoji &&
+            !locallyMasked &&
+            typeof res.message.content === 'string' &&
+            res.message.content !== outgoingContent
+          ) {
+            toast('部分内容命中本群敏感词，已自动替换为 *', { duration: 2200 });
+          }
           const mapped = mapRoomMessageToMini(
             res.message,
             currentUserId,
             myPersonaIds,
             blockedAccountNames
           );
-          setMessages((prev) => (prev.some((m) => m.id === mapped.id) ? prev : [...prev, mapped]));
-          if (params.clearInput) clearDraft(activeKey);
+          setMessages((prev) =>
+            reconcileIncomingMessage(prev, mapped, {
+              getId: (m) => m.id,
+              getClientId: (m) => getMessageClientMsgId(m),
+            })
+          );
           void roomApi.markRead(activeTarget.roomId);
-          window.requestAnimationFrame(() => scrollToBottom('smooth'));
           return true;
         }
 
@@ -882,6 +954,32 @@ export const MiniChatDock: React.FC = () => {
           toast.error('请先选择用于私聊的角色');
           return false;
         }
+        const optimisticDmMsg: MiniThreadMessage = {
+          id: tempMsgId,
+          content,
+          userId: currentUserId || undefined,
+          senderName: sanitizeMiniSenderLabel(
+            currentPersona?.displayName || currentPersona?.name || '我',
+            '我',
+            blockedAccountNames
+          ),
+          senderAvatar: currentPersona?.avatar || undefined,
+          isSelf: true,
+          isEmoji: Boolean(params.isEmoji),
+          emojiUrl: params.emojiUrl,
+          metadata: {
+            clientMsgId,
+            sendStatus: 'sending',
+            ...(params.emojiId ? { emojiId: params.emojiId } : {}),
+            ...(params.forcePlainLink ? { forcePlainLink: true } : {}),
+          },
+          createdAt: new Date().toISOString(),
+          speakMode: 'character',
+        };
+        setMessages((prev) => [...prev, optimisticDmMsg]);
+        if (params.clearInput) clearDraft(activeKey);
+        window.requestAnimationFrame(() => scrollToBottom('smooth'));
+
         const sent = await friendApi.sendPrivateMessage({
           senderPersonaId: String(myPid),
           receiverPersonaId: activeTarget.peerPersonaId,
@@ -889,6 +987,7 @@ export const MiniChatDock: React.FC = () => {
           isEmoji: params.isEmoji,
           emojiUrl: params.emojiUrl,
           metadata: {
+            clientMsgId,
             ...(params.emojiId ? { emojiId: params.emojiId } : {}),
             ...(params.forcePlainLink ? { forcePlainLink: true } : {}),
           },
@@ -900,14 +999,24 @@ export const MiniChatDock: React.FC = () => {
           activeConversationTitleRef.current || '好友',
           blockedAccountNames
         );
-        setMessages((prev) => (prev.some((m) => m.id === mapped.id) ? prev : [...prev, mapped]));
-        if (params.clearInput) clearDraft(activeKey);
+        setMessages((prev) =>
+          reconcileIncomingMessage(prev, mapped, {
+            getId: (m) => m.id,
+            getClientId: (m) => getMessageClientMsgId(m),
+          })
+        );
         if (resolvedDmKey) {
           void markDmConversationRead(resolvedDmKey, activeTarget.peerPersonaId);
         }
-        window.requestAnimationFrame(() => scrollToBottom('smooth'));
         return true;
       } catch (err: unknown) {
+        setMessages((prev) =>
+          removeOptimisticMessage(prev, tempMsgId, clientMsgId, {
+            getId: (m) => m.id,
+            getClientId: (m) => getMessageClientMsgId(m),
+          })
+        );
+        if (params.clearInput) setDraft(targetKeyForRollback, content);
         const msg = err instanceof Error ? err.message : '发送失败，请稍后重试';
         toast.error(msg);
         return false;
@@ -920,6 +1029,7 @@ export const MiniChatDock: React.FC = () => {
       activeKey,
       sending,
       roomSender,
+      activeRoomBannedWords,
       currentUserId,
       myPersonaIds,
       blockedAccountNames,
@@ -927,6 +1037,7 @@ export const MiniChatDock: React.FC = () => {
       resolvedDmKey,
       currentPersona,
       clearDraft,
+      setDraft,
       markDmConversationRead,
       scrollToBottom,
     ]
@@ -1388,11 +1499,12 @@ export const MiniChatDock: React.FC = () => {
               ) : (
                 messages.map((msg) => (
                   <MiniChatMessageItem
-                    key={msg.id}
+                    key={getStableMessageRenderKey(msg)}
                     msg={msg}
                     isRoom={activeTarget.type === 'room'}
                     roomKey={activeTarget.type === 'room' ? activeTarget.roomId : resolvedDmKey || ''}
                     roomBannedWords={activeRoomBannedWords}
+                    roomAllowSensitiveImages={activeRoomAllowSensitiveImages}
                     onOpenImageLightbox={handleOpenLightbox}
                     onExpandToFullChat={handleExpandCurrent}
                   />

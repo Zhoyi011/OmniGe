@@ -49,12 +49,6 @@ export const GiftModal: React.FC<GiftModalProps> = ({
   const [sending, setSending] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
-    if (isOpen) {
-      loadFriends();
-    }
-  }, [isOpen]);
-
   const loadFriends = async () => {
     setLoading(true);
     try {
@@ -68,6 +62,19 @@ export const GiftModal: React.FC<GiftModalProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadFriends();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   const handleSendGift = async () => {
     if (!selectedFriend) {

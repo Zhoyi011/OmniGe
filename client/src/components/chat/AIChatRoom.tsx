@@ -1,14 +1,14 @@
 // client/src/components/chat/AIChatRoom.tsx
 import React, { useRef, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useAIChat } from '../../contexts/AIChatContext';
+import { useAIChat } from '../../contexts/aiChatContextShared';
 import AISettings from './AISettings';
 import UserPersonaSettings from './UserPersonaSettings';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
 import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
 import { LyricsSearchModal } from '../lyrics/LyricsSearchModal';
 import SafeImage from '../common/SafeImage';
-import { parseStructuredImageFromMessage } from '../../utils/aiVisionContext';
+import { parseStructuredImageForDisplay } from '../../utils/aiVisionContext';
 import {
   RotateCw,
   Play,
@@ -43,7 +43,7 @@ const AIChatMessageItem: React.FC<{
   const isOwn = msg.role === 'user';
   const parsedImage = React.useMemo(
     () =>
-      parseStructuredImageFromMessage({
+      parseStructuredImageForDisplay({
         content: msg.content,
         moderationStatus: msg.moderationStatus,
         moderationMeta: msg.moderationMeta || null,
@@ -120,6 +120,7 @@ const AIChatMessageItem: React.FC<{
                   alt="聊天图片"
                   status={parsedImage.status}
                   reason={parsedImage.reason}
+                  isPrivateOrPersonal
                   aspectClassName="aspect-[4/3]"
                 />
               </div>

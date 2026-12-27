@@ -13,7 +13,7 @@ import { groupAiService, type RoomAiMember } from '../../services/groupAiService
 import { type AIPersona } from '../../types/ai';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
 import SmartBackButton from '../common/SmartBackButton';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
 import { dispatchRoomJoinRequestFcmPush } from '../../services/fcmPushDispatch';
 import { RoomArchiveModal } from './P2PHistorySyncModal';
@@ -88,7 +88,15 @@ const GroupDetail = () => {
   }, [roomId]);
 
   useEffect(() => {
-    void loadRoomDetails();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadRoomDetails();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadRoomDetails]);
 
   useEffect(() => {

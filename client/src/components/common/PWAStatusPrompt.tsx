@@ -4,7 +4,7 @@ import { Download, RefreshCw, Share, PlusSquare, WifiOff, X } from 'lucide-react
 import toast from 'react-hot-toast';
 import { usePWAInstall, useOnlineStatus } from '../../hooks/usePWAInstall';
 import { isCapacitorApp, isTauriDesktop } from '../../utils/platform';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 
 interface PWAInstallButtonProps {
   className?: string;

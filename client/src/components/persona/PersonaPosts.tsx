@@ -1,13 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
-import { personaApi } from '../../services/api';
+import { personaApi, postApi } from '../../services/api';
 import toast from 'react-hot-toast';
-import { openLink } from '../../utils/openLink';
 import AvatarFrame from '../common/AvatarFrame';
-import { useAppData } from '../../contexts/AppDataContext';
+import SafeImage from '../common/SafeImage';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
-import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
+import {
+  normalizeModeratedImages,
+  prepareAndModerateImages,
+  type MediaModerationStatus,
+  type ModeratedImageItem,
+} from '../../services/moderationService';
 
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
@@ -28,6 +33,8 @@ interface Post {
   _id: string;
   content: string;
   images?: string[];
+  imageItems?: ModeratedImageItem[];
+  moderationStatus?: MediaModerationStatus;
   likes: string[];
   likeCount: number;
   userId?: {
@@ -58,7 +65,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [selectedImages, setSelectedImages] = useState<string[]>([]);
+  const [selectedImages, setSelectedImages] = useState<ModeratedImageItem[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const { currentPersona, userInfo } = useAppData();
@@ -68,7 +75,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
 
   const renderContentWithTags = (content: string) => {
     if (!content) return null;
-    const parts = content.split(/(#[^\s#.,，。！？!?()[\]{}<>;；:：'\"“”‘’`~@$%^&*+=\-\/\\|]+)/g);
+    const parts = content.split(/(#[^\s#.,，。！？!?()[\]{}<>;；:：'"“”‘’`~@$%^&*+=\-/\\|]+)/g);
     return parts.map((part, idx) => {
       if (part.startsWith('#')) {
         const tagName = part.slice(1);
@@ -89,11 +96,7 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
     });
   };
 
-  useEffect(() => {
-    loadPosts();
-  }, [personaId, page]);
-
-  const loadPosts = async () => {
+  const loadPosts = useCallback(async () => {
     try {
       setLoading(true);
       const data = await personaApi.getPosts(personaId, page);
@@ -109,7 +112,19 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [personaId, page, currentUserId]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadPosts();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadPosts]);
 
   const handleSelectPostImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -125,11 +140,42 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
 
     setUploadingImage(true);
     try {
-      const results = await Promise.all(filesToUpload.map((file) => uploadPostImageToCloudinary(file)));
-      setSelectedImages((prev) => [...prev, ...results.map((r) => r.url)].slice(0, 4));
-      toast.success(`已上传 ${results.length} 张配图`);
+      const { results } = await prepareAndModerateImages(filesToUpload, {
+        targetType: 'post',
+        folder: 'posts',
+        tags: ['persona-post'],
+      });
+      const accepted: ModeratedImageItem[] = [];
+      let rejectedCount = 0;
+      let warningCount = 0;
+      for (const item of results) {
+        if (item.storageMode === 'rejected' || !item.displayUrl) {
+          rejectedCount += 1;
+          continue;
+        }
+        if (item.status === 'warning') warningCount += 1;
+        accepted.push({
+          url: item.displayUrl,
+          publicId: item.publicId,
+          width: item.width,
+          height: item.height,
+          status: item.status,
+          reason: item.reason,
+          storageMode: item.storageMode,
+        });
+      }
+      if (accepted.length > 0) {
+        setSelectedImages((prev) => [...prev, ...accepted].slice(0, 4));
+      }
+      if (rejectedCount > 0) {
+        toast.error(`有 ${rejectedCount} 张图片涉嫌严重违规，已被拦截`);
+      } else if (warningCount > 0) {
+        toast(`已添加 ${accepted.length} 张配图，其中敏感图已转本地遮罩存储`);
+      } else if (accepted.length > 0) {
+        toast.success(`已添加 ${accepted.length} 张配图`);
+      }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '图片上传失败';
+      const msg = err instanceof Error ? err.message : '图片处理失败';
       toast.error(msg);
     } finally {
       setUploadingImage(false);
@@ -144,7 +190,20 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
 
     setSubmitting(true);
     try {
-      await personaApi.addPost(personaId, newPostContent, selectedImages);
+      try {
+        await postApi.createModeratedPost(personaId, newPostContent, selectedImages);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('image_items') || msg.includes('moderation_status')) {
+          await personaApi.addPost(
+            personaId,
+            newPostContent,
+            selectedImages.map((img) => img.url).filter(Boolean)
+          );
+        } else {
+          throw err;
+        }
+      }
       toast.success('发布成功');
       setNewPostContent('');
       setSelectedImages([]);
@@ -218,7 +277,13 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
                 <div className="flex gap-2 mt-2">
                   {selectedImages.map((img, i) => (
                     <div key={i} className="relative">
-                      <img src={img || undefined} alt="" className="w-16 h-16 object-cover rounded-lg" />
+                      <img
+                        src={img.url || undefined}
+                        alt=""
+                        className={`w-16 h-16 object-cover rounded-lg ${
+                          img.status === 'warning' ? 'blur-sm' : ''
+                        }`}
+                      />
                       <button
                         onClick={() => setSelectedImages(prev => prev.filter((_, idx) => idx !== i))}
                         className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center text-xs"
@@ -244,13 +309,13 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
                     type="button"
                     onClick={() => imageInputRef.current?.click()}
                     disabled={uploadingImage || selectedImages.length >= 4}
-                    title="上传配图（支持直传 Cloudinary）"
+                    title="上传配图（先检后存，敏感图自动遮罩隔离）"
                     className="text-gray-400 hover:text-blue-500 transition p-1 disabled:opacity-40 flex items-center gap-1 text-xs"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                     </svg>
-                    {uploadingImage && <span>上传中...</span>}
+                    {uploadingImage && <span>检测处理中...</span>}
                   </button>
                 </div>
                 <button
@@ -300,19 +365,29 @@ const PersonaPosts: React.FC<Props> = ({ personaId, isOwner }) => {
                 <p className="text-gray-700 dark:text-gray-300 mt-2 whitespace-pre-wrap leading-relaxed">
                   {renderContentWithTags(post.content)}
                 </p>
-                {post.images && post.images.filter(img => !!img).length > 0 && (
-                  <div className="flex gap-2 mt-3">
-                    {post.images.filter(img => !!img).map((img, i) => (
-                      <img 
-                        key={i} 
-                        src={img || undefined} 
-                        alt="" 
-                        className="w-24 h-24 object-cover rounded-xl hover:opacity-90 transition cursor-pointer" 
-                        onClick={() => openLink(img)}
-                      />
-                    ))}
-                  </div>
-                )}
+                {(() => {
+                  const normalized = normalizeModeratedImages(
+                    post.images || [],
+                    post.imageItems,
+                    post.moderationStatus || 'safe'
+                  );
+                  if (normalized.length === 0) return null;
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3 max-w-md">
+                      {normalized.map((img, i) => (
+                        <SafeImage
+                          key={`${post._id}-pimg-${i}`}
+                          src={img.url}
+                          alt=""
+                          status={img.status}
+                          reason={img.reason}
+                          targetId={post._id}
+                          aspectClassName="aspect-square"
+                        />
+                      ))}
+                    </div>
+                  );
+                })()}
                 <div className="flex gap-4 mt-4 pt-2 border-t border-gray-100 dark:border-gray-700">
                   <button
                     onClick={() => handleLike(post._id)}

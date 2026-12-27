@@ -2,7 +2,12 @@
 // 角色好友关系、好友动态流与独立私聊（private_messages）Supabase 原生接口
 
 import { OFFICIAL_WEIMING_PERSONA_ID, resolvePersonaAvatar } from '../constants/assets';
-import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  getFastAuthSession,
+  getFastAuthUser,
+  isSupabaseConfigured,
+  supabase,
+} from '../lib/supabase';
 import type { SpeechStyleConfig } from '../types/ai';
 import { mapDbPrivateMessage } from './mappers';
 import {
@@ -16,6 +21,7 @@ import { dispatchDmFcmPush, dispatchFriendEventFcmPush } from './fcmPushDispatch
 import {
   classifyFriendErrorMessage,
   expandFriendshipPerspectives,
+  isFriendshipPermissionDeniedError,
   resolvePersonaPairRelationship,
   validateFriendRequestPair,
 } from '../utils/friendRelationshipHelpers';
@@ -173,6 +179,11 @@ function escapeIlikePattern(raw: string): string {
   return raw.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
 }
 
+async function ensureActiveFriendAuthSession(): Promise<boolean> {
+  const session = await getFastAuthSession();
+  return Boolean(session?.user?.id && session.access_token);
+}
+
 export async function getCurrentPersonaContext(requireAuth = true) {
   if (!isSupabaseConfigured) {
     if (requireAuth) throw new Error('Supabase 未配置');
@@ -314,6 +325,9 @@ export const friendApi = {
     const rawPersonaRows: Record<string, any>[] = [];
 
     if (myPersonaIds.length > 0) {
+      if (!(await ensureActiveFriendAuthSession())) {
+        return { success: true, data: [] };
+      }
       const idList = myPersonaIds.join(',');
       const { data, error } = await supabase
         .from('friendships')
@@ -325,13 +339,17 @@ export const friendApi = {
         .order('created_at', { ascending: false });
 
       if (error) {
+        if (isFriendshipPermissionDeniedError(error) && !(await ensureActiveFriendAuthSession())) {
+          return { success: true, data: [] };
+        }
+        const friendly = classifyFriendErrorMessage(error, '加载好友列表失败');
         recordClientLog({
           level: 'error',
           module: 'friendApi.getFriends',
-          message: classifyFriendErrorMessage(error, '加载好友列表失败'),
+          message: friendly,
           meta: { activePersonaId },
         });
-        throw error;
+        throw new Error(friendly);
       }
 
       const expanded = expandFriendshipPerspectives<Record<string, any>>({
@@ -402,6 +420,7 @@ export const friendApi = {
   getRequests: async (): Promise<ApiResponse<FriendRequest[]>> => {
     const { userId, myPersonaIds } = await getCurrentPersonaContext(false);
     if (!userId || myPersonaIds.length === 0) return { success: true, data: [] };
+    if (!(await ensureActiveFriendAuthSession())) return { success: true, data: [] };
 
     const { data, error } = await supabase
       .from('friendships')
@@ -412,7 +431,12 @@ export const friendApi = {
       .in('friend_persona_id', myPersonaIds)
       .order('created_at', { ascending: false });
 
-    if (error) throw error;
+    if (error) {
+      if (isFriendshipPermissionDeniedError(error) && !(await ensureActiveFriendAuthSession())) {
+        return { success: true, data: [] };
+      }
+      throw new Error(classifyFriendErrorMessage(error, '加载好友申请失败'));
+    }
     const rawRequesters: Record<string, any>[] = [];
     const list: FriendRequest[] = (data || [])
       .filter((row: any) => row.requester)
@@ -439,6 +463,7 @@ export const friendApi = {
   getOutgoingRequests: async (): Promise<ApiResponse<OutgoingFriendRequest[]>> => {
     const { userId, myPersonaIds } = await getCurrentPersonaContext(false);
     if (!userId || myPersonaIds.length === 0) return { success: true, data: [] };
+    if (!(await ensureActiveFriendAuthSession())) return { success: true, data: [] };
 
     const { data, error } = await supabase
       .from('friendships')
@@ -449,7 +474,12 @@ export const friendApi = {
       .in('persona_id', myPersonaIds)
       .order('created_at', { ascending: false });
 
-    if (error) throw error;
+    if (error) {
+      if (isFriendshipPermissionDeniedError(error) && !(await ensureActiveFriendAuthSession())) {
+        return { success: true, data: [] };
+      }
+      throw new Error(classifyFriendErrorMessage(error, '加载发出的好友申请失败'));
+    }
 
     const rawPersonas: Record<string, any>[] = [];
     const list: OutgoingFriendRequest[] = (data || [])
@@ -481,13 +511,18 @@ export const friendApi = {
     targetPersonaId: string,
     activePersonaIdOverride?: string | null
   ): Promise<RelationshipDetails> => {
+    const cleanTarget = (targetPersonaId || '').trim();
+    if (!cleanTarget) return { status: 'none', isAiAuto: false };
+
     const ctx = await getCurrentPersonaContext(false);
+    if (!ctx.userId) {
+      return { status: 'none', isAiAuto: false };
+    }
+
     const activePersonaId =
       activePersonaIdOverride !== undefined
         ? String(activePersonaIdOverride || '').trim()
         : String(ctx.activePersonaId || '').trim();
-    const cleanTarget = (targetPersonaId || '').trim();
-    if (!cleanTarget) return { status: 'none', isAiAuto: false };
 
     const { data: targetRow, error: targetErr } = await supabase
       .from('personas')
@@ -496,13 +531,14 @@ export const friendApi = {
       .maybeSingle();
 
     if (targetErr) {
+      const friendly = classifyFriendErrorMessage(targetErr, '读取目标角色信息失败');
       recordClientLog({
         level: 'error',
         module: 'friendApi.getRelationshipDetails',
-        message: classifyFriendErrorMessage(targetErr, '读取目标角色信息失败'),
+        message: friendly,
         meta: { activePersonaId, targetPersonaId: cleanTarget },
       });
-      throw targetErr;
+      throw new Error(friendly);
     }
 
     const isAiAuto =
@@ -524,6 +560,10 @@ export const friendApi = {
       return { status: 'none', isAiAuto: false };
     }
 
+    if (!(await ensureActiveFriendAuthSession())) {
+      return { status: 'none', isAiAuto: false };
+    }
+
     const { data: rels, error: relErr } = await supabase
       .from('friendships')
       .select('id, persona_id, friend_persona_id, status')
@@ -533,13 +573,17 @@ export const friendApi = {
       );
 
     if (relErr) {
+      if (isFriendshipPermissionDeniedError(relErr) && !(await ensureActiveFriendAuthSession())) {
+        return { status: 'none', isAiAuto: false };
+      }
+      const friendly = classifyFriendErrorMessage(relErr, '查询好友关系失败');
       recordClientLog({
         level: 'error',
         module: 'friendApi.getRelationshipDetails',
-        message: classifyFriendErrorMessage(relErr, '查询好友关系失败'),
+        message: friendly,
         meta: { activePersonaId, targetPersonaId: cleanTarget },
       });
-      throw relErr;
+      throw new Error(friendly);
     }
 
     return resolvePersonaPairRelationship({
@@ -764,6 +808,7 @@ export const friendApi = {
     requestId: string,
     action: 'accept' | 'reject' | 'cancel'
   ): Promise<ApiResponse<null>> => {
+    await getCurrentPersonaContext(true);
     let acceptMeta: {
       requesterUserId: string;
       requesterPersonaId: string;
@@ -772,7 +817,7 @@ export const friendApi = {
       requesterName: string;
     } | null = null;
 
-    if (action === 'accept') {
+    if (action === 'accept' && (await ensureActiveFriendAuthSession())) {
       try {
         const { data: reqRow } = await supabase
           .from('friendships')
@@ -906,13 +951,14 @@ export const friendApi = {
         `and(persona_id.in.(${idList}),friend_persona_id.eq.${friendPersonaId}),and(friend_persona_id.in.(${idList}),persona_id.eq.${friendPersonaId})`
       );
     if (error) {
+      const friendly = classifyFriendErrorMessage(error, '解除好友失败');
       recordClientLog({
         level: 'error',
         module: 'friendApi.deleteFriend',
-        message: classifyFriendErrorMessage(error, '解除好友失败'),
+        message: friendly,
         meta: { friendPersonaId, myPersonaId },
       });
-      throw error;
+      throw new Error(friendly);
     }
 
     return {
@@ -946,7 +992,7 @@ export const friendApi = {
     const receivedMap = new Map<string, string>();
     const scopeIds = activePersonaId ? [activePersonaId] : myPersonaIds;
 
-    if (scopeIds.length > 0) {
+    if (scopeIds.length > 0 && (await ensureActiveFriendAuthSession())) {
       const idList = scopeIds.join(',');
       const { data: rels } = await supabase
         .from('friendships')

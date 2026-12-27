@@ -28,7 +28,7 @@ import {
 } from '../../services/authLifecycleService';
 import { recordClientLog } from '../../services/clientLogService';
 import { consumeAndExecutePendingAction, getPendingAction } from '../../utils/pendingActionHelper';
-import { useWaveTransition } from '../common/WaveTransition';
+import { useWaveTransition } from '../common/waveTransitionContext';
 
 const callbackExchangeCache = new Map<string, Promise<boolean>>();
 

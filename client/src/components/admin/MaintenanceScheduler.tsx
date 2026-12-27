@@ -6,6 +6,10 @@ import GlassDatePicker from '../common/GlassDatePicker';
 import { readSystemSetting, upsertSystemSetting } from '../../utils/systemSettings';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
+function createScheduleId(): string {
+  return `sched-${crypto.randomUUID?.() || Date.now()}`;
+}
+
 interface SchedulerRuntimeStatus {
   pgCronInstalled: boolean;
   jobScheduled: boolean;
@@ -143,8 +147,15 @@ const MaintenanceScheduler: React.FC = () => {
   };
 
   useEffect(() => {
-    void loadSchedules();
-    void loadSchedulerStatus();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      void loadSchedules();
+      void loadSchedulerStatus();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -192,7 +203,7 @@ const MaintenanceScheduler: React.FC = () => {
         toast.success('计划已更新并同步至云端');
       } else {
         const newSchedule: MaintenanceSchedule = {
-          _id: `sched-${crypto.randomUUID?.() || Date.now()}`,
+          _id: createScheduleId(),
           name: formData.name,
           startTime: startIso,
           endTime: endIso,

@@ -1,5 +1,5 @@
 // client/src/components/common/PersonaSwitchPanel.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { UserPlus } from 'lucide-react';
 import { type Persona } from '../../services/api';
@@ -45,20 +45,30 @@ const PersonaSwitchPanel: React.FC<Props> = ({
   align = 'left'
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [recentPersonas, setRecentPersonas] = useState<string[]>([]);
-
-  useEffect(() => {
-    const saved = localStorage.getItem('recentPersonas');
-    if (saved) {
-      setRecentPersonas(JSON.parse(saved));
+  const [recentPersonas, setRecentPersonas] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('recentPersonas');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch {
+      // ignore corrupted storage
     }
-  }, []);
+    return [];
+  });
 
-  const saveRecent = (personaId: string) => {
-    const newRecent = [personaId, ...recentPersonas.filter(id => id !== personaId)].slice(0, 5);
-    setRecentPersonas(newRecent);
-    localStorage.setItem('recentPersonas', JSON.stringify(newRecent));
-  };
+  const saveRecent = useCallback((personaId: string) => {
+    setRecentPersonas((prev) => {
+      const newRecent = [personaId, ...prev.filter((id) => id !== personaId)].slice(0, 5);
+      try {
+        localStorage.setItem('recentPersonas', JSON.stringify(newRecent));
+      } catch {
+        // ignore storage quota errors
+      }
+      return newRecent;
+    });
+  }, []);
 
   const filteredPersonas = personas.filter(p =>
     (p.displayName || p.name).toLowerCase().includes(searchTerm.toLowerCase())

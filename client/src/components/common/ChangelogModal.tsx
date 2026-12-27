@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { usePermissions } from '../../hooks/usePermissions';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import SmartBackButton from './SmartBackButton';

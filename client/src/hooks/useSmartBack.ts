@@ -1,7 +1,7 @@
 // client/src/hooks/useSmartBack.ts
 import { useCallback, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useAppData } from '../contexts/AppDataContext';
+import { useAppData } from '../contexts/appDataContextShared';
 import {
   commitSmartBack,
   getSmartBackInfo,

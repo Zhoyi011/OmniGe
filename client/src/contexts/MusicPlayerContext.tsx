@@ -22,7 +22,7 @@ import {
   type LyricsRecordSource,
 } from '../services/lyricsCacheService';
 import { ByokRequiredError } from '../utils/aiProxyClient';
-import { useByokPrompt } from './ByokPromptContext';
+import { useByokPrompt } from './byokPromptContextShared';
 import toast from 'react-hot-toast';
 import type { PlaybackOrigin } from './ChatOriginContext';
 import { isCapacitorNative } from '../lib/supabase';

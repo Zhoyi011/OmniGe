@@ -1,13 +1,13 @@
 // client/src/components/feed/FeedComposerModal.tsx
-// 万物阁发布动态弹窗（支持选择出场角色、快捷标签、最多 9 图 Cloudinary 直传 + 自动触发审核）
+// 万物阁发布动态弹窗（先压缩预检分流：安全图传 Cloudinary，敏感图存 ≤500KB Base64，严重违规直接拦截）
 
 import React, { useState, useRef, useEffect } from 'react';
-import { X, Image as ImageIcon, Loader2, Send, Hash, AlertCircle } from 'lucide-react';
+import { X, Image as ImageIcon, Loader2, Send, Hash, AlertCircle, ShieldAlert } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { uploadPostImageToCloudinary } from '../../services/cloudinaryUpload';
 import { postApi } from '../../services/api';
 import {
-  requestMediaModeration,
+  prepareAndModerateImage,
+  type MediaModerationStatus,
   type ModeratedImageItem,
 } from '../../services/moderationService';
 import type { FeedPost } from '../../services/friendApi';
@@ -25,6 +25,9 @@ interface UploadedDraftImage {
   publicId?: string;
   width?: number;
   height?: number;
+  moderationStatus?: MediaModerationStatus;
+  storageMode?: 'cloudinary' | 'base64' | 'rejected';
+  reason?: string;
   progress: number;
   status: 'uploading' | 'done' | 'error';
   error?: string;
@@ -45,22 +48,27 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
   defaultPersonaId,
   onClose,
   onPublished,
-  onModerationUpdated,
 }) => {
-  const [personaId, setPersonaId] = useState(defaultPersonaId || '');
+  const [personaId, setPersonaId] = useState(defaultPersonaId || personas[0]?._id || '');
+  const [prevSyncKey, setPrevSyncKey] = useState(
+    `${isOpen}:${defaultPersonaId || ''}:${personas[0]?._id || ''}`
+  );
   const [content, setContent] = useState('');
   const [images, setImages] = useState<UploadedDraftImage[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    if (defaultPersonaId) {
-      setPersonaId(defaultPersonaId);
-    } else if (personas.length > 0 && !personaId) {
-      setPersonaId(personas[0]._id);
+  const syncKey = `${isOpen}:${defaultPersonaId || ''}:${personas[0]?._id || ''}`;
+  if (syncKey !== prevSyncKey) {
+    setPrevSyncKey(syncKey);
+    if (isOpen) {
+      if (defaultPersonaId) {
+        setPersonaId(defaultPersonaId);
+      } else if (personas.length > 0 && !personaId) {
+        setPersonaId(personas[0]._id);
+      }
     }
-  }, [isOpen, defaultPersonaId, personas, personaId]);
+  }
 
   useEffect(() => {
     if (!isOpen) return;
@@ -96,6 +104,10 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
         toast.error(`「${file.name}」不是图片文件`);
         continue;
       }
+      if (file.type === 'image/svg+xml') {
+        toast.error(`为保障安全，不支持上传 SVG 图片（${file.name}）`);
+        continue;
+      }
       if (file.size > 15 * 1024 * 1024) {
         toast.error(`「${file.name}」超过 15MB 限制`);
         continue;
@@ -105,26 +117,57 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
       const previewUrl = URL.createObjectURL(file);
       setImages((prev) => [
         ...prev,
-        { id: tempId, previewUrl, progress: 5, status: 'uploading' },
+        { id: tempId, previewUrl, progress: 12, status: 'uploading' },
       ]);
 
-      uploadPostImageToCloudinary(file, {
+      prepareAndModerateImage(file, {
+        targetType: 'post',
+        folder: 'posts',
+        tags: ['feed-post'],
         onProgress: (percent) => {
           setImages((prev) =>
-            prev.map((item) => (item.id === tempId ? { ...item, progress: percent } : item))
+            prev.map((item) =>
+              item.id === tempId ? { ...item, progress: Math.max(12, percent) } : item
+            )
           );
         },
       })
         .then((res) => {
+          if (res.storageMode === 'rejected' || !res.displayUrl) {
+            setImages((prev) =>
+              prev.map((item) =>
+                item.id === tempId
+                  ? {
+                      ...item,
+                      moderationStatus: 'blocked',
+                      storageMode: 'rejected',
+                      reason: res.reason,
+                      status: 'error',
+                      error: res.reason || '涉嫌严重违规，已被拦截',
+                    }
+                  : item
+              )
+            );
+            toast.error(`「${file.name}」涉嫌严重违规，已被拦截`);
+            return;
+          }
+
+          if (res.status === 'warning') {
+            toast('检测到敏感图片，已转本地 Base64 遮罩保护（未上传图床）');
+          }
+
           setImages((prev) =>
             prev.map((item) =>
               item.id === tempId
                 ? {
                     ...item,
-                    url: res.url,
+                    url: res.displayUrl,
                     publicId: res.publicId,
                     width: res.width,
                     height: res.height,
+                    moderationStatus: res.status,
+                    storageMode: res.storageMode,
+                    reason: res.reason,
                     progress: 100,
                     status: 'done',
                   }
@@ -139,12 +182,12 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
                 ? {
                     ...item,
                     status: 'error',
-                    error: err instanceof Error ? err.message : '上传失败',
+                    error: err instanceof Error ? err.message : '处理失败',
                   }
                 : item
             )
           );
-          toast.error(`图片上传失败：${file.name}`);
+          toast.error(`图片处理失败：${file.name}`);
         });
     }
   };
@@ -171,21 +214,23 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
       return;
     }
     if (isAnyUploading) {
-      toast.error('请等待图片上传完成');
+      toast.error('请等待图片处理与安全检测完成');
       return;
     }
     const readyImages: ModeratedImageItem[] = images
-      .filter((i) => i.status === 'done' && i.url)
+      .filter((i) => i.status === 'done' && i.url && i.storageMode !== 'rejected')
       .map((i) => ({
         url: i.url!,
         publicId: i.publicId,
         width: i.width,
         height: i.height,
-        status: 'pending',
+        status: i.moderationStatus || 'safe',
+        reason: i.reason,
+        storageMode: i.storageMode,
       }));
 
     if (!content.trim() && readyImages.length === 0) {
-      toast.error('请输入文字或上传至少一张图片');
+      toast.error('请输入文字或上传合规图片');
       return;
     }
 
@@ -202,33 +247,7 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
       setContent('');
       setImages([]);
       onClose();
-      toast.success(readyImages.length > 0 ? '已发布，图片正在安全检测中' : '动态发布成功');
-
-      // 异步触发后端 Sightengine 分级检测与自动处置
-      if (readyImages.length > 0 && created._id) {
-        void requestMediaModeration({
-          targetType: 'post',
-          targetId: created._id,
-          items: readyImages.map((i) => ({ url: i.url, publicId: i.publicId })),
-        }).then((modRes) => {
-          const nextItems: ModeratedImageItem[] = modRes.items.map((item) => ({
-            url: item.status === 'blocked' ? '' : item.url,
-            publicId: item.publicId,
-            status: item.status,
-            reason: item.reason,
-          }));
-          onModerationUpdated(created._id, {
-            moderationStatus: modRes.overallStatus,
-            imageItems: nextItems,
-            images: nextItems.filter((i) => i.status !== 'blocked' && i.url).map((i) => i.url),
-          });
-          if (modRes.overallStatus === 'blocked') {
-            toast.error('部分图片涉嫌严重违规，已被系统移除并撤回');
-          } else if (modRes.overallStatus === 'warning') {
-            toast('部分图片被标记为敏感内容，默认已启用毛玻璃遮罩');
-          }
-        });
-      }
+      toast.success('动态发布成功');
     } catch (err: any) {
       const msg = String(err?.message || '');
       // 兼容尚未执行 migration 时回退到旧 createPost 接口
@@ -357,7 +376,7 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
                 图片 · {images.length} / {MAX_IMAGES}
               </span>
               <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                直传 Cloudinary，发布后自动安全检测
+                先检测后分流：安全图传图床，敏感图本地遮罩存储
               </span>
             </div>
 
@@ -370,8 +389,16 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
                   <img
                     src={item.url || item.previewUrl}
                     alt="待发布图片"
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover ${
+                      item.moderationStatus === 'warning' ? 'blur-md scale-105' : ''
+                    }`}
                   />
+                  {item.status === 'done' && item.moderationStatus === 'warning' && (
+                    <div className="absolute inset-x-0 bottom-0 bg-amber-950/75 px-1.5 py-1 text-[10px] font-medium text-amber-200 flex items-center justify-center gap-1">
+                      <ShieldAlert className="w-3 h-3 shrink-0" />
+                      <span className="truncate">敏感图已遮罩隔离</span>
+                    </div>
+                  )}
                   {item.status === 'uploading' && (
                     <div className="absolute inset-0 bg-slate-950/55 flex flex-col items-center justify-center gap-1.5 px-2">
                       <Loader2 className="w-4 h-4 text-white animate-spin" />
@@ -385,9 +412,11 @@ export const FeedComposerModal: React.FC<FeedComposerModalProps> = ({
                     </div>
                   )}
                   {item.status === 'error' && (
-                    <div className="absolute inset-0 bg-rose-950/70 flex flex-col items-center justify-center text-white px-2 text-center gap-1">
+                    <div className="absolute inset-0 bg-rose-950/80 flex flex-col items-center justify-center text-white px-2 text-center gap-1">
                       <AlertCircle className="w-4 h-4" />
-                      <span className="text-[10px]">上传失败</span>
+                      <span className="text-[10px] leading-tight line-clamp-2">
+                        {item.error || '处理失败'}
+                      </span>
                     </div>
                   )}
                   <button

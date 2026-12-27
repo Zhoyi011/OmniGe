@@ -122,7 +122,7 @@ export interface VoiceRoomMessage {
   sender: string;
   senderAvatar?: string;
   content: string;
-  msgType: 'text' | 'system' | 'gift';
+  msgType: 'text' | 'system' | 'gift' | 'music_card';
   metadata?: Record<string, unknown>;
   createdAt: string;
 }

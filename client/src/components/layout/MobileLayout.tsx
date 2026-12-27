@@ -3,15 +3,15 @@ import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } fr
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { authApi, type User, type Persona } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useLogout } from '../../contexts/LogoutContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useLogout } from '../../contexts/logoutContext';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
-import { useAFK } from '../../contexts/AFKContext';
-import { useFriend } from '../../contexts/FriendContext';
-import { useI18n } from '../../i18n/I18nContext';
+import { useAFK } from '../../contexts/afkContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useI18n } from '../../i18n/i18nContextShared';
 import {
   LazyAddFriendModal,
   LazyFriendList,
@@ -110,7 +110,8 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
     personas: personasList,
     userInfo,
   } = useAppData();
-  const [userData, setUserData] = useState<User | null>(userInfo);
+  const [fallbackUserData, setFallbackUserData] = useState<User | null>(null);
+  const userData = userInfo || fallbackUserData;
   const [showSwitchPanel, setShowSwitchPanel] = useState(false);
   const [showSideMenu, setShowSideMenu] = useState(false);
   const switchPanelRef = useRef<HTMLDivElement>(null);
@@ -182,19 +183,20 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
   );
 
   useEffect(() => {
-    if (userInfo) {
-      setUserData(userInfo);
-      return;
-    }
+    if (userInfo) return undefined;
+    let active = true;
     const loadUserData = async () => {
       try {
         const data = await authApi.getCurrentUser();
-        setUserData(data);
+        if (active) setFallbackUserData(data);
       } catch {
         // ignore unauth fallback
       }
     };
     void loadUserData();
+    return () => {
+      active = false;
+    };
   }, [userInfo]);
 
   const handleSwitchPersona = useCallback(
@@ -227,7 +229,9 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
+  if (location.pathname !== prevPathname) {
+    setPrevPathname(location.pathname);
     const path = location.pathname;
     if (path === '/chat' || path.startsWith('/chat/')) {
       setActiveTab('chat');
@@ -236,7 +240,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
     } else if (path === '/home') {
       setActiveTab('home');
     }
-  }, [location.pathname]);
+  }
 
   const handleTabChange = useCallback(
     (tab: TabItem) => {
@@ -483,7 +487,7 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
       <header className="shrink-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-sky-100/80 dark:border-slate-800 z-20 shadow-sm shadow-sky-900/5">
         <div className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 min-h-[48px]">
           <div className="flex items-center gap-1.5 min-w-0">
-            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-6 h-6 shrink-0" />
+            <img src="/icons/favicon.png" alt={t('common.appName')} className="w-6 h-6 shrink-0" />
             <h1 className="text-sm font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent whitespace-nowrap truncate">
               {t('common.appName')}
             </h1>

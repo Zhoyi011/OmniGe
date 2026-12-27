@@ -30,8 +30,17 @@ export const useUnreadCount = (roomId: string | null) => {
   }, [roomId]);
 
   useEffect(() => {
-    fetchUnread();
-  }, [fetchUnread]);
+    if (!roomId) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void fetchUnread();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchUnread, roomId]);
 
   return { unreadCount, loading, markAsRead, refresh: fetchUnread };
 };

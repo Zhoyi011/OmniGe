@@ -5,6 +5,7 @@ import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { Sparkles, MessageSquare, Bot, ArrowRight, Drama } from 'lucide-react';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { createCardScrollMotionProps } from '../../utils/cardMotion';
 
 export interface LandingCharacterCard {
   id: string;
@@ -76,7 +77,10 @@ export const FeaturedCharacters: React.FC<FeaturedCharactersProps> = ({
             ))}
           </div>
         ) : characters.length === 0 ? (
-          <div className="rounded-3xl bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 p-10 text-center space-y-4">
+          <motion.div
+            {...createCardScrollMotionProps({ index: 0, scale: 0.975, y: 16 })}
+            className="rounded-3xl bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 p-10 text-center space-y-4"
+          >
             <div className="w-12 h-12 mx-auto rounded-2xl bg-sky-50 dark:bg-sky-950/40 text-sky-500 flex items-center justify-center">
               <Drama className="w-6 h-6" />
             </div>
@@ -96,17 +100,14 @@ export const FeaturedCharacters: React.FC<FeaturedCharactersProps> = ({
               <span>{isAuthenticated ? '创建或选择角色' : '登录创建我的第一个角色'}</span>
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
-          </div>
+          </motion.div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {characters.map((char, index) => (
               <motion.div
                 key={`${char.source}-${char.id}`}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, margin: '-30px' }}
-                transition={{ duration: 0.35, delay: index * 0.05 }}
-                className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all flex flex-col justify-between gap-5"
+                {...createCardScrollMotionProps({ index, step: 0.055, maxDelay: 0.28, duration: 0.38 })}
+                className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between gap-5"
               >
                 <div className="space-y-4">
                   <div className="flex items-start gap-3.5">

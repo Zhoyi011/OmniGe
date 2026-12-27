@@ -1,8 +1,8 @@
 // client/src/components/common/DraggableAFKStatus.tsx
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, useMotionValue } from 'framer-motion';
 import type { Variants } from 'framer-motion';
-import { useAFK } from '../../contexts/AFKContext';
+import { useAFK } from '../../contexts/afkContextShared';
 
 interface DraggableAFKStatusProps {
   enabled?: boolean;
@@ -84,42 +84,50 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
   const justDraggedRef = useRef(false);
   const menuTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
-  const x = useMotionValue(0);
-  const y = useMotionValue(0);
-  const [initialized, setInitialized] = useState(false);
-  const [positionState, setPositionState] = useState({ x: 0, y: 100 });
-  
   const buttonSize = size === 'sm' ? 32 : size === 'md' ? 36 : 40;
 
-  const getBounds = () => {
+  const getBounds = useCallback(() => {
     return {
       left: 8,
       right: window.innerWidth - buttonSize - 8,
       top: 8,
       bottom: window.innerHeight - buttonSize - 8,
     };
-  };
+  }, [buttonSize]);
 
-  // 加载保存的位置
-  useEffect(() => {
-    const saved = localStorage.getItem(STORAGE_KEY);
+  const [positionState, setPositionState] = useState(() => {
+    const bounds = {
+      left: 8,
+      right: window.innerWidth - buttonSize - 8,
+      top: 8,
+      bottom: window.innerHeight - buttonSize - 8,
+    };
     let startX = window.innerWidth - buttonSize - 16;
     let startY = 100;
-    
-    if (saved) {
-      try {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
         const pos = JSON.parse(saved);
-        const bounds = getBounds();
         startX = Math.min(Math.max(pos.x, bounds.left), bounds.right);
         startY = Math.min(Math.max(pos.y, bounds.top), bounds.bottom);
-      } catch (e) {}
+      }
+    } catch {
+      // 忽略损坏的本地缓存位置
     }
-    
-    x.set(startX);
-    y.set(startY);
-    setPositionState({ x: startX, y: startY });
-    setInitialized(true);
-  }, [buttonSize, x, y]);
+    return { x: startX, y: startY };
+  });
+
+  const x = useMotionValue(positionState.x);
+  const y = useMotionValue(positionState.y);
+
+  // buttonSize 变更时将当前坐标夹紧至安全边界内
+  useEffect(() => {
+    const bounds = getBounds();
+    const clampedX = Math.min(Math.max(x.get(), bounds.left), bounds.right);
+    const clampedY = Math.min(Math.max(y.get(), bounds.top), bounds.bottom);
+    x.set(clampedX);
+    y.set(clampedY);
+  }, [getBounds, x, y]);
 
   const savePosition = (newX: number, newY: number) => {
     const bounds = getBounds();
@@ -130,8 +138,6 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
   };
 
   useEffect(() => {
-    if (!initialized) return;
-    
     const unsubscribeX = x.on('change', (latestX) => {
       const bounds = getBounds();
       const clampedX = Math.min(Math.max(latestX, bounds.left), bounds.right);
@@ -148,7 +154,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
       unsubscribeX();
       unsubscribeY();
     };
-  }, [initialized, x, y]);
+  }, [getBounds, x, y]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -163,7 +169,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [buttonSize, x, y]);
+  }, [getBounds, x, y]);
 
   const handleDragEnd = () => {
     const currentX = x.get();
@@ -292,7 +298,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     return () => document.removeEventListener('click', handleClickOutside);
   }, [showMenu]);
 
-  if (!enabled || !isReady || !afkEligible || pipSuppressed || !isAFK || !initialized) return null;
+  if (!enabled || !isReady || !afkEligible || pipSuppressed || !isAFK) return null;
 
   const dragConstraints = {
     left: 8,
@@ -309,7 +315,7 @@ export const DraggableAFKStatus: React.FC<DraggableAFKStatusProps> = ({
     const isLeftHalf = positionState.x < menuWidth / 2 + 16;
     const isRightHalf = positionState.x > window.innerWidth - (menuWidth / 2) - buttonSize - 16;
 
-    let style: React.CSSProperties = {
+    const style: React.CSSProperties = {
       position: 'absolute',
       width: `${menuWidth}px`,
       zIndex: 100000,

@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { Crown } from 'lucide-react';
 import { roomApi } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import {
   filterEligibleRoomOwnerPersonas,
   pickDefaultRoomOwnerPersonaId,

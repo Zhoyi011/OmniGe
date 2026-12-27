@@ -241,3 +241,81 @@ export function resolveEffectiveMicMuted(params: {
   if (params.isMutedByHost) return true;
   return Boolean(params.seatMuted);
 }
+
+export interface VoiceMusicCardTrack {
+  id: string;
+  title: string;
+  artist: string;
+  coverUrl: string;
+  videoUrl: string;
+  platform: string;
+  duration?: string;
+  durationSeconds?: number;
+}
+
+function sanitizeCardUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//') && !trimmed.startsWith('/\\') ? trimmed : '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeVoiceMusicCardTrack(raw: unknown): VoiceMusicCardTrack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const videoUrl = sanitizeCardUrl(obj.videoUrl);
+  const coverUrl = sanitizeCardUrl(obj.coverUrl);
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  if (!videoUrl && !title) return null;
+  return {
+    id: String(obj.id || `${obj.platform || 'track'}-${videoUrl || title}`),
+    title: title || '未命名曲目',
+    artist: typeof obj.artist === 'string' && obj.artist.trim() ? obj.artist.trim() : '未知艺人',
+    coverUrl,
+    videoUrl,
+    platform: typeof obj.platform === 'string' && obj.platform ? obj.platform : 'youtube',
+    ...(typeof obj.duration === 'string' && obj.duration ? { duration: obj.duration } : {}),
+    ...(typeof obj.durationSeconds === 'number' && Number.isFinite(obj.durationSeconds)
+      ? { durationSeconds: obj.durationSeconds }
+      : {}),
+  };
+}
+
+export function buildVoiceMusicCardMetadata(track: VoiceMusicCardTrack): { track: VoiceMusicCardTrack } {
+  const safe = normalizeVoiceMusicCardTrack(track);
+  return {
+    track: safe || {
+      id: track.id || 'track',
+      title: track.title || '未命名曲目',
+      artist: track.artist || '未知艺人',
+      coverUrl: '',
+      videoUrl: '',
+      platform: track.platform || 'youtube',
+    },
+  };
+}
+
+export function extractVoiceMusicCardTrack(metadata: unknown): VoiceMusicCardTrack | null {
+  if (!metadata || typeof metadata !== 'object') return null;
+  const rawTrack = (metadata as Record<string, unknown>).track;
+  return normalizeVoiceMusicCardTrack(rawTrack);
+}
+
+export function isAutoplayNotAllowedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  const message = 'message' in err ? String((err as { message?: unknown }).message || '') : '';
+  return (
+    name === 'NotAllowedError' ||
+    /notallowederror|user didn't interact|play\(\) failed|autoplay|gesture/i.test(message)
+  );
+}
+

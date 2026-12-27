@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -154,11 +154,61 @@ const Inventory: React.FC = () => {
     };
   }, []);
 
-  useEffect(() => {
-    loadData();
+  const loadMyPersonas = useCallback(async () => {
+    try {
+      const data = await personaApi.getMyPersonas();
+      if (!isMountedRef.current) return;
+      setMyPersonas(data || []);
+      if (data && data.length > 0) {
+        setSelectedPersonaId(data[0]._id);
+      } else {
+        setSelectedPersonaId('all');
+      }
+    } catch (error) {
+      console.error('加载化身失败:', error);
+    }
   }, []);
 
-  const loadData = async () => {
+  const loadInventory = useCallback(async () => {
+    try {
+      const data = await shopApi.getMyItems();
+      if (isMountedRef.current) {
+        setItems(data || []);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      console.error('加载背包失败:', error);
+      if (isMountedRef.current) {
+        toast.error('加载背包数据失败');
+      }
+    }
+  }, []);
+
+  const loadReceivedGifts = useCallback(async () => {
+    try {
+      const data = await shopApi.getReceivedGifts(1, 50);
+      if (isMountedRef.current) {
+        setReceivedGifts(data.gifts || []);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      console.error('加载收到的礼物失败:', error);
+    }
+  }, []);
+
+  const loadSentGifts = useCallback(async () => {
+    try {
+      const data = await shopApi.getSentGifts(1, 50);
+      if (isMountedRef.current) {
+        setSentGifts(data.gifts || []);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      console.error('加载送出的礼物失败:', error);
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -181,61 +231,19 @@ const Inventory: React.FC = () => {
         setLoading(false);
       }
     }
-  };
+  }, [loadInventory, loadReceivedGifts, loadSentGifts, loadMyPersonas]);
 
-  const loadMyPersonas = async () => {
-    try {
-      const data = await personaApi.getMyPersonas();
-      if (!isMountedRef.current) return;
-      setMyPersonas(data || []);
-      if (data && data.length > 0) {
-        setSelectedPersonaId(data[0]._id);
-      } else {
-        setSelectedPersonaId('all');
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadData();
       }
-    } catch (error) {
-      console.error('加载化身失败:', error);
-    }
-  };
-
-  const loadInventory = async () => {
-    try {
-      const data = await shopApi.getMyItems();
-      if (isMountedRef.current) {
-        setItems(data || []);
-      }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
-      console.error('加载背包失败:', error);
-      if (isMountedRef.current) {
-        toast.error('加载背包数据失败');
-      }
-    }
-  };
-
-  const loadReceivedGifts = async () => {
-    try {
-      const data = await shopApi.getReceivedGifts(1, 50);
-      if (isMountedRef.current) {
-        setReceivedGifts(data.gifts || []);
-      }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
-      console.error('加载收到的礼物失败:', error);
-    }
-  };
-
-  const loadSentGifts = async () => {
-    try {
-      const data = await shopApi.getSentGifts(1, 50);
-      if (isMountedRef.current) {
-        setSentGifts(data.gifts || []);
-      }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
-      console.error('加载送出的礼物失败:', error);
-    }
-  };
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   const handleEquip = async (item: InventoryItem) => {
     if (equipping) return;

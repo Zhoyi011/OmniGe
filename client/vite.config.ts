@@ -190,7 +190,7 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'prompt',
         includeAssets: [
-          'icons/favicon.svg',
+          'icons/favicon.png',
           'icons/apple-touch-icon.png',
           'icons/icon-192.png',
           'icons/icon-512.png',

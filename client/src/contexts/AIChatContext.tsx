@@ -1,11 +1,11 @@
 // client/src/contexts/AIChatContext.tsx
-import React, { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import React, { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
 import toast from 'react-hot-toast';
 import { type AIPersona, type UserPersonaForAI, type AIMessage } from '../types/ai';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { invokeAiProxy, ByokRequiredError } from '../utils/aiProxyClient';
-import { useByokPrompt } from './ByokPromptContext';
+import { useByokPrompt } from './byokPromptContextShared';
 import {
   groupAiService,
   mapDbAiPersona,
@@ -24,81 +24,7 @@ import { resolveAiMusicRecommendations } from '../services/aiMusicResolver';
 
 const LAST_AI_STORAGE_KEY = 'omnige_last_ai_id';
 
-interface AIChatContextType {
-  currentUserId: string | null;
-  currentAI: AIPersona | null;
-  messages: AIMessage[];
-  inputValue: string;
-  loading: boolean;
-  myPersona: UserPersonaForAI | null;
-  showAISettings: boolean;
-  showMySettings: boolean;
-  aiList: AIPersona[];
-  showAISelector: boolean;
-  cooldownTime: number;
-  setInputValue: (val: string) => void;
-  setMessages: (messages: AIMessage[]) => void;
-  setCurrentAI: (ai: AIPersona | null) => void;
-  setMyPersona: (myP: UserPersonaForAI | null) => void;
-  setShowAISelector: (show: boolean) => void;
-  setShowAISettings: (show: boolean) => void;
-  setShowMySettings: (show: boolean) => void;
-  setCooldownTime: (time: number) => void;
-  handleSwitchAI: (ai: AIPersona) => Promise<void>;
-  createCustomAI: (payload: CreateAiPersonaPayload) => Promise<AIPersona>;
-  updateCustomAI: (id: string, payload: Partial<CreateAiPersonaPayload>) => Promise<AIPersona>;
-  deleteCustomAI: (id: string) => Promise<void>;
-  loadData: () => Promise<void>;
-  handleSend: () => Promise<void>;
-  handleRoleplayAction: (
-    actionType: 'regenerate' | 'continue' | 'action_insert' | 'change_scene',
-    payloadText?: string
-  ) => Promise<void>;
-  handleClearHistory: () => Promise<void>;
-}
-
-const noop = () => {};
-const noopAsync = async () => {};
-
-const FALLBACK_AI_CHAT_CONTEXT: AIChatContextType = {
-  currentUserId: null,
-  currentAI: null,
-  messages: [],
-  inputValue: '',
-  loading: false,
-  myPersona: null,
-  showAISettings: false,
-  showMySettings: false,
-  aiList: [],
-  showAISelector: false,
-  cooldownTime: 0,
-  setInputValue: noop,
-  setMessages: noop,
-  setCurrentAI: noop,
-  setMyPersona: noop,
-  setShowAISelector: noop,
-  setShowAISettings: noop,
-  setShowMySettings: noop,
-  setCooldownTime: noop,
-  handleSwitchAI: noopAsync,
-  createCustomAI: async () => {
-    throw new Error('AIChatContext not mounted');
-  },
-  updateCustomAI: async () => {
-    throw new Error('AIChatContext not mounted');
-  },
-  deleteCustomAI: noopAsync,
-  loadData: noopAsync,
-  handleSend: noopAsync,
-  handleRoleplayAction: noopAsync,
-  handleClearHistory: noopAsync,
-};
-
-const AIChatContext = createContext<AIChatContextType>(FALLBACK_AI_CHAT_CONTEXT);
-
-export const useAIChat = () => {
-  return useContext(AIChatContext) || FALLBACK_AI_CHAT_CONTEXT;
-};
+import { AIChatContext } from './aiChatContextShared';
 
 function buildSystemInstruction(
   ai: AIPersona,
@@ -305,9 +231,21 @@ export const AIChatProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   }, [currentAI?._id, loadHistoryForAI]);
 
+  const loadDataRef = useRef(loadData);
   useEffect(() => {
-    void loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    loadDataRef.current = loadData;
+  }, [loadData]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadDataRef.current();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSwitchAI = useCallback(

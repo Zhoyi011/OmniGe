@@ -2,7 +2,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { getFastAuthUser, isSupabaseConfigured, supabase } from '../lib/supabase';
-import { useAppData } from '../contexts/AppDataContext';
+import { useAppData } from '../contexts/appDataContextShared';
 
 export interface GroupMember {
   _id: string;
@@ -41,9 +41,9 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
   const [isLoading, setIsLoading] = useState(true);
   const [userRole, setUserRole] = useState<'owner' | 'admin' | 'member' | null>(null);
   const [members, setMembers] = useState<GroupMember[]>([]);
-  const [currentPersonaId, setCurrentPersonaId] = useState<string | null>(
-    currentPersona?._id || null
-  );
+  const activePersonaId = currentPersona?._id || null;
+  const currentUserId = userInfo?._id;
+  const [currentPersonaId, setCurrentPersonaId] = useState<string | null>(activePersonaId);
 
   const loadData = useCallback(async () => {
     if (!roomId || !isSupabaseConfigured) {
@@ -54,8 +54,7 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
     setIsLoading(true);
     try {
       const user = await getFastAuthUser();
-      const activePid = currentPersona?._id || null;
-      setCurrentPersonaId(activePid);
+      setCurrentPersonaId(activePersonaId);
 
       const { data: rows, error } = await supabase
         .from('room_members')
@@ -104,9 +103,9 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
 
       setMembers(mapped);
 
-      const uid = user?.id || userInfo?._id;
+      const uid = user?.id || currentUserId;
       const myRows = mapped.filter(
-        (m) => (uid && m.userId === uid) || (!uid && activePid && m.personaId?._id === activePid)
+        (m) => (uid && m.userId === uid) || (!uid && activePersonaId && m.personaId?._id === activePersonaId)
       );
       const roleRank: Record<GroupMember['role'], number> = {
         owner: 3,
@@ -121,10 +120,18 @@ export function useGroupPermission(roomId: string | undefined): GroupPermission 
     } finally {
       setIsLoading(false);
     }
-  }, [currentPersona?._id, roomId, userInfo?._id]);
+  }, [activePersonaId, roomId, currentUserId]);
 
   useEffect(() => {
-    void loadData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadData();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
   const ownerInfo = members.find((m) => m.role === 'owner') || null;

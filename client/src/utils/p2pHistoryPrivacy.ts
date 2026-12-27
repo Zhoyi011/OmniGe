@@ -49,6 +49,9 @@ export const FORBIDDEN_ANON_WIRE_KEYS = [
   'senderAiOrigin',
   'senderInstanceNumber',
   'senderSameNameNumber',
+  'metadata',
+  'moderationStatus',
+  'moderationMeta',
 ] as const;
 
 export function hashOpaqueId(input: string): string {
@@ -173,7 +176,11 @@ export function sanitizeMessageForAnonymousWire(
   if (typeof raw.audioDuration === 'number' && Number.isFinite(raw.audioDuration) && raw.audioDuration > 0) {
     sanitized.audioDuration = raw.audioDuration;
   }
-  const mediaUrls = sanitizeMediaUrls(raw.mediaUrls);
+  const isRestrictedMedia =
+    Boolean(raw.isRecalled) ||
+    raw.moderationStatus === 'blocked' ||
+    raw.moderationStatus === 'warning';
+  const mediaUrls = isRestrictedMedia ? undefined : sanitizeMediaUrls(raw.mediaUrls);
   if (mediaUrls) {
     sanitized.mediaUrls = mediaUrls;
   }

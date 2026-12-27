@@ -12,22 +12,17 @@ interface Props {
 export const PersonaEquipments: React.FC<Props> = ({ persona, isOwner, onUpdate }) => {
   const navigate = useNavigate();
   const [equippedDict, setEquippedDict] = useState<Record<string, any>>({});
-  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
     if (isOwner) {
-      setLoading(true);
       shopApi.getMyEquipped()
         .then((res) => {
           if (isMounted && res) {
             setEquippedDict(res);
           }
         })
-        .catch(() => {})
-        .finally(() => {
-          if (isMounted) setLoading(false);
-        });
+        .catch(() => {});
     }
     return () => { isMounted = false; };
   }, [isOwner, persona._id]);

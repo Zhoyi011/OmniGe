@@ -16,9 +16,9 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
-import { useI18n } from '../../i18n/I18nContext';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useLogout } from '../../contexts/LogoutContext';
+import { useI18n } from '../../i18n/i18nContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useLogout } from '../../contexts/logoutContext';
 import {
   DISCORD_COMMUNITY_INVITE_URL,
   DISCORD_COMMUNITY_NAME,

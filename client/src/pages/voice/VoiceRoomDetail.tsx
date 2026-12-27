@@ -6,6 +6,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Crown,
+  Disc3,
   Film,
   Gift,
   Heart,
@@ -15,8 +16,11 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  Music2,
   PhoneOff,
+  Play,
   RefreshCw,
+  Search,
   Send,
   Sliders,
   Sparkles,
@@ -26,7 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
@@ -56,14 +60,18 @@ import {
   MUSIC_CONTROL_MODE_LABELS,
   buildCloseWatchPartyPatch,
   buildPausedSharedMusic,
+  buildVoiceMusicCardMetadata,
   canUserRequestSong,
+  extractVoiceMusicCardTrack,
   resolveEffectiveMicMuted,
+  type VoiceMusicCardTrack,
 } from '../../utils/voiceRoomHelpers';
 import {
   MAX_ROOM_PERSONAS_PER_ACCOUNT,
   addOrKeepPersonaInRoom,
   canExitSingleVoicePersona,
   getAccountPersonasInRoom,
+  isRoomNotFoundOrClosedError,
   removeSinglePersonaFromRoom,
   resolveVoicePersonaSwitch,
   type ActivePersonaEntry,
@@ -71,6 +79,7 @@ import {
 } from '../../utils/musicPavilionHelpers';
 import { VoiceWatchParty } from '../../components/voice/VoiceWatchParty';
 import { VoiceMusicBar } from '../../components/voice/VoiceMusicBar';
+import MusicSearchModal, { type MusicResult } from '../../components/chat/MusicSearchModal';
 import {
   VoiceGiftModal,
   type VoiceGiftTarget,
@@ -116,6 +125,28 @@ const WATCH_MODE_LABELS: Record<WatchControlMode, string> = {
   host_admin_speaker: '房主、房管与麦上成员可点',
 };
 
+function buildSharedMusicStartPayload(
+  track: VoiceMusicCardTrack,
+  updatedBy?: { userId: string; personaName: string }
+): VoiceSharedMusicState {
+  return {
+    track: {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      coverUrl: track.coverUrl,
+      videoUrl: track.videoUrl,
+      platform: track.platform,
+      duration: track.duration,
+      durationSeconds: track.durationSeconds,
+    },
+    isPlaying: true,
+    baseTime: 0,
+    updatedAt: Date.now(),
+    updatedBy,
+  };
+}
+
 export const VoiceRoomDetail: React.FC = () => {
   const { roomId } = useParams<{ roomId: string }>();
   const navigate = useNavigate();
@@ -131,7 +162,9 @@ export const VoiceRoomDetail: React.FC = () => {
     registerActiveRoom,
     updateActiveRoomMeta,
     registerLeaveHandler,
+    registerMuteHandler,
     minimizeActiveRoom,
+    clearRoomForMemberLeave,
     notifyRoomClosed,
     isRoomMinimizing,
   } = useActiveRoom();
@@ -148,6 +181,7 @@ export const VoiceRoomDetail: React.FC = () => {
   const [isSwitchPersonaModalOpen, setIsSwitchPersonaModalOpen] = useState(false);
   const [isHostManualOpen, setIsHostManualOpen] = useState(false);
   const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
+  const [isMusicSearchOpen, setIsMusicSearchOpen] = useState(false);
   const [showSwitchNotification, setShowSwitchNotification] = useState<string | null>(null);
 
   // 同步观影面板显示与展开状态
@@ -465,10 +499,10 @@ export const VoiceRoomDetail: React.FC = () => {
   }, [addVoiceLog, roomId, userInfo]);
 
   const handleExitRoom = useCallback(
-    async (targetPath = '/voice-rooms', shouldNavigate = true) => {
+    async (targetPath = '/voice-rooms', shouldNavigate = true): Promise<boolean> => {
       if (isExitingRef.current) {
         if (shouldNavigate) navigate(targetPath, { replace: true });
-        return;
+        return false;
       }
       isExitingRef.current = true;
 
@@ -476,38 +510,79 @@ export const VoiceRoomDetail: React.FC = () => {
       const uid = userInfoIdRef.current;
       const amCreator = Boolean(currentRoom && uid && currentRoom.creatorId === uid);
 
-      await agoraService.destroy().catch(() => {});
-
-      if (roomId && currentRoom) {
-        roomClosedHandledRef.current = true;
-        emitVoiceRoomClosedEvent(roomId);
-        notifyRoomClosed(roomId, 'voice_room');
-        if (amCreator) {
-          await voiceRealtimeService
-            .performAction(roomId, currentRoom.creatorId, 'update_shared_music', {
-              sharedMusic: null,
-            })
-            .catch(() => {});
-          await voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
-          try {
-            await voiceApi.closeRoom(roomId);
-          } catch {
-            voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
+      try {
+        if (roomId && currentRoom) {
+          if (amCreator) {
+            await agoraService.destroy().catch(() => {});
+            await voiceRealtimeService
+              .performAction(roomId, currentRoom.creatorId, 'update_shared_music', {
+                sharedMusic: null,
+              })
+              .catch(() => {});
+            await voiceRealtimeService.broadcastRoomClosed(roomId).catch(() => {});
+            try {
+              await voiceApi.closeRoom(roomId);
+            } catch {
+              voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
+            }
+            roomClosedHandledRef.current = true;
+            voiceRealtimeService.unsubscribeRoom(roomId);
+            emitVoiceRoomClosedEvent(roomId);
+            notifyRoomClosed(roomId, 'voice_room');
+            toast.success('已退出，语音房已即刻销毁');
+          } else {
+            try {
+              await voiceRealtimeService.performMultiPersonaAction(
+                roomId,
+                currentRoom.creatorId,
+                'leave_account',
+                {}
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : '';
+              if (msg.includes('未知的多角色指令')) {
+                try {
+                  await voiceRealtimeService.performAction(
+                    roomId,
+                    currentRoom.creatorId,
+                    'leave_my_seats',
+                    {}
+                  );
+                } catch (fallbackErr) {
+                  if (!isRoomNotFoundOrClosedError(fallbackErr)) {
+                    isExitingRef.current = false;
+                    toast.error(
+                      fallbackErr instanceof Error ? fallbackErr.message : '退出语音房失败，请重试'
+                    );
+                    return false;
+                  }
+                }
+              } else if (!isRoomNotFoundOrClosedError(err)) {
+                isExitingRef.current = false;
+                toast.error(msg || '退出语音房失败，请重试');
+                return false;
+              }
+            }
+            roomClosedHandledRef.current = true;
+            await agoraService.destroy().catch(() => {});
+            voiceRealtimeService.unsubscribeRoom(roomId);
+            clearRoomForMemberLeave(roomId, 'voice_room');
           }
-          toast.success('已退出，语音房已即刻销毁');
         } else {
-          await voiceRealtimeService
-            .performAction(roomId, currentRoom.creatorId, 'leave_my_seats', {})
-            .catch(() => {});
+          await agoraService.destroy().catch(() => {});
         }
-        voiceRealtimeService.unsubscribeRoom(roomId);
-      }
 
-      if (shouldNavigate) {
-        navigate(targetPath, { replace: true });
+        if (shouldNavigate) {
+          navigate(targetPath, { replace: true });
+        }
+        return true;
+      } catch (err) {
+        isExitingRef.current = false;
+        toast.error(err instanceof Error ? err.message : '退出语音房失败，请重试');
+        return false;
       }
     },
-    [navigate, notifyRoomClosed, roomId]
+    [clearRoomForMemberLeave, navigate, notifyRoomClosed, roomId]
   );
 
   // 注册到全局 ActiveRoomContext，支持跨房切换确认、缩小浮窗与关闭清理
@@ -527,12 +602,12 @@ export const VoiceRoomDetail: React.FC = () => {
       isMinimized: false,
       isCreator: Boolean(userInfo?._id && room.creatorId === userInfo._id),
       personaCount: localJoinedPersonas.length || 1,
+      onlineCount: roomState?.members.length || 1,
+      canToggleMute: false,
     });
     return registerLeaveHandler(
       roomId,
-      async () => {
-        await handleExitRoom('/voice-rooms', false);
-      },
+      () => handleExitRoom('/voice-rooms', false),
       { persistOnMinimize: true }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -540,20 +615,42 @@ export const VoiceRoomDetail: React.FC = () => {
 
   useEffect(() => {
     if (!roomId || !roomState) return;
+    const uid = userInfo?._id?.toString() || '';
+    const activePersonaId = selectedPersona?._id || '';
+    const matchedRegular = roomState.seats.find(
+      (s) => s.userId === uid && (s.persona?._id === activePersonaId || !activePersonaId)
+    );
+    const matchedHost =
+      roomState.hostSeat?.userId === uid ? roomState.hostSeat : null;
+    const matchedIntimacy =
+      roomState.intimacySeat?.userId === uid ? roomState.intimacySeat : null;
+    const onSeat = Boolean(matchedRegular || matchedHost || matchedIntimacy);
+    const seatMuted = matchedRegular
+      ? Boolean(matchedRegular.muted || matchedRegular.isMutedByHost)
+      : matchedHost
+        ? Boolean(matchedHost.muted)
+        : matchedIntimacy
+          ? Boolean(matchedIntimacy.muted)
+          : true;
+
     updateActiveRoomMeta(roomId, {
       subtitle: roomState.sharedMusic?.isPlaying
         ? `听歌：${roomState.sharedMusic.track.title}`
-        : `${roomState.members.length} 人在房`,
+        : undefined,
       trackTitle: roomState.sharedMusic?.track?.title,
       trackArtist: roomState.sharedMusic?.track?.artist,
       coverUrl: roomState.sharedMusic?.track?.coverUrl || undefined,
       isPlaying: Boolean(roomState.sharedMusic?.isPlaying),
+      onlineCount: roomState.members.length,
+      isOnSeat: onSeat,
+      isMuted: seatMuted,
+      canToggleMute: onSeat,
       personaCount: Math.max(
         1,
-        getAccountPersonasInRoom(roomState.activePersonas || localJoinedPersonas, userInfo?._id || '').length
+        getAccountPersonasInRoom(roomState.activePersonas || localJoinedPersonas, uid).length
       ),
     });
-  }, [localJoinedPersonas, roomId, roomState, updateActiveRoomMeta, userInfo?._id]);
+  }, [localJoinedPersonas, roomId, roomState, selectedPersona?._id, updateActiveRoomMeta, userInfo?._id]);
 
   // 4. 仅在真正退出语音房详情页组件时清理物理麦克风、麦位，并在房主离开时即刻销毁房间（缩小时保留连接与浮窗）
   useEffect(() => {
@@ -565,18 +662,20 @@ export const VoiceRoomDetail: React.FC = () => {
       if (isMinimizingRef.current || (roomId && isRoomMinimizing(roomId))) {
         return;
       }
+      if (roomClosedHandledRef.current || isExitingRef.current) {
+        return;
+      }
       isExitingRef.current = true;
+      roomClosedHandledRef.current = true;
       joinVoiceStartedRef.current = false;
       const currentRoom = roomRef.current;
       const uid = userInfoIdRef.current;
       const amCreator = Boolean(currentRoom && uid && currentRoom.creatorId === uid);
 
-      emitVoiceRoomClosedEvent(roomId);
-      if (roomId) notifyRoomClosed(roomId, 'voice_room');
-
-      if (roomId && currentRoom && !roomClosedHandledRef.current) {
-        roomClosedHandledRef.current = true;
+      if (roomId && currentRoom) {
         if (amCreator) {
+          emitVoiceRoomClosedEvent(roomId);
+          notifyRoomClosed(roomId, 'voice_room');
           void voiceRealtimeService
             .performAction(roomId, currentRoom.creatorId, 'update_shared_music', {
               sharedMusic: null,
@@ -587,9 +686,14 @@ export const VoiceRoomDetail: React.FC = () => {
             voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
           });
         } else {
+          clearRoomForMemberLeave(roomId, 'voice_room');
           void voiceRealtimeService
-            .performAction(roomId, currentRoom.creatorId, 'leave_my_seats', {})
-            .catch(() => {});
+            .performMultiPersonaAction(roomId, currentRoom.creatorId, 'leave_account', {})
+            .catch(() =>
+              voiceRealtimeService
+                .performAction(roomId, currentRoom.creatorId, 'leave_my_seats', {})
+                .catch(() => {})
+            );
         }
       }
       if (roomId) {
@@ -597,7 +701,7 @@ export const VoiceRoomDetail: React.FC = () => {
       }
       void agoraService.destroy().catch(() => {});
     };
-  }, [isRoomMinimizing, notifyRoomClosed, roomId]);
+  }, [clearRoomForMemberLeave, isRoomMinimizing, notifyRoomClosed, roomId]);
 
   // 4a. 维护模式开启时立即通知、释放麦克风与音轨、断开 Agora 与 Realtime，并离开已销毁房间
   useEffect(() => {
@@ -673,6 +777,31 @@ export const VoiceRoomDetail: React.FC = () => {
             );
           }, 4200);
         },
+        onReconnect: () => {
+          if (roomClosedHandledRef.current || isExitingRef.current) return;
+          void voiceApi
+            .getRoomDetails(roomId)
+            .then((latest) => {
+              if (!latest || !latest.isActive) {
+                if (roomClosedHandledRef.current || isExitingRef.current) return;
+                roomClosedHandledRef.current = true;
+                isExitingRef.current = true;
+                emitVoiceRoomClosedEvent(roomId);
+                notifyRoomClosed(roomId, 'voice_room');
+                toast('房主已离开，语音房已销毁', { icon: '🚪' });
+                void agoraService.destroy().catch(() => {});
+                voiceRealtimeService.unsubscribeRoom(roomId);
+                if (locationPathRef.current === `/voice-room/${roomId}`) {
+                  navigate('/voice-rooms', { replace: true });
+                }
+                return;
+              }
+              setRoomState((prev) =>
+                normalizeVoiceRoomState(roomId, latest.creatorId, latest.state, prev?.members || [])
+              );
+            })
+            .catch(() => {});
+        },
       }
     );
 
@@ -680,6 +809,32 @@ export const VoiceRoomDetail: React.FC = () => {
       joinVoiceStartedRef.current = true;
       void joinVoice();
     }
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'hidden' || roomClosedHandledRef.current || isExitingRef.current) return;
+      void voiceApi
+        .getRoomDetails(roomId)
+        .then((latest) => {
+          if (!latest || !latest.isActive) {
+            if (roomClosedHandledRef.current || isExitingRef.current) return;
+            roomClosedHandledRef.current = true;
+            isExitingRef.current = true;
+            emitVoiceRoomClosedEvent(roomId);
+            notifyRoomClosed(roomId, 'voice_room');
+            toast('房主已离开，语音房已销毁', { icon: '🚪' });
+            void agoraService.destroy().catch(() => {});
+            voiceRealtimeService.unsubscribeRoom(roomId);
+            if (locationPathRef.current === `/voice-room/${roomId}`) {
+              navigate('/voice-rooms', { replace: true });
+            }
+            return;
+          }
+          setRoomState((prev) =>
+            normalizeVoiceRoomState(roomId, latest.creatorId, latest.state, prev?.members || [])
+          );
+        })
+        .catch(() => {});
+    };
 
     const handlePageHide = () => {
       isExitingRef.current = true;
@@ -693,20 +848,44 @@ export const VoiceRoomDetail: React.FC = () => {
         }
       } else {
         void voiceRealtimeService
-          .performAction(roomId, room.creatorId, 'leave_my_seats', {})
-          .catch(() => {});
+          .performMultiPersonaAction(roomId, room.creatorId, 'leave_account', {})
+          .catch(() =>
+            voiceRealtimeService
+              .performAction(roomId, room.creatorId, 'leave_my_seats', {})
+              .catch(() => {})
+          );
       }
     };
 
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('online', handleResumeSync);
+    window.addEventListener('pageshow', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
 
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('online', handleResumeSync);
+      window.removeEventListener('pageshow', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
       if (!isMinimizingRef.current && !(roomId && isRoomMinimizing(roomId))) {
         unsubscribe();
       }
     };
   }, [isRoomMinimizing, joinVoice, navigate, notifyRoomClosed, room, roomId, selectedPersona, toMemberPayload, userInfo]);
+
+  // iOS Safari / PWA 首次用户手势自动解锁 Agora 语音播放
+  useEffect(() => {
+    if (!autoplayBlocked) return undefined;
+    const unlock = () => {
+      void agoraService.resumeAudioPlayback();
+    };
+    window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+    window.addEventListener('touchend', unlock, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchend', unlock);
+    };
+  }, [autoplayBlocked]);
 
   // 5. 根据权威 roomState 同步本地物理麦克风发布与静音状态（单麦克风互斥）
   useEffect(() => {
@@ -1350,6 +1529,98 @@ export const VoiceRoomDetail: React.FC = () => {
     }
   };
 
+  const handleShareMusicCardToChat = async (item: MusicResult | VoiceMusicCardTrack) => {
+    if (!roomId || !userInfo || !selectedPersona) return;
+    const track: VoiceMusicCardTrack = {
+      id: item.id,
+      title: item.title,
+      artist: item.artist,
+      coverUrl: item.coverUrl || '',
+      videoUrl: item.videoUrl,
+      platform: item.platform,
+      duration: item.duration,
+      durationSeconds: item.durationSeconds,
+    };
+    setIsMusicSearchOpen(false);
+    try {
+      await voiceRealtimeService.sendMessage({
+        roomId,
+        userId: userInfo._id,
+        personaId: selectedPersona._id,
+        senderName: selectedPersona.displayName || selectedPersona.name,
+        senderAvatar: selectedPersona.avatar || DEFAULT_AVATAR_URL,
+        content: `分享了歌曲《${track.title}》`,
+        msgType: 'music_card',
+        metadata: buildVoiceMusicCardMetadata(track),
+      });
+      toast.success('已分享音乐卡片到公屏');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '分享音乐卡片失败');
+    }
+  };
+
+  const handlePlayMusicCardInRoom = async (track: VoiceMusicCardTrack) => {
+    if (!roomId || !room || !roomState) return;
+    const allowed = canUserRequestSong({
+      isCreator,
+      isAdmin,
+      mode: roomState.musicControlMode,
+    });
+    if (!allowed) {
+      toast.error(`当前房间仅限${MUSIC_CONTROL_MODE_LABELS[roomState.musicControlMode]}点歌播放`);
+      return;
+    }
+    try {
+      await handleUpdateSharedMusic(
+        buildSharedMusicStartPayload(
+          track,
+          userInfo
+            ? {
+                userId: userInfo._id,
+                personaName: selectedPersona?.displayName || selectedPersona?.name || '旅人',
+              }
+            : undefined
+        )
+      );
+      toast.success(`正在房间共享播放：${track.title}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '播放分享歌曲失败');
+    }
+  };
+
+  // 注册最小化悬浮卡片上的快捷静音/开麦控制
+  const handleToggleMuteRef = useRef(handleToggleMute);
+  useEffect(() => {
+    handleToggleMuteRef.current = handleToggleMute;
+  });
+
+  useEffect(() => {
+    if (!roomId) return undefined;
+    return registerMuteHandler(
+      roomId,
+      async () => {
+        const curState = roomStateRef.current;
+        const uid = userInfoIdRef.current || '';
+        if (!curState || !uid) return;
+        const regSeat = curState.seats.find((s) => s.userId === uid);
+        if (regSeat) {
+          await handleToggleMuteRef.current(regSeat.index, regSeat.muted);
+          return;
+        }
+        if (curState.hostSeat?.userId === uid) {
+          await handleToggleMuteRef.current(-1, curState.hostSeat.muted);
+          return;
+        }
+        if (curState.intimacySeat?.userId === uid) {
+          await handleToggleMuteRef.current('intimacy', curState.intimacySeat.muted);
+          return;
+        }
+        toast('当前未上麦，请回到房间上麦后开麦');
+      },
+      { persistOnMinimize: true }
+    );
+  }, [registerMuteHandler, roomId]);
+
   // 12. 切换麦克风硬件设备
   const handleSelectMicDevice = async (deviceId: string) => {
     setSelectedMicId(deviceId);
@@ -1403,57 +1674,142 @@ export const VoiceRoomDetail: React.FC = () => {
   // 聊天列表组件片段（桌面右侧栏和手机 Tab 共用）
   const renderChatFeed = () => (
     <div className="flex-1 min-h-0 flex flex-col w-full">
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 sm:px-3.5 py-3 space-y-2.5 w-full">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-2 sm:px-3.5 py-3 space-y-2.5 w-full">
         {chatMessages.length === 0 ? (
           <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500">
             <MessageSquare className="w-6 h-6 mb-1.5 text-sky-400/70" />
-            <p>暂无公屏发言，打个招呼开启连麦吧～</p>
+            <p>暂无公屏发言，打个招呼或分享一首歌吧～</p>
           </div>
         ) : (
-          chatMessages.map((msg) => (
-            <div key={msg.id} className="text-xs leading-relaxed">
-              {msg.msgType === 'system' ? (
-                <div className="px-2.5 py-1.5 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/50 text-sky-700 dark:text-sky-300">
-                  {msg.content}
-                </div>
-              ) : msg.msgType === 'gift' ? (
-                <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/50 text-amber-700 dark:text-amber-300 font-medium">
-                  🎁 {msg.content}
-                </div>
-              ) : (
-                <div className="flex items-start gap-2">
-                  <img
-                    src={msg.senderAvatar || DEFAULT_AVATAR_URL}
-                    alt={msg.sender}
-                    className="w-6 h-6 aspect-square rounded-full object-cover shrink-0 mt-0.5 border border-sky-100 dark:border-slate-700"
-                  />
-                  <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm bg-slate-50 dark:bg-slate-800/90 border border-slate-100 dark:border-slate-700/70 px-3 py-1.5">
-                    <span className="font-semibold text-sky-600 dark:text-sky-400 mr-1.5">
-                      {msg.sender}:
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200 break-words">
-                      {msg.content}
-                    </span>
+          chatMessages.map((msg) => {
+            const cardTrack =
+              msg.msgType === 'music_card' ? extractVoiceMusicCardTrack(msg.metadata) : null;
+            const isCardPlaying = Boolean(
+              cardTrack &&
+                roomState.sharedMusic?.isPlaying &&
+                roomState.sharedMusic.track.videoUrl === cardTrack.videoUrl
+            );
+            return (
+              <div key={msg.id} className="text-xs leading-relaxed">
+                {msg.msgType === 'system' ? (
+                  <div className="px-2.5 py-1.5 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/50 text-sky-700 dark:text-sky-300">
+                    {msg.content}
                   </div>
-                </div>
-              )}
-            </div>
-          ))
+                ) : msg.msgType === 'gift' ? (
+                  <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/50 text-amber-700 dark:text-amber-300 font-medium">
+                    🎁 {msg.content}
+                  </div>
+                ) : msg.msgType === 'music_card' && cardTrack ? (
+                  <div className="flex items-start gap-2">
+                    <img
+                      src={msg.senderAvatar || DEFAULT_AVATAR_URL}
+                      alt={msg.sender}
+                      className="w-6 h-6 aspect-square rounded-full object-cover shrink-0 mt-0.5 border border-sky-100 dark:border-slate-700"
+                    />
+                    <div className="min-w-0 flex-1 max-w-[290px] rounded-2xl bg-white dark:bg-slate-800/95 border border-sky-200/80 dark:border-sky-800/60 overflow-hidden shadow-sm">
+                      <div className="px-2.5 pt-2 text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                        {msg.sender} 分享了歌曲
+                      </div>
+                      <div className="p-2.5 flex items-center gap-2.5">
+                        {cardTrack.coverUrl ? (
+                          <img
+                            src={cardTrack.coverUrl}
+                            alt={cardTrack.title}
+                            referrerPolicy="no-referrer"
+                            className="w-11 h-11 rounded-xl object-cover shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/60 flex items-center justify-center shrink-0">
+                            <Disc3 className={`w-5 h-5 text-sky-500 ${isCardPlaying ? 'animate-[spin_6s_linear_infinite]' : ''}`} />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {cardTrack.title}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {cardTrack.artist}
+                            {cardTrack.duration ? ` · ${cardTrack.duration}` : ''}
+                            {isCardPlaying ? ' · 播放中' : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handlePlayMusicCardInRoom(cardTrack)}
+                        className="w-full min-h-[38px] border-t border-sky-100 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/40 hover:bg-sky-100/80 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{isCardPlaying ? '重新同步播放' : '在房间播放'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-2">
+                    <img
+                      src={msg.senderAvatar || DEFAULT_AVATAR_URL}
+                      alt={msg.sender}
+                      className="w-6 h-6 aspect-square rounded-full object-cover shrink-0 mt-0.5 border border-sky-100 dark:border-slate-700"
+                    />
+                    <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm bg-slate-50 dark:bg-slate-800/90 border border-slate-100 dark:border-slate-700/70 px-3 py-1.5">
+                      <span className="font-semibold text-sky-600 dark:text-sky-400 mr-1.5">
+                        {msg.sender}:
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-200 break-words">
+                        {msg.content}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
         <div ref={messagesEndRef} />
       </div>
 
       <form
         onSubmit={handleSendTextMessage}
-        className="shrink-0 p-2.5 sm:p-3 border-t border-sky-100 dark:border-slate-800 bg-white/95 dark:bg-slate-900 flex items-center gap-2"
+        className="shrink-0 p-2.5 sm:p-3 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] border-t border-sky-100 dark:border-slate-800 bg-white/95 dark:bg-slate-900 flex items-center gap-2"
       >
+        <button
+          type="button"
+          onClick={() => setIsMusicSearchOpen(true)}
+          className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 cursor-pointer"
+          title="搜歌并分享音乐卡片到公屏"
+          aria-label="搜歌并分享音乐卡片到公屏"
+        >
+          <Search className="w-4 h-4" />
+        </button>
+        {roomState.sharedMusic?.track && (
+          <button
+            type="button"
+            onClick={() =>
+              void handleShareMusicCardToChat({
+                id: roomState.sharedMusic!.track.id || roomState.sharedMusic!.track.videoUrl,
+                title: roomState.sharedMusic!.track.title,
+                artist: roomState.sharedMusic!.track.artist,
+                coverUrl: roomState.sharedMusic!.track.coverUrl,
+                videoUrl: roomState.sharedMusic!.track.videoUrl,
+                platform: roomState.sharedMusic!.track.platform,
+                duration: roomState.sharedMusic!.track.duration,
+                durationSeconds: roomState.sharedMusic!.track.durationSeconds,
+              })
+            }
+            className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] rounded-xl bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 dark:hover:bg-cyan-900/50 text-cyan-700 dark:text-cyan-300 flex items-center justify-center shrink-0 cursor-pointer"
+            title="分享当前房间音乐到公屏"
+            aria-label="分享当前房间音乐到公屏"
+          >
+            <Music2 className="w-4 h-4" />
+          </button>
+        )}
         <input
           type="text"
           value={chatInput}
           onChange={(e) => setChatInput(e.target.value)}
           maxLength={300}
           placeholder={`以「${selectedPersona?.displayName || selectedPersona?.name || '旅人'}」发言...`}
-          className="flex-1 min-w-0 h-10 sm:h-9 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
+          className="flex-1 min-w-0 h-10 sm:h-9 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
         />
         <button
           type="submit"
@@ -1584,12 +1940,15 @@ export const VoiceRoomDetail: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             <SmartBackButton
               fallback="/voice-rooms"
-              onClick={() => void handleExitRoom('/voice-rooms')}
+              onClick={() => {
+                isMinimizingRef.current = true;
+                minimizeActiveRoom('/voice-rooms');
+              }}
               variant="glass"
               className="!rounded-xl !bg-sky-50 dark:!bg-slate-800 !border-sky-100 dark:!border-slate-700 hover:!bg-sky-100 min-w-[40px] min-h-[40px]"
               iconClassName="w-5 h-5 text-slate-600 dark:text-slate-300"
-              title={isCreator ? '退出并销毁语音房' : '返回语音房大厅'}
-              ariaLabel={isCreator ? '退出并销毁语音房' : '返回语音房大厅'}
+              title="缩小返回语音房大厅（保持连麦在线）"
+              ariaLabel="缩小返回语音房大厅"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -1684,7 +2043,7 @@ export const VoiceRoomDetail: React.FC = () => {
       {/* 主体：桌面双栏 / 手机平板单栏自适应 */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row max-w-7xl w-full mx-auto overflow-hidden">
         {/* 左侧主舞台区 */}
-        <section className="lg:flex-1 min-w-0 max-h-[54dvh] lg:max-h-none overflow-y-auto px-3 sm:px-5 lg:px-6 py-3 sm:py-4 space-y-3 sm:space-y-4 shrink-0 lg:shrink">
+        <section className="lg:flex-1 min-w-0 max-h-[54dvh] lg:max-h-none overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-3 sm:px-5 lg:px-6 py-3 sm:py-4 space-y-3 sm:space-y-4 shrink-0 lg:shrink">
           {/* 同步观影模块 */}
           {isWatchPanelOpen && (
             <VoiceWatchParty
@@ -2609,6 +2968,12 @@ export const VoiceRoomDetail: React.FC = () => {
           </div>
         </div>
       )}
+
+      <MusicSearchModal
+        isOpen={isMusicSearchOpen}
+        onClose={() => setIsMusicSearchOpen(false)}
+        onSelect={(item) => void handleShareMusicCardToChat(item)}
+      />
     </div>
   );
 };

@@ -1,7 +1,7 @@
 //client/src/components/common/ConnectionStatus.tsx
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useAFK } from '../../contexts/AFKContext';
+import { useAFK } from '../../contexts/afkContextShared';
 
 interface ConnectionStatusProps {
   className?: string;

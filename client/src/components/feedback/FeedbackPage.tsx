@@ -82,11 +82,18 @@ export const FeedbackPage: React.FC = () => {
 
   // Handle Tab changes
   useEffect(() => {
-    if (activeTab === 'history') {
-      loadMyHistory();
-    } else if (activeTab === 'admin' && hasAdminAccess) {
-      loadAllFeedbacks();
-    }
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (activeTab === 'history') {
+        void loadMyHistory();
+      } else if (activeTab === 'admin' && hasAdminAccess) {
+        void loadAllFeedbacks();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [activeTab, loadMyHistory, loadAllFeedbacks, hasAdminAccess]);
 
   // Submit form

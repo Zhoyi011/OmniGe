@@ -35,6 +35,10 @@ export interface ActiveRoomSession {
   isMinimized: boolean;
   isCreator?: boolean;
   personaCount?: number;
+  onlineCount?: number;
+  isOnSeat?: boolean;
+  isMuted?: boolean;
+  canToggleMute?: boolean;
 }
 
 interface SwitchConfirmState {
@@ -51,15 +55,22 @@ interface ActiveRoomContextValue {
   updateActiveRoomMeta: (roomId: string, patch: Partial<ActiveRoomSession>) => void;
   registerLeaveHandler: (
     roomId: string,
+    handler: () => Promise<boolean | void> | boolean | void,
+    options?: { persistOnMinimize?: boolean }
+  ) => () => void;
+  registerMuteHandler: (
+    roomId: string,
     handler: () => Promise<void> | void,
     options?: { persistOnMinimize?: boolean }
   ) => () => void;
+  toggleActiveRoomMute: () => Promise<void>;
   isRoomMinimizing: (roomId: string) => boolean;
   minimizeActiveRoom: (fallbackPath?: string) => void;
   expandActiveRoom: () => void;
   clearActiveRoom: (roomId?: string) => void;
+  clearRoomForMemberLeave: (roomId: string, roomType: PavilionRoomType) => void;
   notifyRoomClosed: (roomId: string, roomType?: PavilionRoomType) => void;
-  leaveActiveRoom: () => Promise<void>;
+  leaveActiveRoom: () => Promise<boolean>;
   requestEnterRoom: (
     target: { type: PavilionRoomType; roomId: string; roomName: string },
     onProceed: () => void
@@ -76,7 +87,8 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const activeRoomRef = useRef<ActiveRoomSession | null>(null);
   const minimizingRoomIdRef = useRef<string | null>(null);
-  const leaveHandlersRef = useRef<Map<string, () => Promise<void> | void>>(new Map());
+  const leaveHandlersRef = useRef<Map<string, () => Promise<boolean | void> | boolean | void>>(new Map());
+  const muteHandlersRef = useRef<Map<string, () => Promise<void> | void>>(new Map());
 
   useEffect(() => {
     activeRoomRef.current = activeRoom;
@@ -85,7 +97,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const registerLeaveHandler = useCallback(
     (
       roomId: string,
-      handler: () => Promise<void> | void,
+      handler: () => Promise<boolean | void> | boolean | void,
       options?: { persistOnMinimize?: boolean }
     ) => {
       leaveHandlersRef.current.set(roomId, handler);
@@ -100,6 +112,40 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     },
     []
   );
+
+  const registerMuteHandler = useCallback(
+    (
+      roomId: string,
+      handler: () => Promise<void> | void,
+      options?: { persistOnMinimize?: boolean }
+    ) => {
+      muteHandlersRef.current.set(roomId, handler);
+      return () => {
+        if (options?.persistOnMinimize && minimizingRoomIdRef.current === roomId) {
+          return;
+        }
+        if (muteHandlersRef.current.get(roomId) === handler) {
+          muteHandlersRef.current.delete(roomId);
+        }
+      };
+    },
+    []
+  );
+
+  const toggleActiveRoomMute = useCallback(async () => {
+    const current = activeRoomRef.current;
+    if (!current) return;
+    const handler = muteHandlersRef.current.get(current.roomId);
+    if (!handler) {
+      toast('请在房间内操作麦克风或音频', { duration: 2000 });
+      return;
+    }
+    try {
+      await Promise.resolve(handler());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '切换静音状态失败');
+    }
+  }, []);
 
   const isRoomMinimizing = useCallback((roomId: string) => {
     return minimizingRoomIdRef.current === roomId;
@@ -157,8 +203,10 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
     if (roomId) {
       leaveHandlersRef.current.delete(roomId);
+      muteHandlersRef.current.delete(roomId);
     } else {
       leaveHandlersRef.current.clear();
+      muteHandlersRef.current.clear();
     }
     if (!current) return;
     if (roomId && current.roomId !== roomId) return;
@@ -169,6 +217,20 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     activeRoomRef.current = null;
     setActiveRoom(null);
   }, []);
+
+  const clearRoomForMemberLeave = useCallback(
+    (roomId: string, roomType: PavilionRoomType) => {
+      const roomRoute = getRoomRoute(roomType, roomId);
+      removePathsFromHistory((p) => p === roomRoute);
+      clearActiveRoom(roomId);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('omnige:room-member-left', { detail: { roomId, roomType } })
+        );
+      }
+    },
+    [clearActiveRoom]
+  );
 
   const notifyRoomClosed = useCallback(
     (roomId: string, roomType?: PavilionRoomType) => {
@@ -244,16 +306,29 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     navigate(roomRoute);
   }, [navigate]);
 
-  const leaveActiveRoom = useCallback(async () => {
+  const leaveActiveRoom = useCallback(async (): Promise<boolean> => {
     const current = activeRoomRef.current;
-    if (!current) return;
-    minimizingRoomIdRef.current = null;
+    if (!current) return true;
     const handler = leaveHandlersRef.current.get(current.roomId);
     if (handler) {
-      await Promise.resolve(handler()).catch(() => {});
+      try {
+        const res = await Promise.resolve(handler());
+        if (res === false) {
+          return false;
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '退出房间失败，请重试');
+        return false;
+      }
     }
-    notifyRoomClosed(current.roomId, current.type);
-  }, [notifyRoomClosed]);
+    minimizingRoomIdRef.current = null;
+    if (current.isCreator) {
+      notifyRoomClosed(current.roomId, current.type);
+    } else {
+      clearRoomForMemberLeave(current.roomId, current.type);
+    }
+    return true;
+  }, [clearRoomForMemberLeave, notifyRoomClosed]);
 
   const requestEnterRoom = useCallback(
     (
@@ -296,19 +371,31 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const { currentRoom: oldRoom, targetRoom, onProceed } = switchConfirm;
     try {
       setSwitching(true);
-      minimizingRoomIdRef.current = null;
       const handler = leaveHandlersRef.current.get(oldRoom.roomId);
       if (handler) {
-        await Promise.resolve(handler()).catch(() => {});
+        try {
+          const res = await Promise.resolve(handler());
+          if (res === false) {
+            return;
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : '退出原房间失败，请重试');
+          return;
+        }
       }
-      notifyRoomClosed(oldRoom.roomId, oldRoom.type);
+      minimizingRoomIdRef.current = null;
+      if (oldRoom.isCreator) {
+        notifyRoomClosed(oldRoom.roomId, oldRoom.type);
+      } else {
+        clearRoomForMemberLeave(oldRoom.roomId, oldRoom.type);
+      }
       setSwitchConfirm(null);
       clearRoomClosedPath(getRoomRoute(targetRoom.type, targetRoom.roomId));
       onProceed();
     } finally {
       setSwitching(false);
     }
-  }, [notifyRoomClosed, switchConfirm, switching]);
+  }, [clearRoomForMemberLeave, notifyRoomClosed, switchConfirm, switching]);
 
   // 维护模式开启时强制释放所有活跃语音房与乐音房（包括处于缩小悬浮状态的房间）
   useEffect(() => {
@@ -358,10 +445,13 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         registerActiveRoom,
         updateActiveRoomMeta,
         registerLeaveHandler,
+        registerMuteHandler,
+        toggleActiveRoomMute,
         isRoomMinimizing,
         minimizeActiveRoom,
         expandActiveRoom,
         clearActiveRoom,
+        clearRoomForMemberLeave,
         notifyRoomClosed,
         leaveActiveRoom,
         requestEnterRoom,

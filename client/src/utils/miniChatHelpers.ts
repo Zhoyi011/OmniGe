@@ -12,6 +12,7 @@ import {
   isRedPacketMessage,
 } from '../components/chat/chatHomeHelpers';
 import { parseCodeBundleContent } from './codeSandboxHelpers';
+import { applyRoomWordFilter } from './bannedWordFilter';
 
 export type MiniMessageKind =
   | 'recalled'
@@ -262,7 +263,8 @@ function formatRoomPreview(room: Room): { preview: string; senderPrefix?: string
   if (last.isRecalled) {
     return { preview: '撤回了一条消息' };
   }
-  const content = formatStructuredMiniPreview(String(last.content || '')) || '[消息]';
+  const rawContent = formatStructuredMiniPreview(String(last.content || '')) || '[消息]';
+  const content = applyRoomWordFilter(rawContent, room.bannedWords);
   const senderPrefix = sanitizeMiniSenderLabel(last.senderName, '');
   return {
     preview: content,

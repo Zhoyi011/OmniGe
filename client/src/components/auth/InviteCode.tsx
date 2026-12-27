@@ -3,6 +3,15 @@ import { useNavigate } from 'react-router-dom';
 import { inviteApi } from '../../services/inviteApi';
 import SmartBackButton from '../common/SmartBackButton';
 
+const STAR_PARTICLES = Array.from({ length: 15 }, (_, index) => ({
+  id: index,
+  left: `${((index * 37 + 13) % 100)}%`,
+  top: `${((index * 53 + 29) % 100)}%`,
+  animationDelay: `${((index * 17) % 30) / 10}s`,
+  animationDuration: `${2 + ((index * 13) % 30) / 10}s`,
+  opacity: 0.2 + ((index * 11) % 30) / 100,
+}));
+
 const InviteCode = () => {
   const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState('');
@@ -59,7 +68,7 @@ const InviteCode = () => {
     return (
       <div className="min-h-[100dvh] bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-800 flex items-center justify-center">
         <div className="text-center animate-in fade-in duration-500">
-          <img src="/icons/favicon.svg" alt="万物阁" className="w-20 h-20 mx-auto mb-4 animate-pulse" />
+          <img src="/icons/favicon.png" alt="万物阁" className="w-20 h-20 mx-auto mb-4 animate-pulse" />
           <p className="text-white/60 text-lg">检查权限中...</p>
         </div>
       </div>
@@ -75,16 +84,16 @@ const InviteCode = () => {
       
       {/* 星星粒子 */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        {[...Array(15)].map((_, i) => (
+        {STAR_PARTICLES.map((star) => (
           <div
-            key={i}
+            key={star.id}
             className="absolute w-1 h-1 bg-white rounded-full animate-twinkle"
             style={{
-              left: `${Math.random() * 100}%`,
-              top: `${Math.random() * 100}%`,
-              animationDelay: `${Math.random() * 3}s`,
-              animationDuration: `${2 + Math.random() * 3}s`,
-              opacity: 0.2 + Math.random() * 0.3,
+              left: star.left,
+              top: star.top,
+              animationDelay: star.animationDelay,
+              animationDuration: star.animationDuration,
+              opacity: star.opacity,
             }}
           />
         ))}

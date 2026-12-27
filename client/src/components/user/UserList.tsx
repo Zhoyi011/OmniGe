@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { adminApi, type User } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 
 interface Props {
   onSelectUser?: (user: User) => void;
@@ -13,22 +13,32 @@ const UserList: React.FC<Props> = ({ onSelectUser }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const { userInfo } = useAppData();
 
-  useEffect(() => {
-    loadUsers();
-  }, []);
+  const userEmail = userInfo?.email;
 
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
     try {
       setLoading(true);
       const data = await adminApi.getUsers();
-      const filtered = userInfo?.email ? data.filter(u => u.email !== userInfo.email) : data;
+      const filtered = userEmail ? data.filter(u => u.email !== userEmail) : data;
       setUsers(filtered);
     } catch (error) {
       console.error('加载用户列表失败:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, [userEmail]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadUsers();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadUsers]);
 
   const filteredUsers = users.filter(user =>
     user.username.toLowerCase().includes(searchTerm.toLowerCase()) ||

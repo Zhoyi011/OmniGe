@@ -55,13 +55,6 @@ export const RedPacketModal: React.FC<RedPacketModalProps> = ({
     ? totalAmount % count 
     : 0;
 
-  // 加载好友列表（用于个人红包）
-  useEffect(() => {
-    if (isOpen && packetType === 'personal') {
-      loadFriends();
-    }
-  }, [isOpen, packetType]);
-
   const loadFriends = async () => {
     setLoadingFriends(true);
     try {
@@ -73,6 +66,20 @@ export const RedPacketModal: React.FC<RedPacketModalProps> = ({
       setLoadingFriends(false);
     }
   };
+
+  // 加载好友列表（用于个人红包）
+  useEffect(() => {
+    if (!isOpen || packetType !== 'personal') return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadFriends();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, packetType]);
 
   const handleSend = async () => {
     if (totalAmount < 1) {

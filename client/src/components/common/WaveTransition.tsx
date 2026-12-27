@@ -1,21 +1,7 @@
 // client/src/components/common/WaveTransition.tsx
-import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-
-interface WaveTransitionContextType {
-  triggerWave: (onPeak?: () => void | Promise<void>, message?: string, subtext?: string) => void;
-  isWaveActive: boolean;
-}
-
-const WaveTransitionContext = createContext<WaveTransitionContextType | undefined>(undefined);
-
-export const useWaveTransition = () => {
-  const context = useContext(WaveTransitionContext);
-  if (!context) {
-    throw new Error('useWaveTransition must be used within a WaveTransitionProvider');
-  }
-  return context;
-};
+import { WaveTransitionContext } from './waveTransitionContext';
 
 export const WaveTransitionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isActive, setIsActive] = useState(false);
@@ -157,7 +143,7 @@ export const WaveTransitionProvider: React.FC<{ children: React.ReactNode }> = (
                 <div className="relative mb-4">
                   <div className="absolute inset-0 rounded-3xl bg-gradient-to-r from-cyan-400 via-teal-400 to-purple-500 blur-xl opacity-80 animate-pulse" />
                   <div className="relative w-16 h-16 sm:w-20 sm:h-20 bg-white/15 rounded-2xl border border-white/30 backdrop-blur-md flex items-center justify-center p-3 shadow-2xl">
-                    <img src="/icons/favicon.svg" alt="万物阁" className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-md animate-bounce" />
+                    <img src="/icons/favicon.png" alt="万物阁" className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-md animate-bounce" />
                   </div>
                 </div>
 

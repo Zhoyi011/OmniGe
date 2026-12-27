@@ -2,8 +2,6 @@
 // 全量接入 Supabase Auth + PostgreSQL + Realtime 的核心全局数据中心（无 Mock 回退）
 
 import React, {
-  createContext,
-  useContext,
   useState,
   useCallback,
   useMemo,
@@ -54,166 +52,32 @@ import {
 } from '../utils/mentionHelper';
 import { APP_RESUME_EVENT } from '../services/authLifecycleService';
 import { emitRealtimeMailToast } from '../utils/mailboxToast';
+import { hasValidSessionAccessToken } from '../utils/friendRelationshipHelpers';
 
-export type { Room, Persona, User, Message };
+import {
+  AppDataContext,
+  type AppData,
+  type AppDataContextType,
+  type Friend,
+  type FriendRequest,
+  type Notification,
+  type Transaction,
+} from './appDataContextShared';
 
-export interface FriendRequest {
-  _id?: string;
-  id?: string;
-  fromPersona?: any;
-  fromPersonaId?: any;
-  toPersonaId?: any;
-  status?: string;
-  message?: string;
-  createdAt?: string;
-  [key: string]: any;
-}
+export type {
+  Room,
+  Persona,
+  User,
+  Message,
+  FriendRequest,
+  Friend,
+  Notification,
+  Transaction,
+  AppData,
+  AppDataContextType,
+};
 
-export interface Friend {
-  _id?: string;
-  id?: string;
-  friend?: any;
-  friendPersonaId?: any;
-  personaId?: any;
-  status?: string;
-  createdAt?: string;
-  [key: string]: any;
-}
-
-export interface Notification {
-  _id: string;
-  type: string;
-  title?: string;
-  message: string;
-  content?: string;
-  read: boolean;
-  createdAt: string;
-  metadata?: Record<string, unknown>;
-  [key: string]: any;
-}
-
-export interface Transaction {
-  _id: string;
-  type: string;
-  amount: number;
-  description: string;
-  createdAt: string;
-  [key: string]: any;
-}
-
-export interface AppData {
-  userInfo: User | null;
-  authSession: Session | null;
-  isAuthenticated: boolean;
-  diamonds: number;
-  paidDiamonds: number;
-  freeDiamonds: number;
-  userStats: any;
-  personas: Persona[];
-  currentPersona: Persona | null;
-  activePersonaId: string | null;
-  rooms: Room[];
-  pendingRooms: Room[];
-  unreadTotal: number;
-  friends: Friend[];
-  friendRequests: FriendRequest[];
-  friendRequestCount: number;
-  transactions: Transaction[];
-  redeemHistory: any[];
-  walletStats: any;
-  notifications: Notification[];
-  unreadNotificationCount: number;
-  isLoading: boolean;
-  isInitialized: boolean;
-  lastUpdated: Date;
-  isOnline: boolean;
-}
-
-export interface AppDataContextType extends AppData {
-  refreshAll: () => Promise<void>;
-  refreshRooms: (uidOverride?: string) => Promise<void>;
-  refreshFriends: () => Promise<void>;
-  refreshPersonas: () => Promise<void>;
-  refreshWallet: () => Promise<void>;
-  refreshNotifications: () => Promise<void>;
-  refreshUserInfo: () => Promise<void>;
-  refreshQuickSync: () => Promise<any>;
-  switchPersona: (persona: Persona) => Promise<boolean>;
-  setRooms: React.Dispatch<React.SetStateAction<Room[]>>;
-  setPendingRooms: React.Dispatch<React.SetStateAction<Room[]>>;
-  setUnreadTotal: React.Dispatch<React.SetStateAction<number>>;
-  setFriendRequests: React.Dispatch<React.SetStateAction<FriendRequest[]>>;
-  setCurrentPersona: React.Dispatch<React.SetStateAction<Persona | null>>;
-  setPersonas: React.Dispatch<React.SetStateAction<Persona[]>>;
-  markNotificationRead: (id: string) => Promise<void>;
-  markAllNotificationsRead: () => Promise<void>;
-  deleteNotification: (id: string) => Promise<void>;
-  deleteReadNotifications: () => Promise<void>;
-  deleteAllNotifications: () => Promise<void>;
-  addNotification: (notification: Notification) => void;
-  pausePolling: () => void;
-  resumePolling: () => void;
-}
-
-const noopAsync = async () => {};
 const noop = () => {};
-
-const FALLBACK_APP_DATA: AppDataContextType = {
-  userInfo: null,
-  authSession: null,
-  isAuthenticated: false,
-  diamonds: 0,
-  paidDiamonds: 0,
-  freeDiamonds: 0,
-  userStats: null,
-  personas: [],
-  currentPersona: null,
-  activePersonaId: null,
-  rooms: [],
-  pendingRooms: [],
-  unreadTotal: 0,
-  friends: [],
-  friendRequests: [],
-  friendRequestCount: 0,
-  transactions: [],
-  redeemHistory: [],
-  walletStats: null,
-  notifications: [],
-  unreadNotificationCount: 0,
-  isLoading: false,
-  isInitialized: false,
-  lastUpdated: new Date(),
-  isOnline: true,
-  refreshAll: noopAsync,
-  refreshRooms: noopAsync,
-  refreshFriends: noopAsync,
-  refreshPersonas: noopAsync,
-  refreshWallet: noopAsync,
-  refreshNotifications: noopAsync,
-  refreshUserInfo: noopAsync,
-  refreshQuickSync: noopAsync,
-  switchPersona: async () => false,
-  setRooms: noop as any,
-  setPendingRooms: noop as any,
-  setUnreadTotal: noop as any,
-  setFriendRequests: noop as any,
-  setCurrentPersona: noop as any,
-  setPersonas: noop as any,
-  markNotificationRead: noop,
-  markAllNotificationsRead: noop,
-  deleteNotification: noopAsync,
-  deleteReadNotifications: noopAsync,
-  deleteAllNotifications: noopAsync,
-  addNotification: noop,
-  pausePolling: noop,
-  resumePolling: noop,
-};
-
-const AppDataContext = createContext<AppDataContextType>(FALLBACK_APP_DATA);
-
-export const useAppData = (): AppDataContextType => {
-  return useContext(AppDataContext) || FALLBACK_APP_DATA;
-};
 
 function createInitialBootstrapState() {
   if (!isSupabaseConfigured) {
@@ -679,25 +543,33 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
   );
 
   const refreshFriends = useCallback(async () => {
-    if (!isSupabaseConfigured || !authSession?.user?.id) {
+    if (!isSupabaseConfigured || !authSession?.user?.id || !authSession?.access_token) {
       setFriends([]);
       setFriendRequests([]);
       return;
     }
-    const [fRes, rRes] = await Promise.all([friendApi.getFriends(), friendApi.getRequests()]);
-    setFriends((fRes.data || []) as Friend[]);
-    setFriendRequests((rRes.data || []) as FriendRequest[]);
-  }, [authSession?.user?.id]);
+    try {
+      const [fRes, rRes] = await Promise.all([friendApi.getFriends(), friendApi.getRequests()]);
+      setFriends((fRes.data || []) as Friend[]);
+      setFriendRequests((rRes.data || []) as FriendRequest[]);
+    } catch (err) {
+      console.warn(
+        '[AppDataContext] refreshFriends skipped/failed:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }, [authSession?.user?.id, authSession?.access_token]);
 
+  const refreshWalletAuthUserId = authSession?.user?.id;
   const refreshWallet = useCallback(async () => {
-    if (!isSupabaseConfigured || !authSession?.user?.id) {
+    if (!isSupabaseConfigured || !refreshWalletAuthUserId) {
       setTransactions([]);
       return;
     }
     const { data } = await supabase
       .from('transactions')
       .select('id,type,amount,currency,balance_after,description,created_at')
-      .eq('user_id', authSession.user.id)
+      .eq('user_id', refreshWalletAuthUserId)
       .order('created_at', { ascending: false })
       .limit(50);
 
@@ -712,7 +584,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         createdAt: String(row.created_at),
       }))
     );
-  }, [authSession?.user?.id]);
+  }, [refreshWalletAuthUserId]);
 
   const refreshNotifications = useCallback(async () => {
     const uid = authSession?.user?.id || currentUserIdRef.current;
@@ -767,13 +639,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const syncUserFromSession = useCallback(
     async (session: Session | null, options?: { forceFullSync?: boolean }) => {
-      const nextKey = session?.user
-        ? `${session.user.id}:${session.access_token}`
+      const validSession = hasValidSessionAccessToken(session) ? session : null;
+      const nextKey = validSession?.user
+        ? `${validSession.user.id}:${validSession.access_token}`
         : 'signed-out';
       lastSessionKeyRef.current = nextKey;
-      currentUserIdRef.current = session?.user?.id || null;
-      setAuthSession(session);
-      if (!session?.user) {
+      currentUserIdRef.current = validSession?.user?.id || null;
+      setAuthSession(validSession);
+      if (!validSession?.user) {
         lastSyncedUserIdRef.current = '';
         userInfoRef.current = null;
         myPersonaIdsRef.current = new Set();
@@ -796,8 +669,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return;
       }
 
-      const uid = session.user.id;
-      socketService.connect(session.access_token, uid);
+      const uid = validSession.user.id;
+      socketService.connect(validSession.access_token, uid);
 
       // 同一账号的令牌续期或窗口切回仅做后台静默同步，不重置或阻塞当前界面
       const isAlreadyCloudSynced =
@@ -841,14 +714,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             console.warn('[AppDataContext] profile fetch failed (preserving cached userInfo):', profileErr.message);
           } else {
             // 💡 自愈机制：若 Trigger 因并发延迟未创建 profile，前端静默补全插入
-            const meta = (session.user.user_metadata || {}) as Record<string, unknown>;
+            const meta = (validSession.user.user_metadata || {}) as Record<string, unknown>;
             const rawName =
               (typeof meta.username === 'string' && meta.username) ||
               (typeof meta.full_name === 'string' && meta.full_name) ||
-              (session.user.email ? session.user.email.split('@')[0] : 'traveler');
+              (validSession.user.email ? validSession.user.email.split('@')[0] : 'traveler');
             const newProfile = {
               id: uid,
-              email: session.user.email || '',
+              email: validSession.user.email || '',
               username: rawName + '_' + uid.slice(0, 4),
               display_name: rawName,
               avatar_url: (typeof meta.avatar_url === 'string' && meta.avatar_url) || '',
@@ -874,7 +747,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         const mappedUser =
           profileFetchFailed && cachedSnapshotUser
             ? cachedSnapshotUser
-            : mapSupabaseUserToAppUser(session.user, profileRow);
+            : mapSupabaseUserToAppUser(validSession.user, profileRow);
         userInfoRef.current = mappedUser;
         setUserInfo(mappedUser);
         if (!profileFetchFailed || !cachedSnapshotUser) {
@@ -942,10 +815,17 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 }))
               );
             }),
-          Promise.all([friendApi.getFriends(), friendApi.getRequests()]).then(([f, r]) => {
-            setFriends((f.data || []) as Friend[]);
-            setFriendRequests((r.data || []) as FriendRequest[]);
-          }),
+          Promise.all([friendApi.getFriends(), friendApi.getRequests()])
+            .then(([f, r]) => {
+              setFriends((f.data || []) as Friend[]);
+              setFriendRequests((r.data || []) as FriendRequest[]);
+            })
+            .catch((err) => {
+              console.warn(
+                '[AppDataContext] initial friends sync failed:',
+                err instanceof Error ? err.message : String(err)
+              );
+            }),
         ]);
         setLastUpdated(new Date());
       } finally {
@@ -1005,7 +885,6 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
-      setIsInitialized(true);
       return;
     }
 
@@ -1029,11 +908,12 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (!mounted) return;
       try {
         const { data } = await supabase.auth.getSession();
-        const nextKey = data.session?.user
-          ? `${data.session.user.id}:${data.session.access_token}`
+        const valid = hasValidSessionAccessToken(data.session) ? data.session : null;
+        const nextKey = valid?.user
+          ? `${valid.user.id}:${valid.access_token}`
           : 'signed-out';
         if (nextKey !== lastSessionKeyRef.current) {
-          await syncUserFromSession(data.session);
+          await syncUserFromSession(valid);
         }
       } catch {
         // ignore transient storage sync errors
@@ -1377,7 +1257,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       window.removeEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
       window.removeEventListener('omnige:room-marked-read', handleRoomMarkedRead);
     };
-  }, [refreshUserInfo, syncUserFromSession]);
+  }, [initialBootstrap.accessToken, initialBootstrap.userId, refreshUserInfo, syncUserFromSession]);
 
   const switchPersona = useCallback(
     async (persona: Persona) => {
@@ -1546,7 +1426,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     () => ({
       userInfo,
       authSession,
-      isAuthenticated: Boolean(authSession?.user),
+      isAuthenticated: Boolean(authSession?.user?.id && authSession?.access_token),
       paidDiamonds,
       freeDiamonds,
       diamonds: paidDiamonds + freeDiamonds,

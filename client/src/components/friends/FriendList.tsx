@@ -1,15 +1,15 @@
 // client/src/components/friends/FriendList.tsx
-import React, { useState, useEffect } from 'react';
-import { useFriend } from '../../contexts/FriendContext';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import React, { useState } from 'react';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from '../chat/AISettings';
 import AddFriendModal from './AddFriendModal';
 import FriendRequests from './FriendRequests';
 import { OFFICIAL_WEIMING_PERSONA_ID } from '../../services/friendApi';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import {
   Search,
   Users,
@@ -55,13 +55,6 @@ const FriendList: React.FC<FriendListProps> = ({ onSelectFriend, onClose }) => {
     const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
     return Boolean((draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE));
   });
-
-  useEffect(() => {
-    const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
-    if ((draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE)) {
-      setShowCreateAiModal(true);
-    }
-  }, [getDraft, hasCropResult]);
 
   const filteredFriends = friends.filter((f) => {
     const name = f.friend?.displayName || f.friend?.name || '';

@@ -512,3 +512,131 @@ export function classifyYouTubePlayerError(code: unknown): {
   }
 }
 
+export const FLOATING_ROOM_CARD_MAX_WIDTH = 324;
+export const FLOATING_ROOM_CARD_DEFAULT_HEIGHT = 76;
+export const FLOATING_ROOM_CARD_EDGE_MARGIN = 12;
+
+export function normalizeRoomPathname(pathname: string): string {
+  const raw = String(pathname || '').split('?')[0].split('#')[0].trim();
+  if (!raw) return '/';
+  const withoutTrailing = raw.length > 1 ? raw.replace(/\/+$/, '') : raw;
+  try {
+    return decodeURIComponent(withoutTrailing);
+  } catch {
+    return withoutTrailing;
+  }
+}
+
+export function shouldShowMinimizedRoomCard(params: {
+  hasRoom: boolean;
+  isMinimized: boolean;
+  isPipMode: boolean;
+  currentPathname: string;
+  roomRoute: string;
+}): boolean {
+  if (!params.hasRoom || !params.isMinimized || params.isPipMode) {
+    return false;
+  }
+  return normalizeRoomPathname(params.currentPathname) !== normalizeRoomPathname(params.roomRoute);
+}
+
+export interface FloatingCardViewport {
+  width: number;
+  height: number;
+  safeTop?: number;
+  safeRight?: number;
+  safeBottom?: number;
+  safeLeft?: number;
+  cardHeight?: number;
+  margin?: number;
+}
+
+export interface FloatingCardPos {
+  right: number;
+  bottom: number;
+}
+
+export function getFloatingCardWidth(viewportWidth: number, safeHorizontal = 0, margin = FLOATING_ROOM_CARD_EDGE_MARGIN): number {
+  const usable = Math.max(180, viewportWidth - safeHorizontal - margin * 2);
+  return Math.min(FLOATING_ROOM_CARD_MAX_WIDTH, usable);
+}
+
+export function clampFloatingRoomPos(
+  pos: FloatingCardPos,
+  viewport: FloatingCardViewport
+): FloatingCardPos {
+  const margin = viewport.margin ?? FLOATING_ROOM_CARD_EDGE_MARGIN;
+  const safeTop = Math.max(0, viewport.safeTop ?? 0);
+  const safeRight = Math.max(0, viewport.safeRight ?? 0);
+  const safeBottom = Math.max(0, viewport.safeBottom ?? 0);
+  const safeLeft = Math.max(0, viewport.safeLeft ?? 0);
+  const cardHeight = Math.max(56, viewport.cardHeight ?? FLOATING_ROOM_CARD_DEFAULT_HEIGHT);
+  const cardWidth = getFloatingCardWidth(viewport.width, safeLeft + safeRight, margin);
+
+  const minRight = margin + safeRight;
+  const maxRight = Math.max(minRight, viewport.width - cardWidth - margin - safeLeft);
+  const minBottom = margin + safeBottom;
+  const maxBottom = Math.max(minBottom, viewport.height - cardHeight - margin - safeTop);
+
+  const rawRight = Number.isFinite(pos.right) ? pos.right : minRight;
+  const rawBottom = Number.isFinite(pos.bottom) ? pos.bottom : minBottom;
+
+  return {
+    right: Math.round(Math.max(minRight, Math.min(maxRight, rawRight))),
+    bottom: Math.round(Math.max(minBottom, Math.min(maxBottom, rawBottom))),
+  };
+}
+
+export function snapFloatingRoomPosToEdge(
+  pos: FloatingCardPos,
+  viewport: FloatingCardViewport
+): FloatingCardPos & { snappedEdge: 'left' | 'right' } {
+  const margin = viewport.margin ?? FLOATING_ROOM_CARD_EDGE_MARGIN;
+  const safeRight = Math.max(0, viewport.safeRight ?? 0);
+  const safeLeft = Math.max(0, viewport.safeLeft ?? 0);
+  const cardWidth = getFloatingCardWidth(viewport.width, safeLeft + safeRight, margin);
+  const minRight = margin + safeRight;
+  const maxRight = Math.max(minRight, viewport.width - cardWidth - margin - safeLeft);
+
+  const clamped = clampFloatingRoomPos(pos, viewport);
+  const midRight = (minRight + maxRight) / 2;
+  const snappedEdge: 'left' | 'right' = clamped.right > midRight ? 'left' : 'right';
+
+  return {
+    right: snappedEdge === 'left' ? Math.round(maxRight) : Math.round(minRight),
+    bottom: clamped.bottom,
+    snappedEdge,
+  };
+}
+
+export function isAccountPresentInRoom(
+  activePersonas: ActivePersonaEntry[],
+  userId: string
+): boolean {
+  if (!userId) return false;
+  return activePersonas.some((p) => p.userId === userId);
+}
+
+export function stripAccountFromActivePersonas(
+  activePersonas: ActivePersonaEntry[],
+  userId: string
+): ActivePersonaEntry[] {
+  if (!userId) return activePersonas.slice();
+  return activePersonas.filter((p) => p.userId !== userId);
+}
+
+export function filterRoomsExcludingIds<T extends { _id: string }>(
+  rooms: T[],
+  excludedIds: Iterable<string>
+): T[] {
+  const blocked = new Set(excludedIds);
+  if (blocked.size === 0) return rooms;
+  return rooms.filter((r) => !blocked.has(r._id));
+}
+
+export function isRoomNotFoundOrClosedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /已关闭|不存在|destroyed|not found/i.test(msg);
+}
+
+

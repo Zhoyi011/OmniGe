@@ -8,6 +8,7 @@
 
 import type { MediaModerationStatus } from '../services/moderationService';
 import type { AiProxyImageInput } from './aiProxyClient';
+import { isSafeDisplayImageSrc } from './imageCompressionHelpers';
 
 export interface VisionContextImageCandidate {
   id?: string;
@@ -28,6 +29,7 @@ export interface ParsedImagePayload {
   status: MediaModerationStatus;
   reason?: string;
   isRecalled: boolean;
+  highSensitiveAllowed?: boolean;
 }
 
 export interface VisionContextExtractionResult {
@@ -122,15 +124,21 @@ export function parseStructuredImageFromMessage(
     isRecalled
   );
 
+  const highSensitiveAllowed = Boolean(
+    modMeta.highSensitiveAllowed ||
+      meta.highSensitiveAllowed ||
+      jsonImageObj?.highSensitiveAllowed
+  );
+
   const reason =
     (typeof modMeta.reason === 'string' && modMeta.reason.trim()) ||
     (typeof meta.moderationReason === 'string' && meta.moderationReason.trim()) ||
     (typeof jsonImageObj?.reason === 'string' && jsonImageObj.reason.trim()) ||
     undefined;
 
-  // blocked 或已撤回图片绝不返回原始 URL
+  // blocked、非 safe、或 Base64 DataURL 图片绝不向视觉模型传原图
   const safeUrl =
-    status === 'blocked' || isRecalled || !isTrustedHttpsImageUrl(rawUrl)
+    status !== 'safe' || isRecalled || !isTrustedHttpsImageUrl(rawUrl)
       ? ''
       : rawUrl.trim();
 
@@ -140,6 +148,60 @@ export function parseStructuredImageFromMessage(
     status,
     reason,
     isRecalled,
+    highSensitiveAllowed,
+  };
+}
+
+/**
+ * 专用于前端 UI 展示的图片载荷解析（允许安全的 HTTPS 外链与合法光栅 Base64 DataURL；
+ * 当群聊允许高敏感隔离时保留 blocked 对应 Base64 供遮罩点击确认查看；严禁用于 AI 视觉入模）
+ */
+export function parseStructuredImageForDisplay(
+  candidate: VisionContextImageCandidate,
+  options: { roomAllowsSensitive?: boolean } = {}
+): ParsedImagePayload {
+  const visionParsed = parseStructuredImageFromMessage(candidate);
+  if (!visionParsed.isImage) {
+    return visionParsed;
+  }
+
+  const meta =
+    candidate.metadata && typeof candidate.metadata === 'object' ? candidate.metadata : {};
+  let jsonImageObj: Record<string, unknown> | null = null;
+  const rawContent = typeof candidate.content === 'string' ? candidate.content.trim() : '';
+  if (rawContent.startsWith('{') && rawContent.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && parsed.type === 'image') {
+        jsonImageObj = parsed;
+      }
+    } catch {
+      // ignore non-json
+    }
+  }
+
+  const rawUrl =
+    (typeof meta.imageUrl === 'string' && meta.imageUrl.trim()) ||
+    (typeof meta.url === 'string' && meta.url.trim()) ||
+    (typeof jsonImageObj?.imageUrl === 'string' && jsonImageObj.imageUrl.trim()) ||
+    (typeof jsonImageObj?.url === 'string' && jsonImageObj.url.trim()) ||
+    '';
+
+  const canDisplayBlocked =
+    visionParsed.status === 'blocked' &&
+    Boolean(visionParsed.highSensitiveAllowed) &&
+    options.roomAllowsSensitive === true;
+
+  const displayUrl =
+    visionParsed.isRecalled ||
+    (visionParsed.status === 'blocked' && !canDisplayBlocked) ||
+    !isSafeDisplayImageSrc(rawUrl)
+      ? ''
+      : rawUrl.trim();
+
+  return {
+    ...visionParsed,
+    url: displayUrl,
   };
 }
 
@@ -160,6 +222,9 @@ export function formatMessageContentForAiContext(
         ? ` 附言：「${candidate.metadata.caption.trim()}」`
         : '';
     if (img.status === 'blocked') {
+      if (img.highSensitiveAllowed) {
+        return '[图片：高敏感内容已做隔离遮罩处理，按安全规则不传画面给模型]';
+      }
       return '[图片：涉嫌严重违规已被系统移除并撤回，严禁猜测或还原原图]';
     }
     if (img.status === 'pending') {

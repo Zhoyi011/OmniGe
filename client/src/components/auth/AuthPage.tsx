@@ -1,9 +1,9 @@
 // client/src/components/auth/AuthPage.tsx
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { useWaveTransition } from '../common/WaveTransition';
+import { useWaveTransition } from '../common/waveTransitionContext';
 import {
   getPendingAction,
   consumeAndExecutePendingAction,
@@ -62,10 +62,11 @@ import {
   savePendingOAuthFlow,
 } from '../../services/authLifecycleService';
 import { recordClientLog } from '../../services/clientLogService';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useI18n } from '../../i18n/I18nContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { hasLocalAuthSession } from '../../services/identitySnapshot';
 import { openSmartLink } from '../../utils/openSmartLink';
+import { createCardMountMotionProps, createSubCardMotionProps } from '../../utils/cardMotion';
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -702,9 +703,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
       {/* 主卡片容器：统一毛玻璃白晶/深曜石卡片 */}
       <motion.div
-        initial={{ opacity: 0, y: 16, scale: 0.97 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        {...createCardMountMotionProps({ y: 16, scale: 0.96, duration: 0.42 })}
         className="relative z-10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl rounded-3xl shadow-sm w-full max-w-md border border-slate-200/80 dark:border-slate-800 overflow-hidden text-slate-800 dark:text-slate-100"
       >
         {/* 顶部统一渐变条 */}
@@ -714,7 +713,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           {/* Logo 与 标题 */}
           <div className="text-center mb-5">
             <div className="inline-block p-3 bg-sky-50 dark:bg-slate-800 rounded-2xl mb-2.5 border border-sky-200/70 dark:border-slate-700 hover:scale-105 transition-transform duration-200 shadow-sm">
-              <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-11 h-11" />
+              <img src="/icons/favicon.png" alt={t('common.appName')} className="w-11 h-11" />
             </div>
             <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               {t('common.appName')}
@@ -725,12 +724,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           </div>
 
           {/* 深度链接意图暂存提示 Banner */}
-          {pendingAction && (
-            <div className="mb-4 p-3 rounded-2xl bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/60 text-sky-800 dark:text-sky-200 text-xs flex items-center gap-2.5">
-              <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
-              <p className="flex-1 leading-relaxed font-medium">{pendingAction.bannerHint}</p>
-            </div>
-          )}
+          <AnimatePresence>
+            {pendingAction && (
+              <motion.div
+                key="pending-action-banner"
+                {...createSubCardMotionProps({ y: 8, scale: 0.98, duration: 0.28 })}
+                className="mb-4 p-3 rounded-2xl bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/60 text-sky-800 dark:text-sky-200 text-xs flex items-center gap-2.5"
+              >
+                <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
+                <p className="flex-1 leading-relaxed font-medium">{pendingAction.bannerHint}</p>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* OAuth 第三方快捷登录 */}
           <div className="grid grid-cols-3 gap-2.5 mb-5">
@@ -778,30 +783,39 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           </div>
 
           {/* 从外部浏览器取消/返回未完成授权提示 */}
-          {resumeNotice && !activePendingFlow && (
-            <div className="mb-4 p-3 rounded-2xl bg-amber-50/95 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-900 dark:text-amber-100 text-xs flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-              <p className="flex-1 leading-relaxed font-medium">{resumeNotice}</p>
-              <button
-                type="button"
-                onClick={() => setResumeNotice(null)}
-                aria-label="关闭提示"
-                className="text-amber-600/80 dark:text-amber-300/80 hover:text-amber-800 dark:hover:text-amber-100 transition p-0.5"
+          <AnimatePresence>
+            {resumeNotice && !activePendingFlow && (
+              <motion.div
+                key="resume-notice-banner"
+                {...createSubCardMotionProps({ y: 8, scale: 0.98, duration: 0.26 })}
+                className="mb-4 p-3 rounded-2xl bg-amber-50/95 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-900 dark:text-amber-100 text-xs flex items-start gap-2.5"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                <p className="flex-1 leading-relaxed font-medium">{resumeNotice}</p>
+                <button
+                  type="button"
+                  onClick={() => setResumeNotice(null)}
+                  aria-label="关闭提示"
+                  className="text-amber-600/80 dark:text-amber-300/80 hover:text-amber-800 dark:hover:text-amber-100 transition p-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* 外部浏览器 / 弹窗授权等待、拦截兜底与超时恢复提示 */}
-          {activePendingFlow && (
-            <div
-              className={`mb-4 p-3.5 rounded-2xl border text-xs space-y-2 ${
-                flowTimedOut || activePendingFlow.popupBlocked
-                  ? 'bg-amber-50/95 dark:bg-amber-950/55 border-amber-200/90 dark:border-amber-800/60 text-amber-900 dark:text-amber-100'
-                  : 'bg-sky-50/95 dark:bg-sky-950/60 border-sky-200/80 dark:border-sky-800/60 text-sky-900 dark:text-sky-100'
-              }`}
-            >
+          <AnimatePresence>
+            {activePendingFlow && (
+              <motion.div
+                key="pending-oauth-banner"
+                {...createSubCardMotionProps({ y: 8, scale: 0.98, duration: 0.26 })}
+                className={`mb-4 p-3.5 rounded-2xl border text-xs space-y-2 ${
+                  flowTimedOut || activePendingFlow.popupBlocked
+                    ? 'bg-amber-50/95 dark:bg-amber-950/55 border-amber-200/90 dark:border-amber-800/60 text-amber-900 dark:text-amber-100'
+                    : 'bg-sky-50/95 dark:bg-sky-950/60 border-sky-200/80 dark:border-sky-800/60 text-sky-900 dark:text-sky-100'
+                }`}
+              >
               <p className="font-semibold flex items-center gap-1.5">
                 {flowTimedOut || activePendingFlow.popupBlocked ? (
                   <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
@@ -867,9 +881,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   <X className="w-3.5 h-3.5" />
                   <span>取消</span>
                 </button>
-              </div>
-            </div>
-          )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <div className="relative flex items-center justify-center mb-4">
             <div className="w-full border-t border-slate-200/80 dark:border-slate-800" />
@@ -879,8 +894,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             <div className="w-full border-t border-slate-200/80 dark:border-slate-800" />
           </div>
 
+          <AnimatePresence mode="wait" initial={false}>
           {authMode === 'forgot' ? (
-            <form onSubmit={handleForgotPassword} className="space-y-3">
+            <motion.form
+              key="auth-form-forgot"
+              {...createSubCardMotionProps({ y: 8, scale: 0.985, duration: 0.24 })}
+              onSubmit={handleForgotPassword}
+              className="space-y-3"
+            >
               <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
                 <KeyRound className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
                 <span>{t('auth.forgotHint')}</span>
@@ -941,9 +962,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               >
                 {t('auth.backToLogin')}
               </button>
-            </form>
+            </motion.form>
           ) : (
-            <>
+            <motion.div
+              key="auth-form-standard"
+              {...createSubCardMotionProps({ y: 8, scale: 0.985, duration: 0.24 })}
+            >
               {/* 登录 / 注册模式切换 */}
               <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/90 dark:bg-slate-800/90 rounded-xl mb-4 border border-slate-200/70 dark:border-slate-700">
                 <button
@@ -1113,8 +1137,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   )}
                 </button>
               </form>
-            </>
+            </motion.div>
           )}
+          </AnimatePresence>
 
           {/* 返回主页 */}
           <div className="mt-4 pt-3.5 border-t border-slate-200/70 dark:border-slate-800">

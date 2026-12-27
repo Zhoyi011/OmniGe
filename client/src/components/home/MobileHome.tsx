@@ -17,11 +17,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { shopApi, type Persona } from '../../services/api';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import { MOXIANGGE_URL, openMoXiangGe } from '../../constants/externalLinks';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { getRoleDisplayMeta } from '../../utils/userStatus';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';

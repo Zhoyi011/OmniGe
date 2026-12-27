@@ -11,7 +11,7 @@ import React, {
   useState,
 } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useAppData } from './AppDataContext';
+import { useAppData } from './appDataContextShared';
 import {
   DEFAULT_MAINTENANCE_CONFIG,
   MAINTENANCE_ACTIVATED_EVENT,

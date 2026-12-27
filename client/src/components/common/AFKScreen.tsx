@@ -2,7 +2,7 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Variants } from 'framer-motion';
-import { useAFK } from '../../contexts/AFKContext';
+import { useAFK } from '../../contexts/afkContextShared';
 import { useResponsive } from '../../hooks/useResponsive';
 import { DraggableAFKStatus } from './DraggableAFKStatus';
 
@@ -244,7 +244,9 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     }
   }, []);
 
-  useEffect(() => {
+  const [prevShouldRenderAFK, setPrevShouldRenderAFK] = useState(shouldRenderAFK);
+  if (shouldRenderAFK !== prevShouldRenderAFK) {
+    setPrevShouldRenderAFK(shouldRenderAFK);
     if (!shouldRenderAFK) {
       setShowUI(false);
       setShowPasswordField(false);
@@ -253,11 +255,16 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       setLockIconRotate(false);
       setIsVideoPaused(false);
       setIsRepeating(false);
-      retryCountRef.current = 0;
       setVideoLoadError(false);
       setLayerReady({ A: false, B: false });
+    }
+  }
+
+  useEffect(() => {
+    if (!shouldRenderAFK) {
+      retryCountRef.current = 0;
       isInitializedRef.current = false;
-      
+
       // 退出动画期间仅暂停而不清空 src，防止 Android WebView 在淡出帧绘制默认巨大三角图标
       if (videoASrc.current) {
         videoASrc.current.pause();
@@ -268,12 +275,15 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     }
   }, [shouldRenderAFK]);
 
+  const forcePlayVideoRef = useRef<(video: HTMLVideoElement, retry?: number) => void>(() => {});
+  const performSmoothTransitionRef = useRef<() => void>(() => {});
+
   const forcePlayVideo = useCallback((video: HTMLVideoElement, retry = 0) => {
     if (!video) return;
     if (isVideoPausedRef.current) return;
     if (!video.src || video.src === '') {
       if (retry < 3) {
-        setTimeout(() => forcePlayVideo(video, retry + 1), 300);
+        setTimeout(() => forcePlayVideoRef.current(video, retry + 1), 300);
       }
       return;
     }
@@ -291,7 +301,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
             if (retry < 3) {
               setTimeout(() => {
                 video.load();
-                setTimeout(() => forcePlayVideo(video, retry + 1), 200);
+                setTimeout(() => forcePlayVideoRef.current(video, retry + 1), 200);
               }, 500);
             } else {
               setVideoLoadError(true);
@@ -310,7 +320,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       video.addEventListener('canplay', handleCanPlay);
       setTimeout(() => {
         video.removeEventListener('canplay', handleCanPlay);
-        if (retry < 3) forcePlayVideo(video, retry + 1);
+        if (retry < 3) forcePlayVideoRef.current(video, retry + 1);
       }, 2000);
     }
   }, []);
@@ -373,7 +383,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
 
   const forceSwitchVideo = useCallback(() => {
     if (isTransitioning || !shouldRenderAFK || isRepeating || isVideoPaused) return;
-    performSmoothTransition();
+    performSmoothTransitionRef.current();
   }, [isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
 
   const startMainLoop = useCallback(() => {
@@ -410,7 +420,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       const currentVideoUrl = wallpapers[nextIdx];
       if (currentVideoUrl) loadVideoToLayer(newLayer, currentVideoUrl, true);
       setTimeout(() => {
-        if (!isTransitioning) performSmoothTransition();
+        if (!isTransitioning) performSmoothTransitionRef.current();
       }, 1000);
       return;
     }
@@ -439,7 +449,12 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
         videoStartTimeRef.current = Date.now();
       }
     }, 500);
-  }, [currentIndex, nextIndex, totalCount, wallpapers, getVideoByLayer, loadVideoToLayer, isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
+  }, [nextIndex, totalCount, wallpapers, getVideoByLayer, loadVideoToLayer, isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
+
+  useEffect(() => {
+    forcePlayVideoRef.current = forcePlayVideo;
+    performSmoothTransitionRef.current = performSmoothTransition;
+  }, [forcePlayVideo, performSmoothTransition]);
 
   const startProgressCheck = useCallback((video: HTMLVideoElement) => {
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);

@@ -22,8 +22,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useFriend } from '../../contexts/FriendContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
 import { friendApi } from '../../services/friendApi';
 import {
   fetchMailboxSnapshot,

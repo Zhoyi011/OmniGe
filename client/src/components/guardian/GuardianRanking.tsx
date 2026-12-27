@@ -1,5 +1,5 @@
 // client/src/components/guardian/GuardianRanking.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Crown, Heart, Gift, Trophy, Medal, Star, ChevronRight, Loader2 } from 'lucide-react';
 import { getGuardianRanking, getPersonaGuardians, getMySentGuardian } from '../../services/guardianApi';
@@ -49,11 +49,7 @@ export const GuardianRanking: React.FC<GuardianRankingProps> = ({ personaId, onC
   const [activeTab, setActiveTab] = useState<'global' | 'my'>('global');
   const [selectedPersonaGuardians, setSelectedPersonaGuardians] = useState<any>(null);
 
-  useEffect(() => {
-    loadData();
-  }, [personaId]);
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       if (personaId) {
@@ -84,7 +80,19 @@ export const GuardianRanking: React.FC<GuardianRankingProps> = ({ personaId, onC
     } finally {
       setLoading(false);
     }
-  };
+  }, [personaId]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadData();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   // 如果是特定角色的守护者页面
   if (personaId) {

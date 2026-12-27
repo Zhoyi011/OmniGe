@@ -38,7 +38,7 @@ export const BannedWordsPanel: React.FC<BannedWordsPanelProps> = ({
     if (merged.length >= MAX_ROOM_BANNED_WORDS && words.length + parsed.length > MAX_ROOM_BANNED_WORDS) {
       toast(`敏感词上限为 ${MAX_ROOM_BANNED_WORDS} 个，已截取前 ${MAX_ROOM_BANNED_WORDS} 个`);
     } else if (addedCount === 0) {
-      toast('这些词条已存在');
+      toast('这些词条已存在（含简繁体等价词）');
     } else {
       toast.success(`已添加 ${addedCount} 个词条，记得点击保存`);
     }
@@ -92,11 +92,13 @@ export const BannedWordsPanel: React.FC<BannedWordsPanelProps> = ({
       </div>
 
       {/* 规则说明 */}
-      <div className="flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-        <Info className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-2 rounded-xl bg-sky-50/80 dark:bg-sky-950/35 border border-sky-200/70 dark:border-sky-800/60 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+        <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
         <span>
-          命中词条将在<strong>发送前与显示时</strong>自动替换为等长 <code>*</code>
-          ，对<strong>全体成员生效（含群主与管理员）</strong>。历史消息在展示时也会立即按最新词库打码。
+          命中词条将在<strong>发送前与展示时</strong>自动替换为等长 <code>*</code>
+          ，对<strong>全体成员生效（含群主与管理员）并实时同步</strong>。已自动启用本地
+          <strong>简繁体互通</strong>及<strong>全角/零宽字符/行内符号防绕过</strong>
+          （如 <code>b.a.d</code>、<code>廢_物</code>），历史消息也会按最新词库打码。
         </span>
       </div>
 

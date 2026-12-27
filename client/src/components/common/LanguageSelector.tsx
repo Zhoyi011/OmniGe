@@ -1,7 +1,7 @@
 // client/src/components/common/LanguageSelector.tsx
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { type Language } from '../../i18n/translations';
 import { Globe, Check, ChevronDown, ChevronUp } from 'lucide-react';
 

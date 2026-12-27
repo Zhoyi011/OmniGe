@@ -13,7 +13,10 @@ import {
 } from './mappers';
 import { personaApi } from './personaApi';
 import { socketService } from './socket';
-import { normalizeBannedWords } from '../utils/bannedWordFilter';
+import {
+  applyRoomWordFilter,
+  normalizeBannedWords,
+} from '../utils/bannedWordFilter';
 import {
   formatMessageSenderWithNumber,
   formatPersonaNameWithNumber,
@@ -30,6 +33,55 @@ import {
   resolveSafeRoomPushSenderName,
 } from './fcmPushHelpers';
 import type { Persona } from './api';
+
+const ROOM_BANNED_WORDS_CACHE_TTL_MS = 10_000;
+const PROFILE_STATUS_CACHE_TTL_MS = 30_000;
+const ROOM_MEMBERSHIP_CACHE_TTL_MS = 60_000;
+const roomBannedWordsCache = new Map<string, { words: string[]; fetchedAt: number }>();
+const profileStatusCache = new Map<
+  string,
+  { status: string; frozenUntil: string | null; freezeReason: string | null; fetchedAt: number }
+>();
+const roomMembershipCache = new Map<string, { ok: boolean; fetchedAt: number }>();
+
+function getMembershipCacheKey(roomId: string, userId: string, personaId: string): string {
+  return `${roomId}:${userId}:${personaId}`;
+}
+
+export function syncRoomBannedWordsCache(roomId: string, rawWords: unknown): string[] {
+  const normalized = normalizeBannedWords(rawWords);
+  if (roomId && /^[0-9a-f-]{36}$/i.test(roomId)) {
+    roomBannedWordsCache.set(roomId, {
+      words: normalized,
+      fetchedAt: Date.now(),
+    });
+  }
+  return normalized;
+}
+
+export async function getLatestRoomBannedWords(
+  roomId: string,
+  maxAgeMs = ROOM_BANNED_WORDS_CACHE_TTL_MS
+): Promise<string[]> {
+  if (!roomId || !/^[0-9a-f-]{36}$/i.test(roomId)) return [];
+  const cached = roomBannedWordsCache.get(roomId);
+  if (cached && Date.now() - cached.fetchedAt < maxAgeMs) {
+    return cached.words;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('rooms')
+      .select('banned_words')
+      .eq('id', roomId)
+      .maybeSingle();
+    if (!error && data) {
+      return syncRoomBannedWordsCache(roomId, (data as { banned_words?: unknown }).banned_words);
+    }
+  } catch {
+    // 离线或弱网时回退到缓存词库，不阻断消息发送
+  }
+  return cached?.words || [];
+}
 
 export interface PinnedMessageItem {
   _id?: string;
@@ -67,6 +119,7 @@ export interface Room {
   headerBg?: string;
   accentColor?: string;
   bannedWords?: string[];
+  allowSensitiveImages?: boolean;
   lastMessage?: {
     _id?: string;
     content: string;
@@ -180,11 +233,14 @@ export interface RoomSettingsUpdate {
   headerBg?: string;
   accentColor?: string;
   bannedWords?: string[] | string;
+  allowSensitiveImages?: boolean;
 }
 
 export interface SendMessageWithReplyOptions {
   isAction?: boolean;
   replyToId?: string;
+  replyPreview?: ReplyToInfo | null;
+  clientMsgId?: string;
   isEmoji?: boolean;
   emojiUrl?: string;
   isAudio?: boolean;
@@ -199,6 +255,7 @@ export interface SendMessageWithReplyOptions {
   type?: string;
   moderationStatus?: MediaModerationStatus;
   mediaPublicIds?: string[];
+  moderationMeta?: Record<string, unknown>;
 }
 
 export function formatRoomLastMessagePreview(raw: {
@@ -522,7 +579,11 @@ export const roomApi = {
       rawRooms = (roomRows || []) as Record<string, unknown>[];
     }
 
-    const rooms = rawRooms.map((row) => mapDbRoom(row));
+    const rooms = rawRooms.map((row) => {
+      const mapped = mapDbRoom(row);
+      syncRoomBannedWordsCache(mapped._id, mapped.bannedWords);
+      return mapped;
+    });
 
     // 对历史遗留房间（owner member 缺少 persona_id），仅尝试从 settings.creatorPersonaId 补全角色信息，绝不读取账号 profiles 显示名/用户名
     const missingPersonaIds = Array.from(
@@ -888,77 +949,116 @@ export const roomApi = {
       throw new Error('会话身份或聊天室无效，请重新登录后重试');
     }
 
-    try {
-      const { data: profStatus } = await supabase
-        .from('profiles')
-        .select('status, frozen_until, freeze_reason')
-        .eq('id', user.id)
-        .maybeSingle();
-      if (profStatus?.status === 'banned') {
-        throw new Error('当前账号已被封禁，无法发送消息');
-      }
-      if (profStatus?.status === 'muted') {
-        const untilMs = profStatus.frozen_until ? new Date(profStatus.frozen_until).getTime() : null;
-        if (untilMs && Number.isFinite(untilMs) && untilMs <= Date.now()) {
-          await supabase.rpc('rpc_sync_my_freeze_status');
-        } else {
-          const untilText = untilMs ? `至 ${new Date(untilMs).toLocaleString()}` : '';
-          throw new Error(
-            `当前账号处于冻结状态${untilText}${
-              profStatus.freeze_reason ? `（${profStatus.freeze_reason}）` : ''
-            }，暂无法发言`
-          );
-        }
-      }
-    } catch (statusErr: unknown) {
-      if (
-        statusErr instanceof Error &&
-        (statusErr.message.includes('封禁') || statusErr.message.includes('冻结'))
-      ) {
-        throw statusErr;
-      }
-    }
-
     const cleanContent = typeof content === 'string' ? content : String(content ?? '');
     if (!cleanContent.trim() && !options?.isEmoji && !options?.isAudio && !options?.isPat) {
       throw new Error('消息内容不能为空');
     }
 
-    // 严格校验群内发言角色：非 AI 共演消息，角色模式必须使用当前群已正式加入的角色
+    const isUuidRoom = /^[0-9a-f-]{36}$/i.test(roomId);
+    const shouldFilterText =
+      Boolean(cleanContent) &&
+      !options?.isEmoji &&
+      !options?.isAudio &&
+      options?.type !== 'image' &&
+      options?.type !== 'code_bundle' &&
+      isUuidRoom;
+
+    const nowMs = Date.now();
+    const cachedProfile = profileStatusCache.get(user.id);
+    const needProfileCheck = !cachedProfile || nowMs - cachedProfile.fetchedAt >= PROFILE_STATUS_CACHE_TTL_MS;
+
     let validatedPersonaId: string | null = personaId || null;
-    if (!resolvedAiPersonaId && /^[0-9a-f-]{36}$/i.test(roomId)) {
-      if (resolvedSpeakMode === 'character') {
-        if (!validatedPersonaId) {
-          throw new Error('请先选择已正式加入当前群聊的角色再发言');
-        }
-        const { data: activeMembership, error: memberCheckErr } = await supabase
-          .from('room_members')
-          .select('id')
-          .eq('room_id', roomId)
-          .eq('user_id', user.id)
-          .eq('persona_id', validatedPersonaId)
-          .eq('status', 'active')
-          .limit(1)
-          .maybeSingle();
-        if (memberCheckErr) throw memberCheckErr;
-        if (!activeMembership) {
-          throw new Error('该角色尚未加入当前群聊，请先申请入群后再发言');
-        }
-      } else if (validatedPersonaId) {
-        const { data: activeMembership } = await supabase
-          .from('room_members')
-          .select('id')
-          .eq('room_id', roomId)
-          .eq('user_id', user.id)
-          .eq('persona_id', validatedPersonaId)
-          .eq('status', 'active')
-          .limit(1)
-          .maybeSingle();
-        if (!activeMembership) {
-          validatedPersonaId = null;
-        }
+    if (!resolvedAiPersonaId && isUuidRoom && resolvedSpeakMode === 'character' && !validatedPersonaId) {
+      throw new Error('请先选择已正式加入当前群聊的角色再发言');
+    }
+
+    const membershipKey =
+      !resolvedAiPersonaId && isUuidRoom && validatedPersonaId
+        ? getMembershipCacheKey(roomId, user.id, validatedPersonaId)
+        : '';
+    const cachedMembership = membershipKey ? roomMembershipCache.get(membershipKey) : undefined;
+    const needMembershipCheck =
+      Boolean(membershipKey) &&
+      (!cachedMembership || !cachedMembership.ok || nowMs - cachedMembership.fetchedAt >= ROOM_MEMBERSHIP_CACHE_TTL_MS);
+
+    // 将未命中的前置校验并发执行，消除原本 4~6 次串行网络往返造成的发送卡顿
+    const [profileRes, latestBannedWords, memberRes] = await Promise.all([
+      needProfileCheck
+        ? (async () => {
+            try {
+              const { data: profStatus } = await supabase
+                .from('profiles')
+                .select('status, frozen_until, freeze_reason')
+                .eq('id', user.id)
+                .maybeSingle();
+              if (profStatus) {
+                const entry = {
+                  status: String(profStatus.status || 'active'),
+                  frozenUntil: profStatus.frozen_until ? String(profStatus.frozen_until) : null,
+                  freezeReason: profStatus.freeze_reason ? String(profStatus.freeze_reason) : null,
+                  fetchedAt: Date.now(),
+                };
+                profileStatusCache.set(user.id, entry);
+                return entry;
+              }
+            } catch {
+              // ignore transient profile check error
+            }
+            return cachedProfile || null;
+          })()
+        : Promise.resolve(cachedProfile),
+      shouldFilterText ? getLatestRoomBannedWords(roomId) : Promise.resolve([] as string[]),
+      needMembershipCheck && validatedPersonaId
+        ? supabase
+            .from('room_members')
+            .select('id')
+            .eq('room_id', roomId)
+            .eq('user_id', user.id)
+            .eq('persona_id', validatedPersonaId)
+            .eq('status', 'active')
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve(null),
+    ]);
+
+    if (profileRes?.status === 'banned') {
+      throw new Error('当前账号已被封禁，无法发送消息');
+    }
+    if (profileRes?.status === 'muted') {
+      const untilMs = profileRes.frozenUntil ? new Date(profileRes.frozenUntil).getTime() : null;
+      if (untilMs && Number.isFinite(untilMs) && untilMs <= Date.now()) {
+        profileStatusCache.delete(user.id);
+        void supabase.rpc('rpc_sync_my_freeze_status');
+      } else {
+        const untilText = untilMs ? `至 ${new Date(untilMs).toLocaleString()}` : '';
+        throw new Error(
+          `当前账号处于冻结状态${untilText}${
+            profileRes.freezeReason ? `（${profileRes.freezeReason}）` : ''
+          }，暂无法发言`
+        );
       }
     }
+
+    if (memberRes) {
+      if (memberRes.error) {
+        if (resolvedSpeakMode === 'character') throw memberRes.error;
+        validatedPersonaId = null;
+      } else if (!memberRes.data) {
+        if (membershipKey) roomMembershipCache.delete(membershipKey);
+        if (resolvedSpeakMode === 'character') {
+          throw new Error('该角色尚未加入当前群聊，请先申请入群后再发言');
+        }
+        validatedPersonaId = null;
+      } else if (membershipKey) {
+        roomMembershipCache.set(membershipKey, { ok: true, fetchedAt: Date.now() });
+      }
+    }
+
+    // 统一以房间最新敏感词词库在入库前执行兜底脱敏，覆盖主聊天窗、迷你窗、拍一拍与 AI 回复
+    const finalContent =
+      shouldFilterText && latestBannedWords.length > 0
+        ? applyRoomWordFilter(cleanContent, latestBannedWords)
+        : cleanContent;
 
     let personaName = options?.metadata?.personaName;
     let personaDisplayName = options?.metadata?.personaDisplayName;
@@ -1006,7 +1106,7 @@ export const roomApi = {
       persona_id: validatedPersonaId,
       ai_persona_id: resolvedAiPersonaId,
       speak_mode: resolvedSpeakMode,
-      content: cleanContent,
+      content: finalContent,
       is_action: Boolean(options?.isAction),
       is_audio: Boolean(options?.isAudio),
       audio_url: options?.audioUrl || null,
@@ -1020,8 +1120,10 @@ export const roomApi = {
       type: options?.type || 'text',
       moderation_status: options?.moderationStatus || 'safe',
       media_public_ids: options?.mediaPublicIds || [],
+      moderation_meta: options?.moderationMeta || {},
       metadata: {
         ...(options?.metadata || {}),
+        ...(options?.clientMsgId ? { clientMsgId: options.clientMsgId } : {}),
         speakerMode: resolvedSpeakMode,
         ...(resolvedAiPersonaId ? { aiPersonaId: resolvedAiPersonaId } : {}),
         ...(personaName ? { personaName } : {}),
@@ -1041,7 +1143,7 @@ export const roomApi = {
       .select(MESSAGE_SELECT)
       .single();
 
-    // 兼容尚未新增 sender_user_id / type / moderation_status / media_public_ids 列的早期库结构
+    // 兼容尚未新增 sender_user_id / type / moderation_status / media_public_ids / moderation_meta 列的早期库结构
     if (error) {
       const msgLower = String(error.message || '').toLowerCase();
       if (
@@ -1049,6 +1151,7 @@ export const roomApi = {
         (msgLower.includes('sender_user_id') ||
           msgLower.includes('moderation_status') ||
           msgLower.includes('media_public_ids') ||
+          msgLower.includes('moderation_meta') ||
           msgLower.includes('column messages.type') ||
           msgLower.includes("'type' column"))
       ) {
@@ -1081,7 +1184,12 @@ export const roomApi = {
       }
     }
 
-    if (error) throw error;
+    if (error) {
+      if (membershipKey && (error.code === '42501' || String(error.message || '').toLowerCase().includes('policy'))) {
+        roomMembershipCache.delete(membershipKey);
+      }
+      throw error;
+    }
 
     // 刷新房间活跃时间（仅 UUID 群聊）
     if (/^[0-9a-f-]{36}$/i.test(roomId)) {
@@ -1093,7 +1201,9 @@ export const roomApi = {
     }
 
     const msg = mapDbMessage(data as Record<string, unknown>);
-    if (options?.replyToId) {
+    if (options?.replyPreview) {
+      msg.replyTo = options.replyPreview;
+    } else if (options?.replyToId) {
       const { data: replyRow } = await supabase
         .from('messages')
         .select('id, content, is_recalled, is_deleted, is_audio, is_emoji, emoji_url')
@@ -1389,6 +1499,9 @@ export const roomApi = {
     if (settings.bannedWords !== undefined) {
       updates.banned_words = normalizeBannedWords(settings.bannedWords);
     }
+    if (settings.allowSensitiveImages !== undefined) {
+      updates.allow_sensitive_images = Boolean(settings.allowSensitiveImages);
+    }
 
     const { data, error } = await supabase
       .from('rooms')
@@ -1397,9 +1510,11 @@ export const roomApi = {
       .select('*')
       .single();
     if (error) throw error;
+    const mappedRoom = mapDbRoom(data as Record<string, unknown>);
+    syncRoomBannedWordsCache(roomId, mappedRoom.bannedWords);
     return {
       message: '房间设置已保存',
-      room: mapDbRoom(data as Record<string, unknown>),
+      room: mappedRoom,
     };
   },
 

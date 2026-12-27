@@ -68,7 +68,7 @@ const EmojiImageInner: React.FC<EmojiImageProps> = ({
         className={`${sizeClass} object-contain rounded-lg transition-opacity duration-200 ${
           loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
         } hover:scale-105 transition-transform`}
-        loading="lazy"
+        loading="eager"
         decoding="async"
         onLoad={() => {
           markMediaUrlLoaded(canonicalUrl);

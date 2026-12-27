@@ -2,19 +2,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PlayCircle, ChevronDown, ExternalLink, AlertCircle, Camera, Loader2, FileText } from 'lucide-react';
+import { PlayCircle, ChevronDown, ExternalLink, AlertCircle, Camera, Loader2, FileText, Database, Trash2 } from 'lucide-react';
 import { authApi, type User, type UserSettings } from '../../services/api';
 import { userApi } from '../../services/userApi';
 import { notificationService } from '../../services/Notification';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
+import { mediaCacheService, type MediaCacheStats } from '../../services/mediaCacheService';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import toast from 'react-hot-toast';
 import { usePermissions } from '../../hooks/usePermissions';
-import { useTheme } from '../../contexts/ThemeContext';
-import { useAFK } from '../../contexts/AFKContext';
-import { useLogout } from '../../contexts/LogoutContext';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useTheme } from '../../contexts/themeContext';
+import { useAFK } from '../../contexts/afkContextShared';
+import { useLogout } from '../../contexts/logoutContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import AvatarUpload from '../common/AvatarUpload';
 import NotificationSettings from '../common/NotificationSettings';
 import BirthdayPicker from '../common/BirthdayPicker';
@@ -45,7 +46,7 @@ import {
   normalizeUsername,
   validateUsername,
 } from '../../utils/usernameHelpers';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import {
   formatLocalDateISO,
   parseLocalDateISO,
@@ -137,9 +138,34 @@ const Settings: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   // AFK 设置
-  const [afkTimeout, setAfkTimeout] = useState(5);
-  const [localAfkPassword, setLocalAfkPassword] = useState('');
-  const [localAfkPasswordEnabled, setLocalAfkPasswordEnabled] = useState(false);
+  const [afkTimeout, setAfkTimeout] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('afkTimeout');
+      if (saved) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          const minutes = parsed > 120 ? Math.round(parsed / 60) : Math.round(parsed);
+          return Math.max(1, Math.min(120, minutes));
+        }
+      }
+    } catch {
+      // ignore storage read error
+    }
+    return 5;
+  });
+  const [localAfkPassword, setLocalAfkPassword] = useState(afkPassword);
+  const [prevAfkPassword, setPrevAfkPassword] = useState(afkPassword);
+  const [localAfkPasswordEnabled, setLocalAfkPasswordEnabled] = useState(afkPasswordEnabled);
+  const [prevAfkPasswordEnabled, setPrevAfkPasswordEnabled] = useState(afkPasswordEnabled);
+
+  if (afkPassword !== prevAfkPassword) {
+    setPrevAfkPassword(afkPassword);
+    setLocalAfkPassword(afkPassword);
+  }
+  if (afkPasswordEnabled !== prevAfkPasswordEnabled) {
+    setPrevAfkPasswordEnabled(afkPasswordEnabled);
+    setLocalAfkPasswordEnabled(afkPasswordEnabled);
+  }
 
   // 🔑 个人 BYOK AI 密钥与接口配置（优先使用本地脱敏状态缓存首屏渲染）
   const initialCachedByok = userApi.getCachedByokConfig();
@@ -164,11 +190,21 @@ const Settings: React.FC = () => {
   const [tutorialVideoError, setTutorialVideoError] = useState(false);
 
   // 🚀 PWA & 跨平台版本更新检测 States & Effects
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(() =>
+    typeof window !== 'undefined' ? (window as any).deferredPrompt || null : null
+  );
   const [isStandalone, setIsStandalone] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [showAppLogs, setShowAppLogs] = useState(false);
+  const [mediaCacheStats, setMediaCacheStats] = useState<MediaCacheStats>({
+    entryCount: 0,
+    compressedCount: 0,
+    mediaCount: 0,
+    totalBytes: 0,
+    storageEngine: 'indexeddb',
+  });
+  const [clearingMediaCache, setClearingMediaCache] = useState(false);
   const [currentVersion, setCurrentVersion] = useState(() => getCurrentAppVersion());
   const [currentVersionCode, setCurrentVersionCode] = useState<number | undefined>(undefined);
   const [skippedVersions, setSkippedVersions] = useState<string[]>(() => getSkippedUpdateVersions());
@@ -195,10 +231,6 @@ const Settings: React.FC = () => {
 
     checkStandalone();
 
-    if ((window as any).deferredPrompt) {
-      setDeferredPrompt((window as any).deferredPrompt);
-    }
-
     const handleInstallable = () => {
       if ((window as any).deferredPrompt) {
         setDeferredPrompt((window as any).deferredPrompt);
@@ -210,6 +242,43 @@ const Settings: React.FC = () => {
       window.removeEventListener('pwa-installable', handleInstallable);
     };
   }, [runtimePlatform]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshCacheStats = () => {
+      void mediaCacheService
+        .getStats()
+        .then((stats) => {
+          if (active) setMediaCacheStats(stats);
+        })
+        .catch(() => {});
+    };
+    refreshCacheStats();
+    window.addEventListener('omnige:media-cache-updated', refreshCacheStats);
+    return () => {
+      active = false;
+      window.removeEventListener('omnige:media-cache-updated', refreshCacheStats);
+    };
+  }, []);
+
+  const handleClearMediaCache = async () => {
+    if (clearingMediaCache) return;
+    setClearingMediaCache(true);
+    try {
+      await mediaCacheService.clearAll();
+      const next = await mediaCacheService.getStats();
+      if (isMountedRef.current) {
+        setMediaCacheStats(next);
+      }
+      toast.success(t('settings.mediaCacheCleared', '已清理本地图片缓存'));
+    } catch {
+      toast.error(t('common.error', '操作失败'));
+    } finally {
+      if (isMountedRef.current) {
+        setClearingMediaCache(false);
+      }
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -290,24 +359,6 @@ const Settings: React.FC = () => {
   }, [loading, location.hash, searchParams]);
 
   useEffect(() => {
-    isMountedRef.current = true;
-    loadUserData();
-    const syncNotificationConfig = () => {
-      const cfg = notificationService.getConfig();
-      setSettings((prev) => ({
-        ...prev,
-        notifications: cfg.desktopEnabled,
-        soundEnabled: cfg.soundEnabled,
-      }));
-    };
-    window.addEventListener('omnige:notification-config-changed', syncNotificationConfig);
-    return () => {
-      isMountedRef.current = false;
-      window.removeEventListener('omnige:notification-config-changed', syncNotificationConfig);
-    };
-  }, []);
-
-  useEffect(() => {
     const cropped = peekCropResult(ACCOUNT_AVATAR_CROP_SCOPE);
     if (!cropped) return;
     if (processedCropJobIdRef.current === cropped.jobId) return;
@@ -342,34 +393,20 @@ const Settings: React.FC = () => {
     void applyCroppedAccountAvatar();
   }, [peekCropResult, clearCropResult, refreshUserInfo]);
 
-  // 🔥 修复 AFK 设置加载 - 使用 ref 防止重复执行，并且只在组件挂载时执行一次
+  // 🔥 仅在挂载时把本地缓存的 AFK 超时同步到全局 AFKContext
   useEffect(() => {
-    // 防止重复加载
     if (afkSettingsLoadedRef.current) return;
     afkSettingsLoadedRef.current = true;
-    
     const savedAFKTimeout = localStorage.getItem('afkTimeout');
     if (savedAFKTimeout) {
       const parsed = Number(savedAFKTimeout);
       if (Number.isFinite(parsed) && parsed > 0) {
         const minutes = parsed > 120 ? Math.round(parsed / 60) : Math.round(parsed);
         const clamped = Math.max(1, Math.min(120, minutes));
-        setAfkTimeout(clamped);
         setCustomTimeout(clamped * 60);
       }
     }
-    setLocalAfkPassword(afkPassword);
-    setLocalAfkPasswordEnabled(afkPasswordEnabled);
-  }, []); // 🔥 空依赖数组，只在挂载时执行一次
-
-  // 🔥 当 AFK 设置从外部变化时，同步到本地状态（不会触发循环）
-  useEffect(() => {
-    setLocalAfkPassword(afkPassword);
-  }, [afkPassword]);
-
-  useEffect(() => {
-    setLocalAfkPasswordEnabled(afkPasswordEnabled);
-  }, [afkPasswordEnabled]);
+  }, [setCustomTimeout]);
 
   const loadUserData = async () => {
     try {
@@ -423,6 +460,30 @@ const Settings: React.FC = () => {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadUserData();
+      }
+    });
+    const syncNotificationConfig = () => {
+      const cfg = notificationService.getConfig();
+      setSettings((prev) => ({
+        ...prev,
+        notifications: cfg.desktopEnabled,
+        soundEnabled: cfg.soundEnabled,
+      }));
+    };
+    window.addEventListener('omnige:notification-config-changed', syncNotificationConfig);
+    return () => {
+      active = false;
+      isMountedRef.current = false;
+      window.removeEventListener('omnige:notification-config-changed', syncNotificationConfig);
+    };
+  }, []);
 
   const handleSaveGeminiKey = async () => {
     if (!geminiKeyInput.trim() && !geminiKeyStatus.hasKey) {
@@ -1561,6 +1622,50 @@ const Settings: React.FC = () => {
                       </div>
                     )}
                   </div>
+                </div>
+              </motion.div>
+
+              {/* 🗄️ 本地图片与媒体强化缓存 */}
+              <motion.div variants={itemVariants} className="bg-white dark:bg-gray-800 rounded-2xl shadow p-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-cyan-50 dark:bg-cyan-900/30 border border-cyan-200/70 dark:border-cyan-800/50 flex items-center justify-center shrink-0">
+                      <Database className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base font-semibold text-gray-800 dark:text-gray-200">
+                          {t('settings.mediaCacheTitle', '本地图片与媒体缓存')}
+                        </h2>
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 tabular-nums">
+                          {mediaCacheStats.entryCount} 项 ·{' '}
+                          {mediaCacheStats.totalBytes >= 1024 * 1024
+                            ? `${(mediaCacheStats.totalBytes / (1024 * 1024)).toFixed(2)} MB`
+                            : `${Math.max(0, Math.round(mediaCacheStats.totalBytes / 1024))} KB`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">
+                        {t(
+                          'settings.mediaCacheDesc',
+                          '加速历史与遮罩图片加载（上限 50MB / 14 天 LRU 自动淘汰），严格遵循群聊策略与撤回实时同步。'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearMediaCache}
+                    disabled={clearingMediaCache}
+                    aria-label={t('settings.mediaCacheClearBtn', '清理图片缓存')}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:border-rose-300 dark:hover:border-rose-700 text-slate-700 dark:text-slate-200 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    {clearingMediaCache ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
+                    <span>{t('settings.mediaCacheClearBtn', '清理图片缓存')}</span>
+                  </button>
                 </div>
               </motion.div>
 

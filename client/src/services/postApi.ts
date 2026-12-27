@@ -6,7 +6,11 @@ import { mapDbPost } from './mappers';
 import { personaApi } from './personaApi';
 import { socketService } from './socket';
 import { resolvePersonaNumber } from '../utils/personaNumber';
-import type { MediaModerationStatus, ModeratedImageItem } from './moderationService';
+import {
+  aggregateModerationStatus,
+  type MediaModerationStatus,
+  type ModeratedImageItem,
+} from './moderationService';
 
 export interface PostComment {
   _id: string;
@@ -189,7 +193,10 @@ export const postApi = {
   ) => {
     const user = await requireAuthUser();
     const urls = imageItems.map((item) => item.url).filter(Boolean);
-    const initialStatus: MediaModerationStatus = imageItems.length > 0 ? 'pending' : 'safe';
+    const initialStatus: MediaModerationStatus =
+      imageItems.length > 0
+        ? aggregateModerationStatus(imageItems.map((item) => item.status || 'safe'))
+        : 'safe';
 
     const { data, error } = await supabase
       .from('posts')

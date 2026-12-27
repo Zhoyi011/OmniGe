@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { X } from 'lucide-react';
 import type { Persona } from '../../services/api';
 import { invokeAiProxy, ByokRequiredError } from '../../utils/aiProxyClient';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import toast from 'react-hot-toast';
 
 interface Props {

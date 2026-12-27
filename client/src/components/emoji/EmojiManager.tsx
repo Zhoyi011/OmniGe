@@ -12,7 +12,7 @@ import {
 } from '../../services/emojiApi';
 import { EmojiUploader } from './EmojiUploader';
 import SmartBackButton from '../common/SmartBackButton';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import toast from 'react-hot-toast';
 
 const EMOJI_MANAGER_UPLOADER_DRAFT = 'emoji_manager_uploader_open';
@@ -64,7 +64,15 @@ export const EmojiManager: React.FC = () => {
   }, [page, selectedCategory, sortBy]);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadData();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
   useEffect(() => {

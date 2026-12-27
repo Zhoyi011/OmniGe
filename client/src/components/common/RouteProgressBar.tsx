@@ -51,14 +51,32 @@ interface RouteProgressBarProps {
  */
 export const RouteProgressBar: React.FC<RouteProgressBarProps> = ({ routeKey }) => {
   const isSuspensePending = useSyncExternalStore(subscribe, getSuspenseActive, () => false);
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'finishing'>('idle');
-  const [progress, setProgress] = useState(0);
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'finishing'>(
+    isSuspensePending ? 'loading' : 'idle'
+  );
+  const [progress, setProgress] = useState(isSuspensePending ? 0.35 : 0);
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
+  const [prevSuspensePending, setPrevSuspensePending] = useState(isSuspensePending);
+
+  if (routeKey !== prevRouteKey) {
+    setPrevRouteKey(routeKey);
+    setPhase('loading');
+    setProgress(0.28);
+  }
+
+  if (isSuspensePending !== prevSuspensePending) {
+    setPrevSuspensePending(isSuspensePending);
+    if (isSuspensePending) {
+      setPhase('loading');
+      setProgress((prev) => Math.max(prev, 0.35));
+    } else if (phase === 'loading') {
+      setProgress(1);
+      setPhase('finishing');
+    }
+  }
 
   // 路由键变化时给予一次 crisp 的快速推进反馈
   useEffect(() => {
-    setPhase('loading');
-    setProgress(0.28);
-
     const t1 = window.setTimeout(() => {
       setProgress((prev) => (prev < 0.65 ? 0.65 : prev));
     }, 80);
@@ -78,23 +96,14 @@ export const RouteProgressBar: React.FC<RouteProgressBarProps> = ({ routeKey }) 
     };
   }, [routeKey]);
 
-  // Suspense 分包加载中时缓慢推进至 88%，完成后瞬时收束至 100%
+  // Suspense 分包加载中时缓慢推进至 88%
   useEffect(() => {
-    if (isSuspensePending) {
-      setPhase('loading');
-      setProgress((prev) => Math.max(prev, 0.35));
-      const creep = window.setInterval(() => {
-        setProgress((prev) => (prev < 0.88 ? Math.min(0.88, prev + (0.9 - prev) * 0.18) : prev));
-      }, 240);
-      return () => window.clearInterval(creep);
-    }
-
-    if (phase === 'loading') {
-      setProgress(1);
-      setPhase('finishing');
-    }
-    return undefined;
-  }, [isSuspensePending, phase]);
+    if (!isSuspensePending) return undefined;
+    const creep = window.setInterval(() => {
+      setProgress((prev) => (prev < 0.88 ? Math.min(0.88, prev + (0.9 - prev) * 0.18) : prev));
+    }, 240);
+    return () => window.clearInterval(creep);
+  }, [isSuspensePending]);
 
   // 完成后淡出并重置
   useEffect(() => {

@@ -14,6 +14,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { openMoXiangGe } from '../../constants/externalLinks';
+import { createCardScrollMotionProps } from '../../utils/cardMotion';
 
 interface FeaturesBentoProps {
   characterModeTitle?: string;
@@ -49,11 +50,8 @@ export const FeaturesBento: React.FC<FeaturesBentoProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {/* Card 1: 双模式核心玩法 (Large Col 2) */}
           <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.4 }}
-            className="md:col-span-2 bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between"
+            {...createCardScrollMotionProps({ index: 0 })}
+            className="md:col-span-2 bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between"
           >
             <div className="space-y-4">
               <div className="flex items-center gap-3">
@@ -104,11 +102,8 @@ export const FeaturesBento: React.FC<FeaturesBentoProps> = ({
 
           {/* Card 2: @AI 群聊共演 (Col 1) */}
           <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.4, delay: 0.06 }}
-            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between"
+            {...createCardScrollMotionProps({ index: 1 })}
+            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between"
           >
             <div className="space-y-3.5">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-500/20">
@@ -131,11 +126,8 @@ export const FeaturesBento: React.FC<FeaturesBentoProps> = ({
 
           {/* Card 3: 墨香阁联动 (Col 1) */}
           <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.4, delay: 0.12 }}
-            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between"
+            {...createCardScrollMotionProps({ index: 2 })}
+            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between"
           >
             <div className="space-y-3.5">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-md shadow-teal-500/20">
@@ -166,11 +158,8 @@ export const FeaturesBento: React.FC<FeaturesBentoProps> = ({
 
           {/* Card 4: 隐私守护与全端体验 (Large Col 2) */}
           <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.4, delay: 0.18 }}
-            className="md:col-span-2 bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between"
+            {...createCardScrollMotionProps({ index: 3 })}
+            className="md:col-span-2 bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 sm:p-8 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between"
           >
             <div className="space-y-3.5">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-sky-500/20">

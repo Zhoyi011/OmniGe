@@ -1,5 +1,5 @@
 // client/src/components/redpacket/RedPacketDetail.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Gift, User, Clock, Crown, Loader2, CheckCircle, Coins } from 'lucide-react';
 import { getRedPacketDetail, claimRedPacket, type RedPacketDetailResponse } from '../../services/redpacketApi';
@@ -39,13 +39,7 @@ export const RedPacketDetail: React.FC<RedPacketDetailProps> = ({
   const [claiming, setClaiming] = useState(false);
   const [claimedAmount, setClaimedAmount] = useState<number | null>(null);
 
-  useEffect(() => {
-    if (isOpen && redPacketId) {
-      loadDetail();
-    }
-  }, [isOpen, redPacketId]);
-
-  const loadDetail = async () => {
+  const loadDetail = useCallback(async () => {
     setLoading(true);
     try {
       const result = await getRedPacketDetail(redPacketId);
@@ -56,7 +50,20 @@ export const RedPacketDetail: React.FC<RedPacketDetailProps> = ({
     } finally {
       setLoading(false);
     }
-  };
+  }, [redPacketId]);
+
+  useEffect(() => {
+    if (!isOpen || !redPacketId) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadDetail();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, redPacketId, loadDetail]);
 
   const handleClaim = async () => {
     if (claiming) return;

@@ -33,7 +33,7 @@ import {
   SUPPORTED_OAUTH_PROVIDERS,
   validatePasswordPair,
 } from '../../utils/authSecurity';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { openSmartLink } from '../../utils/openSmartLink';
 
 const POST_AUTH_REDIRECT_KEY = 'omnige_post_auth_redirect';
@@ -123,7 +123,15 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({ curr
   }, []);
 
   useEffect(() => {
-    void loadIdentities();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadIdentities();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadIdentities]);
 
   useEffect(() => {
@@ -160,15 +168,22 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({ curr
 
   // 若绑定新身份成功出现在列表中，自动清除弹窗等待提示
   useEffect(() => {
-    if (!pendingPopupLink) return;
+    if (!pendingPopupLink) return undefined;
     const isNowBound = identities.some(
       (item) => String(item.provider).toLowerCase() === pendingPopupLink.provider
     );
-    if (isNowBound) {
-      toast.success(`已成功绑定 ${PROVIDER_DISPLAY_NAMES[pendingPopupLink.provider]} 账号`);
+    if (!isNowBound) return undefined;
+    let active = true;
+    const providerName = PROVIDER_DISPLAY_NAMES[pendingPopupLink.provider];
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      toast.success(`已成功绑定 ${providerName} 账号`);
       setPendingPopupLink(null);
       void refreshUserInfo();
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, [identities, pendingPopupLink, refreshUserInfo]);
 
   const normalizedIdentities = useMemo(

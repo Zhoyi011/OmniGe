@@ -417,3 +417,69 @@ describe('unified progress bar sync and error recovery helpers', () => {
   });
 });
 
+describe('floating minimized room card bounds and exit filtering', () => {
+  it('clamps card using actual width and safe areas instead of clipping left edge', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    const mobileViewport = { width: 390, height: 844, safeTop: 44, safeBottom: 34, safeLeft: 0, safeRight: 0 };
+    const clamped = mod.clampFloatingRoomPos({ right: 999, bottom: 999 }, mobileViewport);
+    assert.equal(clamped.right, 390 - 324 - 12);
+    assert.equal(clamped.bottom, 844 - 76 - 12 - 44);
+
+    const low = mod.clampFloatingRoomPos({ right: -50, bottom: -10 }, mobileViewport);
+    assert.equal(low.right, 12);
+    assert.equal(low.bottom, 12 + 34);
+  });
+
+  it('snaps card to nearest left or right safe edge', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    const vp = { width: 1280, height: 720, safeLeft: 0, safeRight: 0, safeTop: 0, safeBottom: 0 };
+    const rightSnap = mod.snapFloatingRoomPosToEdge({ right: 120, bottom: 100 }, vp);
+    assert.equal(rightSnap.snappedEdge, 'right');
+    assert.equal(rightSnap.right, 12);
+
+    const leftSnap = mod.snapFloatingRoomPosToEdge({ right: 780, bottom: 100 }, vp);
+    assert.equal(leftSnap.snappedEdge, 'left');
+    assert.equal(leftSnap.right, 1280 - 324 - 12);
+  });
+
+  it('normalizes encoded routes and keeps minimized card visible outside room route', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    assert.equal(mod.normalizeRoomPathname('/music-pavilion/room%201/'), '/music-pavilion/room 1');
+    assert.equal(
+      mod.shouldShowMinimizedRoomCard({
+        hasRoom: true,
+        isMinimized: true,
+        isPipMode: false,
+        currentPathname: '/music-pavilion/room 1/',
+        roomRoute: '/music-pavilion/room%201',
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldShowMinimizedRoomCard({
+        hasRoom: true,
+        isMinimized: true,
+        isPipMode: false,
+        currentPathname: '/chat',
+        roomRoute: '/music-pavilion/room%201',
+      }),
+      true
+    );
+  });
+
+  it('filters exited accounts and closed rooms reliably', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    const list = [makePersona('u1', 'p1'), makePersona('u1', 'p2'), makePersona('u2', 'q1')];
+    assert.equal(mod.isAccountPresentInRoom(list, 'u1'), true);
+    const remaining = mod.stripAccountFromActivePersonas(list, 'u1');
+    assert.equal(mod.isAccountPresentInRoom(remaining, 'u1'), false);
+    assert.deepEqual(remaining.map((p) => p.personaId), ['q1']);
+
+    const rooms = [{ _id: 'r1' }, { _id: 'r2' }, { _id: 'r3' }];
+    assert.deepEqual(mod.filterRoomsExcludingIds(rooms, ['r2']).map((r) => r._id), ['r1', 'r3']);
+    assert.equal(mod.isRoomNotFoundOrClosedError(new Error('该语音房已关闭')), true);
+    assert.equal(mod.isRoomNotFoundOrClosedError(new Error('network timeout')), false);
+  });
+});
+
+

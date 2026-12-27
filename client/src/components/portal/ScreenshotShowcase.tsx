@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Monitor, Smartphone, Maximize2, X, Sparkles, Image as ImageIcon, ExternalLink } from 'lucide-react';
 import { openMoXiangGe } from '../../constants/externalLinks';
+import { createCardScrollMotionProps } from '../../utils/cardMotion';
 
 interface ScreenshotItem {
   id: string;
@@ -112,12 +113,9 @@ export const ScreenshotShowcase: React.FC = () => {
         <div className={`grid gap-6 ${deviceMode === 'desktop' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'}`}>
           {screenshots.map((item, index) => (
             <motion.div
-              key={item.id}
-              initial={{ opacity: 0, y: 24 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-40px' }}
-              transition={{ duration: 0.4, delay: index * 0.06, ease: [0.16, 1, 0.3, 1] }}
-              className="group relative bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col cursor-pointer"
+              key={`${deviceMode}-${item.id}`}
+              {...createCardScrollMotionProps({ index, step: 0.06, duration: 0.4 })}
+              className="group relative bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col cursor-pointer"
               onClick={() => setSelectedImage(item)}
             >
               {/* Window Header Bar (Desktop Mode) */}

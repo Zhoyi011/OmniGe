@@ -29,7 +29,7 @@ import {
 } from '../../services/lyricsCacheService';
 import { useMusicPlayer, buildTrackKey } from '../../contexts/MusicPlayerContext';
 import { useChatOrigin, type PlaybackOrigin } from '../../contexts/ChatOriginContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { openLink } from '../../utils/openLink';
 

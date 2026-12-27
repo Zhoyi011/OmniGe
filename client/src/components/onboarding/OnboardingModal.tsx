@@ -17,8 +17,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import { personaApi } from '../../services/personaApi';
 import { userApi } from '../../services/userApi';
 import { inviteApi } from '../../services/inviteApi';
@@ -28,7 +28,7 @@ import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import BirthdayPicker from '../common/BirthdayPicker';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { getZodiacByDate } from '../../utils/zodiacHelpers';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 
 export const ONBOARDING_DRAFT_KEY = 'onboarding_modal';
 export const ONBOARDING_CROP_SCOPE = 'onboarding_persona';
@@ -137,7 +137,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   const isMountedRef = useRef(true);
   const processedJobIdRef = useRef<string | null>(null);
-  const hydratedUserIdRef = useRef<string | null>(null);
+  const hydrateKey = isOpen && userInfo?._id ? userInfo._id : null;
+  const [prevHydrateKey, setPrevHydrateKey] = useState<string | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -147,43 +148,37 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   }, []);
 
   // 仅在打开向导或切换账号时初始化一次状态，避免后台 refreshUserInfo 覆盖用户正在输入的内容
-  useEffect(() => {
-    if (!isOpen) {
-      hydratedUserIdRef.current = null;
-      return;
-    }
-    if (!userInfo) return;
-    if (hydratedUserIdRef.current === userInfo._id) return;
-    hydratedUserIdRef.current = userInfo._id;
+  if (hydrateKey !== prevHydrateKey) {
+    setPrevHydrateKey(hydrateKey);
+    if (hydrateKey && userInfo) {
+      const saved =
+        getDraft<OnboardingDraft>(scopedDraftKey) || getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
 
-    const saved =
-      getDraft<OnboardingDraft>(scopedDraftKey) || getDraft<OnboardingDraft>(ONBOARDING_DRAFT_KEY);
-
-    if (saved) {
-      setCurrentStep(clampStep(saved.currentStep || userInfo.onboardingStep || 1));
-      setUsername(saved.username || userInfo.username || '');
-      setDisplayName(saved.displayName || userInfo.displayName || '');
-      setBirthday(saved.birthday || (userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : ''));
-      setPersonaTab(saved.personaTab || 'public');
-      setSearchQuery(saved.searchQuery || '');
-      setSelectedPersonaId(saved.selectedPersonaId || userInfo.activePersonaId || null);
-      setNewPersonaName(saved.newPersonaName || '');
-      setNewPersonaDesc(saved.newPersonaDesc || '');
-      setNewPersonaAvatar(saved.newPersonaAvatar || '');
-      setNewPersonaTags(saved.newPersonaTags || '');
-      setAppliedPersona(saved.appliedPersona || null);
-      setInviteCode(saved.inviteCode || '');
-      return;
+      if (saved) {
+        setCurrentStep(clampStep(saved.currentStep || userInfo.onboardingStep || 1));
+        setUsername(saved.username || userInfo.username || '');
+        setDisplayName(saved.displayName || userInfo.displayName || '');
+        setBirthday(saved.birthday || (userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : ''));
+        setPersonaTab(saved.personaTab || 'public');
+        setSearchQuery(saved.searchQuery || '');
+        setSelectedPersonaId(saved.selectedPersonaId || userInfo.activePersonaId || null);
+        setNewPersonaName(saved.newPersonaName || '');
+        setNewPersonaDesc(saved.newPersonaDesc || '');
+        setNewPersonaAvatar(saved.newPersonaAvatar || '');
+        setNewPersonaTags(saved.newPersonaTags || '');
+        setAppliedPersona(saved.appliedPersona || null);
+        setInviteCode(saved.inviteCode || '');
+      } else {
+        setCurrentStep(clampStep(userInfo.onboardingStep || 1));
+        setUsername(userInfo.username || '');
+        setDisplayName(userInfo.displayName || '');
+        setBirthday(userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : '');
+        if (userInfo.activePersonaId) {
+          setSelectedPersonaId(userInfo.activePersonaId);
+        }
+      }
     }
-
-    setCurrentStep(clampStep(userInfo.onboardingStep || 1));
-    setUsername(userInfo.username || '');
-    setDisplayName(userInfo.displayName || '');
-    setBirthday(userInfo.birthday ? String(userInfo.birthday).slice(0, 10) : '');
-    if (userInfo.activePersonaId) {
-      setSelectedPersonaId(userInfo.activePersonaId);
-    }
-  }, [isOpen, userInfo, scopedDraftKey, getDraft]);
+  }
 
   // 实时保存草稿至 localStorage，刷新页面或重启 App 自动续做
   useEffect(() => {

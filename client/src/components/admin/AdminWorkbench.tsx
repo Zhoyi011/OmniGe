@@ -57,7 +57,7 @@ import {
   getUserStatusMeta,
   isNormalUserStatus,
 } from '../../utils/userStatus';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import PendingPersonaReviewPanel from '../persona/PendingPersonaReviewPanel';
 import PersonaAppealReviewPanel from '../persona/PersonaAppealReviewPanel';
 import { personaManagementApi } from '../../services/personaManagementApi';
@@ -279,9 +279,16 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   }, [applyUserFilters, page]);
 
   useEffect(() => {
-    if (allUsersCache.length > 0) {
-      applyUserFilters(allUsersCache, page);
-    }
+    if (allUsersCache.length === 0) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        applyUserFilters(allUsersCache, page);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [allUsersCache, applyUserFilters, page]);
 
   const loadLandingSection = useCallback(async () => {
@@ -413,12 +420,19 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'overview') void loadOverviewStats();
-    else if (activeTab === 'users') void loadUsers();
-    else if (activeTab === 'personas') void loadPendingPersonas();
-    else if (activeTab === 'reports') void loadReports(reportFilter);
-    else if (activeTab === 'landing') void loadLandingSection();
-    else if (activeTab === 'operations') void loadOperationsData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (activeTab === 'overview') void loadOverviewStats();
+      else if (activeTab === 'users') void loadUsers();
+      else if (activeTab === 'personas') void loadPendingPersonas();
+      else if (activeTab === 'reports') void loadReports(reportFilter);
+      else if (activeTab === 'landing') void loadLandingSection();
+      else if (activeTab === 'operations') void loadOperationsData();
+    });
+    return () => {
+      active = false;
+    };
   }, [
     activeTab,
     loadLandingSection,

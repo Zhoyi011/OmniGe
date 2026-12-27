@@ -25,7 +25,7 @@ import {
   type UniqueCharacterDirectoryItem,
 } from '../../services/personaApi';
 import AvatarFrame from '../common/AvatarFrame';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import {
   extractSupabaseErrorInfo,

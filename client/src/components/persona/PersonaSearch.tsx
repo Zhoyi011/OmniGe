@@ -98,7 +98,15 @@ const PersonaSearch: React.FC<Props> = ({ onSelect, onClose }) => {
   }, [debouncedSearch, page, getSearchVariants]);
 
   useEffect(() => {
-    search();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void search();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [search]);
 
   // 🔥 查看详情（不再提供"使用"功能）

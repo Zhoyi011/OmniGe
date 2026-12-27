@@ -3,15 +3,18 @@ import React, { useEffect, useState, Suspense } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { MotionConfig } from 'framer-motion';
 import { ThemeProvider } from './contexts/ThemeContext';
-import { AFKProvider, useAFK } from './contexts/AFKContext';
+import { AFKProvider } from './contexts/AFKContext';
+import { useAFK } from './contexts/afkContextShared';
 import { FriendProvider } from './contexts/FriendContext';
 import { AIChatProvider } from './contexts/AIChatContext';
-import { LogoutProvider, useLogout } from './contexts/LogoutContext';
+import { LogoutProvider } from './contexts/LogoutContext';
+import { useLogout } from './contexts/logoutContext';
 import { WaveTransitionProvider } from './components/common/WaveTransition';
 import { AFKScreen } from './components/common/AFKScreen';
 import NavigationTracker from './components/common/NavigationTracker';
 import toast, { Toaster, resolveValue } from 'react-hot-toast';
-import { AppDataProvider, useAppData } from './contexts/AppDataContext';
+import { AppDataProvider } from './contexts/AppDataContext';
+import { useAppData } from './contexts/appDataContextShared';
 import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
@@ -180,12 +183,10 @@ function AppContent() {
 
   const [globalMailboxOpen, setGlobalMailboxOpen] = useState(false);
   const [mailboxMounted, setMailboxMounted] = useState(false);
-
-  useEffect(() => {
-    if (globalMailboxOpen) {
-      setMailboxMounted(true);
-    }
-  }, [globalMailboxOpen]);
+  const openGlobalMailbox = React.useCallback(() => {
+    setMailboxMounted(true);
+    setGlobalMailboxOpen(true);
+  }, []);
 
   // 在浏览器空闲时段按登录态预加载高频页面模块
   useEffect(() => {
@@ -218,11 +219,11 @@ function AppContent() {
       params.delete('mailbox');
       const nextSearch = params.toString();
       navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
-      const raf = requestAnimationFrame(() => setGlobalMailboxOpen(true));
+      const raf = requestAnimationFrame(() => openGlobalMailbox());
       return () => cancelAnimationFrame(raf);
     }
     return undefined;
-  }, [location.pathname, location.search, navigate]);
+  }, [location.pathname, location.search, navigate, openGlobalMailbox]);
 
   useEffect(() => {
     const handleShowToast = (e: CustomEvent) => {
@@ -240,7 +241,7 @@ function AppContent() {
       }
     };
     const handleOpenMailbox = () => {
-      setGlobalMailboxOpen(true);
+      openGlobalMailbox();
     };
     window.addEventListener('showToast', handleShowToast as EventListener);
     window.addEventListener('omnige:navigate', handleGlobalNavigate);
@@ -250,7 +251,7 @@ function AppContent() {
     if (pendingNav?.url) {
       navigate(pendingNav.url);
       if (pendingNav.openMailbox) {
-        setTimeout(() => setGlobalMailboxOpen(true), 60);
+        setTimeout(() => openGlobalMailbox(), 60);
       }
     }
 
@@ -259,7 +260,7 @@ function AppContent() {
       window.removeEventListener('omnige:navigate', handleGlobalNavigate);
       window.removeEventListener('omnige:open-mailbox', handleOpenMailbox);
     };
-  }, [navigate]);
+  }, [navigate, openGlobalMailbox]);
 
   // 监听跨平台深度链接与冷启动参数（Capacitor Android / Tauri V2 Desktop）
   // 兼容 omnige://、wanwuge:// 以及既有 com.omnige.app://auth/callback 登录回跳

@@ -34,9 +34,9 @@ import PersonaRelationships from './PersonaRelationships';
 import PersonaPosts from './PersonaPosts';
 import PersonaEquipments from './PersonaEquipments';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
-import { useI18n } from '../../i18n/I18nContext';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useFriend } from '../../contexts/FriendContext';
+import { useI18n } from '../../i18n/i18nContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
 import { type RelationshipDetails } from '../../services/friendApi';
 import { recordClientLog } from '../../services/clientLogService';
 import {
@@ -46,8 +46,8 @@ import {
 } from '../../utils/friendRelationshipHelpers';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import SmartBackButton from '../common/SmartBackButton';
-import { useCropDraft } from '../../contexts/CropDraftContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
 import { copyTextWithPermission } from '../../utils/clipboard';

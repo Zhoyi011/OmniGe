@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
@@ -25,7 +25,7 @@ import {
   type MusicPavilionRoom,
 } from '../../services/musicPavilionService';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
-import type { RoomPermissionMode } from '../../utils/musicPavilionHelpers';
+import { filterRoomsExcludingIds, type RoomPermissionMode } from '../../utils/musicPavilionHelpers';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
@@ -82,12 +82,14 @@ export const MusicPavilionRooms: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    const init = async () => {
+    const closedIds = new Set<string>();
+
+    const fetchAndSync = async () => {
       try {
         const data = await musicPavilionService.listRooms();
         if (!cancelled) {
           setSetupMissing(false);
-          setRooms(data);
+          setRooms(filterRoomsExcludingIds(data, closedIds));
         }
       } catch (err) {
         if (!cancelled) {
@@ -103,22 +105,85 @@ export const MusicPavilionRooms: React.FC = () => {
         if (!cancelled) setLoading(false);
       }
     };
-    void init();
+    void fetchAndSync();
 
-    if (!isSupabaseConfigured) return undefined;
+    const handleRoomClosed = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string; roomType?: string }>).detail;
+      if (!detail?.roomId) return;
+      if (detail.roomType && detail.roomType !== 'music_pavilion') return;
+      closedIds.add(detail.roomId);
+      setRooms((prev) => prev.filter((r) => r._id !== detail.roomId));
+    };
+
+    const handleMemberLeft = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string; roomType?: string }>).detail;
+      if (detail?.roomType && detail.roomType !== 'music_pavilion') return;
+      if (!cancelled) void fetchAndSync();
+    };
+
+    const handleVisibilityOrOnline = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!cancelled) void fetchAndSync();
+    };
+
+    window.addEventListener('omnige:room-closed', handleRoomClosed);
+    window.addEventListener('omnige:music-pavilion-closed', handleRoomClosed);
+    window.addEventListener('omnige:room-member-left', handleMemberLeft);
+    window.addEventListener('online', handleVisibilityOrOnline);
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+
+    if (!isSupabaseConfigured) {
+      return () => {
+        cancelled = true;
+        window.removeEventListener('omnige:room-closed', handleRoomClosed);
+        window.removeEventListener('omnige:music-pavilion-closed', handleRoomClosed);
+        window.removeEventListener('omnige:room-member-left', handleMemberLeft);
+        window.removeEventListener('online', handleVisibilityOrOnline);
+        document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      };
+    }
+
     const ch = supabase
       .channel('music-pavilion-lobby')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'music_pavilion_rooms' },
-        () => {
-          if (!cancelled) void loadRooms();
+        (payload) => {
+          if (cancelled) return;
+          if (payload.eventType === 'DELETE') {
+            const oldRow = payload.old as Record<string, unknown> | null;
+            const deletedId = oldRow?.id ? String(oldRow.id) : '';
+            if (deletedId) {
+              closedIds.add(deletedId);
+              setRooms((prev) => prev.filter((r) => r._id !== deletedId));
+              return;
+            }
+          }
+          if (payload.eventType === 'UPDATE') {
+            const nextRow = payload.new as Record<string, unknown> | null;
+            const updatedId = nextRow?.id ? String(nextRow.id) : '';
+            if (updatedId && nextRow?.is_active === false) {
+              closedIds.add(updatedId);
+              setRooms((prev) => prev.filter((r) => r._id !== updatedId));
+              return;
+            }
+          }
+          void fetchAndSync();
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED' && !cancelled) {
+          void fetchAndSync();
+        }
+      });
 
     return () => {
       cancelled = true;
+      window.removeEventListener('omnige:room-closed', handleRoomClosed);
+      window.removeEventListener('omnige:music-pavilion-closed', handleRoomClosed);
+      window.removeEventListener('omnige:room-member-left', handleMemberLeft);
+      window.removeEventListener('online', handleVisibilityOrOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       void supabase.removeChannel(ch);
     };
   }, []);
@@ -244,7 +309,7 @@ export const MusicPavilionRooms: React.FC = () => {
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="搜索乐音阁房间或房主..."
-              className="w-full h-10 pl-9 pr-3 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-indigo-400"
+              className="w-full h-10 pl-9 pr-3 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-indigo-400"
             />
           </div>
         </div>
@@ -360,8 +425,8 @@ export const MusicPavilionRooms: React.FC = () => {
       </main>
 
       {isCreateOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm">
-          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm overscroll-contain touch-none">
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom,0px)] touch-auto">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 创建乐音阁房间
@@ -376,7 +441,7 @@ export const MusicPavilionRooms: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleCreate} className="p-5 space-y-4 max-h-[80dvh] overflow-y-auto">
+            <form onSubmit={handleCreate} className="p-5 space-y-4 max-h-[80dvh] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                   房间名称 <span className="text-rose-500">*</span>

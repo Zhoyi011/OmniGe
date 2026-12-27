@@ -32,7 +32,7 @@ import {
   type ImageFilterOptions,
   type TextStickerItem,
 } from '../utils/cropImage';
-import { useCropDraft, type CropPresetKey } from '../contexts/CropDraftContext';
+import { useCropDraft, type CropPresetKey } from '../contexts/cropDraftContextShared';
 
 interface Point {
   x: number;

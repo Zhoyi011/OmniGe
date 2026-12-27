@@ -1,6 +1,7 @@
 // client/src/components/portal/DownloadArea.tsx
 
 import React, { useEffect, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
   Globe,
@@ -22,6 +23,7 @@ import {
 } from '../../services/appUpdateService';
 import { formatDisplayVersion } from '../../services/appUpdateHelpers';
 import { openLink } from '../../utils/openLink';
+import { createCardScrollMotionProps, createSubCardMotionProps } from '../../utils/cardMotion';
 
 export interface DownloadAreaProps {
   /** 外部统一解析的展示版本号（如 v1.1.2）；缺省时自动取发布版本或当前构建版本 */
@@ -108,7 +110,10 @@ export const DownloadArea: React.FC<DownloadAreaProps> = ({
         {/* Download Cards Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {/* Web & PWA Version */}
-          <div className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between group">
+          <motion.div
+            {...createCardScrollMotionProps({ index: 0 })}
+            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between group"
+          >
             <div className="space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-500/20">
                 <Globe className="w-6 h-6" />
@@ -135,10 +140,13 @@ export const DownloadArea: React.FC<DownloadAreaProps> = ({
               </button>
               <PWAInstallButton className="w-full" />
             </div>
-          </div>
+          </motion.div>
 
           {/* Desktop Tauri V2 (Windows & Linux) */}
-          <div className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between group">
+          <motion.div
+            {...createCardScrollMotionProps({ index: 1 })}
+            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between group"
+          >
             <div className="space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white flex items-center justify-center shadow-md">
                 <Monitor className="w-6 h-6" />
@@ -212,10 +220,13 @@ export const DownloadArea: React.FC<DownloadAreaProps> = ({
                 </button>
               )}
             </div>
-          </div>
+          </motion.div>
 
           {/* Android APK & PWA Guide */}
-          <div className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-all duration-200 flex flex-col justify-between group">
+          <motion.div
+            {...createCardScrollMotionProps({ index: 2 })}
+            className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-7 shadow-sm hover:border-sky-300/80 dark:hover:border-sky-700/70 transition-[border-color,box-shadow] duration-200 flex flex-col justify-between group"
+          >
             <div className="space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-500/20">
                 <Smartphone className="w-6 h-6" />
@@ -262,12 +273,17 @@ export const DownloadArea: React.FC<DownloadAreaProps> = ({
                 <span>{showPwaGuide ? '收起桌面添加教程' : 'PWA 添加至桌面教程'}</span>
               </button>
             </div>
-          </div>
+          </motion.div>
         </div>
 
         {/* PWA Add to Homescreen Step-by-Step Card */}
-        {showPwaGuide && (
-          <div className="p-6 sm:p-7 bg-white/90 dark:bg-slate-900/90 backdrop-blur-2xl border border-sky-200/80 dark:border-slate-800 rounded-3xl space-y-4 shadow-sm animate-fade-in">
+        <AnimatePresence>
+          {showPwaGuide && (
+            <motion.div
+              key="pwa-guide-card"
+              {...createSubCardMotionProps({ y: 12, scale: 0.98, duration: 0.3 })}
+              className="p-6 sm:p-7 bg-white/90 dark:bg-slate-900/90 backdrop-blur-2xl border border-sky-200/80 dark:border-slate-800 rounded-3xl space-y-4 shadow-sm"
+            >
             <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
               <span>如何将“万物阁”添加至手机桌面（独立 App 体验）</span>
@@ -308,8 +324,9 @@ export const DownloadArea: React.FC<DownloadAreaProps> = ({
                 </ol>
               </div>
             </div>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </section>
   );

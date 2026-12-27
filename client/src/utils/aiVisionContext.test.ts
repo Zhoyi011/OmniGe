@@ -41,7 +41,17 @@ test('blocked, recalled, pending, and warning images never leak raw URLs to visi
       type: 'image',
       moderationStatus: 'warning',
       moderationMeta: { reason: '疑似血腥画面' },
-      metadata: { imageUrl: 'https://res.cloudinary.com/demo/image/upload/warning.jpg' },
+      metadata: { imageUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4' },
+    },
+    {
+      id: 'blocked-allowed-5',
+      type: 'image',
+      moderationStatus: 'blocked',
+      moderationMeta: { highSensitiveAllowed: true, reason: '成人敏感内容' },
+      metadata: {
+        imageUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4',
+        highSensitiveAllowed: true,
+      },
     },
   ];
 
@@ -51,6 +61,10 @@ test('blocked, recalled, pending, and warning images never leak raw URLs to visi
   const blockedText = messageDescriptions.get('blocked-1') || '';
   assert.ok(blockedText.includes('已被系统移除并撤回'));
   assert.equal(blockedText.includes('blocked.jpg'), false);
+
+  const highSensText = messageDescriptions.get('blocked-allowed-5') || '';
+  assert.ok(highSensText.includes('高敏感内容已做隔离遮罩处理'));
+  assert.equal(highSensText.includes('data:image'), false);
 
   const parsedBlocked = parseStructuredImageFromMessage(candidates[0]);
   assert.equal(parsedBlocked.url, '');

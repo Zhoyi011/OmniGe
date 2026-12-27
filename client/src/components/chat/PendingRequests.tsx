@@ -101,7 +101,15 @@ const PendingRequests = () => {
   }, [roomId]);
 
   useEffect(() => {
-    void loadRoomAndRequests();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadRoomAndRequests();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadRoomAndRequests]);
 
   const handleApprove = async (memberId: string, approve: boolean) => {

@@ -10,7 +10,7 @@ import { useResponsive } from '../../hooks/useResponsive';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 // 辅助函数：从 URL 中提取头像框文件名
 const getFrameNameFromUrl = (url: any): string | null => {
   if (!url) return null;
@@ -40,13 +40,6 @@ const PersonaManager = () => {
   const { isMobile } = useResponsive();
   const { t } = useI18n();
 
-  useEffect(() => {
-    loadMyPersonas();
-    if (canReviewPersonas) {
-      loadPendingPersonas();
-    }
-  }, [canReviewPersonas]);
-
   const loadMyPersonas = async () => {
     try {
       setLoading(true);
@@ -70,6 +63,20 @@ const PersonaManager = () => {
       setPendingLoading(false);
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      void loadMyPersonas();
+      if (canReviewPersonas) {
+        void loadPendingPersonas();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [canReviewPersonas]);
 
   // 获取头像框文件名
   const getFrameName = (persona: Persona): string | null => {

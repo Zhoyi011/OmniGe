@@ -2,8 +2,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { translateApi } from '../services/translateApi';
 import { ByokRequiredError } from '../utils/aiProxyClient';
-import { useByokPrompt } from '../contexts/ByokPromptContext';
-import { useI18n } from '../i18n/I18nContext';
+import { useByokPrompt } from '../contexts/byokPromptContextShared';
+import { useI18n } from '../i18n/i18nContextShared';
 import toast from 'react-hot-toast';
 
 export interface LangOption {

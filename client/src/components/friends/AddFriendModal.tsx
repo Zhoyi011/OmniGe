@@ -2,14 +2,14 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { useFriend } from '../../contexts/FriendContext';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { X, Search, UserPlus, Clock, Send, Loader2, ArrowLeft, MessageCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { type SearchPersonaResult } from '../../services/friendApi';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 
 export interface AddFriendModalProps {
   isOpen: boolean;

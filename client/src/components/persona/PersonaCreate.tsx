@@ -13,8 +13,8 @@ import AvatarUpload from '../common/AvatarUpload';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
-import { useCropDraft } from '../../contexts/CropDraftContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
 import { RoleIdentityBadges } from '../common/RoleBadge';
@@ -22,6 +22,36 @@ import toast from 'react-hot-toast';
 
 const PERSONA_CREATE_DRAFT_KEY = 'persona_create';
 const PERSONA_CREATE_CROP_SCOPE = 'persona_create_avatar';
+
+type PersonaAiAssistField = 'background' | 'personality' | 'speechStyle';
+
+interface AssistBtnProps {
+  field: PersonaAiAssistField;
+  label?: string;
+  aiAssisting: PersonaAiAssistField | null;
+  onAssist: (field: PersonaAiAssistField) => void;
+}
+
+const AssistBtn: React.FC<AssistBtnProps> = ({
+  field,
+  label = 'AI 辅助生成 / 润色',
+  aiAssisting,
+  onAssist,
+}) => (
+  <button
+    type="button"
+    onClick={() => onAssist(field)}
+    disabled={aiAssisting !== null}
+    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-700/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition disabled:opacity-50"
+  >
+    {aiAssisting === field ? (
+      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+    ) : (
+      <Wand2 className="w-3.5 h-3.5" />
+    )}
+    <span>{aiAssisting === field ? '生成中...' : label}</span>
+  </button>
+);
 
 interface PersonaCreateDraft {
   name: string;
@@ -166,8 +196,12 @@ const PersonaCreate = () => {
     }
   }, [formData.name]);
 
+  const runAiAssistRef = useRef<
+    (field: PersonaAiAssistField, current: PersonaCreateDraft) => Promise<void>
+  >(async () => {});
+
   const runAiAssist = useCallback(
-    async (field: 'background' | 'personality' | 'speechStyle', current: PersonaCreateDraft) => {
+    async (field: PersonaAiAssistField, current: PersonaCreateDraft) => {
       if (!current.name.trim()) {
         toast.error('请先填写角色名称，再使用 AI 辅助');
         return;
@@ -214,7 +248,7 @@ const PersonaCreate = () => {
         if (err instanceof ByokRequiredError) {
           openQuickByok({
             reason: '使用 AI 角色设定辅助需要先配置您自己的 AI API Key（仅消耗个人额度）',
-            onSuccess: () => runAiAssist(field, current),
+            onSuccess: () => runAiAssistRef.current(field, current),
           });
           return;
         }
@@ -225,6 +259,10 @@ const PersonaCreate = () => {
     },
     [openQuickByok]
   );
+
+  useEffect(() => {
+    runAiAssistRef.current = runAiAssist;
+  }, [runAiAssist]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,25 +371,6 @@ const PersonaCreate = () => {
       activeClass: 'bg-cyan-50/90 dark:bg-cyan-900/30 border-cyan-500 ring-2 ring-cyan-500/25',
     },
   ];
-
-  const AssistBtn: React.FC<{
-    field: 'background' | 'personality' | 'speechStyle';
-    label?: string;
-  }> = ({ field, label = 'AI 辅助生成 / 润色' }) => (
-    <button
-      type="button"
-      onClick={() => void runAiAssist(field, formData)}
-      disabled={aiAssisting !== null}
-      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-700/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition disabled:opacity-50"
-    >
-      {aiAssisting === field ? (
-        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-      ) : (
-        <Wand2 className="w-3.5 h-3.5" />
-      )}
-      <span>{aiAssisting === field ? '生成中...' : label}</span>
-    </button>
-  );
 
   return (
     <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 via-sky-50/40 to-cyan-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-slate-900 py-6 sm:py-8">
@@ -650,7 +669,11 @@ const PersonaCreate = () => {
                   <label className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     背景设定 <span className="text-rose-500">*</span>
                   </label>
-                  <AssistBtn field="background" />
+                  <AssistBtn
+                    field="background"
+                    aiAssisting={aiAssisting}
+                    onAssist={(field) => void runAiAssist(field, formData)}
+                  />
                 </div>
                 <textarea
                   value={formData.description}
@@ -673,7 +696,11 @@ const PersonaCreate = () => {
                   <label className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     性格特征
                   </label>
-                  <AssistBtn field="personality" />
+                  <AssistBtn
+                    field="personality"
+                    aiAssisting={aiAssisting}
+                    onAssist={(field) => void runAiAssist(field, formData)}
+                  />
                 </div>
                 <textarea
                   value={formData.personality}
@@ -696,7 +723,12 @@ const PersonaCreate = () => {
                       用于规范角色语态；若为 AI 角色，该配置将直接驱动聊天回复习惯
                     </p>
                   </div>
-                  <AssistBtn field="speechStyle" label="AI 辅助生成风格" />
+                  <AssistBtn
+                    field="speechStyle"
+                    label="AI 辅助生成风格"
+                    aiAssisting={aiAssisting}
+                    onAssist={(field) => void runAiAssist(field, formData)}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

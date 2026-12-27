@@ -2,7 +2,14 @@
 // Supabase 用户资料、偏好设置、余额同步与 BYOK Gemini API Key 管理
 
 import type { User, UserSettings } from './api';
-import { getFastAuthUser, isSupabaseConfigured, mapSupabaseUserToAppUser, supabase } from '../lib/supabase';
+import {
+  getFastAuthSession,
+  getFastAuthUser,
+  isSupabaseConfigured,
+  mapSupabaseUserToAppUser,
+  supabase,
+} from '../lib/supabase';
+import { isFriendshipPermissionDeniedError } from '../utils/friendRelationshipHelpers';
 import { maskSecretKey } from '../utils/chatHelpers';
 import { mapUsernameDbError, validateUsername } from '../utils/usernameHelpers';
 
@@ -135,13 +142,17 @@ export const userApi = {
     const myPersonaIds = (myPersonas || []).map((p: any) => p.id);
 
     let friendRequestsCount = 0;
-    if (myPersonaIds.length > 0) {
-      const { count } = await supabase
+    if (myPersonaIds.length > 0 && (await getFastAuthSession())) {
+      const { count, error: reqCountErr } = await supabase
         .from('friendships')
         .select('id', { count: 'exact', head: true })
         .in('friend_persona_id', myPersonaIds)
         .eq('status', 'pending');
-      friendRequestsCount = count || 0;
+      if (!reqCountErr) {
+        friendRequestsCount = count || 0;
+      } else if (!isFriendshipPermissionDeniedError(reqCountErr)) {
+        console.warn('[userApi] syncUser friendRequestsCount warning:', reqCountErr.message);
+      }
     }
 
     const { count: unreadNotifs } = await supabase

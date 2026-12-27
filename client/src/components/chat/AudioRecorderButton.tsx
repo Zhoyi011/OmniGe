@@ -22,6 +22,7 @@ const AudioRecorderButton: React.FC<AudioRecorderButtonProps> = ({ onSendAudio, 
   const startYRef = useRef<number>(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopRecordingAndSendRef = useRef<() => Promise<void>>(async () => {});
 
   // 更新录音时长
   useEffect(() => {
@@ -32,7 +33,7 @@ const AudioRecorderButton: React.FC<AudioRecorderButtonProps> = ({ onSendAudio, 
         
         // 达到最大时长自动停止
         if (duration >= MAX_DURATION) {
-          stopRecordingAndSend();
+          void stopRecordingAndSendRef.current();
         }
       }, 100);
     } else {
@@ -94,6 +95,10 @@ const AudioRecorderButton: React.FC<AudioRecorderButtonProps> = ({ onSendAudio, 
       setIsSending(false);
     }
   };
+
+  useEffect(() => {
+    stopRecordingAndSendRef.current = stopRecordingAndSend;
+  });
 
   // 取消录音
   const cancelRecording = () => {

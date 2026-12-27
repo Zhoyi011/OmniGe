@@ -118,3 +118,37 @@ describe('voiceRoomHelpers - mic mute sync', () => {
     assert.equal(resolveEffectiveMicMuted({ isOnSeat: true, seatMuted: false, isMutedByHost: false }), false);
   });
 });
+
+describe('voiceRoomHelpers - music card & autoplay detection', () => {
+  it('builds and extracts sanitized music card metadata', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    const built = mod.buildVoiceMusicCardMetadata({
+      id: 'm1',
+      title: '海盐晚风',
+      artist: '星海',
+      coverUrl: 'javascript:alert(1)',
+      videoUrl: 'https://www.youtube.com/watch?v=abc',
+      platform: 'youtube',
+      duration: '03:45',
+    });
+    assert.equal(built.track.coverUrl, '');
+    assert.equal(built.track.videoUrl, 'https://www.youtube.com/watch?v=abc');
+
+    const extracted = mod.extractVoiceMusicCardTrack(built);
+    assert.ok(extracted);
+    assert.equal(extracted.title, '海盐晚风');
+    assert.equal(extracted.duration, '03:45');
+    assert.equal(mod.extractVoiceMusicCardTrack({}), null);
+  });
+
+  it('detects iOS and Chromium autoplay NotAllowedError variants', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    const domErr = new Error('play() failed because the user didn\'t interact with the document first.');
+    domErr.name = 'NotAllowedError';
+    assert.equal(mod.isAutoplayNotAllowedError(domErr), true);
+    assert.equal(mod.isAutoplayNotAllowedError(new Error('Autoplay prevented')), true);
+    assert.equal(mod.isAutoplayNotAllowedError(new Error('Network error')), false);
+    assert.equal(mod.isAutoplayNotAllowedError(null), false);
+  });
+});
+

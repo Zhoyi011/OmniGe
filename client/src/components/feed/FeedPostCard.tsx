@@ -301,6 +301,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
               alt={`${authorName} 的动态图片 ${idx + 1}`}
               status={img.status}
               reason={img.reason}
+              targetId={post._id}
               aspectClassName={imageCount === 1 ? 'aspect-[4/3] sm:aspect-[16/10]' : 'aspect-square'}
               onClick={
                 img.status === 'blocked' || img.status === 'pending'

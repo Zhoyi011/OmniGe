@@ -2,9 +2,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 
-// 音频缓存（内存缓存，刷新页面后失效）
-const audioCache = new Map<string, string>();
-
 interface AudioPlayerProps {
   audioUrl: string;
   duration: number;
@@ -48,16 +45,8 @@ const CompactSoundWave: React.FC<{ isPlaying: boolean; isOwn: boolean }> = ({ is
 const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = false }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [cachedUrl, setCachedUrl] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(duration);
-
-  // 直接使用音频 URL（避免跨源 fetch 报错）
-  useEffect(() => {
-    setCachedUrl(audioUrl || null);
-    setIsLoading(false);
-  }, [audioUrl]);
 
   // 获取实际时长
   useEffect(() => {
@@ -74,7 +63,7 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = f
     return () => {
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
     };
-  }, [cachedUrl]);
+  }, [audioUrl]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -92,7 +81,7 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = f
 
   const togglePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!audioRef.current || isLoading) return;
+    if (!audioRef.current) return;
     
     if (isPlaying) {
       audioRef.current.pause();
@@ -127,19 +116,13 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = f
         {/* 极简播放按钮 */}
         <button
           onClick={togglePlay}
-          disabled={isLoading}
-          className={`w-6 h-6 rounded-full flex items-center justify-center transition flex-shrink-0 disabled:opacity-50 ${
+          className={`w-6 h-6 rounded-full flex items-center justify-center transition flex-shrink-0 ${
             isOwn 
               ? 'bg-white/20 hover:bg-white/30 text-white' 
               : 'bg-blue-50 dark:bg-blue-900/40 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-500'
           }`}
         >
-          {isLoading ? (
-            <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-            </svg>
-          ) : isPlaying ? (
+          {isPlaying ? (
             <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
               <rect x="5" y="4" width="3" height="16" rx="1" />
               <rect x="13" y="4" width="3" height="16" rx="1" />
@@ -165,7 +148,7 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, duration, isOwn = f
       {/* 隐藏的 audio 元素 */}
       <audio
         ref={audioRef}
-        src={cachedUrl || audioUrl}
+        src={audioUrl}
         preload="metadata"
         onEnded={() => setIsPlaying(false)}
       />

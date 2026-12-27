@@ -1,7 +1,5 @@
 // client/src/contexts/FriendContext.tsx
 import React, {
-  createContext,
-  useContext,
   useState,
   useCallback,
   useMemo,
@@ -16,7 +14,7 @@ import {
   type RelationshipDetails,
   type SearchPersonaResult,
 } from '../services/friendApi';
-import { useAppData } from './AppDataContext';
+import { useAppData } from './appDataContextShared';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
 import {
@@ -34,80 +32,12 @@ import {
 } from '../utils/friendRelationshipHelpers';
 import toast from 'react-hot-toast';
 
-export const getCompositeKey = (
-  userId: string | undefined | null,
-  personaId: string | undefined | null
-): string => {
-  return `${userId || 'system'}#${personaId || ''}`;
-};
-
-interface FriendContextType {
-  friends: any[];
-  requests: any[];
-  outgoingRequests: OutgoingFriendRequest[];
-  unreadCount: number;
-  loading: boolean;
-  dmUnreadByPersona: Record<string, number>;
-  lastDmByPersona: Record<string, DmLastMessageSummary>;
-  totalDmUnread: number;
-  fetchFriends: () => Promise<void>;
-  fetchRequests: () => Promise<void>;
-  fetchOutgoingRequests: () => Promise<void>;
-  refreshDmSummaries: () => Promise<void>;
-  markDmConversationRead: (dmKey: string, peerPersonaId?: string) => Promise<void>;
-  sendRequest: (toPersonaId: string, message?: string, fromPersonaId?: string) => Promise<boolean>;
-  acceptRequest: (requestId: string) => Promise<boolean>;
-  rejectRequest: (requestId: string) => Promise<boolean>;
-  cancelRequest: (requestId: string) => Promise<boolean>;
-  removeFriend: (friendPersonaId: string, myPersonaId?: string) => Promise<boolean>;
-  searchPersonas: (q: string) => Promise<SearchPersonaResult[]>;
-  getRelationshipWithPersona: (
-    targetPersonaId: string,
-    activePersonaIdOverride?: string | null
-  ) => Promise<RelationshipDetails>;
-  friendsMap: Record<string, any>;
-  checkFriendship: (userId: string, personaId: string) => boolean;
-  getCompositeKey: (
-    userId: string | undefined | null,
-    personaId: string | undefined | null
-  ) => string;
-}
-
-const FALLBACK_FRIEND_CONTEXT: FriendContextType = {
-  friends: [],
-  requests: [],
-  outgoingRequests: [],
-  unreadCount: 0,
-  loading: false,
-  dmUnreadByPersona: {},
-  lastDmByPersona: {},
-  totalDmUnread: 0,
-  fetchFriends: async () => {},
-  fetchRequests: async () => {},
-  fetchOutgoingRequests: async () => {},
-  refreshDmSummaries: async () => {},
-  markDmConversationRead: async () => {},
-  sendRequest: async () => false,
-  acceptRequest: async () => false,
-  rejectRequest: async () => false,
-  cancelRequest: async () => false,
-  removeFriend: async () => false,
-  searchPersonas: async () => [],
-  getRelationshipWithPersona: async () => ({ status: 'none' }),
-  friendsMap: {},
-  checkFriendship: () => false,
-  getCompositeKey,
-};
-
-const FriendContext = createContext<FriendContextType>(FALLBACK_FRIEND_CONTEXT);
-
-export const useFriend = () => {
-  return useContext(FriendContext) || FALLBACK_FRIEND_CONTEXT;
-};
+import { FriendContext, getCompositeKey } from './friendContextShared';
 
 export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const {
     userInfo,
+    isAuthenticated,
     friends,
     friendRequests,
     setFriendRequests,
@@ -146,7 +76,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [currentPersona?._id]);
 
   const fetchOutgoingRequests = useCallback(async () => {
-    if (!userInfo?._id) {
+    if (!isAuthenticated || !userInfo?._id) {
       setOutgoingRequests([]);
       return;
     }
@@ -156,10 +86,10 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     } catch {
       // ignore non-critical fetch error
     }
-  }, [userInfo?._id]);
+  }, [isAuthenticated, userInfo?._id]);
 
   const refreshDmSummaries = useCallback(async () => {
-    if (!userInfo?._id) {
+    if (!isAuthenticated || !userInfo?._id) {
       setDmUnreadByPersona({});
       setLastDmByPersona({});
       setTotalDmUnread(0);
@@ -173,7 +103,7 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     } catch {
       // ignore if table isn't initialized yet
     }
-  }, [userInfo?._id]);
+  }, [isAuthenticated, userInfo?._id]);
 
   const markDmConversationRead = useCallback(
     async (dmKey: string, peerPersonaId?: string) => {
@@ -193,19 +123,33 @@ export const FriendProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     [refreshDmSummaries]
   );
 
-  // 初始化或账号/当前使用角色变化时同步好友视角、发出申请与私聊摘要
-  useEffect(() => {
-    if (!userInfo?._id) {
+  const authActive = Boolean(isAuthenticated && userInfo?._id);
+  const [prevAuthActive, setPrevAuthActive] = useState(authActive);
+  if (authActive !== prevAuthActive) {
+    setPrevAuthActive(authActive);
+    if (!authActive) {
       setOutgoingRequests([]);
       setDmUnreadByPersona({});
       setLastDmByPersona({});
       setTotalDmUnread(0);
-      return;
     }
-    void refreshFriends();
-    void fetchOutgoingRequests();
-    void refreshDmSummaries();
+  }
+
+  // 初始化或账号/当前使用角色变化时同步好友视角、发出申请与私聊摘要
+  useEffect(() => {
+    if (!authActive) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      void Promise.resolve(refreshFriends()).catch(() => {});
+      void fetchOutgoingRequests();
+      void refreshDmSummaries();
+    });
+    return () => {
+      active = false;
+    };
   }, [
+    authActive,
     userInfo?._id,
     currentPersona?._id,
     myPersonaIdSet.size,

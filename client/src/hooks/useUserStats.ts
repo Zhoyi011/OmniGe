@@ -26,7 +26,15 @@ export function useUserStats(personaId?: string) {
   }, [personaId]);
 
   useEffect(() => {
-    void fetchStats();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void fetchStats();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchStats]);
 
   return { stats, loading, error, refetch: fetchStats };

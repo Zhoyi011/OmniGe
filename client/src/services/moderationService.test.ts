@@ -62,10 +62,16 @@ test('normalizeModeratedImages preserves legacy URLs and strips blocked URLs', (
 
   const moderated = normalizeModeratedImages([], [
     { url: 'https://res.cloudinary.com/demo/image/upload/bad.jpg', publicId: 'omnige/posts/bad', status: 'blocked', reason: '严重违规' },
-    { url: 'https://res.cloudinary.com/demo/image/upload/ok.jpg', status: 'warning', reason: '偏敏感' },
+    { url: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4', status: 'warning', reason: '偏敏感' },
+    { url: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4', status: 'blocked', highSensitiveAllowed: true, reason: '群高敏' },
   ]);
-  assert.equal(moderated.length, 2);
+  assert.equal(moderated.length, 3);
   assert.equal(moderated[0].url, '');
   assert.equal(moderated[0].status, 'blocked');
   assert.equal(moderated[1].status, 'warning');
+  assert.equal(moderated[1].storageMode, 'base64');
+  assert.equal(moderated[1].url, 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4');
+  assert.equal(moderated[2].status, 'blocked');
+  assert.equal(moderated[2].highSensitiveAllowed, true);
+  assert.equal(moderated[2].url, 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4');
 });

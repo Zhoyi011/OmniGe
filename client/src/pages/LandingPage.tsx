@@ -1,11 +1,12 @@
 // client/src/pages/LandingPage.tsx
 
 import React, { useState, useEffect } from 'react';
+import { motion } from 'framer-motion';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Megaphone } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../contexts/AppDataContext';
-import { useFriend } from '../contexts/FriendContext';
+import { useAppData } from '../contexts/appDataContextShared';
+import { useFriend } from '../contexts/friendContextShared';
 import { computeTotalMailboxUnreadCount } from '../utils/mailboxHelpers';
 import {
   getLandingConfig,
@@ -33,6 +34,7 @@ import { MailboxModal } from '../components/common/MailboxModal';
 import { LanguageSelector } from '../components/common/LanguageSelector';
 import { getRuntimePlatform } from '../utils/platform';
 import { hasLocalAuthSession } from '../services/identitySnapshot';
+import { createCardMountMotionProps } from '../utils/cardMotion';
 
 const isAppOrPwa = (): boolean => {
   return getRuntimePlatform() !== 'web';
@@ -333,10 +335,13 @@ export const LandingPage: React.FC = () => {
       {/* Optional Admin Announcement Banner */}
       {landingConfig.announcementEnabled && landingConfig.announcement.trim() && (
         <div className="pt-20 sm:pt-24 px-4 max-w-6xl mx-auto">
-          <div className="px-4 py-2.5 rounded-2xl bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 text-sky-800 dark:text-sky-200 text-xs font-medium flex items-center justify-center gap-2 text-center shadow-sm">
+          <motion.div
+            {...createCardMountMotionProps({ y: 12, scale: 0.985, duration: 0.36 })}
+            className="px-4 py-2.5 rounded-2xl bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 text-sky-800 dark:text-sky-200 text-xs font-medium flex items-center justify-center gap-2 text-center shadow-sm"
+          >
             <Megaphone className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
             <span>{landingConfig.announcement}</span>
-          </div>
+          </motion.div>
         </div>
       )}
 

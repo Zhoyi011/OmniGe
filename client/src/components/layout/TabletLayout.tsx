@@ -3,15 +3,15 @@ import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } fr
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { authApi, type User, type Persona } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useLogout } from '../../contexts/LogoutContext';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useLogout } from '../../contexts/logoutContext';
 import { ConnectionStatus } from '../common/ConnectionStatus';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
-import { useAFK } from '../../contexts/AFKContext';
-import { useFriend } from '../../contexts/FriendContext';
-import { useI18n } from '../../i18n/I18nContext';
+import { useAFK } from '../../contexts/afkContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useI18n } from '../../i18n/i18nContextShared';
 import {
   LazyAddFriendModal,
   LazyFriendList,
@@ -129,7 +129,8 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   const { t } = useI18n();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [userData, setUserData] = useState<User | null>(userInfo);
+  const [fallbackUserData, setFallbackUserData] = useState<User | null>(null);
+  const userData = userInfo || fallbackUserData;
   const [showPersonaMenu, setShowPersonaMenu] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const personaMenuRef = useRef<HTMLDivElement>(null);
@@ -148,19 +149,20 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
   } | null>(null);
 
   useEffect(() => {
-    if (userInfo) {
-      setUserData(userInfo);
-      return;
-    }
+    if (userInfo) return undefined;
+    let active = true;
     const loadUserData = async () => {
       try {
         const data = await authApi.getCurrentUser();
-        setUserData(data);
+        if (active) setFallbackUserData(data);
       } catch {
         // ignore unauth fallback
       }
     };
     void loadUserData();
+    return () => {
+      active = false;
+    };
   }, [userInfo]);
 
   const handleSwitchPersona = useCallback(
@@ -408,7 +410,7 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
             className="flex items-center gap-2.5 text-left min-w-0"
             onClick={() => navigate('/chat')}
           >
-            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-8 h-8 shrink-0 drop-shadow-sm" />
+            <img src="/icons/favicon.png" alt={t('common.appName')} className="w-8 h-8 shrink-0 drop-shadow-sm" />
             <div className="min-w-0">
               <h1 className="text-base font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent truncate">
                 {t('common.appName')}

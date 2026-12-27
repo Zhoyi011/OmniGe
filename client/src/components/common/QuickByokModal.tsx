@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { KeyRound, Globe, Cpu, X, Check, ShieldCheck, Loader2, PlayCircle, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { userApi } from '../../services/userApi';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 
 interface QuickByokModalProps {
   isOpen: boolean;
@@ -26,15 +26,22 @@ export const QuickByokModal: React.FC<QuickByokModalProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(() =>
     Boolean(initialCached?.baseUrl || initialCached?.model)
   );
-  const [loadingExisting, setLoadingExisting] = useState(false);
+  const [loadingExisting, setLoadingExisting] = useState(isOpen);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   const [hasExistingKey, setHasExistingKey] = useState(() => Boolean(initialCached?.hasKey));
   const [maskedKey, setMaskedKey] = useState(() => initialCached?.maskedKey || '');
   const [saving, setSaving] = useState(false);
 
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setLoadingExisting(true);
+    }
+  }
+
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    setLoadingExisting(true);
 
     userApi
       .getByokConfig({ forceRefresh: true })

@@ -7,11 +7,11 @@ import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import AvatarFrame from '../common/AvatarFrame';
 import toast from 'react-hot-toast';
 import { ConnectionStatus } from '../common/ConnectionStatus';
-import { useAFK } from '../../contexts/AFKContext';
-import { useFriend } from '../../contexts/FriendContext';
-import { useAppData } from '../../contexts/AppDataContext';
-import { useLogout } from '../../contexts/LogoutContext';
-import { useI18n } from '../../i18n/I18nContext';
+import { useAFK } from '../../contexts/afkContextShared';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
+import { useLogout } from '../../contexts/logoutContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import {
   LazyAddFriendModal,
   LazyFriendList,
@@ -104,7 +104,8 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   const mailboxBadgeLabel = mailboxBadgeCount > 99 ? '99+' : mailboxBadgeCount > 0 ? String(mailboxBadgeCount) : '';
   const { t } = useI18n();
 
-  const [userData, setUserData] = useState<User | null>(userInfo);
+  const [fallbackUserData, setFallbackUserData] = useState<User | null>(null);
+  const userData = userInfo || fallbackUserData;
   const [collapsed, setCollapsed] = useState(false);
   const [showPersonaMenu, setShowPersonaMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -287,19 +288,20 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
   );
 
   useEffect(() => {
-    if (userInfo) {
-      setUserData(userInfo);
-      return;
-    }
+    if (userInfo) return undefined;
+    let active = true;
     const loadUserData = async () => {
       try {
         const data = await authApi.getCurrentUser();
-        setUserData(data);
+        if (active) setFallbackUserData(data);
       } catch {
         // ignore unauth fallback
       }
     };
     void loadUserData();
+    return () => {
+      active = false;
+    };
   }, [userInfo]);
 
   const handleSwitchPersona = useCallback(
@@ -403,7 +405,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
             className="flex items-center gap-2.5 text-left"
             onClick={() => navigate('/chat')}
           >
-            <img src="/icons/favicon.svg" alt={t('common.appName')} className="w-8 h-8 shrink-0 drop-shadow-sm" />
+            <img src="/icons/favicon.png" alt={t('common.appName')} className="w-8 h-8 shrink-0 drop-shadow-sm" />
             {!collapsed && (
               <div className="min-w-0">
                 <span className="block text-lg font-bold bg-gradient-to-r from-sky-600 to-cyan-600 dark:from-sky-400 dark:to-cyan-400 bg-clip-text text-transparent whitespace-nowrap">

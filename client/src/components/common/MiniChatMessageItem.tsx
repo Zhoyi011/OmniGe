@@ -14,6 +14,8 @@ import { parseCodeBundleContent } from '../../utils/codeSandboxHelpers';
 import { extractUrls } from '../../utils/linkParser';
 import { parseReplyPreview, type ReplyPreviewInput } from '../../utils/replyPreview';
 import { applyRoomWordFilter } from '../../utils/bannedWordFilter';
+import { isMessageSending } from '../../utils/optimisticMessageHelpers';
+import { Loader2 } from 'lucide-react';
 import {
   classifyMiniMessageKind,
   formatMiniRelativeTime,
@@ -58,6 +60,7 @@ interface MiniChatMessageItemProps {
   isRoom: boolean;
   roomKey: string;
   roomBannedWords?: string[];
+  roomAllowSensitiveImages?: boolean;
   onOpenImageLightbox: (url: string, alt?: string) => void;
   onExpandToFullChat: () => void;
 }
@@ -67,6 +70,7 @@ export const MiniChatMessageItem: React.FC<MiniChatMessageItemProps> = ({
   isRoom,
   roomKey,
   roomBannedWords,
+  roomAllowSensitiveImages = false,
   onOpenImageLightbox,
   onExpandToFullChat,
 }) => {
@@ -319,8 +323,15 @@ export const MiniChatMessageItem: React.FC<MiniChatMessageItemProps> = ({
   }
 
   const isRichCard = kind === 'music' || kind === 'code_bundle';
+  const allowHighSensitiveForMsg = Boolean(
+    isRoom &&
+      roomAllowSensitiveImages &&
+      (msg.moderationMeta?.highSensitiveAllowed || msg.metadata?.highSensitiveAllowed)
+  );
   const imageUrl =
-    msg.moderationStatus === 'blocked' ? '' : String(msg.metadata?.imageUrl || '').trim();
+    msg.moderationStatus === 'blocked' && !allowHighSensitiveForMsg
+      ? ''
+      : String(msg.metadata?.imageUrl || '').trim();
 
   // 8. 通用气泡（文本 / 音乐卡片 / 代码卡片 / 语音 / 图片 / 引用回复 / 链接预览）
   return (
@@ -405,13 +416,20 @@ export const MiniChatMessageItem: React.FC<MiniChatMessageItemProps> = ({
               reason={
                 typeof msg.moderationMeta?.reason === 'string'
                   ? msg.moderationMeta.reason
+                  : typeof msg.metadata?.moderationReason === 'string'
+                  ? msg.metadata.moderationReason
                   : undefined
               }
+              allowHighSensitive={allowHighSensitiveForMsg}
+              roomId={isRoom ? roomKey : undefined}
+              targetId={msg.id}
+              isPrivateOrPersonal={!isRoom}
               aspectClassName="aspect-[4/3]"
+              loading="eager"
               onClick={
-                msg.moderationStatus === 'blocked' ||
+                !imageUrl ||
                 msg.moderationStatus === 'pending' ||
-                !imageUrl
+                (msg.moderationStatus === 'blocked' && !allowHighSensitiveForMsg)
                   ? undefined
                   : () => onOpenImageLightbox(imageUrl, `${msg.senderName} 发送的图片`)
               }
@@ -443,8 +461,14 @@ export const MiniChatMessageItem: React.FC<MiniChatMessageItemProps> = ({
         )}
       </div>
 
-      <span className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 px-1 tabular-nums">
-        {formatMiniRelativeTime(msg.createdAt)}
+      <span className="inline-flex items-center gap-1.5 text-[10px] text-slate-400 dark:text-slate-500 mt-1 px-1 tabular-nums">
+        {isMessageSending({ id: msg.id, metadata: msg.metadata }) && (
+          <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+            <span>发送中</span>
+          </span>
+        )}
+        <span>{formatMiniRelativeTime(msg.createdAt)}</span>
       </span>
     </div>
   );

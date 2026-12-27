@@ -1,26 +1,12 @@
 // client/src/contexts/LogoutContext.tsx
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useWaveTransition } from '../components/common/WaveTransition';
+import { useWaveTransition } from '../components/common/waveTransitionContext';
 import { signOutSupabase } from '../lib/supabase';
 import { clearIdentitySnapshot } from '../services/identitySnapshot';
 import { fcmPushService } from '../services/fcmPushService';
-
-interface LogoutContextType {
-  isLoggingOut: boolean;
-  logoutWithTransition: () => Promise<void>;
-}
-
-const FALLBACK_LOGOUT_CONTEXT: LogoutContextType = {
-  isLoggingOut: false,
-  logoutWithTransition: async () => {},
-};
-
-const LogoutContext = createContext<LogoutContextType>(FALLBACK_LOGOUT_CONTEXT);
-
-export const useLogout = () => {
-  return useContext(LogoutContext) || FALLBACK_LOGOUT_CONTEXT;
-};
+import { mediaCacheService } from '../services/mediaCacheService';
+import { LogoutContext } from './logoutContext';
 
 export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -45,7 +31,16 @@ export const LogoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           // 登出清理兜底
         }
 
+        const prevUserId = (() => {
+          try {
+            return localStorage.getItem('userId');
+          } catch {
+            return null;
+          }
+        })();
+
         clearIdentitySnapshot();
+        void mediaCacheService.clearSensitiveOrUserCache(prevUserId).catch(() => {});
         try {
           localStorage.removeItem('token');
           localStorage.removeItem('userId');

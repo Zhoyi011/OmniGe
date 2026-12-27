@@ -84,15 +84,19 @@ function parsePublishableKey(raw: string): string {
 type ModerationStatus = 'safe' | 'pending' | 'warning' | 'blocked';
 
 interface IncomingMediaItem {
-  url: string;
+  id?: string;
+  url?: string;
   publicId?: string;
+  base64DataUrl?: string;
 }
 
 type TargetType = 'post' | 'message' | 'private_message' | 'ai_message';
 
 interface RequestPayload {
+  mode?: 'precheck' | 'postcheck';
   targetType: TargetType;
-  targetId: string;
+  targetId?: string;
+  roomId?: string;
   items: IncomingMediaItem[];
 }
 
@@ -127,6 +131,37 @@ function jsonResponse(
       'Content-Type': 'application/json; charset=utf-8',
     },
   });
+}
+
+const ALLOWED_RASTER_DATA_URL_RE = /^data:image\/(webp|jpeg|jpg|png|gif);base64,([A-Za-z0-9+/=]+)$/i;
+const MAX_PRECHECK_BASE64_CHARS = 1_600_000; // ~1.2MB 二进制上限
+
+function decodeSafeRasterDataUrl(
+  rawDataUrl: unknown
+): { blob: Blob; mimeType: string; ext: string } | null {
+  if (typeof rawDataUrl !== 'string') return null;
+  const trimmed = rawDataUrl.trim();
+  if (!trimmed || trimmed.length > MAX_PRECHECK_BASE64_CHARS) return null;
+  const match = trimmed.match(ALLOWED_RASTER_DATA_URL_RE);
+  if (!match) return null;
+  const subtype = match[1].toLowerCase();
+  const mimeType = subtype === 'jpg' ? 'image/jpeg' : `image/${subtype}`;
+  const ext = subtype === 'jpeg' ? 'jpg' : subtype;
+  try {
+    const binary = atob(match[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > 1_200_000) return null;
+    return {
+      blob: new Blob([bytes], { type: mimeType }),
+      mimeType,
+      ext,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function isAllowedCloudinaryUrl(rawUrl: string, expectedCloudName: string): boolean {
@@ -247,7 +282,7 @@ function extractOwnedPublicIds(
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 10000
+  timeoutMs = 12000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -363,6 +398,116 @@ async function destroyCloudinaryImage(
   return result.result === 'ok' || result.result === 'not found';
 }
 
+async function resolveRoomAllowsSensitiveImages(
+  adminClient: ReturnType<typeof createClient>,
+  roomId: string,
+  callerId: string
+): Promise<{ validMember: boolean; allowSensitiveImages: boolean }> {
+  const cleanRoomId = roomId.trim();
+  if (!/^[0-9a-f-]{36}$/i.test(cleanRoomId)) {
+    return { validMember: false, allowSensitiveImages: false };
+  }
+
+  const [{ data: roomRow }, { data: membershipRow }] = await Promise.all([
+    adminClient
+      .from('rooms')
+      .select('id, creator_user_id, allow_sensitive_images')
+      .eq('id', cleanRoomId)
+      .maybeSingle(),
+    adminClient
+      .from('room_members')
+      .select('id')
+      .eq('room_id', cleanRoomId)
+      .eq('user_id', callerId)
+      .eq('status', 'active')
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  if (!roomRow) {
+    return { validMember: false, allowSensitiveImages: false };
+  }
+
+  const isMemberOrOwner = Boolean(
+    membershipRow || String(roomRow.creator_user_id || '') === callerId
+  );
+  return {
+    validMember: isMemberOrOwner,
+    allowSensitiveImages: isMemberOrOwner && Boolean(roomRow.allow_sensitive_images),
+  };
+}
+
+async function sendModerationWarningNotification(params: {
+  adminClient: ReturnType<typeof createClient>;
+  supabaseUrl: string;
+  serviceRoleKey: string;
+  ownerUserId: string;
+  targetType: TargetType;
+  targetId: string;
+  blockedReason: string;
+}): Promise<void> {
+  const {
+    adminClient,
+    supabaseUrl,
+    serviceRoleKey,
+    ownerUserId,
+    targetType,
+    targetId,
+    blockedReason,
+  } = params;
+  const sceneLabel =
+    targetType === 'message'
+      ? '群聊图片消息'
+      : targetType === 'private_message'
+      ? '好友私聊图片'
+      : targetType === 'ai_message'
+      ? 'AI 对话图片'
+      : '动态配图';
+  const warnMsg = `您发送的${sceneLabel}因「${blockedReason || '涉嫌严重违规'}」已被系统自动移除并撤回。请遵守万物阁社区规范，多次违规可能导致禁言或封禁。`;
+
+  await adminClient.from('notifications').insert({
+    user_id: ownerUserId,
+    type: 'moderation_warning',
+    title: '内容安全处置警告',
+    message: warnMsg,
+    content: warnMsg,
+    metadata: {
+      targetType,
+      targetId,
+      reason: blockedReason || '严重违规',
+      severity: 'blocked',
+    },
+  });
+
+  try {
+    const pushUrl = `${supabaseUrl}/functions/v1/send-fcm-push`;
+    await fetch(pushUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${serviceRoleKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        targetUserIds: [ownerUserId],
+        title: '内容安全处置警告',
+        body: warnMsg.slice(0, 400),
+        senderName: '万物阁安全中心',
+        type: 'moderation_warning',
+        openMailbox: true,
+        url: '/chat?mailbox=1',
+        tag: `mod-warn-${targetType}-${targetId}`,
+        data: {
+          targetType,
+          targetId,
+          severity: 'blocked',
+        },
+      }),
+    });
+  } catch {
+    // 推送失败不阻断审核主流程
+  }
+}
+
 Deno.serve(async (req: Request) => {
   const corsHeaders = buildCorsHeaders(req);
   const respond = (payload: unknown, status = 200) => jsonResponse(payload, status, corsHeaders);
@@ -408,13 +553,208 @@ Deno.serve(async (req: Request) => {
     return respond({ success: false, error: 'Invalid JSON body' }, 400);
   }
 
+  const mode = body?.mode === 'precheck' ? 'precheck' : 'postcheck';
   const targetType = body?.targetType;
   const targetId = String(body?.targetId || '').trim();
   const rawItems = Array.isArray(body?.items) ? body.items.slice(0, 9) : [];
 
   const validTargetTypes = new Set<TargetType>(['post', 'message', 'private_message', 'ai_message']);
-  if (!validTargetTypes.has(targetType) || !targetId || rawItems.length === 0) {
+  if (!validTargetTypes.has(targetType) || rawItems.length === 0) {
     return respond({ success: false, error: 'Invalid moderation payload' }, 400);
+  }
+
+  const sightengineUser = Deno.env.get('SIGHTENGINE_API_USER') || '';
+  const sightengineSecret = Deno.env.get('SIGHTENGINE_API_SECRET') || '';
+  const cloudName = Deno.env.get('CLOUDINARY_CLOUD_NAME') || 'dz8luzlsg';
+  const cloudApiKey = Deno.env.get('CLOUDINARY_API_KEY') || '';
+  const cloudApiSecret = Deno.env.get('CLOUDINARY_API_SECRET') || '';
+
+  // ================= 模式 A：上传 Cloudinary 前二进制预审（零图床接触） =================
+  if (mode === 'precheck') {
+    let roomAllowsSensitive = false;
+    const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
+    if (targetType === 'message' && roomId) {
+      const roomPolicy = await resolveRoomAllowsSensitiveImages(adminClient, roomId, callerId);
+      roomAllowsSensitive = roomPolicy.allowSensitiveImages;
+    }
+
+    const decodedItems: Array<{ id?: string; blob: Blob; ext: string }> = [];
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const raw = rawItems[i];
+      const decoded = decodeSafeRasterDataUrl(raw?.base64DataUrl);
+      if (!decoded) {
+        return respond(
+          { success: false, error: 'Unsupported or oversized raster image format for precheck' },
+          400
+        );
+      }
+      decodedItems.push({
+        id: typeof raw?.id === 'string' ? raw.id : `item-${i}`,
+        blob: decoded.blob,
+        ext: decoded.ext,
+      });
+    }
+
+    if (!sightengineUser || !sightengineSecret) {
+      const safeItems = decodedItems.map((item) => ({
+        id: item.id,
+        url: '',
+        status: 'safe' as ModerationStatus,
+        storageAction: 'cloudinary' as const,
+        highSensitiveAllowed: false,
+        shouldRecall: false,
+        skipWarningNotice: false,
+        degraded: true,
+      }));
+      return respond({
+        success: true,
+        mode: 'precheck',
+        overallStatus: 'safe',
+        roomAllowsSensitive,
+        degraded: true,
+        recalled: false,
+        skipWarningNotice: false,
+        provider: 'none',
+        items: safeItems,
+      });
+    }
+
+    const precheckResults: Array<{
+      id?: string;
+      url: string;
+      status: ModerationStatus;
+      reason?: string;
+      storageAction: 'cloudinary' | 'base64' | 'reject';
+      highSensitiveAllowed: boolean;
+      shouldRecall: boolean;
+      skipWarningNotice: boolean;
+      degraded?: boolean;
+    }> = [];
+
+    let hasBlockedReject = false;
+    let firstBlockedReason = '';
+
+    for (const item of decodedItems) {
+      try {
+        const form = new FormData();
+        form.append('models', 'nudity-2.1,gore-2.0');
+        form.append('api_user', sightengineUser);
+        form.append('api_secret', sightengineSecret);
+        form.append('media', item.blob, `precheck.${item.ext}`);
+
+        const resp = await fetchWithTimeout(
+          'https://api.sightengine.com/1.0/check.json',
+          { method: 'POST', body: form },
+          15000
+        );
+        const data = (await resp.json()) as SightengineResponse;
+
+        if (!resp.ok || data.status !== 'success') {
+          console.warn('[moderate-media] precheck sightengine non-success, degrading to safe:', data);
+          precheckResults.push({
+            id: item.id,
+            url: '',
+            status: 'safe',
+            storageAction: 'cloudinary',
+            highSensitiveAllowed: false,
+            shouldRecall: false,
+            skipWarningNotice: false,
+            degraded: true,
+          });
+          continue;
+        }
+
+        const decision = evaluateSightengineDecision(data);
+        const allowHighSensitiveInGroup =
+          decision.status === 'blocked' && targetType === 'message' && roomAllowsSensitive;
+
+        const storageAction: 'cloudinary' | 'base64' | 'reject' =
+          decision.status === 'safe'
+            ? 'cloudinary'
+            : decision.status === 'warning' || allowHighSensitiveInGroup
+            ? 'base64'
+            : 'reject';
+
+        const shouldRecall = storageAction === 'reject';
+        if (shouldRecall) {
+          hasBlockedReject = true;
+          firstBlockedReason = firstBlockedReason || decision.reason || '涉嫌严重违规';
+        }
+
+        precheckResults.push({
+          id: item.id,
+          url: '',
+          status: decision.status,
+          reason: decision.reason,
+          storageAction,
+          highSensitiveAllowed: allowHighSensitiveInGroup,
+          shouldRecall,
+          skipWarningNotice: allowHighSensitiveInGroup,
+          degraded: false,
+        });
+
+        try {
+          await adminClient.from('moderation_logs').insert({
+            target_type: targetType,
+            target_id: targetId && /^[0-9a-f-]{36}$/i.test(targetId)
+              ? targetId
+              : crypto.randomUUID(),
+            sender_user_id: callerId,
+            provider: 'sightengine',
+            decision: decision.status,
+            reason: decision.reason || null,
+            scores: decision.scores,
+            cloudinary_public_id: null,
+            cloudinary_deleted: false,
+            degraded: false,
+          });
+        } catch {
+          // ignore audit log errors when target_type check is legacy
+        }
+      } catch (err) {
+        console.error('[moderate-media] precheck error, degrading to safe:', err);
+        precheckResults.push({
+          id: item.id,
+          url: '',
+          status: 'safe',
+          storageAction: 'cloudinary',
+          highSensitiveAllowed: false,
+          shouldRecall: false,
+          skipWarningNotice: false,
+          degraded: true,
+        });
+      }
+    }
+
+    if (hasBlockedReject) {
+      await sendModerationWarningNotification({
+        adminClient,
+        supabaseUrl,
+        serviceRoleKey,
+        ownerUserId: callerId,
+        targetType,
+        targetId: roomId || targetId || crypto.randomUUID(),
+        blockedReason: firstBlockedReason,
+      });
+    }
+
+    const overallStatus = aggregateStatus(precheckResults.map((r) => r.status));
+    return respond({
+      success: true,
+      mode: 'precheck',
+      overallStatus,
+      roomAllowsSensitive,
+      degraded: precheckResults.some((r) => r.degraded),
+      recalled: hasBlockedReject,
+      skipWarningNotice: !hasBlockedReject && precheckResults.some((r) => r.highSensitiveAllowed),
+      provider: 'sightengine',
+      items: precheckResults,
+    });
+  }
+
+  // ================= 模式 B：兼容既有已落库记录的后置审核与清理 =================
+  if (!targetId) {
+    return respond({ success: false, error: 'Missing targetId for postcheck' }, 400);
   }
 
   // 校验目标记录存在性与调用者归属（作者本人或平台管理员）
@@ -449,21 +789,26 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  const sightengineUser = Deno.env.get('SIGHTENGINE_API_USER') || '';
-  const sightengineSecret = Deno.env.get('SIGHTENGINE_API_SECRET') || '';
-  const cloudName = Deno.env.get('CLOUDINARY_CLOUD_NAME') || 'dz8luzlsg';
-  const cloudApiKey = Deno.env.get('CLOUDINARY_API_KEY') || '';
-  const cloudApiSecret = Deno.env.get('CLOUDINARY_API_SECRET') || '';
+  let roomAllowsSensitivePostcheck = false;
+  if (targetType === 'message' && typeof targetRow.room_id === 'string' && targetRow.room_id) {
+    const policy = await resolveRoomAllowsSensitiveImages(
+      adminClient,
+      targetRow.room_id,
+      ownerUserId || callerId
+    );
+    roomAllowsSensitivePostcheck = policy.allowSensitiveImages;
+  }
 
   // 校验所有 URL 均来自允许的 Cloudinary 域名，且仅允许处置属于当前目标记录的资源 ID
   const ownedPublicIds = extractOwnedPublicIds(targetRow as Record<string, unknown>, cloudName);
-  const sanitizedItems: IncomingMediaItem[] = [];
+  const sanitizedItems: Array<{ url: string; publicId?: string }> = [];
   for (const item of rawItems) {
-    if (!item?.url || !isAllowedCloudinaryUrl(item.url, cloudName)) {
+    const itemUrl = typeof item?.url === 'string' ? item.url : '';
+    if (!itemUrl || !isAllowedCloudinaryUrl(itemUrl, cloudName)) {
       return respond({ success: false, error: 'Unsupported media host' }, 400);
     }
     const candidateId = typeof item.publicId === 'string' ? item.publicId.trim() : '';
-    const derivedId = extractCloudinaryPublicIdFromUrl(item.url, cloudName);
+    const derivedId = extractCloudinaryPublicIdFromUrl(itemUrl, cloudName);
     const verifiedPublicId =
       candidateId && isValidOmnigePublicId(candidateId) && ownedPublicIds.has(candidateId)
         ? candidateId
@@ -477,7 +822,7 @@ Deno.serve(async (req: Request) => {
       });
     }
     sanitizedItems.push({
-      url: item.url,
+      url: itemUrl,
       ...(verifiedPublicId ? { publicId: verifiedPublicId } : {}),
     });
   }
@@ -566,7 +911,6 @@ Deno.serve(async (req: Request) => {
     }
     const aiRes = await adminClient.from('ai_messages').update(aiUpdate).eq('id', targetId);
     if (aiRes.error) {
-      // 兼容旧版 ai_messages 表仅有 content 列的场景
       const firstUrl = typeof itemsPayload[0]?.url === 'string' ? itemsPayload[0].url : '';
       const encodedContent = shouldRecall
         ? '图片涉嫌严重违规，已被系统移除并撤回'
@@ -625,6 +969,7 @@ Deno.serve(async (req: Request) => {
 
     return respond({
       success: true,
+      mode: 'postcheck',
       overallStatus: 'safe',
       degraded: true,
       recalled: false,
@@ -640,10 +985,11 @@ Deno.serve(async (req: Request) => {
     status: ModerationStatus;
     reason?: string;
     cloudinaryDeleted?: boolean;
+    highSensitiveAllowed?: boolean;
     degraded?: boolean;
   }> = [];
 
-  let anyBlocked = false;
+  let anyBlockedReject = false;
   let blockedReason = '';
 
   for (const item of sanitizedItems) {
@@ -676,10 +1022,15 @@ Deno.serve(async (req: Request) => {
 
       const decision = evaluateSightengineDecision(data);
       let cloudinaryDeleted = false;
+      const allowHighSensitive =
+        decision.status === 'blocked' && targetType === 'message' && roomAllowsSensitivePostcheck;
 
-      if (decision.status === 'blocked') {
-        anyBlocked = true;
-        blockedReason = blockedReason || decision.reason || '图片涉嫌严重违规';
+      // 只要命中 blocked 或 warning（防止图床残存敏感图），均立即清理 Cloudinary 原资源
+      if (decision.status === 'blocked' || decision.status === 'warning') {
+        if (decision.status === 'blocked' && !allowHighSensitive) {
+          anyBlockedReject = true;
+          blockedReason = blockedReason || decision.reason || '图片涉嫌严重违规';
+        }
         if (item.publicId && ownedPublicIds.has(item.publicId)) {
           cloudinaryDeleted = await destroyCloudinaryImage(
             item.publicId,
@@ -691,11 +1042,12 @@ Deno.serve(async (req: Request) => {
       }
 
       results.push({
-        url: decision.status === 'blocked' ? '' : item.url,
-        publicId: item.publicId,
+        url: decision.status === 'blocked' || cloudinaryDeleted ? '' : item.url,
+        publicId: cloudinaryDeleted ? '' : item.publicId,
         status: decision.status,
         reason: decision.reason,
         cloudinaryDeleted,
+        ...(allowHighSensitive ? { highSensitiveAllowed: true } : {}),
       });
 
       await adminClient.from('moderation_logs').insert({
@@ -718,7 +1070,7 @@ Deno.serve(async (req: Request) => {
 
   const overallStatus = aggregateStatus(results.map((r) => r.status));
   const checkedAt = new Date().toISOString();
-  let recalled = false;
+  const recalled = anyBlockedReject;
 
   const updatedMeta = {
     ...(targetRow.moderation_meta && typeof targetRow.moderation_meta === 'object'
@@ -727,83 +1079,44 @@ Deno.serve(async (req: Request) => {
     provider: 'sightengine',
     degraded: results.some((r) => r.degraded),
     reason: blockedReason || results.find((r) => r.reason)?.reason || undefined,
+    ...(results.some((r) => r.highSensitiveAllowed) ? { highSensitiveAllowed: true } : {}),
     checkedAt,
   };
 
-  recalled = anyBlocked;
-  await persistTargetModeration(overallStatus, updatedMeta, results, anyBlocked);
+  await persistTargetModeration(overallStatus, updatedMeta, results, anyBlockedReject);
 
-  // 若存在 blocked 图片且尚未警告过，则向发送者推送系统警告通知（幂等）
   const alreadyWarned = Boolean(
     targetRow.moderation_meta &&
       typeof targetRow.moderation_meta === 'object' &&
       (targetRow.moderation_meta as Record<string, unknown>).warnedAt
   );
-  if (anyBlocked && ownerUserId && !alreadyWarned) {
-    const sceneLabel =
-      targetType === 'message'
-        ? '群聊图片消息'
-        : targetType === 'private_message'
-        ? '好友私聊图片'
-        : targetType === 'ai_message'
-        ? 'AI 对话图片'
-        : '动态配图';
-    const warnMsg = `您发送的${sceneLabel}因「${blockedReason || '涉嫌严重违规'}」已被系统自动移除并撤回。请遵守万物阁社区规范，多次违规可能导致禁言或封禁。`;
-    await adminClient.from('notifications').insert({
-      user_id: ownerUserId,
-      type: 'moderation_warning',
-      title: '内容安全处置警告',
-      message: warnMsg,
-      content: warnMsg,
-      metadata: {
-        targetType,
-        targetId,
-        reason: blockedReason || '严重违规',
-        severity: 'blocked',
-      },
+  if (anyBlockedReject && ownerUserId && !alreadyWarned) {
+    await sendModerationWarningNotification({
+      adminClient,
+      supabaseUrl,
+      serviceRoleKey,
+      ownerUserId,
+      targetType,
+      targetId,
+      blockedReason,
     });
-
-    try {
-      const pushUrl = `${supabaseUrl}/functions/v1/send-fcm-push`;
-      await fetch(pushUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${serviceRoleKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          targetUserIds: [ownerUserId],
-          title: '内容安全处置警告',
-          body: warnMsg.slice(0, 400),
-          senderName: '万物阁安全中心',
-          type: 'moderation_warning',
-          openMailbox: true,
-          url: '/chat?mailbox=1',
-          tag: `mod-warn-${targetType}-${targetId}`,
-          data: {
-            targetType,
-            targetId,
-            severity: 'blocked',
-          },
-        }),
-      });
-    } catch {
-      // 推送失败不阻断审核主流程
-    }
 
     await persistTargetModeration(
       overallStatus,
       { ...updatedMeta, warnedAt: checkedAt },
       results,
-      anyBlocked
+      anyBlockedReject
     );
   }
 
   return respond({
     success: true,
+    mode: 'postcheck',
     overallStatus,
+    roomAllowsSensitive: roomAllowsSensitivePostcheck,
     degraded: results.some((r) => r.degraded),
     recalled,
+    skipWarningNotice: !anyBlockedReject && results.some((r) => r.highSensitiveAllowed),
     provider: 'sightengine',
     items: results,
   });

@@ -51,6 +51,34 @@ describe('p2pHistoryPrivacy - anonymous wire sanitization', () => {
     }
   });
 
+  it('strips restricted mediaUrls, data URLs, and moderation metadata', () => {
+    const warningMsg = sanitizeMessageForAnonymousWire({
+      id: 'msg-warn',
+      content: '敏感图',
+      senderName: '清风',
+      createdAt: '2026-12-27T01:00:00.000Z',
+      moderationStatus: 'warning',
+      moderationMeta: { reason: 'sensitive' },
+      metadata: { privateNote: 'secret' },
+      mediaUrls: ['data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='],
+    });
+    assert.ok(warningMsg);
+    assert.equal(warningMsg.mediaUrls, undefined);
+    assert.equal('moderationStatus' in (warningMsg as unknown as Record<string, unknown>), false);
+    assert.equal('moderationMeta' in (warningMsg as unknown as Record<string, unknown>), false);
+    assert.equal('metadata' in (warningMsg as unknown as Record<string, unknown>), false);
+
+    const safeDataUrlOnly = sanitizeMessageForAnonymousWire({
+      id: 'msg-dataurl',
+      content: '图',
+      senderName: '清风',
+      createdAt: '2026-12-27T01:00:00.000Z',
+      mediaUrls: ['data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'https://cdn.example.com/ok.webp'],
+    });
+    assert.ok(safeDataUrlOnly);
+    assert.deepEqual(safeDataUrlOnly.mediaUrls, ['https://cdn.example.com/ok.webp']);
+  });
+
   it('rejects temp optimistic messages and invalid ids', () => {
     assert.equal(sanitizeMessageForAnonymousWire({ id: 'temp_123', content: 'hi' }), null);
     assert.equal(sanitizeMessageForAnonymousWire({ id: '', content: 'hi' }), null);

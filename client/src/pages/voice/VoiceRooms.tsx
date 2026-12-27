@@ -22,12 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import { voiceApi, type VoiceRoom } from '../../services/api';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { filterRoomsExcludingIds } from '../../utils/musicPavilionHelpers';
 import type { WatchControlMode } from '../../services/voiceTypes';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
@@ -89,22 +90,56 @@ export const VoiceRooms: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    voiceApi
-      .getRooms()
-      .then((data) => {
-        if (!cancelled) setRooms(data);
-      })
-      .catch((err: unknown) => {
+    const closedIds = new Set<string>();
+
+    const fetchAndSync = async () => {
+      try {
+        const data = await voiceApi.getRooms();
+        if (!cancelled) {
+          setRooms(filterRoomsExcludingIds(data, closedIds));
+        }
+      } catch (err: unknown) {
         console.error('获取语音房列表失败:', err);
         if (!cancelled) toast.error('获取语音房间列表失败');
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    };
+    void fetchAndSync();
+
+    const handleRoomClosed = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string; roomType?: string }>).detail;
+      if (!detail?.roomId) return;
+      if (detail.roomType && detail.roomType !== 'voice_room') return;
+      closedIds.add(detail.roomId);
+      setRooms((prev) => prev.filter((r) => r._id !== detail.roomId));
+    };
+
+    const handleMemberLeft = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string; roomType?: string }>).detail;
+      if (detail?.roomType && detail.roomType !== 'voice_room') return;
+      if (!cancelled) void fetchAndSync();
+    };
+
+    const handleVisibilityOrOnline = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!cancelled) void fetchAndSync();
+    };
+
+    window.addEventListener('omnige:room-closed', handleRoomClosed);
+    window.addEventListener('omnige:voice-room-closed', handleRoomClosed);
+    window.addEventListener('omnige:room-member-left', handleMemberLeft);
+    window.addEventListener('online', handleVisibilityOrOnline);
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
 
     if (!isSupabaseConfigured) {
       return () => {
         cancelled = true;
+        window.removeEventListener('omnige:room-closed', handleRoomClosed);
+        window.removeEventListener('omnige:voice-room-closed', handleRoomClosed);
+        window.removeEventListener('omnige:room-member-left', handleMemberLeft);
+        window.removeEventListener('online', handleVisibilityOrOnline);
+        document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       };
     }
 
@@ -117,11 +152,10 @@ export const VoiceRooms: React.FC = () => {
           const oldRow = payload.old as Record<string, unknown> | null;
           const deletedId = oldRow?.id ? String(oldRow.id) : '';
           if (deletedId) {
+            closedIds.add(deletedId);
             setRooms((prev) => prev.filter((r) => r._id !== deletedId));
-          } else {
-            void voiceApi.getRooms().then((data) => {
-              if (!cancelled) setRooms(data);
-            }).catch(() => {});
+          } else if (!cancelled) {
+            void fetchAndSync();
           }
         }
       )
@@ -132,23 +166,33 @@ export const VoiceRooms: React.FC = () => {
           const updated = payload.new as Record<string, unknown> | null;
           const updatedId = updated?.id ? String(updated.id) : '';
           if (updatedId && updated?.is_active === false) {
+            closedIds.add(updatedId);
             setRooms((prev) => prev.filter((r) => r._id !== updatedId));
+            return;
           }
+          if (!cancelled) void fetchAndSync();
         }
       )
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'voice_rooms' },
         () => {
-          void voiceApi.getRooms().then((data) => {
-            if (!cancelled) setRooms(data);
-          }).catch(() => {});
+          if (!cancelled) void fetchAndSync();
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED' && !cancelled) {
+          void fetchAndSync();
+        }
+      });
 
     return () => {
       cancelled = true;
+      window.removeEventListener('omnige:room-closed', handleRoomClosed);
+      window.removeEventListener('omnige:voice-room-closed', handleRoomClosed);
+      window.removeEventListener('omnige:room-member-left', handleMemberLeft);
+      window.removeEventListener('online', handleVisibilityOrOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       void supabase.removeChannel(channel);
     };
   }, []);
@@ -335,7 +379,7 @@ export const VoiceRooms: React.FC = () => {
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="搜索房间名或房主..."
-              className="w-full h-10 pl-9 pr-3 rounded-xl bg-white/90 dark:bg-slate-900 border border-sky-100 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
+              className="w-full h-10 pl-9 pr-3 rounded-xl bg-white/90 dark:bg-slate-900 border border-sky-100 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
             />
           </div>
         </div>
@@ -448,8 +492,8 @@ export const VoiceRooms: React.FC = () => {
 
       {/* 创建房间弹窗 */}
       {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm animate-fade-in">
-          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm animate-fade-in overscroll-contain touch-none">
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom,0px)] touch-auto">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-sky-50/60 dark:bg-slate-800/60 flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">
                 创建万物阁语音房
@@ -458,12 +502,13 @@ export const VoiceRooms: React.FC = () => {
                 type="button"
                 onClick={() => setIsCreateModalOpen(false)}
                 className="min-w-[40px] min-h-[40px] rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                aria-label="关闭"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateRoom} className="p-5 space-y-4 max-h-[80dvh] overflow-y-auto">
+            <form onSubmit={handleCreateRoom} className="p-5 space-y-4 max-h-[80dvh] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
                   房间名称 <span className="text-rose-500">*</span>

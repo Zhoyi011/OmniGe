@@ -118,7 +118,9 @@ function mapDbVoiceMessage(row: Record<string, unknown>): VoiceRoomMessage {
     senderAvatar: row.sender_avatar ? String(row.sender_avatar) : '',
     content: String(row.content || ''),
     msgType:
-      row.msg_type === 'system' || row.msg_type === 'gift' ? row.msg_type : 'text',
+      row.msg_type === 'system' || row.msg_type === 'gift' || row.msg_type === 'music_card'
+        ? row.msg_type
+        : 'text',
     metadata:
       row.metadata && typeof row.metadata === 'object'
         ? (row.metadata as Record<string, unknown>)
@@ -138,6 +140,7 @@ export interface VoiceRoomSubscriptionHandlers {
     giftImage?: string;
     diamondCost?: number;
   }) => void;
+  onReconnect?: () => void;
 }
 
 class VoiceRealtimeService {
@@ -185,7 +188,7 @@ class VoiceRealtimeService {
   async performMultiPersonaAction(
     roomId: string,
     creatorId: string,
-    action: 'join_persona' | 'leave_persona' | 'swap_host_persona',
+    action: 'join_persona' | 'leave_persona' | 'swap_host_persona' | 'leave_account',
     payload: Record<string, unknown> = {}
   ): Promise<VoiceRoomState> {
     const { data, error } = await supabase.rpc('rpc_voice_room_multi_persona', {
@@ -221,7 +224,7 @@ class VoiceRealtimeService {
     senderName: string;
     senderAvatar?: string;
     content: string;
-    msgType?: 'text' | 'system' | 'gift';
+    msgType?: 'text' | 'system' | 'gift' | 'music_card';
     metadata?: Record<string, unknown>;
   }): Promise<void> {
     const { error } = await supabase.from('voice_room_messages').insert({
@@ -280,6 +283,8 @@ class VoiceRealtimeService {
         presence: { key: `${initialMember.userId}:${initialMember._id}` },
       },
     });
+
+    let hasSubscribedOnce = false;
 
     const emitMerged = () => {
       const snap = this.rawStateSnapshots.get(roomId);
@@ -385,6 +390,11 @@ class VoiceRealtimeService {
             ...initialMember,
             joinedAt: new Date().toISOString(),
           });
+          if (hasSubscribedOnce) {
+            handlers.onReconnect?.();
+          } else {
+            hasSubscribedOnce = true;
+          }
         }
       });
 

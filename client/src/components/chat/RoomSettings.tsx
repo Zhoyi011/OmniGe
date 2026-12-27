@@ -2,13 +2,15 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useResponsive } from '../../hooks/useResponsive';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { roomApi } from '../../services/api';
 import { mapDbRoom } from '../../services/mappers';
 import { supabase } from '../../lib/supabase';
 import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
 import BannedWordsPanel from './BannedWordsPanel';
+import GroupSensitiveMediaPanel from './GroupSensitiveMediaPanel';
+import { mediaCacheService } from '../../services/mediaCacheService';
 
 interface Member {
   _id: string;
@@ -47,6 +49,7 @@ const RoomSettings = () => {
     isPublic: true,
     requireApproval: true,
     bannedWords: [] as string[],
+    allowSensitiveImages: false,
   });
 
   const loadRoomData = useCallback(async () => {
@@ -80,6 +83,7 @@ const RoomSettings = () => {
           isPublic: mapped.isPublic !== false,
           requireApproval: mapped.requireApproval !== false,
           bannedWords: Array.isArray(mapped.bannedWords) ? mapped.bannedWords : [],
+          allowSensitiveImages: Boolean(mapped.allowSensitiveImages),
         });
       }
 
@@ -107,7 +111,15 @@ const RoomSettings = () => {
   }, [roomId]);
 
   useEffect(() => {
-    void loadRoomData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadRoomData();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [loadRoomData]);
 
   const handleSave = async () => {
@@ -366,30 +378,67 @@ const RoomSettings = () => {
         )}
 
         {activeTab === 'moderation' && (
-          <BannedWordsPanel
-            words={formData.bannedWords}
-            canManage={isOwner || isAdmin}
-            saving={saving}
-            onChange={(nextWords) => setFormData((prev) => ({ ...prev, bannedWords: nextWords }))}
-            onSave={async (nextWords) => {
-              if (!roomId) return;
-              setSaving(true);
-              try {
-                const res = await roomApi.updateSettings(roomId, { bannedWords: nextWords });
-                setRoom(res.room);
-                setFormData((prev) => ({
-                  ...prev,
-                  bannedWords: Array.isArray(res.room?.bannedWords) ? res.room.bannedWords : nextWords,
-                }));
-                window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
-                toast.success('敏感词配置已保存');
-              } catch (err: any) {
-                toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
-              } finally {
-                setSaving(false);
+          <div className="space-y-4">
+            <BannedWordsPanel
+              words={formData.bannedWords}
+              canManage={isOwner || isAdmin}
+              saving={saving}
+              onChange={(nextWords) => setFormData((prev) => ({ ...prev, bannedWords: nextWords }))}
+              onSave={async (nextWords) => {
+                if (!roomId) return;
+                setSaving(true);
+                try {
+                  const res = await roomApi.updateSettings(roomId, { bannedWords: nextWords });
+                  setRoom(res.room);
+                  setFormData((prev) => ({
+                    ...prev,
+                    bannedWords: Array.isArray(res.room?.bannedWords) ? res.room.bannedWords : nextWords,
+                  }));
+                  window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
+                  toast.success('敏感词配置已保存');
+                } catch (err: any) {
+                  toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            />
+            <GroupSensitiveMediaPanel
+              enabled={Boolean(formData.allowSensitiveImages)}
+              canManage={isOwner || isAdmin}
+              saving={saving}
+              onChange={(nextEnabled) =>
+                setFormData((prev) => ({ ...prev, allowSensitiveImages: nextEnabled }))
               }
-            }}
-          />
+              onSave={async (nextEnabled) => {
+                if (!roomId) return;
+                setSaving(true);
+                try {
+                  const res = await roomApi.updateSettings(roomId, {
+                    allowSensitiveImages: nextEnabled,
+                  });
+                  setRoom(res.room);
+                  setFormData((prev) => ({
+                    ...prev,
+                    allowSensitiveImages: Boolean(res.room?.allowSensitiveImages ?? nextEnabled),
+                  }));
+                  if (!nextEnabled) {
+                    void mediaCacheService.invalidateByRoom(roomId, { onlyRestricted: true });
+                  }
+                  window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
+                  toast.success(
+                    nextEnabled
+                      ? '已开启群内高敏感图片隔离查看模式'
+                      : '已关闭群内高敏感图片展示，并清理本地受限缓存'
+                  );
+                } catch (err: any) {
+                  toast.error(err?.message || '保存图片安全策略失败，请确认数据库已执行最新迁移');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            />
+          </div>
         )}
 
         {activeTab === 'members' && (

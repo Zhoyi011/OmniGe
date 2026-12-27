@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { X, Upload, Loader2, Trash2, CheckCircle, AlertCircle, Crop } from 'lucide-react';
 import { batchUploadEmojis } from '../../services/emojiApi';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import toast from 'react-hot-toast';
 
 interface EmojiUploaderProps {
@@ -53,15 +53,15 @@ export const EmojiUploader: React.FC<EmojiUploaderProps> = ({ onClose, onSuccess
   // Consume cropped emoji returned from /crop safely under StrictMode
   useEffect(() => {
     const cropped = peekCropResult(EMOJI_UPLOADER_CROP_SCOPE);
-    if (!cropped) return;
-    if (processedCropJobIdRef.current === cropped.jobId) return;
+    if (!cropped) return undefined;
+    if (processedCropJobIdRef.current === cropped.jobId) return undefined;
     processedCropJobIdRef.current = cropped.jobId;
 
     const targetId = cropped.meta?.targetId as string | undefined;
     const origName = (cropped.meta?.name as string | undefined) || `emoji-${Date.now()}`;
     if (!targetId) {
       clearCropResult(EMOJI_UPLOADER_CROP_SCOPE, cropped.jobId);
-      return;
+      return undefined;
     }
 
     const baseName = origName.replace(/\.[^.]+$/, '') || `emoji-${Date.now()}`;
@@ -70,20 +70,27 @@ export const EmojiUploader: React.FC<EmojiUploaderProps> = ({ onClose, onSuccess
       type: cropped.mimeType || 'image/png',
     });
 
-    setFiles((prev) =>
-      prev.map((item) => {
-        if (item.id !== targetId) return item;
-        if (item.preview && item.preview.startsWith('blob:')) {
-          URL.revokeObjectURL(item.preview);
-        }
-        return {
-          ...item,
-          file: nextFile,
-          preview: cropped.dataUrl,
-        };
-      })
-    );
-    clearCropResult(EMOJI_UPLOADER_CROP_SCOPE, cropped.jobId);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setFiles((prev) =>
+        prev.map((item) => {
+          if (item.id !== targetId) return item;
+          if (item.preview && item.preview.startsWith('blob:')) {
+            URL.revokeObjectURL(item.preview);
+          }
+          return {
+            ...item,
+            file: nextFile,
+            preview: cropped.dataUrl,
+          };
+        })
+      );
+      clearCropResult(EMOJI_UPLOADER_CROP_SCOPE, cropped.jobId);
+    });
+    return () => {
+      active = false;
+    };
   }, [peekCropResult, clearCropResult]);
 
   const handleClose = () => {

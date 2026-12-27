@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import BirthdayPicker from '../common/BirthdayPicker';
 import { formatLocalDateISO } from '../../utils/zodiacHelpers';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { checkUsernameAvailability } from '../../lib/supabase';
 import { filterUsernameInput, validateUsername } from '../../utils/usernameHelpers';
 

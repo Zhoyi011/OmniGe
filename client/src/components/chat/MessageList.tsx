@@ -4,13 +4,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import type { Message, Persona } from '../../services/api';
 import { isGroupChatMessageSelf } from '../../services/notificationHelpers';
 import { getEffectiveIdentityFallback } from '../../services/identitySnapshot';
 import { smartConvert } from '../../services/translateApi';
 import { copyTextWithPermission } from '../../utils/clipboard';
 import { applyRoomWordFilter } from '../../utils/bannedWordFilter';
+import { getStableMessageRenderKey } from '../../utils/optimisticMessageHelpers';
 import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import AvatarFrame from '../common/AvatarFrame';
@@ -88,6 +89,7 @@ export interface MessageListProps {
   getSavedScrollAnchor?: () => ChatScrollAnchor | null;
   onScrollMetricsChange?: () => void;
   roomBannedWords?: readonly string[];
+  roomAllowSensitiveImages?: boolean;
   onOpenImageLightbox?: (url: string, alt?: string) => void;
   onOpenPat?: (target: {
     id: string;
@@ -129,6 +131,7 @@ const MessageListBase: React.FC<MessageListProps> = ({
   getSavedScrollAnchor,
   onScrollMetricsChange,
   roomBannedWords,
+  roomAllowSensitiveImages = false,
   onOpenImageLightbox,
   onOpenPat,
   onJumpToMessage,
@@ -207,6 +210,7 @@ const MessageListBase: React.FC<MessageListProps> = ({
     }
 
     const lastMsg = messages[messages.length - 1];
+    const lastMsgStableKey = getStableMessageRenderKey(lastMsg);
     const prevLastMsgId = lastMessageIdRef.current;
     let raf1 = 0;
     let raf2 = 0;
@@ -273,8 +277,8 @@ const MessageListBase: React.FC<MessageListProps> = ({
           onScrollMetricsChange?.();
         }
       }
-    } else if (lastMsg && lastMsg._id !== prevLastMsgId) {
-      // 收到或发送了全新消息（加载历史时末尾消息 ID 不变，不会触发）
+    } else if (lastMsg && lastMsgStableKey !== prevLastMsgId) {
+      // 收到或发送了全新消息（加载历史或乐观临时 ID 原地替换为真实 ID 时末尾稳定键不变，不会触发闪烁滚动）
       const isSelf = checkIsSelfMessage(lastMsg);
       const container = messagesContainerRef.current;
       const isAtBottom = !container
@@ -297,7 +301,7 @@ const MessageListBase: React.FC<MessageListProps> = ({
     }
 
     if (lastMsg) {
-      lastMessageIdRef.current = lastMsg._id;
+      lastMessageIdRef.current = lastMsgStableKey;
     }
 
     return () => {
@@ -499,9 +503,10 @@ const MessageListBase: React.FC<MessageListProps> = ({
           new Date(msg.createdAt) > new Date(lastSeenAt) &&
           (!prevMsg || new Date(prevMsg.createdAt) <= new Date(lastSeenAt));
 
+        const stableKey = getStableMessageRenderKey(msg);
         return (
           <VirtualMessageItem
-            key={msg._id}
+            key={stableKey}
             id={msg._id}
             keepAlive={isMusicMessage(msg.content) || msg.isAudio}
           >
@@ -807,7 +812,7 @@ const MessageListBase: React.FC<MessageListProps> = ({
 
                 return (
                   <MessageBubble
-                    key={msg._id}
+                    key={stableKey}
                     message={msg}
                     isSelf={isSelf}
                     isMobile={isMobile}
@@ -819,6 +824,7 @@ const MessageListBase: React.FC<MessageListProps> = ({
                     onReply={onReply}
                     onRegisterTranslate={registerTranslateControl}
                     roomBannedWords={roomBannedWords}
+                    roomAllowSensitiveImages={roomAllowSensitiveImages}
                     onOpenImageLightbox={onOpenImageLightbox}
                     onOpenPat={onOpenPat}
                     onJumpToMessage={onJumpToMessage}

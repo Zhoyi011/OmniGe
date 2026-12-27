@@ -271,9 +271,11 @@ export const QRCodeScannerModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!isOpen) {
-      void stopCamera();
-      setPlainResultText(null);
-      return;
+      void Promise.resolve().then(() => {
+        void stopCamera();
+        setPlainResultText(null);
+      });
+      return undefined;
     }
 
     if (activeTab === 'camera') {
@@ -286,7 +288,9 @@ export const QRCodeScannerModal: React.FC<Props> = ({
       };
     }
 
-    void stopCamera();
+    void Promise.resolve().then(() => {
+      void stopCamera();
+    });
     return undefined;
   }, [isOpen, activeTab, facingMode, startCamera, stopCamera]);
 

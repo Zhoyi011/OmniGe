@@ -152,6 +152,7 @@ export function mapDbRoom(row: Record<string, any>): Room {
     headerBg: row.header_bg ? String(row.header_bg) : undefined,
     accentColor: row.accent_color ? String(row.accent_color) : undefined,
     bannedWords: normalizeBannedWords(row.banned_words),
+    allowSensitiveImages: Boolean(row.allow_sensitive_images),
   };
 }
 
@@ -275,13 +276,16 @@ export function mapDbMessage(row: Record<string, any>): Message {
     },
     isRecalled: Boolean(row.is_recalled),
     isDeleted: Boolean(row.is_deleted || row.is_deleted_by_sender || row.is_deleted_by_receiver),
-    type: row.type ? String(row.type) : undefined,
-    moderationStatus: (row.moderation_status === 'pending' ||
-    row.moderation_status === 'warning' ||
-    row.moderation_status === 'blocked' ||
-    row.moderation_status === 'safe'
-      ? row.moderation_status
-      : 'safe') as MediaModerationStatus,
+    type: row.type ? String(row.type) : metadata.imageUrl ? 'image' : undefined,
+    moderationStatus: (() => {
+      const col = row.moderation_status;
+      const metaStatus = metadata.moderationStatus;
+      if (col === 'blocked' || metaStatus === 'blocked') return 'blocked';
+      if (col === 'warning' || metaStatus === 'warning') return 'warning';
+      if (col === 'pending' || metaStatus === 'pending') return 'pending';
+      if (col === 'safe' || metaStatus === 'safe') return 'safe';
+      return 'safe';
+    })() as MediaModerationStatus,
     mediaPublicIds: Array.isArray(row.media_public_ids)
       ? row.media_public_ids.map((id: unknown) => String(id))
       : [],

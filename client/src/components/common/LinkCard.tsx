@@ -147,14 +147,6 @@ const LinkCard: React.FC<LinkCardProps> = ({ url, isSelf = false, onClose }) => 
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // 解析 URL 获取嵌入信息
-  useEffect(() => {
-    parseUrl(url);
-    
-    return () => {
-      if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
-    };
-  }, [url]);
-
   const parseUrl = async (inputUrl: string) => {
     setLoading(true);
     setError(null);
@@ -391,6 +383,20 @@ const LinkCard: React.FC<LinkCardProps> = ({ url, isSelf = false, onClose }) => 
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void parseUrl(url);
+      }
+    });
+
+    return () => {
+      active = false;
+      if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+    };
+  }, [url]);
 
   const handlePlay = () => {
     setIsPlaying(true);

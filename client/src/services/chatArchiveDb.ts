@@ -40,6 +40,10 @@ export interface P2PWireMessage {
   senderAiOrigin?: string | null;
   senderInstanceNumber?: number | null;
   senderSameNameNumber?: number | null;
+  type?: string;
+  moderationStatus?: Message['moderationStatus'];
+  moderationMeta?: Record<string, unknown>;
+  metadata?: Message['metadata'];
 }
 
 export interface ArchivedChatMessage extends P2PWireMessage {
@@ -137,6 +141,10 @@ export function normalizeToWireMessage(
       senderAiOrigin: pObj?.aiOrigin ?? null,
       senderInstanceNumber: pObj?.instanceNumber ?? null,
       senderSameNameNumber: pObj?.sameNameNumber ?? null,
+      type: raw.type,
+      moderationStatus: raw.moderationStatus,
+      moderationMeta: raw.moderationMeta,
+      metadata: raw.metadata,
     };
   }
 
@@ -172,6 +180,10 @@ export function normalizeToWireMessage(
     senderAiOrigin: raw.senderAiOrigin ?? null,
     senderInstanceNumber: raw.senderInstanceNumber ?? null,
     senderSameNameNumber: raw.senderSameNameNumber ?? null,
+    type: raw.type,
+    moderationStatus: raw.moderationStatus,
+    moderationMeta: raw.moderationMeta,
+    metadata: raw.metadata,
   };
 }
 
@@ -212,6 +224,14 @@ export function archivedToChatMessage(item: ArchivedChatMessage): Message {
       _id: isAnonSource ? '' : (item.userId || ''),
     },
     isRecalled: Boolean(item.isRecalled),
+    ...(isAnonSource
+      ? {}
+      : {
+          type: item.type,
+          moderationStatus: item.moderationStatus,
+          moderationMeta: item.moderationMeta,
+          metadata: item.metadata,
+        }),
   };
 }
 

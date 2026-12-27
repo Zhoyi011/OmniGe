@@ -1,10 +1,10 @@
 // client/src/components/friends/FriendRequests.tsx
 import React, { useMemo, useState } from 'react';
-import { useFriend } from '../../contexts/FriendContext';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useFriend } from '../../contexts/friendContextShared';
+import { useAppData } from '../../contexts/appDataContextShared';
 import AvatarFrame from '../common/AvatarFrame';
 import { RoleIdentityBadges } from '../common/RoleBadge';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { Check, X, Clock, UserPlus, MessageCircle, RefreshCw, Undo2 } from 'lucide-react';
 
 export interface FriendRequestsProps {

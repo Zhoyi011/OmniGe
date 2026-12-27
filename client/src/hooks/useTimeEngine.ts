@@ -33,7 +33,8 @@ export const useTimeEngine = (options: TimeEngineOptions = {}) => {
   });
 
   const animationFrameRef = useRef<number | null>(null);
-  const lastUpdateTimeRef = useRef<number>(Date.now());
+  const lastUpdateTimeRef = useRef<number>(0);
+  const updateTimeRef = useRef<() => void>(() => {});
 
   // 计算行星位置的基础函数（简化版，后续可接入真实轨道数据）
   const calculatePlanetPosition = useCallback((
@@ -72,8 +73,12 @@ export const useTimeEngine = (options: TimeEngineOptions = {}) => {
     }
 
     lastUpdateTimeRef.current = now;
-    animationFrameRef.current = requestAnimationFrame(updateTime);
+    animationFrameRef.current = requestAnimationFrame(() => updateTimeRef.current());
   }, [state.isPlaying, state.speed, state.isReversed, state.currentDate, onTimeChange]);
+
+  useEffect(() => {
+    updateTimeRef.current = updateTime;
+  }, [updateTime]);
 
   // 控制函数
   const play = useCallback(() => {

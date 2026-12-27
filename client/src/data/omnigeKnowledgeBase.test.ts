@@ -45,8 +45,16 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('^[a-zA-Z0-9._-]{3,20}$'));
   assert.ok(full.includes('9 张配图'));
   assert.ok(full.includes('等长「*」'));
+  assert.ok(full.includes('简繁体双向互通') && full.includes('防绕过') && full.includes('实时同步'));
   assert.ok(full.includes('safe') && full.includes('warning') && full.includes('blocked'));
+  assert.ok(full.includes('500KB') && full.includes('Base64'));
+  assert.ok(full.includes('高敏感与违规图片策略'));
+  assert.ok(full.includes('该图片为高敏感图片……点击查看'));
+  assert.ok(full.includes('本地图片与媒体缓存') && full.includes('清理图片缓存'));
   assert.ok(full.includes('星海语音房') && full.includes('乐音阁'));
+  assert.ok(full.includes('搜歌并分享音乐卡片到公屏'));
+  assert.ok(full.includes('立即播放') && full.includes('加入待播'));
+  assert.ok(full.includes('自动吸附左右安全边缘') && full.includes('退出并解散房间'));
   assert.ok(full.includes('奇妙商城') && full.includes('我的背包'));
   assert.ok(full.includes('全能收件箱') && full.includes('P2P'));
   assert.ok(full.includes('简繁转换') && full.includes('无需 API 密钥'));
@@ -72,7 +80,7 @@ test('selectRelevantKnowledgeSections prioritizes query-matching modules', () =>
   const musicSections = selectRelevantKnowledgeSections('推荐一首歌，怎么搜歌词？', 2);
   assert.equal(musicSections[0]?.id, 'music_and_lyrics');
 
-  const voiceSections = selectRelevantKnowledgeSections('星海语音房和乐音阁有什么区别？', 2);
+  const voiceSections = selectRelevantKnowledgeSections('星海语音房和乐音阁有什么区别？退出房间和悬浮卡怎么用？', 2);
   assert.equal(voiceSections[0]?.id, 'voice_and_music_pavilion');
 
   const safetySections = selectRelevantKnowledgeSections('敏感图片遮罩和动态9图怎么回事？', 2);

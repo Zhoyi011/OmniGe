@@ -8,9 +8,9 @@ import SmartBackButton from '../common/SmartBackButton';
 import toast from 'react-hot-toast';
 import { shopApi } from '../../services/shopApi';
 import type { ShopItem, InventoryItem } from '../../services/shopApi';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 
 export const Shop: React.FC = () => {
   const { currentPersona, userInfo } = useAppData();
@@ -90,7 +90,15 @@ export const Shop: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadData(activeTab);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadData(activeTab);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [activeTab, loadData]);
 
   const handleBuy = async (item: ShopItem) => {

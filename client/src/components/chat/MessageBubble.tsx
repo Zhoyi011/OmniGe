@@ -9,7 +9,9 @@ import type { Message, Persona } from '../../services/api';
 import { extractUrls } from '../../utils/linkParser';
 import { parseReplyPreview } from '../../utils/replyPreview';
 import { parseCodeBundleContent } from '../../utils/codeSandboxHelpers';
+import { Loader2 } from 'lucide-react';
 import { applyRoomWordFilter } from '../../utils/bannedWordFilter';
+import { isMessageSending } from '../../utils/optimisticMessageHelpers';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import AvatarFrame from '../common/AvatarFrame';
 import SafeImage from '../common/SafeImage';
@@ -34,6 +36,7 @@ export interface MessageBubbleProps {
     ctrl: { toggleTranslate: () => void; isTranslated: boolean; isTranslatable: boolean } | null
   ) => void;
   roomBannedWords?: readonly string[];
+  roomAllowSensitiveImages?: boolean;
   onOpenImageLightbox?: (url: string, alt?: string) => void;
   onOpenPat?: (target: {
     id: string;
@@ -58,6 +61,7 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
   onReply,
   onRegisterTranslate,
   roomBannedWords,
+  roomAllowSensitiveImages = false,
   onOpenImageLightbox,
   onOpenPat,
   onJumpToMessage,
@@ -529,36 +533,54 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
                   typeof message.roomId === 'string' ? message.roomId : message.roomId?._id || ''
                 }
               />
-            ) : message.type === 'image' || message.metadata?.imageUrl ? (
-              <div className="w-[220px] sm:w-[260px]">
-                <SafeImage
-                  src={
-                    message.moderationStatus === 'blocked'
-                      ? ''
-                      : String(message.metadata?.imageUrl || '')
-                  }
-                  alt="聊天图片"
-                  status={message.moderationStatus || 'safe'}
-                  reason={
-                    typeof message.moderationMeta?.reason === 'string'
-                      ? message.moderationMeta.reason
-                      : undefined
-                  }
-                  aspectClassName="aspect-[4/3]"
-                  onClick={
-                    message.moderationStatus === 'blocked' ||
-                    message.moderationStatus === 'pending' ||
-                    !message.metadata?.imageUrl
-                      ? undefined
-                      : () =>
-                          onOpenImageLightbox?.(
-                            String(message.metadata?.imageUrl),
-                            `${getSenderDisplayName()} 发送的图片`
-                          )
-                  }
-                />
-              </div>
-            ) : (
+            ) : message.type === 'image' || message.metadata?.imageUrl ? (() => {
+              const rawImgUrl = String(message.metadata?.imageUrl || '').trim();
+              const allowHighSensitiveForMsg = Boolean(
+                roomAllowSensitiveImages &&
+                  (message.moderationMeta?.highSensitiveAllowed ||
+                    message.metadata?.highSensitiveAllowed)
+              );
+              const safeImgSrc =
+                message.moderationStatus === 'blocked' && !allowHighSensitiveForMsg
+                  ? ''
+                  : rawImgUrl;
+              const canOpenLightbox = Boolean(
+                safeImgSrc &&
+                  !message.isRecalled &&
+                  message.moderationStatus !== 'pending' &&
+                  (message.moderationStatus !== 'blocked' || allowHighSensitiveForMsg)
+              );
+              const msgRoomId =
+                typeof message.roomId === 'string' ? message.roomId : message.roomId?._id || '';
+              return (
+                <div className="w-[220px] sm:w-[260px]">
+                  <SafeImage
+                    src={safeImgSrc}
+                    alt="聊天图片"
+                    status={message.moderationStatus || 'safe'}
+                    reason={
+                      typeof message.moderationMeta?.reason === 'string'
+                        ? message.moderationMeta.reason
+                        : undefined
+                    }
+                    allowHighSensitive={allowHighSensitiveForMsg}
+                    roomId={msgRoomId}
+                    targetId={message._id}
+                    aspectClassName="aspect-[4/3]"
+                    loading="eager"
+                    onClick={
+                      canOpenLightbox
+                        ? () =>
+                            onOpenImageLightbox?.(
+                              safeImgSrc,
+                              `${getSenderDisplayName()} 发送的图片`
+                            )
+                        : undefined
+                    }
+                  />
+                </div>
+              );
+            })() : (
               <TranslatableMessage
                 content={maskedContent}
                 isOwn={isSelf}
@@ -577,6 +599,20 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
             {!isRichCard && urls.length > 0 && <LinkPreviewContainer urls={urls} isSelf={isSelf} />}
 
             <div className={`flex items-center gap-1 mt-1.5 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+              {isMessageSending(message) && (
+                <span
+                  className={`inline-flex items-center gap-1 text-[10px] ${
+                    isRichCard
+                      ? 'text-sky-600 dark:text-sky-400'
+                      : isSelf
+                      ? 'text-blue-100'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                  <span>发送中</span>
+                </span>
+              )}
               <span
                 className={`text-[10px] ${
                   isRichCard

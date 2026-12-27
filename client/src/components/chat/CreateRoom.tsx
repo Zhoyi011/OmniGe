@@ -1,10 +1,10 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { roomApi, uploadApi } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { Camera, Crown, Loader2, Sparkles, UserPlus, X } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import {
   filterEligibleRoomOwnerPersonas,
   pickDefaultRoomOwnerPersonaId,

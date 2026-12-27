@@ -1,6 +1,6 @@
 // client/src/hooks/usePersona.ts
 import { useCallback } from 'react';
-import { useAppData } from '../contexts/AppDataContext';
+import { useAppData } from '../contexts/appDataContextShared';
 
 interface UsePersonaOptions {
   enabled?: boolean;

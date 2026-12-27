@@ -165,6 +165,23 @@ class MusicPavilionService {
   private channels = new Map<string, RealtimeChannel>();
   private presencePersonas = new Map<string, ActivePersonaEntry[]>();
   private stateSnapshots = new Map<string, { creatorId: string; rawState: unknown }>();
+  private exitedRoomIds = new Set<string>();
+
+  markAccountLeftRoom(roomId: string) {
+    if (!roomId) return;
+    this.exitedRoomIds.add(roomId);
+    this.presencePersonas.delete(roomId);
+    this.stateSnapshots.delete(roomId);
+  }
+
+  clearAccountLeftRoom(roomId: string) {
+    if (!roomId) return;
+    this.exitedRoomIds.delete(roomId);
+  }
+
+  hasAccountLeftRoom(roomId: string): boolean {
+    return this.exitedRoomIds.has(roomId);
+  }
 
   async listRooms(): Promise<MusicPavilionRoom[]> {
     const { data, error } = await supabase
@@ -384,6 +401,13 @@ class MusicPavilionService {
     rawState: unknown
   ): MusicPavilionState {
     const normalized = normalizeMusicPavilionState(roomId, creatorId, rawState);
+    const hasAuthoritativePersonasArray =
+      Boolean(rawState && typeof rawState === 'object') &&
+      Array.isArray((rawState as Record<string, unknown>).activePersonas);
+    // 当服务端已返回权威 activePersonas 数组（包括空数组）时，不再用尚未清理完的 Presence 快照“复活”已退房成员
+    if (hasAuthoritativePersonasArray || this.exitedRoomIds.has(roomId)) {
+      return normalized;
+    }
     const presence = this.presencePersonas.get(roomId) || [];
     if (normalized.activePersonas.length === 0 && presence.length > 0) {
       return { ...normalized, activePersonas: presence };

@@ -48,7 +48,7 @@ import {
   Link2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import {
   isDirectAudioUrl,
@@ -57,6 +57,7 @@ import {
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitcherModal';
+import MusicSearchModal, { type MusicResult } from '../../components/chat/MusicSearchModal';
 import { musicPavilionService } from '../../services/musicPavilionService';
 import { musicApi } from '../../services/musicApi';
 import { lyricsApi, type LrcLine } from '../../services/lyricsApi';
@@ -101,6 +102,7 @@ export const MusicPavilionDetail: React.FC = () => {
     isLocalMuted,
     canControlProgress,
     playbackError,
+    autoplayBlocked,
     ensureRoomJoined,
     setRoomStateDirect: setRoomState,
     exitRoom,
@@ -115,6 +117,7 @@ export const MusicPavilionDetail: React.FC = () => {
     setScrubbing,
     retryCurrentTrack,
     resyncPlayback,
+    resumeAudioPlayback,
   } = useMusicPavilionPlayback();
 
   const myUserKey = userInfo?._id || '';
@@ -134,6 +137,8 @@ export const MusicPavilionDetail: React.FC = () => {
   const [searchPlatform, setSearchPlatform] = useState<'youtube' | 'bilibili'>('youtube');
   const [searchResults, setSearchResults] = useState<PavilionTrack[]>([]);
   const [searching, setSearching] = useState(false);
+  const [hasSearchedQueue, setHasSearchedQueue] = useState(false);
+  const [queueSearchError, setQueueSearchError] = useState<string | null>(null);
   const [directUrlInput, setDirectUrlInput] = useState('');
 
   // 私有待播列表（严格去标识化，仅 Supabase 云端）
@@ -154,6 +159,7 @@ export const MusicPavilionDetail: React.FC = () => {
   // 弹窗
   const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isMusicSearchOpen, setIsMusicSearchOpen] = useState(false);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
 
   const scrubTimeRef = useRef<number | null>(null);
@@ -455,6 +461,8 @@ export const MusicPavilionDetail: React.FC = () => {
     if (!searchQuery.trim()) return;
     try {
       setSearching(true);
+      setHasSearchedQueue(true);
+      setQueueSearchError(null);
       const items = await musicApi.searchMusic(searchQuery.trim(), searchPlatform);
       setSearchResults(
         items.map((item) => ({
@@ -469,7 +477,10 @@ export const MusicPavilionDetail: React.FC = () => {
         }))
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '搜索歌曲失败');
+      const msg = err instanceof Error ? err.message : '搜索歌曲失败';
+      setQueueSearchError(msg);
+      setSearchResults([]);
+      toast.error(msg);
     } finally {
       setSearching(false);
     }
@@ -628,6 +639,21 @@ export const MusicPavilionDetail: React.FC = () => {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发送音乐卡片失败');
     }
+  };
+
+  const handleSelectMusicFromModal = async (item: MusicResult) => {
+    const track: PavilionTrack = {
+      id: item.id,
+      title: item.title,
+      artist: item.artist,
+      coverUrl: item.coverUrl || '',
+      videoUrl: item.videoUrl,
+      platform: item.platform,
+      duration: item.duration,
+      durationSeconds: item.durationSeconds,
+    };
+    setIsMusicSearchOpen(false);
+    await handleShareMusicCard(track);
   };
 
   // 多角色添加 / 切换 / 长按单独退出
@@ -815,6 +841,17 @@ export const MusicPavilionDetail: React.FC = () => {
           </div>
         </div>
       </header>
+
+      {autoplayBlocked && (
+        <button
+          type="button"
+          onClick={() => void resumeAudioPlayback()}
+          className="shrink-0 w-full px-4 py-2 bg-amber-50 dark:bg-amber-950/70 border-b border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Volume2 className="w-4 h-4 animate-pulse" />
+          <span>浏览器限制了自动播放 · 点击此处立即开启乐音阁声音</span>
+        </button>
+      )}
 
       {/* 主体：单树智能弹性布局 — 桌面常规双栏，宽屏与窄屏上下分层，切换零重建播放器 */}
       <div
@@ -1317,7 +1354,7 @@ export const MusicPavilionDetail: React.FC = () => {
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {bottomTab === 'chat' && (
             <div className="flex-1 min-h-0 flex flex-col w-full">
-              <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-3 space-y-2.5 w-full">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-2.5 sm:px-5 py-3 space-y-2.5 w-full">
                 {messages.length === 0 ? (
                   <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center text-xs text-slate-400">
                     <MessageSquare className="w-6 h-6 mb-1.5 text-indigo-400/70" />
@@ -1378,17 +1415,28 @@ export const MusicPavilionDetail: React.FC = () => {
                                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                                     {cardTrack.artist}
                                     {cardTrack.duration ? ` · ${cardTrack.duration}` : ''}
+                                    {currentTrack?.id === cardTrack.id && roomState.isPlaying ? ' · 播放中' : ''}
                                   </p>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => void handleAddTrackToQueue(cardTrack, false)}
-                                className="w-full min-h-[40px] border-t border-indigo-100 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                快速加入待播
-                              </button>
+                              <div className="flex border-t border-indigo-100 dark:border-indigo-900/60 divide-x divide-indigo-100 dark:divide-indigo-900/60">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleAddTrackToQueue(cardTrack, true)}
+                                  className="flex-1 min-h-[40px] bg-indigo-600/5 hover:bg-indigo-600/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer"
+                                >
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                  <span>立即播放</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleAddTrackToQueue(cardTrack, false)}
+                                  className="flex-1 min-h-[40px] bg-indigo-50/60 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>加入待播</span>
+                                </button>
+                              </div>
                             </div>
                           ) : (
                             <div
@@ -1414,11 +1462,20 @@ export const MusicPavilionDetail: React.FC = () => {
                 onSubmit={handleSendChat}
                 className="shrink-0 w-full bg-white/95 dark:bg-slate-900/95 border-t border-slate-200/80 dark:border-slate-800 px-2.5 sm:px-5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] flex items-center gap-2"
               >
+                <button
+                  type="button"
+                  onClick={() => setIsMusicSearchOpen(true)}
+                  className="min-w-[42px] min-h-[42px] rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 cursor-pointer"
+                  title="搜歌并分享音乐卡片到公屏"
+                  aria-label="搜歌并分享音乐卡片到公屏"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
                 {currentTrack && (
                   <button
                     type="button"
                     onClick={() => void handleShareMusicCard(currentTrack)}
-                    className="min-w-[42px] min-h-[42px] rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 cursor-pointer"
+                    className="min-w-[42px] min-h-[42px] rounded-xl bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 dark:hover:bg-cyan-900/50 text-cyan-700 dark:text-cyan-300 flex items-center justify-center shrink-0 cursor-pointer"
                     title="发送当前歌曲卡片"
                     aria-label="发送当前歌曲卡片"
                   >
@@ -1434,7 +1491,7 @@ export const MusicPavilionDetail: React.FC = () => {
                       ? `以「${activePersona.displayName || activePersona.name}」发言...`
                       : '说点什么...'
                   }
-                  className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:ring-2 focus:ring-indigo-400/50"
+                  className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:ring-2 focus:ring-indigo-400/50"
                 />
                 <button
                   type="submit"
@@ -1449,7 +1506,7 @@ export const MusicPavilionDetail: React.FC = () => {
           )}
 
           {bottomTab === 'queue' && (
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-3 sm:px-5 py-3 space-y-4">
               {/* 搜索与链接点歌 */}
               <div className="space-y-2.5">
                 <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-2">
@@ -1467,7 +1524,7 @@ export const MusicPavilionDetail: React.FC = () => {
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="搜索歌曲或艺人..."
-                      className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-indigo-400"
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-base sm:text-sm outline-none focus:border-indigo-400"
                     />
                   </div>
                   <button
@@ -1505,7 +1562,21 @@ export const MusicPavilionDetail: React.FC = () => {
                 </div>
               </div>
 
-              {searchResults.length > 0 && (
+              {searching ? (
+                <div className="flex items-center justify-center gap-2 py-5 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                  <span>正在搜索歌曲...</span>
+                </div>
+              ) : queueSearchError ? (
+                <div className="rounded-xl border border-rose-200/80 dark:border-rose-800/60 bg-rose-50/70 dark:bg-rose-950/30 p-3 text-xs text-rose-600 dark:text-rose-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{queueSearchError}</span>
+                </div>
+              ) : hasSearchedQueue && searchResults.length === 0 ? (
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 p-4 text-center text-xs text-slate-400">
+                  未找到匹配曲目，请尝试更换关键词或切换平台
+                </div>
+              ) : searchResults.length > 0 ? (
                 <div className="space-y-1.5">
                   <p className="text-xs font-semibold text-slate-500">搜索结果</p>
                   {searchResults.slice(0, 8).map((item) => (
@@ -1525,6 +1596,7 @@ export const MusicPavilionDetail: React.FC = () => {
                         onClick={() => void handleShareMusicCard(item)}
                         className="min-w-[36px] min-h-[36px] rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
                         title="发送音乐卡片到聊天"
+                        aria-label="发送音乐卡片到聊天"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                       </button>
@@ -1538,7 +1610,7 @@ export const MusicPavilionDetail: React.FC = () => {
                     </div>
                   ))}
                 </div>
-              )}
+              ) : null}
 
               {/* 当前房间待播队列 */}
               <div className="space-y-2">
@@ -1879,6 +1951,12 @@ export const MusicPavilionDetail: React.FC = () => {
           </div>
         </div>
       )}
+
+      <MusicSearchModal
+        isOpen={isMusicSearchOpen}
+        onClose={() => setIsMusicSearchOpen(false)}
+        onSelect={(item) => void handleSelectMusicFromModal(item)}
+      />
     </div>
   );
 };

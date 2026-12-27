@@ -14,9 +14,11 @@ import { Bot, Plus, Trash2, X, Check, Clock, Camera, Loader2 } from 'lucide-reac
 import toast from 'react-hot-toast';
 import SmartBackButton from '../common/SmartBackButton';
 import AISettings, { AI_SETTINGS_DRAFT_KEY, AI_SETTINGS_CROP_SCOPE } from './AISettings';
-import { useCropDraft } from '../../contexts/CropDraftContext';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
 import BannedWordsPanel from './BannedWordsPanel';
+import GroupSensitiveMediaPanel from './GroupSensitiveMediaPanel';
+import { mediaCacheService } from '../../services/mediaCacheService';
 
 // 动画变体（修复类型）
 const pageVariants = {
@@ -77,7 +79,12 @@ const GroupSettings = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [activeTab, setActiveTab] = useState<'basic' | 'announcement' | 'members' | 'titles' | 'ai' | 'moderation'>('basic');
+  const [activeTab, setActiveTab] = useState<'basic' | 'announcement' | 'members' | 'titles' | 'ai' | 'moderation'>(() => {
+    const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
+    return (draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE)
+      ? 'ai'
+      : 'basic';
+  });
   const [selectedMember, setSelectedMember] = useState<any>(null);
   const [showTitleModal, setShowTitleModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -100,6 +107,7 @@ const GroupSettings = () => {
       headerBg?: string;
       accentColor?: string;
       bannedWords?: string[];
+      allowSensitiveImages?: boolean;
     }>(draftKey);
     return {
       name: draft?.name || '',
@@ -111,6 +119,7 @@ const GroupSettings = () => {
       headerBg: draft?.headerBg || '',
       accentColor: draft?.accentColor || '',
       bannedWords: Array.isArray(draft?.bannedWords) ? draft.bannedWords : [],
+      allowSensitiveImages: Boolean(draft?.allowSensitiveImages),
     };
   });
 
@@ -124,14 +133,6 @@ const GroupSettings = () => {
       isMountedRef.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    const draft = getDraft<{ isOpen?: boolean; mode?: string }>(AI_SETTINGS_DRAFT_KEY);
-    if ((draft?.isOpen && draft?.mode === 'create') || hasCropResult(AI_SETTINGS_CROP_SCOPE)) {
-      setActiveTab('ai');
-      setShowCreateAiModal(true);
-    }
-  }, [getDraft, hasCropResult]);
 
   useEffect(() => {
     if (!roomId) return;
@@ -165,6 +166,10 @@ const GroupSettings = () => {
               : Array.isArray(mapped.bannedWords)
               ? mapped.bannedWords
               : [],
+            allowSensitiveImages:
+              draft?.allowSensitiveImages !== undefined
+                ? Boolean(draft.allowSensitiveImages)
+                : Boolean(mapped.allowSensitiveImages),
           });
         }
       } catch (err: any) {
@@ -1025,6 +1030,46 @@ const GroupSettings = () => {
                     toast.success('敏感词配置已保存，全员生效');
                   } catch (err: any) {
                     toast.error(err?.message || '保存敏感词失败，请确认数据库已执行最新迁移');
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              />
+              <GroupSensitiveMediaPanel
+                enabled={Boolean(formData.allowSensitiveImages)}
+                canManage={isOwner || isAdmin}
+                saving={saving}
+                onChange={(nextEnabled) => {
+                  setFormData((prev) => {
+                    const next = { ...prev, allowSensitiveImages: nextEnabled };
+                    saveDraft(draftKey, next);
+                    return next;
+                  });
+                }}
+                onSave={async (nextEnabled) => {
+                  if (!roomId) return;
+                  setSaving(true);
+                  try {
+                    const res = await roomApi.updateSettings(roomId, {
+                      allowSensitiveImages: nextEnabled,
+                    });
+                    setRoom(res.room);
+                    setFormData((prev) => ({
+                      ...prev,
+                      allowSensitiveImages: Boolean(res.room?.allowSensitiveImages ?? nextEnabled),
+                    }));
+                    if (!nextEnabled) {
+                      void mediaCacheService.invalidateByRoom(roomId, { onlyRestricted: true });
+                    }
+                    clearDraft(draftKey);
+                    window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'rooms' } }));
+                    toast.success(
+                      nextEnabled
+                        ? '已开启群内高敏感图片隔离查看模式'
+                        : '已关闭群内高敏感图片展示，并清理本地受限缓存'
+                    );
+                  } catch (err: any) {
+                    toast.error(err?.message || '保存图片安全策略失败，请确认数据库已执行最新迁移');
                   } finally {
                     setSaving(false);
                   }

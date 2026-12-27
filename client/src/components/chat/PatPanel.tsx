@@ -37,7 +37,7 @@ import {
   readCachedCustomPatActions,
   subscribeCustomPatActions,
 } from '../../services/patActionService';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { RoleIdentityBadges } from '../common/RoleBadge';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
 
@@ -154,11 +154,19 @@ export const PatPanel: React.FC<PatPanelProps> = ({
   const [draftPattern, setDraftPattern] = useState('{actor} 轻轻拍了拍 {target}');
   const [editorError, setEditorError] = useState<string | null>(null);
 
+  const openUserKey = isOpen ? userId || '__anon__' : null;
+  const [prevOpenUserKey, setPrevOpenUserKey] = useState<string | null>(openUserKey);
+  if (openUserKey !== prevOpenUserKey) {
+    setPrevOpenUserKey(openUserKey);
+    if (isOpen) {
+      setCustomActions(readCachedCustomPatActions(userId));
+    }
+  }
+
   // 打开面板时拉取最新自订动作并订阅跨组件/跨标签同步
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    setCustomActions(readCachedCustomPatActions(userId));
     patActionService.loadCustomActions(userId).then((res) => {
       if (!active) return;
       setCustomActions(res.items);

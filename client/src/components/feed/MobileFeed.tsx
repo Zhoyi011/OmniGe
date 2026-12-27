@@ -16,7 +16,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { friendApi, type FeedPost } from '../../services/friendApi';
 import { personaApi, postApi, type PostComment } from '../../services/api';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { normalizeModeratedImages } from '../../services/moderationService';
 import SmartBackButton from '../common/SmartBackButton';
@@ -48,14 +48,15 @@ export const MobileFeed: React.FC = () => {
   } = useAppData();
 
   const currentUserId = userInfo?._id || undefined;
+  const currentPersonaId = currentPersona?._id;
   const myPersonaIdSet = useMemo(() => {
     const s = new Set<string>();
     for (const p of personasList) {
       if (p?._id) s.add(String(p._id));
     }
-    if (currentPersona?._id) s.add(String(currentPersona._id));
+    if (currentPersonaId) s.add(String(currentPersonaId));
     return s;
-  }, [personasList, currentPersona?._id]);
+  }, [personasList, currentPersonaId]);
 
   // 三视图 Tab 与标签状态
   const [activeTab, setActiveTab] = useState<FeedTab>('square');
@@ -87,14 +88,21 @@ export const MobileFeed: React.FC = () => {
   } | null>(null);
 
   // 接收外部页面带入的 #tag 跳转
-  useEffect(() => {
-    const stateTag = (location.state as { tag?: string } | null)?.tag;
+  const stateTag = (location.state as { tag?: string } | null)?.tag;
+  const [prevStateTag, setPrevStateTag] = useState<string | undefined>(stateTag);
+  if (stateTag !== prevStateTag) {
+    setPrevStateTag(stateTag);
     if (stateTag) {
       setActiveTab('tags');
       setSelectedTag(stateTag);
+    }
+  }
+
+  useEffect(() => {
+    if (stateTag) {
       navigate(location.pathname, { replace: true, state: {} });
     }
-  }, [location, navigate]);
+  }, [stateTag, location.pathname, navigate]);
 
   // 拉取热门标签
   const fetchPopularTags = useCallback(async () => {
@@ -159,11 +167,27 @@ export const MobileFeed: React.FC = () => {
 
   // 初始化与视图切换
   useEffect(() => {
-    fetchFeed(activeTab, selectedTag, { showSpinner: true });
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void fetchFeed(activeTab, selectedTag, { showSpinner: true });
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [activeTab, selectedTag, fetchFeed]);
 
   useEffect(() => {
-    fetchPopularTags();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void fetchPopularTags();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchPopularTags]);
 
   // Realtime 监听帖子审核状态变更（如后端从 pending -> warning/blocked）

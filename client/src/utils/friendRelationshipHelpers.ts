@@ -387,13 +387,65 @@ export function resolvePersonaCardIdentityButton(params: {
   return { visible: true, mode: 'switch_to_this', label: '切换为TA' };
 }
 
+export interface AuthSessionTokenLike {
+  user?: { id?: string | null } | null;
+  access_token?: string | null;
+}
+
 /**
- * 统一将好友系统异常转换为简洁可读的中文提示，不暴露内部堆栈。
+ * 严格校验当前会话同时具备已登录 user.id 与非空 access_token，
+ * 防止在仅本地快照水合、会话已过期或正在退出时以 anon 身份直查受保护表。
+ */
+export function hasValidSessionAccessToken(session?: AuthSessionTokenLike | null): boolean {
+  const uid = normalizeId(session?.user?.id);
+  const token = normalizeId(session?.access_token);
+  return Boolean(uid && token);
+}
+
+/**
+ * 判断异常是否为 friendships 表或 PostgREST 权限拒绝（42501 / permission denied）。
+ */
+export function isFriendshipPermissionDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'string') {
+    return (
+      /permission denied for table\s+(public\.)?friendships/i.test(err) ||
+      /GRANT\s+SELECT\s+ON\s+(public\.)?friendships\s+TO\s+anon/i.test(err) ||
+      /"code"\s*:\s*"42501"/.test(err)
+    );
+  }
+  if (typeof err === 'object') {
+    const rec = err as { code?: unknown; message?: unknown; hint?: unknown };
+    const code = String(rec.code || '').trim();
+    const message = String(rec.message || '');
+    const hint = String(rec.hint || '');
+    if (code === '42501') return true;
+    if (/permission denied for table\s+(public\.)?friendships/i.test(message)) return true;
+    if (/GRANT\s+.*\s+ON\s+(public\.)?friendships\s+TO\s+anon/i.test(hint)) return true;
+  }
+  return false;
+}
+
+/**
+ * 统一将好友系统异常转换为简洁可读的中文提示，不暴露内部堆栈或数据库权限提示。
  */
 export function classifyFriendErrorMessage(err: unknown, fallback = '好友操作失败，请稍后重试'): string {
-  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (isFriendshipPermissionDeniedError(err)) {
+    return '登录状态已失效或权限不足，请重新登录后再试';
+  }
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string'
+      ? String((err as { message: string }).message)
+      : '';
   const msg = raw.trim();
   if (!msg) return fallback;
+  if (/permission denied/i.test(msg)) {
+    return '登录状态已失效或权限不足，请重新登录后再试';
+  }
   if (/23505|duplicate key/i.test(msg)) {
     return '已存在相同的角色好友记录或待处理申请';
   }

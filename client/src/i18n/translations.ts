@@ -381,6 +381,14 @@ export const translations: Record<Language, Record<string, string>> = {
     'settings.adminNavSchedule': '定时维护',
     'settings.adminNavInvite': '创建邀请码',
     'settings.adminNavInviteList': '邀请码列表',
+    'settings.mediaCacheTitle': '本地图片与媒体缓存',
+    'settings.mediaCacheDesc': '加速历史与遮罩图片加载（上限 50MB / 14 天 LRU 自动淘汰），严格遵循群聊策略与撤回实时同步。',
+    'settings.mediaCacheClearBtn': '清理图片缓存',
+    'settings.mediaCacheCleared': '已清理本地图片缓存',
+    'groupModeration.allowSensitiveTitle': '高敏感与违规图片策略',
+    'groupModeration.allowSensitiveLabel': '允许发送敏感/高敏感图片（隔离存储模式）',
+    'mediaModeration.highSensitiveMask': '该图片为高敏感图片……点击查看',
+    'mediaModeration.sensitiveMask': '可能包含令人不适的内容，点击查看原图',
 
     // Room / Group
     'room.create': '创建群组',
@@ -887,6 +895,14 @@ export const translations: Record<Language, Record<string, string>> = {
     'settings.adminNavSchedule': '定時維護',
     'settings.adminNavInvite': '建立邀請碼',
     'settings.adminNavInviteList': '邀請碼列表',
+    'settings.mediaCacheTitle': '本機圖片與媒體快取',
+    'settings.mediaCacheDesc': '加速歷史與遮罩圖片載入（上限 50MB / 14 天 LRU 自動淘汰），嚴格遵循群聊策略與撤回即時同步。',
+    'settings.mediaCacheClearBtn': '清理圖片快取',
+    'settings.mediaCacheCleared': '已清理本機圖片快取',
+    'groupModeration.allowSensitiveTitle': '高敏感與違規圖片策略',
+    'groupModeration.allowSensitiveLabel': '允許發送敏感/高敏感圖片（隔離儲存模式）',
+    'mediaModeration.highSensitiveMask': '該圖片為高敏感圖片……點擊查看',
+    'mediaModeration.sensitiveMask': '可能包含令人不適的內容，點擊查看原圖',
 
     // Room / Group
     'room.create': '建立群組',
@@ -1401,6 +1417,14 @@ export const translations: Record<Language, Record<string, string>> = {
     'settings.adminNavSchedule': 'Schedules',
     'settings.adminNavInvite': 'Create Invite',
     'settings.adminNavInviteList': 'Invite Codes',
+    'settings.mediaCacheTitle': 'Local Image & Media Cache',
+    'settings.mediaCacheDesc': 'Accelerates history and shielded image loading (50MB / 14-day LRU cap) while honoring room policy and recall updates.',
+    'settings.mediaCacheClearBtn': 'Clear Image Cache',
+    'settings.mediaCacheCleared': 'Local image cache cleared',
+    'groupModeration.allowSensitiveTitle': 'High-Sensitive Media Policy',
+    'groupModeration.allowSensitiveLabel': 'Allow sensitive / high-sensitive images (isolated Base64 mode)',
+    'mediaModeration.highSensitiveMask': 'High-sensitive image... Tap to view',
+    'mediaModeration.sensitiveMask': 'May contain sensitive content. Tap to view',
 
     // Room / Group
     'room.create': 'Create Group',

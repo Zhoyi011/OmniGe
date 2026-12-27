@@ -8,6 +8,8 @@ import {
   resolvePersonaProfileFriendAction,
   resolvePersonaCardIdentityButton,
   classifyFriendErrorMessage,
+  hasValidSessionAccessToken,
+  isFriendshipPermissionDeniedError,
 } from './friendRelationshipHelpers';
 
 test('validateFriendRequestPair allows different personas even on the same account and only blocks self', () => {
@@ -279,8 +281,49 @@ test('resolvePersonaCardIdentityButton separates own active vs own other vs fore
   });
 });
 
-test('classifyFriendErrorMessage sanitizes duplicate and network errors', () => {
+test('classifyFriendErrorMessage sanitizes duplicate, network, and 42501 permission denied errors', () => {
   assert.match(classifyFriendErrorMessage(new Error('duplicate key value violates unique constraint (23505)')), /已存在相同/);
   assert.match(classifyFriendErrorMessage(new Error('Failed to fetch')), /网络/);
   assert.equal(classifyFriendErrorMessage(null, '默认错误'), '默认错误');
+
+  const pg42501 = {
+    code: '42501',
+    details: null,
+    hint: 'Grant the required privileges to the current role with: GRANT SELECT ON public.friendships TO anon;',
+    message: 'permission denied for table friendships',
+  };
+  const sanitized = classifyFriendErrorMessage(pg42501, '查询好友关系失败');
+  assert.equal(sanitized, '登录状态已失效或权限不足，请重新登录后再试');
+  assert.doesNotMatch(sanitized, /GRANT SELECT/i);
+  assert.doesNotMatch(sanitized, /anon/i);
 });
+
+test('hasValidSessionAccessToken requires both non-empty user.id and access_token', () => {
+  assert.equal(hasValidSessionAccessToken(null), false);
+  assert.equal(hasValidSessionAccessToken({ user: { id: 'u1' }, access_token: '' }), false);
+  assert.equal(hasValidSessionAccessToken({ user: { id: 'u1' }, access_token: '   ' }), false);
+  assert.equal(hasValidSessionAccessToken({ user: null, access_token: 'jwt-token' }), false);
+  assert.equal(hasValidSessionAccessToken({ user: { id: ' ' }, access_token: 'jwt-token' }), false);
+  assert.equal(hasValidSessionAccessToken({ user: { id: 'u1' }, access_token: 'jwt-token' }), true);
+});
+
+test('isFriendshipPermissionDeniedError detects 42501 objects, messages, and serialized JSON', () => {
+  assert.equal(
+    isFriendshipPermissionDeniedError({
+      code: '42501',
+      details: null,
+      hint: 'Grant the required privileges to the current role with: GRANT SELECT ON public.friendships TO anon;',
+      message: 'permission denied for table friendships',
+    }),
+    true
+  );
+  assert.equal(
+    isFriendshipPermissionDeniedError(
+      '{"code":"42501","details":null,"hint":"Grant the required privileges to the current role with: GRANT SELECT ON public.friendships TO anon;","message":"permission denied for table friendships"}'
+    ),
+    true
+  );
+  assert.equal(isFriendshipPermissionDeniedError(new Error('permission denied for table friendships')), true);
+  assert.equal(isFriendshipPermissionDeniedError(new Error('network timeout')), false);
+});
+

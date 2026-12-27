@@ -16,8 +16,9 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import type { User, Persona } from '../../services/api';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
+import { createCardMountMotionProps } from '../../utils/cardMotion';
 
 export interface HeroFeaturedPersona {
   id: string;
@@ -170,9 +171,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         {/* Right Column: Live Role Preview Card */}
         <div className="w-full max-w-md">
           <motion.div
-            initial={{ opacity: 0, y: 24, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            {...createCardMountMotionProps({ y: 18, scale: 0.96, duration: 0.45 })}
             className="relative bg-white/85 dark:bg-slate-900/85 backdrop-blur-2xl border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-5"
           >
             {/* Header */}
@@ -240,10 +239,18 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               </div>
             ) : featuredPersonas.length > 0 ? (
               <div className="space-y-3">
-                {featuredPersonas.slice(0, 3).map((p) => (
-                  <button
+                {featuredPersonas.slice(0, 3).map((p, idx) => (
+                  <motion.button
                     type="button"
                     key={`${p.source}-${p.id}`}
+                    {...createCardMountMotionProps({
+                      index: idx,
+                      step: 0.06,
+                      baseDelay: 0.08,
+                      y: 10,
+                      scale: 0.98,
+                      duration: 0.34,
+                    })}
                     onClick={() => {
                       if (userInfo) {
                         navigate(`/private-chat/${p.id}`);
@@ -272,7 +279,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                     <span className="px-2.5 py-1 text-[11px] font-semibold bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-xl group-hover:bg-sky-500 group-hover:text-white transition-colors whitespace-nowrap shrink-0">
                       {p.source === 'ai' ? 'AI 对戏' : t('portal.chatAction')}
                     </span>
-                  </button>
+                  </motion.button>
                 ))}
 
                 <button

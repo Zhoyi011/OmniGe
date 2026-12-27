@@ -73,10 +73,26 @@ export const FeedCommentsDrawer: React.FC<FeedCommentsDrawerProps> = ({
     }
   }, []);
 
+  const [prevPostId, setPrevPostId] = useState<string | undefined>(post?._id);
+  if (post?._id !== prevPostId) {
+    setPrevPostId(post?._id);
+    if (post?._id) {
+      setDraft('');
+    }
+  }
+
   useEffect(() => {
-    if (!post?._id) return;
-    setDraft('');
-    loadComments(post._id);
+    if (!post?._id) return undefined;
+    const targetPostId = post._id;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadComments(targetPostId);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [post?._id, loadComments]);
 
   useEffect(() => {

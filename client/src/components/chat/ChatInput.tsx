@@ -14,7 +14,7 @@ import { shopApi } from '../../services/api';
 import { supabase } from '../../lib/supabase';
 import { type RoomAiMember } from '../../services/groupAiService';
 import { RoleIdentityBadges } from '../common/RoleBadge';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import { prependMentionWithoutDuplicate } from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
 import { ensurePermission } from '../../services/permissionService';
@@ -657,43 +657,53 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
+  const handleMoreMenuAction = (action: 'image' | 'music' | 'code' | 'gift') => {
+    if (action === 'image') {
+      handlePickImage();
+    } else if (action === 'music') {
+      handleOpenMusic();
+    } else if (action === 'code') {
+      setShowMoreMenu(false);
+      onOpenCodeUpload?.();
+    } else {
+      handleOpenGift();
+    }
+  };
+
   const moreMenuItems: Array<{
+    action: 'image' | 'music' | 'code' | 'gift';
     icon: React.ReactNode;
     label: string;
-    onClick: () => void;
     color: string;
     disabled?: boolean;
   }> = [
     ...(onSendImage
       ? [
           {
+            action: 'image' as const,
             icon: isUploadingImage ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <ImageIcon className="w-4 h-4" />
             ),
             label: isUploadingImage ? '上传中...' : '发送图片',
-            onClick: handlePickImage,
             color: 'from-indigo-500 to-blue-500',
             disabled: isUploadingImage,
           },
         ]
       : []),
-    { icon: <Music2 className="w-4 h-4" />, label: '分享音乐 / 链接', onClick: handleOpenMusic, color: 'from-pink-500 to-rose-500' },
+    { action: 'music' as const, icon: <Music2 className="w-4 h-4" />, label: '分享音乐 / 链接', color: 'from-pink-500 to-rose-500' },
     ...(onOpenCodeUpload
       ? [
           {
+            action: 'code' as const,
             icon: <Code2 className="w-4 h-4" />,
             label: '上传代码文件',
-            onClick: () => {
-              setShowMoreMenu(false);
-              onOpenCodeUpload();
-            },
             color: 'from-emerald-500 to-teal-500',
           },
         ]
       : []),
-    { icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), onClick: handleOpenGift, color: 'from-orange-500 to-red-500' },
+    { action: 'gift' as const, icon: <Gift className="w-4 h-4" />, label: t('chat.sendGift'), color: 'from-orange-500 to-red-500' },
   ];
 
   // 角色切换按钮（头像）
@@ -1023,10 +1033,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
                       </div>
                     </div>
                   ) : (
-                    moreMenuItems.map((item, idx) => (
+                    moreMenuItems.map((item) => (
                       <button
-                        key={idx}
-                        onClick={item.onClick}
+                        key={item.action}
+                        onClick={() => handleMoreMenuAction(item.action)}
                         disabled={item.disabled}
                         className={`w-full px-4 py-2.5 flex items-center gap-3 transition text-left ${item.disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                       >

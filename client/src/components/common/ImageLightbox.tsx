@@ -25,11 +25,15 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   onClose,
   onIndexChange,
 }) => {
-  const [currentIndex, setCurrentIndex] = React.useState(initialIndex);
+  const clampedInitial = Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)));
+  const syncKey = `${isOpen}:${initialIndex}:${images.length}`;
+  const [prevSyncKey, setPrevSyncKey] = React.useState(syncKey);
+  const [currentIndex, setCurrentIndex] = React.useState(clampedInitial);
 
-  useEffect(() => {
-    setCurrentIndex(Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1))));
-  }, [initialIndex, images.length, isOpen]);
+  if (syncKey !== prevSyncKey) {
+    setPrevSyncKey(syncKey);
+    setCurrentIndex(clampedInitial);
+  }
 
   useEffect(() => {
     if (!isOpen) return;

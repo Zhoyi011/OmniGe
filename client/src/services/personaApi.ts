@@ -466,7 +466,7 @@ export const personaApi = {
     const friendCode = `OG-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
     // 普通角色、原创角色与 AI 角色全部进入待审核队列
-    const initialStatus: 'pending' = 'pending';
+    const initialStatus = 'pending' as const;
 
     // 由数据库 BEFORE INSERT 触发器 trg_personas_assign_seq 原子分配 instance_number，
     // 原创角色与原创AI角色自动保持 instance_number = NULL

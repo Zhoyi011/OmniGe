@@ -1,7 +1,7 @@
 // client/src/components/common/NavigationTracker.tsx
 import React, { useEffect } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { useAppData } from '../../contexts/AppDataContext';
+import { useAppData } from '../../contexts/appDataContextShared';
 import { isCapacitorNative } from '../../lib/supabase';
 import { resolveCapacitorPlugin } from '../../utils/capacitorBridge';
 import {

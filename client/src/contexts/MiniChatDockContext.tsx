@@ -12,8 +12,8 @@ import React, {
   type ReactNode,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAppData } from './AppDataContext';
-import { useFriend } from './FriendContext';
+import { useAppData } from './appDataContextShared';
+import { useFriend } from './friendContextShared';
 import { clearStoredChatScrollAnchor } from '../hooks/useChatScrollAnchor';
 import {
   buildFullChatRoute,

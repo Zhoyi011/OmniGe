@@ -5,9 +5,9 @@ import { motion } from 'framer-motion';
 import { Camera, Sparkles, Trash2, CopyPlus, X, Wand2, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { type AIPersona, type SpeechStyleConfig } from '../../types/ai';
-import { useAIChat } from '../../contexts/AIChatContext';
-import { useCropDraft } from '../../contexts/CropDraftContext';
-import { useByokPrompt } from '../../contexts/ByokPromptContext';
+import { useAIChat } from '../../contexts/aiChatContextShared';
+import { useCropDraft } from '../../contexts/cropDraftContextShared';
+import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { personaApi } from '../../services/personaApi';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { uploadAvatarToCloudinary } from '../../services/cloudinaryUpload';
@@ -33,6 +33,30 @@ export interface AISettingsDraft {
   exampleDialogue: string;
   isPublic: boolean;
 }
+
+type AiAssistField = 'background' | 'personality' | 'speechStyle';
+
+interface AssistMiniBtnProps {
+  field: AiAssistField;
+  aiAssisting: AiAssistField | null;
+  onAssist: (field: AiAssistField) => void;
+}
+
+const AssistMiniBtn: React.FC<AssistMiniBtnProps> = ({ field, aiAssisting, onAssist }) => (
+  <button
+    type="button"
+    onClick={() => onAssist(field)}
+    disabled={aiAssisting !== null}
+    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-700/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition disabled:opacity-50"
+  >
+    {aiAssisting === field ? (
+      <Loader2 className="w-3 h-3 animate-spin" />
+    ) : (
+      <Wand2 className="w-3 h-3" />
+    )}
+    <span>{aiAssisting === field ? '生成中' : 'AI 辅助'}</span>
+  </button>
+);
 
 interface Props {
   aiPersona: AIPersona | null;
@@ -208,8 +232,10 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
     reader.readAsDataURL(file);
   };
 
+  const runAiAssistRef = useRef<(field: AiAssistField) => Promise<void>>(async () => {});
+
   const runAiAssist = useCallback(
-    async (field: 'background' | 'personality' | 'speechStyle') => {
+    async (field: AiAssistField) => {
       if (!name.trim()) {
         toast.error('请先填写 AI 角色名称');
         return;
@@ -251,7 +277,7 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
         if (err instanceof ByokRequiredError) {
           openQuickByok({
             reason: '使用 AI 辅助创作需要先配置您自己的 AI API Key（仅消耗个人额度）',
-            onSuccess: () => runAiAssist(field),
+            onSuccess: () => runAiAssistRef.current(field),
           });
           return;
         }
@@ -262,6 +288,10 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
     },
     [name, aiOrigin, occupation, description, personality, speakingTone, pacing, replyStyle, exampleDialogue, openQuickByok]
   );
+
+  useEffect(() => {
+    runAiAssistRef.current = runAiAssist;
+  }, [runAiAssist]);
 
   const handleSave = async (asClone = false) => {
     if (!name.trim()) {
@@ -331,22 +361,6 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
     { value: 'medium' as const, label: '自然均衡', desc: '2-3 句动作与对话' },
     { value: 'detailed' as const, label: '细腻详尽', desc: '多句沉浸式描绘' },
   ];
-
-  const AssistMiniBtn: React.FC<{ field: 'background' | 'personality' | 'speechStyle' }> = ({ field }) => (
-    <button
-      type="button"
-      onClick={() => void runAiAssist(field)}
-      disabled={aiAssisting !== null}
-      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-700/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition disabled:opacity-50"
-    >
-      {aiAssisting === field ? (
-        <Loader2 className="w-3 h-3 animate-spin" />
-      ) : (
-        <Wand2 className="w-3 h-3" />
-      )}
-      <span>{aiAssisting === field ? '生成中' : 'AI 辅助'}</span>
-    </button>
-  );
 
   return (
     <motion.div
@@ -491,7 +505,11 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   性格特征
                 </label>
-                <AssistMiniBtn field="personality" />
+                <AssistMiniBtn
+                  field="personality"
+                  aiAssisting={aiAssisting}
+                  onAssist={(field) => void runAiAssist(field)}
+                />
               </div>
               <input
                 type="text"
@@ -509,7 +527,11 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 背景设定
               </label>
-              <AssistMiniBtn field="background" />
+              <AssistMiniBtn
+                field="background"
+                aiAssisting={aiAssisting}
+                onAssist={(field) => void runAiAssist(field)}
+              />
             </div>
             <textarea
               value={description}
@@ -526,7 +548,11 @@ const AISettings: React.FC<Props> = ({ aiPersona, mode = 'edit', onClose, onSave
               <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
                 说话风格设置
               </span>
-              <AssistMiniBtn field="speechStyle" />
+              <AssistMiniBtn
+                field="speechStyle"
+                aiAssisting={aiAssisting}
+                onAssist={(field) => void runAiAssist(field)}
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

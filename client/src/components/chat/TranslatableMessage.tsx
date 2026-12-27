@@ -1,6 +1,6 @@
 // client/src/components/chat/TranslatableMessage.tsx
 import React, { useState, useEffect, useRef } from 'react';
-import { useI18n } from '../../i18n/I18nContext';
+import { useI18n } from '../../i18n/i18nContextShared';
 import {
   LANG_OPTIONS,
   computeSafePopoverPlacement,

@@ -1,87 +1,142 @@
 // client/src/components/common/GlobalMinimizedRoomCard.tsx
-// 全局房间缩小悬浮卡片：对齐聊天室 MusicCard 紧凑卡片质感（封面缩略图、曲名/房名、播控、回到房间、退出清理与底部微进度条）
+// 全局房间缩小悬浮卡片：支持乐音阁与星海语音房统一最小化、安全区边界裁剪、松手吸附左右边缘、快捷静音/播控、一键回房与安全退出
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ArrowUpRight, Disc3, Mic, Pause, Play, X } from 'lucide-react';
+import { ArrowUpRight, Disc3, Mic, MicOff, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import { useMusicPavilionPlayback } from '../../contexts/MusicPavilionPlaybackContext';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
-import { getRoomRoute } from '../../utils/musicPavilionHelpers';
+import {
+  clampFloatingRoomPos,
+  getRoomRoute,
+  shouldShowMinimizedRoomCard,
+  snapFloatingRoomPosToEdge,
+  type FloatingCardPos,
+  type FloatingCardViewport,
+} from '../../utils/musicPavilionHelpers';
 
-const STORAGE_KEY_ROOM_FLOAT_POS = 'omnige_minimized_room_pos_v1';
+const STORAGE_KEY_ROOM_FLOAT_POS = 'omnige_minimized_room_pos_v2';
+const DEFAULT_BOTTOM_OFFSET = 88;
 
-interface FloatPos {
-  right: number;
-  bottom: number;
+function getViewportMetrics(cardHeight = 76): FloatingCardViewport {
+  if (typeof window === 'undefined') {
+    return { width: 390, height: 844, safeTop: 0, safeRight: 0, safeBottom: 0, safeLeft: 0, cardHeight };
+  }
+  const vv = window.visualViewport;
+  const width = Math.round(vv?.width || window.innerWidth || 390);
+  const height = Math.round(vv?.height || window.innerHeight || 844);
+
+  let safeTop = 0;
+  let safeRight = 0;
+  let safeBottom = 0;
+  let safeLeft = 0;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    const computed = window.getComputedStyle(document.documentElement);
+    safeTop = parseFloat(computed.getPropertyValue('--sat') || '0') || 0;
+    safeRight = parseFloat(computed.getPropertyValue('--sar') || '0') || 0;
+    safeBottom = parseFloat(computed.getPropertyValue('--sab') || '0') || 0;
+    safeLeft = parseFloat(computed.getPropertyValue('--sal') || '0') || 0;
+  }
+
+  return { width, height, safeTop, safeRight, safeBottom, safeLeft, cardHeight };
 }
 
-function clampFloatPos(pos: FloatPos): FloatPos {
-  if (typeof window === 'undefined') return pos;
-  const maxRight = Math.max(12, window.innerWidth - 260);
-  const maxBottom = Math.max(16, window.innerHeight - 92);
-  return {
-    right: Math.max(12, Math.min(maxRight, pos.right)),
-    bottom: Math.max(16, Math.min(maxBottom, pos.bottom)),
-  };
-}
-
-function loadFloatPos(): FloatPos {
-  if (typeof window === 'undefined') return { right: 16, bottom: 88 };
+function loadFloatPos(): FloatingCardPos {
+  if (typeof window === 'undefined') return { right: 12, bottom: DEFAULT_BOTTOM_OFFSET };
+  const vp = getViewportMetrics();
+  const fallback: FloatingCardPos = clampFloatingRoomPos(
+    { right: 12 + (vp.safeRight || 0), bottom: DEFAULT_BOTTOM_OFFSET + (vp.safeBottom || 0) },
+    vp
+  );
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY_ROOM_FLOAT_POS);
-    if (!raw) return { right: 16, bottom: 88 };
-    const parsed = JSON.parse(raw) as Partial<FloatPos>;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<FloatingCardPos>;
     if (
       typeof parsed.right === 'number' &&
       Number.isFinite(parsed.right) &&
       typeof parsed.bottom === 'number' &&
       Number.isFinite(parsed.bottom)
     ) {
-      return clampFloatPos({ right: parsed.right, bottom: parsed.bottom });
+      return clampFloatingRoomPos({ right: parsed.right, bottom: parsed.bottom }, vp);
     }
   } catch {
     // ignore storage errors
   }
-  return { right: 16, bottom: 88 };
+  return fallback;
 }
 
 export const GlobalMinimizedRoomCard: React.FC = () => {
   const location = useLocation();
-  const { activeRoom, expandActiveRoom, leaveActiveRoom } = useActiveRoom();
+  const { activeRoom, expandActiveRoom, leaveActiveRoom, toggleActiveRoomMute } = useActiveRoom();
   const { togglePlayFromCard } = useMusicPavilionPlayback();
   const { isPipMode } = useMusicPlayer();
   const { isKeyboardOpen } = useKeyboardHeight();
 
-  const [pos, setPos] = useState<FloatPos>(loadFloatPos);
-  const latestPosRef = useRef<FloatPos>(pos);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<FloatingCardPos>(loadFloatPos);
+  const [isDragging, setIsDragging] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const latestPosRef = useRef<FloatingCardPos>(pos);
   const draggingRef = useRef<{
     startX: number;
     startY: number;
     origRight: number;
     origBottom: number;
     moved: boolean;
+    pointerId: number;
   } | null>(null);
 
   useEffect(() => {
     latestPosRef.current = pos;
   }, [pos]);
 
-  useEffect(() => {
-    const handleResize = () => {
-      setPos((prev) => clampFloatPos(prev));
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+  const reclampPosition = useCallback((shouldSnap = false) => {
+    const cardH = cardRef.current?.offsetHeight || 76;
+    const vp = getViewportMetrics(cardH);
+    setPos((prev) => {
+      const next = shouldSnap
+        ? snapFloatingRoomPosToEdge(prev, vp)
+        : clampFloatingRoomPos(prev, vp);
+      const clamped: FloatingCardPos = { right: next.right, bottom: next.bottom };
+      latestPosRef.current = clamped;
+      return clamped;
+    });
   }, []);
 
-  if (!activeRoom || !activeRoom.isMinimized || isPipMode || isKeyboardOpen) {
-    return null;
-  }
+  useEffect(() => {
+    const handleViewportChange = () => {
+      reclampPosition(false);
+    };
+    window.addEventListener('resize', handleViewportChange, { passive: true });
+    window.addEventListener('orientationchange', handleViewportChange, { passive: true });
+    window.visualViewport?.addEventListener('resize', handleViewportChange, { passive: true });
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('orientationchange', handleViewportChange);
+      window.visualViewport?.removeEventListener('resize', handleViewportChange);
+    };
+  }, [reclampPosition]);
 
-  const roomRoute = getRoomRoute(activeRoom.type, activeRoom.roomId);
-  if (location.pathname === roomRoute) {
+  // 每次重新展示或切页时重新校正坐标，确保不会被越界裁切
+  useEffect(() => {
+    if (activeRoom?.isMinimized) {
+      reclampPosition(false);
+    }
+  }, [activeRoom?.isMinimized, activeRoom?.roomId, location.pathname, reclampPosition]);
+
+  const roomRoute = activeRoom ? getRoomRoute(activeRoom.type, activeRoom.roomId) : '';
+  const visible = shouldShowMinimizedRoomCard({
+    hasRoom: Boolean(activeRoom),
+    isMinimized: Boolean(activeRoom?.isMinimized),
+    isPipMode,
+    currentPathname: location.pathname,
+    roomRoute,
+  });
+
+  if (!activeRoom || !visible || isKeyboardOpen) {
     return null;
   }
 
@@ -93,10 +148,49 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
       : 0;
 
   const displayTitle = hasTrack ? activeRoom.trackTitle! : activeRoom.roomName;
+  const countLabel =
+    typeof activeRoom.onlineCount === 'number' && activeRoom.onlineCount > 0
+      ? `${activeRoom.onlineCount}人在线`
+      : typeof activeRoom.personaCount === 'number' && activeRoom.personaCount > 0
+        ? `${activeRoom.personaCount}角色`
+        : '';
+
+  const voiceStatusLabel = activeRoom.isOnSeat
+    ? activeRoom.isMuted
+      ? '麦上静音'
+      : '连麦发言中'
+    : '后台收听中';
+
   const displayMeta = hasTrack
     ? [activeRoom.roomName, activeRoom.trackArtist].filter(Boolean).join(' · ')
     : activeRoom.subtitle ||
-      (isMusicPavilion ? '乐音阁 · 等待点歌' : '星海语音房');
+      (isMusicPavilion ? '乐音阁 · 等待点歌' : `星海语音房 · ${voiceStatusLabel}`);
+
+  const finishDrag = (el: HTMLDivElement, pointerId: number, cancelled: boolean) => {
+    const drag = draggingRef.current;
+    if (!drag || drag.pointerId !== pointerId) return;
+    draggingRef.current = null;
+    setIsDragging(false);
+    try {
+      el.releasePointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
+    if (drag.moved) {
+      const vp = getViewportMetrics(cardRef.current?.offsetHeight || 76);
+      const snapped = snapFloatingRoomPosToEdge(latestPosRef.current, vp);
+      const nextPos: FloatingCardPos = { right: snapped.right, bottom: snapped.bottom };
+      latestPosRef.current = nextPos;
+      setPos(nextPos);
+      try {
+        window.localStorage.setItem(STORAGE_KEY_ROOM_FLOAT_POS, JSON.stringify(nextPos));
+      } catch {
+        // ignore
+      }
+    } else if (!cancelled) {
+      expandActiveRoom();
+    }
+  };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, [data-no-drag="true"]')) return;
@@ -106,68 +200,77 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
       origRight: pos.right,
       origBottom: pos.bottom,
       moved: false,
+      pointerId: e.pointerId,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = draggingRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
       drag.moved = true;
     }
-    const nextPos = clampFloatPos({
-      right: drag.origRight - dx,
-      bottom: drag.origBottom - dy,
-    });
+    const vp = getViewportMetrics(cardRef.current?.offsetHeight || 76);
+    const nextPos = clampFloatingRoomPos(
+      {
+        right: drag.origRight - dx,
+        bottom: drag.origBottom - dy,
+      },
+      vp
+    );
     latestPosRef.current = nextPos;
     setPos(nextPos);
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = draggingRef.current;
-    if (!drag) return;
-    draggingRef.current = null;
+    finishDrag(e.currentTarget, e.pointerId, false);
+  };
+
+  const onPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    finishDrag(e.currentTarget, e.pointerId, true);
+  };
+
+  const handleLeave = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (leaving) return;
     try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-    if (drag.moved) {
-      try {
-        window.localStorage.setItem(
-          STORAGE_KEY_ROOM_FLOAT_POS,
-          JSON.stringify(latestPosRef.current)
-        );
-      } catch {
-        // ignore
-      }
-    } else {
-      expandActiveRoom();
+      setLeaving(true);
+      await leaveActiveRoom();
+    } finally {
+      setLeaving(false);
     }
   };
 
   return (
     <div
+      ref={cardRef}
       data-unified-ui="true"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      className={`fixed z-[8500] w-[min(324px,calc(100vw-24px))] rounded-2xl overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border shadow-lg select-none touch-none transition-shadow cursor-grab active:cursor-grabbing ${
+      onPointerCancel={onPointerCancel}
+      className={`fixed z-[8600] w-[min(324px,calc(100vw-24px))] rounded-2xl overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border shadow-xl select-none touch-none cursor-grab active:cursor-grabbing ${
+        isDragging ? 'transition-shadow scale-[1.01]' : 'transition-[right,bottom,box-shadow] duration-200 ease-out'
+      } ${
         isMusicPavilion
-          ? 'border-indigo-200/80 dark:border-indigo-700/60 shadow-indigo-950/10'
-          : 'border-sky-200/80 dark:border-sky-700/60 shadow-sky-950/10'
+          ? 'border-indigo-200/80 dark:border-indigo-700/60 shadow-indigo-950/15'
+          : 'border-sky-200/80 dark:border-sky-700/60 shadow-sky-950/15'
       }`}
       style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
       role="region"
       aria-label={isMusicPavilion ? '已缩小的乐音阁房间' : '已缩小的星海语音房'}
     >
       <div className="px-2.5 py-2 flex items-center gap-2.5">
-        {/* 左侧封面缩略图（与聊天室 MusicCard 保持一致的 48px 圆角方形视觉） */}
         <div
-          className={`relative w-12 h-12 rounded-xl overflow-hidden shrink-0 flex items-center justify-center text-white shadow-sm ${
+          className={`relative w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center text-white shadow-sm ${
             isMusicPavilion
               ? 'bg-gradient-to-br from-indigo-500 to-cyan-500'
               : 'bg-gradient-to-br from-sky-500 to-cyan-500'
@@ -183,9 +286,10 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
             />
           ) : isMusicPavilion ? (
             <Disc3
-              className={`w-5 h-5 ${activeRoom.isPlaying ? 'animate-spin' : ''}`}
-              style={{ animationDuration: '6s' }}
+              className={`w-5 h-5 ${activeRoom.isPlaying ? 'animate-[spin_6s_linear_infinite]' : ''}`}
             />
+          ) : activeRoom.isMuted ? (
+            <MicOff className="w-5 h-5" />
           ) : (
             <Mic className="w-5 h-5" />
           )}
@@ -195,25 +299,21 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
               className="absolute inset-0 bg-slate-950/25 flex items-center justify-center"
               aria-hidden="true"
             >
-              <Disc3 className="w-4 h-4 text-white animate-spin" style={{ animationDuration: '4s' }} />
+              <Disc3 className="w-4 h-4 text-white animate-[spin_4s_linear_infinite]" />
             </span>
           )}
         </div>
 
-        {/* 中间曲目/房间信息 */}
         <div className="min-w-0 flex-1">
           <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate leading-snug">
             {displayTitle}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
             {displayMeta}
-            {typeof activeRoom.personaCount === 'number' && activeRoom.personaCount > 1
-              ? ` · ${activeRoom.personaCount}角色`
-              : ''}
+            {countLabel ? ` · ${countLabel}` : ''}
           </p>
         </div>
 
-        {/* 右侧紧凑操作组 */}
         <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
           {isMusicPavilion && hasTrack && (
             <button
@@ -222,7 +322,7 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
                 e.stopPropagation();
                 void togglePlayFromCard();
               }}
-              className="min-w-[34px] min-h-[36px] rounded-xl bg-slate-100 dark:bg-slate-700/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 flex items-center justify-center transition cursor-pointer"
+              className="min-w-[36px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-700/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 flex items-center justify-center transition cursor-pointer"
               title={activeRoom.isPlaying ? '暂停播放' : '继续播放'}
               aria-label={activeRoom.isPlaying ? '暂停播放' : '继续播放'}
             >
@@ -234,19 +334,64 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
             </button>
           )}
 
+          {!isMusicPavilion && activeRoom.canToggleMute && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void toggleActiveRoomMute();
+              }}
+              className={`min-w-[36px] min-h-[38px] rounded-xl flex items-center justify-center transition cursor-pointer ${
+                activeRoom.isMuted
+                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
+                  : 'bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-300'
+              }`}
+              title={
+                activeRoom.isOnSeat
+                  ? activeRoom.isMuted
+                    ? '开启麦克风'
+                    : '静音麦克风'
+                  : activeRoom.isMuted
+                    ? '恢复声音'
+                    : '静音收听'
+              }
+              aria-label={
+                activeRoom.isOnSeat
+                  ? activeRoom.isMuted
+                    ? '开启麦克风'
+                    : '静音麦克风'
+                  : activeRoom.isMuted
+                    ? '恢复声音'
+                    : '静音收听'
+              }
+            >
+              {activeRoom.isOnSeat ? (
+                activeRoom.isMuted ? (
+                  <MicOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" />
+                )
+              ) : activeRoom.isMuted ? (
+                <VolumeX className="w-3.5 h-3.5" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               expandActiveRoom();
             }}
-            className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-semibold text-white flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-2.5 rounded-xl text-[11px] font-semibold text-white flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
               isMusicPavilion
                 ? 'bg-indigo-600 hover:bg-indigo-700'
                 : 'bg-sky-600 hover:bg-sky-700'
             }`}
-            title="回到房间"
-            aria-label="回到房间"
+            title="展开回到房间"
+            aria-label="展开回到房间"
           >
             <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
             <span>回房</span>
@@ -254,11 +399,9 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
 
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void leaveActiveRoom();
-            }}
-            className="min-w-[32px] min-h-[36px] rounded-xl text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center transition cursor-pointer"
+            disabled={leaving}
+            onClick={(e) => void handleLeave(e)}
+            className="min-w-[34px] min-h-[38px] rounded-xl text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-50 flex items-center justify-center transition cursor-pointer"
             title={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
             aria-label={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
           >
@@ -267,7 +410,6 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
         </div>
       </div>
 
-      {/* 底部微进度条（对齐聊天室 MusicCard 极细进度线） */}
       <div className="h-0.5 w-full bg-slate-200/80 dark:bg-slate-700/70 overflow-hidden">
         <div
           className={`h-full transition-all duration-300 ${
