@@ -12,6 +12,7 @@ import toast from 'react-hot-toast';
 import { useAFK } from '../../contexts/afkContextShared';
 import { useFriend } from '../../contexts/friendContextShared';
 import { useI18n } from '../../i18n/i18nContextShared';
+import { getPersonaExpProgress } from '../../utils/expHelpers';
 import {
   LazyAddFriendModal,
   LazyFriendList,
@@ -100,20 +101,6 @@ const drawerVariants: Variants = {
   hidden: { x: '-100%' },
   visible: { x: 0, transition: { type: 'spring', damping: 25, stiffness: 220 } },
   exit: { x: '-100%', transition: { type: 'spring', damping: 25, stiffness: 220 } },
-};
-
-const getExpPercentage = (persona: Persona | null): number => {
-  const exp = persona?.exp || 0;
-  const level = persona?.level || 1;
-  const expNeeded = 50 + (level - 1) * 25;
-  return Math.min((exp / expNeeded) * 100, 100);
-};
-
-const getExpText = (persona: Persona | null): string => {
-  const exp = persona?.exp || 0;
-  const level = persona?.level || 1;
-  const expNeeded = 50 + (level - 1) * 25;
-  return `${exp}/${expNeeded}`;
 };
 
 const TabletLayoutContent: React.FC<Props> = ({ children }) => {
@@ -226,7 +213,8 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
     return t('common.appName');
   }, [location.pathname, t]);
 
-  const expText = useMemo(() => getExpText(currentPersona), [currentPersona]);
+  const expProgress = useMemo(() => getPersonaExpProgress(currentPersona), [currentPersona]);
+  const expText = expProgress.progressText;
 
   const menuGroups = useMemo<{ title: string; items: TabletMenuItem[] }[]>(
     () => [
@@ -542,17 +530,17 @@ const TabletLayoutContent: React.FC<Props> = ({ children }) => {
                         {displayName}
                       </p>
                       <span className="text-[10px] px-2 py-0.5 rounded-md bg-sky-500 text-white font-bold shrink-0">
-                        Lv.{currentPersona?.level || 1}
+                        Lv.{expProgress.level}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      {currentPersona?.title || '🌱 初入万物'}
+                      {expProgress.title}
                     </p>
                     <div className="mt-2 flex items-center gap-2">
                       <div className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-500"
-                          style={{ width: `${getExpPercentage(currentPersona)}%` }}
+                          className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-500 transition-all duration-300"
+                          style={{ width: `${expProgress.progressPercent}%` }}
                         />
                       </div>
                       <span className="text-[10px] text-slate-400 font-mono shrink-0">{expText}</span>

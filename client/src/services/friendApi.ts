@@ -16,6 +16,7 @@ import {
   type ModeratedImageItem,
 } from './moderationService';
 import { socketService } from './socket';
+import { statsApi } from './statsApi';
 import { recordClientLog } from './clientLogService';
 import { dispatchDmFcmPush, dispatchFriendEventFcmPush } from './fcmPushDispatch';
 import {
@@ -1236,7 +1237,15 @@ export const friendApi = {
       });
     }
 
-    return mapDbPrivateMessage(row);
+    const mappedDm = mapDbPrivateMessage(row);
+    // 私聊成功落库后异步结算发送角色每日经验（每 5 条 +1 XP，与群聊共享 10 XP/日上限）
+    statsApi.settleChatMessageExp({
+      personaId: params.senderPersonaId,
+      messageId: mappedDm._id,
+      source: 'chat_dm',
+    });
+
+    return mappedDm;
   },
 
   markDmRead: async (dmKey: string): Promise<void> => {

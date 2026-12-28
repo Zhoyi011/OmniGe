@@ -69,7 +69,10 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('1234'));
   assert.ok(full.includes('快捷回复') && full.includes('气泡通知'));
   assert.ok(full.includes('邮箱验证码激活账号') && full.includes('Email not confirmed'));
-  assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 13);
+  assert.ok(full.includes('角色成长与经验') && full.includes('50 + (level - 1) × 25'));
+  assert.ok(full.includes('每发送 5 条有效消息获得 1 XP') && full.includes('每日最多获得 10 XP'));
+  assert.ok(full.includes('签到 +5 XP'));
+  assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 14);
 });
 
 test('selectRelevantKnowledgeSections prioritizes query-matching modules', () => {
@@ -96,6 +99,9 @@ test('selectRelevantKnowledgeSections prioritizes query-matching modules', () =>
 
   const shopSections = selectRelevantKnowledgeSections('奇妙商城买头像框去哪看背包？', 2);
   assert.equal(shopSections[0]?.id, 'shop_inventory_gifts');
+
+  const expSections = selectRelevantKnowledgeSections('角色怎么升级？每日签到加多少经验？聊天几条加经验？', 2);
+  assert.equal(expSections[0]?.id, 'persona_exp_and_level');
 });
 
 test('compact group prompt includes quick facts guard and stays shorter than full prompt', () => {

@@ -26,7 +26,8 @@ import {
 } from '../lib/supabase';
 import { mapDbPersona, mapDbRoom } from '../services/mappers';
 import { friendApi } from '../services/friendApi';
-import { statsApi, type UserStats } from '../services/statsApi';
+import { PERSONA_EXP_UPDATED_EVENT, statsApi, type UserStats } from '../services/statsApi';
+import type { PersonaExpSettlementResult } from '../utils/expHelpers';
 import { socketService } from '../services/socket';
 import { notificationService } from '../services/Notification';
 import {
@@ -1330,6 +1331,71 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     window.addEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
     window.addEventListener('omnige:room-marked-read', handleRoomMarkedRead);
 
+    const handlePersonaExpUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<Partial<PersonaExpSettlementResult> & { personaId?: string }>
+      ).detail;
+      if (!detail?.personaId) return;
+      const targetId = String(detail.personaId);
+      const nextLevel = typeof detail.level === 'number' ? detail.level : undefined;
+      const nextExp = typeof detail.exp === 'number' ? detail.exp : undefined;
+      const nextTitle = typeof detail.title === 'string' ? detail.title : undefined;
+
+      setPersonas((prev) => {
+        let changed = false;
+        const nextList = prev.map((p) => {
+          if (p._id !== targetId) return p;
+          changed = true;
+          return {
+            ...p,
+            level: nextLevel ?? p.level,
+            exp: nextExp ?? p.exp,
+            title: nextTitle ?? p.title,
+          };
+        });
+        const uid = currentUserIdRef.current;
+        if (changed && uid) {
+          updateIdentitySnapshot(uid, { personas: nextList });
+        }
+        return changed ? nextList : prev;
+      });
+
+      setCurrentPersona((prev) => {
+        if (!prev || prev._id !== targetId) return prev;
+        return {
+          ...prev,
+          level: nextLevel ?? prev.level,
+          exp: nextExp ?? prev.exp,
+          title: nextTitle ?? prev.title,
+        };
+      });
+
+      setUserStats((prev) => {
+        if (!prev || (prev.personaId && prev.personaId !== targetId)) return prev;
+        return {
+          ...prev,
+          level: nextLevel ?? prev.level,
+          exp: nextExp ?? prev.exp,
+          expNeeded: detail.expNeeded ?? prev.expNeeded,
+          totalExp: detail.totalExp ?? prev.totalExp,
+          title: nextTitle ?? prev.title,
+          statDate: detail.statDate ?? prev.statDate,
+          chatMessageCount: detail.chatMessageCount ?? prev.chatMessageCount,
+          chatMessagesUntilNextExp: detail.chatMessagesUntilNextExp ?? prev.chatMessagesUntilNextExp,
+          chatExpGained: detail.chatExpGained ?? prev.chatExpGained,
+          chatDailyLimit: detail.chatDailyLimit ?? prev.chatDailyLimit,
+          checkedIn: detail.checkedIn ?? prev.checkedIn,
+          checkedInAt: detail.checkedInAt !== undefined ? detail.checkedInAt : prev.checkedInAt,
+          checkinExpGained: detail.checkinExpGained ?? prev.checkinExpGained,
+          otherExpGained: detail.otherExpGained ?? prev.otherExpGained,
+          dailyExpGained: detail.dailyExpGained ?? prev.dailyExpGained,
+          dailyTotalLimit: detail.dailyTotalLimit ?? prev.dailyTotalLimit,
+        };
+      });
+    };
+
+    window.addEventListener(PERSONA_EXP_UPDATED_EVENT, handlePersonaExpUpdated);
+
     return () => {
       mounted = false;
       subscriptionData.subscription.unsubscribe();
@@ -1346,6 +1412,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
       socketService.off('background-room-message', handleBackgroundRoomMessage);
       window.removeEventListener('omnige:room-message-sent', handleLocalRoomMessageSent);
       window.removeEventListener('omnige:room-marked-read', handleRoomMarkedRead);
+      window.removeEventListener(PERSONA_EXP_UPDATED_EVENT, handlePersonaExpUpdated);
     };
   }, [initialBootstrap.accessToken, initialBootstrap.userId, refreshUserInfo, syncUserFromSession]);
 
@@ -1371,6 +1438,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
           .eq('id', uid);
       }
       window.dispatchEvent(new CustomEvent('personaChanged', { detail: persona }));
+      void statsApi
+        .getPersonaStats(persona._id)
+        .then((nextStats) => {
+          if (currentPersonaIdRef.current === persona._id) {
+            setUserStats(nextStats);
+          }
+        })
+        .catch(() => {});
       return true;
     },
     [authSession?.user?.id]

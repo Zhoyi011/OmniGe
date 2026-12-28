@@ -13,6 +13,7 @@ import {
 } from './mappers';
 import { personaApi } from './personaApi';
 import { socketService } from './socket';
+import { statsApi } from './statsApi';
 import {
   applyRoomWordFilter,
   normalizeBannedWords,
@@ -1309,6 +1310,16 @@ export const roomApi = {
           blockedAccountNames,
         });
       })();
+    }
+
+    // 聊天成功落库后异步结算角色每日经验（每 5 条 +1 XP，上限 10 XP/日；排除 AI 代发与拍一拍）
+    if (validatedPersonaId && !resolvedAiPersonaId && !options?.isPat) {
+      statsApi.settleChatMessageExp({
+        personaId: validatedPersonaId,
+        messageId: msg._id,
+        source: 'chat_group',
+        roomId,
+      });
     }
 
     return { success: true, message: msg };

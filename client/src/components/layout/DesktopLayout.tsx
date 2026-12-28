@@ -12,6 +12,7 @@ import { useFriend } from '../../contexts/friendContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
 import { useLogout } from '../../contexts/logoutContextShared';
 import { useI18n } from '../../i18n/i18nContextShared';
+import { getPersonaExpProgress } from '../../utils/expHelpers';
 import {
   LazyAddFriendModal,
   LazyFriendList,
@@ -352,19 +353,12 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
     currentPersona?.avatarFrame || currentPersona?.equipped?.avatarFrame
   );
 
-  const expPercentage = useMemo(() => {
-    const exp = currentPersona?.exp || 0;
-    const level = currentPersona?.level || 1;
-    const expNeeded = 50 + (level - 1) * 25;
-    return Math.min((exp / expNeeded) * 100, 100);
-  }, [currentPersona?.exp, currentPersona?.level]);
-
-  const expText = useMemo(() => {
-    const exp = currentPersona?.exp || 0;
-    const level = currentPersona?.level || 1;
-    const expNeeded = 50 + (level - 1) * 25;
-    return `${exp} / ${expNeeded}`;
-  }, [currentPersona?.exp, currentPersona?.level]);
+  const expProgress = useMemo(
+    () => getPersonaExpProgress(currentPersona),
+    [currentPersona]
+  );
+  const expPercentage = expProgress.progressPercent;
+  const expText = expProgress.progressText;
 
   const handleReplayGuide = () => {
     window.dispatchEvent(new CustomEvent('omnige:replay-tour'));
@@ -588,7 +582,7 @@ const DesktopLayoutContent: React.FC<Props> = ({ children }) => {
                       {currentPersona?.displayName || currentPersona?.name || t('nav.selectPersona')}
                     </p>
                     <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 shrink-0">
-                      Lv.{currentPersona?.level || 1}
+                      Lv.{expProgress.level}
                     </span>
                   </div>
                   <div className="mt-1 flex items-center gap-1.5">

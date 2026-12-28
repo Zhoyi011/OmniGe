@@ -17,6 +17,9 @@ import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 import { cosmeticsApi } from '../../services/cosmeticsApi';
 import { useAppData } from '../../contexts/appDataContextShared';
 import PersonaCosmeticModal from './PersonaCosmeticModal';
+import { getPersonaExpProgress, type PersonaExpSettlementResult } from '../../utils/expHelpers';
+import { PERSONA_EXP_UPDATED_EVENT } from '../../services/statsApi';
+import { ExpBar } from '../common/ExpBar';
 // 辅助函数：从 URL 中提取头像框文件名
 const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
@@ -99,6 +102,31 @@ const PersonaManager = () => {
       active = false;
     };
   }, [canReviewPersonas]);
+
+  useEffect(() => {
+    const handleExpUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<Partial<PersonaExpSettlementResult> & { personaId?: string }>
+      ).detail;
+      if (!detail?.personaId) return;
+      setPersonas((prev) =>
+        prev.map((p) =>
+          p._id === detail.personaId
+            ? {
+                ...p,
+                level: detail.level ?? p.level,
+                exp: detail.exp ?? p.exp,
+                title: detail.title ?? p.title,
+              }
+            : p
+        )
+      );
+    };
+    window.addEventListener(PERSONA_EXP_UPDATED_EVENT, handleExpUpdated);
+    return () => {
+      window.removeEventListener(PERSONA_EXP_UPDATED_EVENT, handleExpUpdated);
+    };
+  }, []);
 
   // 获取头像框文件名
   const getFrameName = (persona: Persona): string | null => {
@@ -257,6 +285,7 @@ const PersonaManager = () => {
                 >
                   {personas.map((persona, index) => {
                     const statusConfig = getStatusConfig(persona.status);
+                    const expProgress = getPersonaExpProgress(persona);
                     return (
                       <motion.div
                         key={persona._id}
@@ -294,9 +323,12 @@ const PersonaManager = () => {
                                   />
                                 </div>
                                 {/* 状态标签 - 不包含编号 */}
-                                <div className="mt-1">
+                                <div className="mt-1 flex items-center gap-2 flex-wrap">
                                   <span className={`text-xs px-2 py-1 rounded-full ${statusConfig.bg} ${statusConfig.text}`}>
                                     {statusConfig.label}
+                                  </span>
+                                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/60">
+                                    Lv.{expProgress.level}
                                   </span>
                                 </div>
                               </div>
@@ -304,9 +336,29 @@ const PersonaManager = () => {
                           </div>
                           
                           {/* 描述 */}
-                          <p className="text-gray-600 dark:text-gray-400 text-sm mb-4 line-clamp-2">
+                          <p className="text-gray-600 dark:text-gray-400 text-sm mb-3 line-clamp-2">
                             {persona.description || t('persona.noDesc')}
                           </p>
+
+                          {/* 角色独立经验进度条 */}
+                          <div className="mb-3">
+                            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              <span className="truncate">{expProgress.title}</span>
+                              <span className="font-mono tabular-nums shrink-0">
+                                {expProgress.progressText} XP
+                              </span>
+                            </div>
+                            <ExpBar
+                              exp={expProgress.exp}
+                              expNeeded={expProgress.expNeeded}
+                              level={expProgress.level}
+                              isMaxLevel={expProgress.isMaxLevel}
+                              showText={false}
+                              height="sm"
+                              animated={false}
+                              ariaLabel={t('exp.progressAria', { level: expProgress.level })}
+                            />
+                          </div>
                           
                           {/* 标签 */}
                           <div className="flex flex-wrap gap-2 mb-4">

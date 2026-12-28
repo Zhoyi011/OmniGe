@@ -12,6 +12,7 @@ import toast from 'react-hot-toast';
 import { useAFK } from '../../contexts/afkContextShared';
 import { useFriend } from '../../contexts/friendContextShared';
 import { useI18n } from '../../i18n/i18nContextShared';
+import { getPersonaExpProgress } from '../../utils/expHelpers';
 import {
   LazyAddFriendModal,
   LazyFriendList,
@@ -271,19 +272,12 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
   );
   const displayName = currentPersona?.displayName || currentPersona?.name || t('nav.noPersonaSelected');
 
-  const expPercentage = useMemo(() => {
-    const exp = currentPersona?.exp || 0;
-    const level = currentPersona?.level || 1;
-    const expNeeded = 50 + (level - 1) * 25;
-    return Math.min((exp / expNeeded) * 100, 100);
-  }, [currentPersona?.exp, currentPersona?.level]);
-
-  const expText = useMemo(() => {
-    const exp = currentPersona?.exp || 0;
-    const level = currentPersona?.level || 1;
-    const expNeeded = 50 + (level - 1) * 25;
-    return `${exp}/${expNeeded}`;
-  }, [currentPersona?.exp, currentPersona?.level]);
+  const expProgress = useMemo(
+    () => getPersonaExpProgress(currentPersona),
+    [currentPersona]
+  );
+  const expPercentage = expProgress.progressPercent;
+  const expText = expProgress.progressText;
 
   const menuGroups = useMemo<{ title: string; items: MenuItemConfig[] }[]>(
     () => [
@@ -738,11 +732,11 @@ const MobileLayoutContent: React.FC<Props> = ({ children, hideBottomNav = false 
                         {displayName}
                       </p>
                       <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500 text-white font-bold shrink-0">
-                        Lv.{currentPersona?.level || 1}
+                        Lv.{expProgress.level}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {currentPersona?.title || '🌱 初入万物'}
+                      {expProgress.title}
                     </p>
                     <div className="mt-1.5 flex items-center gap-2">
                       <div className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">

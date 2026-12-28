@@ -33,6 +33,7 @@ import PersonaGuardianList from './PersonaGuardianList';
 import PersonaRelationships from './PersonaRelationships';
 import PersonaPosts from './PersonaPosts';
 import PersonaEquipments from './PersonaEquipments';
+import PersonaExpCard from './PersonaExpCard';
 import PersonaSwitchPanel from '../common/PersonaSwitchPanel';
 import { useI18n } from '../../i18n/i18nContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
@@ -917,6 +918,24 @@ const PersonaDetail = () => {
       <div className="p-4 max-w-4xl mx-auto">
         {activeTab === 'info' && (
           <div className="space-y-4">
+            <PersonaExpCard
+              persona={persona}
+              isOwner={isCurrentUserPersona}
+              onExpUpdated={(result) => {
+                setPersona((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        level: result.level,
+                        exp: result.exp,
+                        title: result.title,
+                      }
+                    : prev
+                );
+                void refreshPersonas();
+              }}
+            />
+
             <PersonaEquipments
               persona={persona}
               isOwner={isCurrentUserPersona}

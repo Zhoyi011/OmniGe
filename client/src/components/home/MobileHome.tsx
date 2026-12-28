@@ -26,6 +26,8 @@ import { getRoleDisplayMeta } from '../../utils/userStatus';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges } from '../common/RoleBadge';
+import { getPersonaExpProgress } from '../../utils/expHelpers';
+import { ExpBar } from '../common/ExpBar';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
@@ -161,8 +163,7 @@ const MobileHome: React.FC = () => {
   };
 
   const approvedPersonas = personas.filter((p) => !p.status || p.status === 'approved');
-  const activeExp = Number(currentPersona?.exp ?? 0);
-  const expPercent = Math.min(100, Math.max(0, (activeExp / 100) * 100));
+  const expProgress = getPersonaExpProgress(currentPersona);
 
   return (
     <div className="min-h-[100dvh] bg-gradient-to-br from-sky-50 via-white to-cyan-50/70 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 pb-12 flex flex-col font-sans overflow-x-hidden">
@@ -267,7 +268,7 @@ const MobileHome: React.FC = () => {
                   {t('home.levelLabel')}
                 </div>
                 <div className="text-xl font-bold text-cyan-600 dark:text-cyan-400 font-mono tabular-nums mt-0.5">
-                  Lv.{currentPersona?.level || 1}
+                  Lv.{expProgress.level}
                 </div>
               </div>
             </div>
@@ -319,7 +320,7 @@ const MobileHome: React.FC = () => {
                         {currentPersona.displayName || currentPersona.name}
                       </h3>
                       <span className="text-xs font-mono font-semibold text-sky-600 dark:text-sky-400">
-                        Lv.{currentPersona.level || 1}
+                        Lv.{expProgress.level}
                       </span>
                     </div>
                     <RoleIdentityBadges
@@ -337,14 +338,19 @@ const MobileHome: React.FC = () => {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span>{t('home.soulProgress')}</span>
-                    <span className="font-mono tabular-nums">{activeExp} / 100 XP</span>
+                    <span className="font-mono tabular-nums">
+                      {expProgress.isMaxLevel ? 'MAX' : `${expProgress.exp} / ${expProgress.expNeeded} XP`}
+                    </span>
                   </div>
-                  <div className="w-full h-2 bg-sky-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-sky-400 to-cyan-500 rounded-full transition-all duration-300"
-                      style={{ width: `${expPercent}%` }}
-                    />
-                  </div>
+                  <ExpBar
+                    exp={expProgress.exp}
+                    expNeeded={expProgress.expNeeded}
+                    level={expProgress.level}
+                    isMaxLevel={expProgress.isMaxLevel}
+                    showText={false}
+                    height="sm"
+                    ariaLabel={t('home.soulProgress')}
+                  />
                 </div>
 
                 {/* 个性签名 */}
