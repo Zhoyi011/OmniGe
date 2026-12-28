@@ -1156,7 +1156,13 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 max={1}
                 step={0.01}
                 value={isMuted ? 0 : volume}
-                onChange={(e) => setVolume(parseFloat(e.target.value))}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  setVolume(parseFloat(e.target.value));
+                }}
                 aria-label="统一媒体音量"
                 className="flex-1 h-1.5 accent-sky-500 cursor-pointer"
               />

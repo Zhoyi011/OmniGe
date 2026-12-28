@@ -150,5 +150,25 @@ describe('voiceRoomHelpers - music card & autoplay detection', () => {
     assert.equal(mod.isAutoplayNotAllowedError(new Error('Network error')), false);
     assert.equal(mod.isAutoplayNotAllowedError(null), false);
   });
+
+  it('computes shared music anchor key and filters no-op volume writes', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    const a = mod.getVoiceSharedMusicAnchorKey({
+      track: { videoUrl: 'https://cdn.example/a.mp3' },
+      isPlaying: true,
+      baseTime: 10,
+      updatedAt: 5000,
+    });
+    const b = mod.getVoiceSharedMusicAnchorKey({
+      track: { videoUrl: 'https://cdn.example/a.mp3' },
+      isPlaying: true,
+      baseTime: 10,
+      updatedAt: 5000,
+    });
+    assert.equal(a, b);
+    assert.equal(mod.hasVolumeDelta(0.45, 0.45), false);
+    assert.equal(mod.hasVolumeDelta(0.45, 0.452), false);
+    assert.equal(mod.hasVolumeDelta(0.45, 0.25), true);
+  });
 });
 

@@ -3,10 +3,12 @@
 // 支持单房单账号最多 4 角色、切换保留原角色、长按 500ms 单独退出单个角色，并保留星海语音房麦位保护提示
 
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { X, LogOut, Check, Mic } from 'lucide-react';
 import AvatarFrame from './AvatarFrame';
 import type { Persona } from '../../services/api';
 import { MAX_ROOM_PERSONAS_PER_ACCOUNT } from '../../utils/musicPavilionHelpers';
+import { ROOM_TRANSITION_EASE } from '../../utils/roomTransitionHelpers';
 
 interface Props {
   isOpen: boolean;
@@ -72,8 +74,6 @@ export const RoomPersonaSwitcherModal: React.FC<Props> = ({
     return () => clearTimerOnly();
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   const joinedCount = joinedPersonaIds.length;
 
   const handlePointerDown = (persona: Persona, isJoined: boolean) => {
@@ -109,16 +109,28 @@ export const RoomPersonaSwitcherModal: React.FC<Props> = ({
   };
 
   return (
-    <div
-      data-unified-ui="true"
-      className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="room-persona-switcher-backdrop"
+          data-unified-ui="true"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
+          className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm"
+          onClick={onClose}
+        >
+          <motion.div
+            key="room-persona-switcher-dialog"
+            initial={{ opacity: 0, y: 26, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.96 }}
+            transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
               {title}
@@ -250,9 +262,11 @@ export const RoomPersonaSwitcherModal: React.FC<Props> = ({
               );
             })
           )}
-        </div>
-      </div>
-    </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };
 

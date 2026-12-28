@@ -319,3 +319,29 @@ export function isAutoplayNotAllowedError(err: unknown): boolean {
   );
 }
 
+export function getVoiceSharedMusicAnchorKey(
+  sharedMusic: {
+    track?: { videoUrl?: string | null } | null;
+    isPlaying?: boolean;
+    baseTime?: number;
+    updatedAt?: number;
+  } | null | undefined
+): string {
+  if (!sharedMusic?.track?.videoUrl) return '';
+  const baseCenti = Number.isFinite(sharedMusic.baseTime)
+    ? Math.round(Math.max(0, Number(sharedMusic.baseTime)) * 100)
+    : 0;
+  const updatedAt =
+    typeof sharedMusic.updatedAt === 'number' && Number.isFinite(sharedMusic.updatedAt)
+      ? sharedMusic.updatedAt
+      : 0;
+  return `${sharedMusic.track.videoUrl}:${sharedMusic.isPlaying ? 1 : 0}:${baseCenti}:${updatedAt}`;
+}
+
+export function hasVolumeDelta(prev: number | null | undefined, next: number, epsilon = 0.005): boolean {
+  if (typeof prev !== 'number' || !Number.isFinite(prev)) return true;
+  if (!Number.isFinite(next)) return false;
+  return Math.abs(prev - next) >= epsilon;
+}
+
+

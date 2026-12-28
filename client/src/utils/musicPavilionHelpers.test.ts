@@ -343,7 +343,15 @@ describe('unified progress bar sync and error recovery helpers', () => {
     assert.equal(
       shouldCorrectPlaybackDrift({
         localTime: 10,
-        targetTime: 13,
+        targetTime: 12.8,
+        isPlaying: true,
+      }).shouldSeek,
+      false
+    );
+    assert.equal(
+      shouldCorrectPlaybackDrift({
+        localTime: 10,
+        targetTime: 13.6,
         isPlaying: true,
       }).shouldSeek,
       true
@@ -480,6 +488,83 @@ describe('floating minimized room card bounds and exit filtering', () => {
     assert.equal(mod.isRoomNotFoundOrClosedError(new Error('该语音房已关闭')), true);
     assert.equal(mod.isRoomNotFoundOrClosedError(new Error('network timeout')), false);
   });
+
+  it('compensates client/server clock skew and avoids drift seeks while buffering', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    const offset = mod.estimateClockOffsetFromRtt({
+      serverTsMs: 100_000,
+      sentAtMs: 105_000,
+      receivedAtMs: 105_200,
+      previousOffsetMs: null,
+    });
+    assert.equal(offset, 5100);
+    // Client clock is +5.1s ahead of server; 20s after playbackUpdatedAt=100_000,
+    // client local clock reads 125_100 -> authoritative time must remain ~20s (not 25.1s!)
+    const t = mod.computeAuthoritativePlaybackTime({
+      baseTime: 0,
+      updatedAt: 100_000,
+      isPlaying: true,
+      nowMs: 125_100,
+      clockOffsetMs: offset ?? 0,
+    });
+    assert.equal(t, 20);
+
+    assert.equal(mod.shouldSkipAutoDriftSeek({ force: false, readyState: 2, seeking: false }), true);
+    assert.equal(mod.shouldSkipAutoDriftSeek({ force: false, readyState: 4, seeking: true }), true);
+    assert.equal(mod.shouldSkipAutoDriftSeek({ force: false, readyState: 4, seeking: false }), false);
+    assert.equal(mod.shouldSkipAutoDriftSeek({ force: true, readyState: 1, seeking: true }), false);
+  });
+
+  it('keeps playback anchor invariant across member joins and volume updates and orders stateVersion', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    const anchorA = mod.getPavilionPlaybackAnchorKey({
+      currentIndex: 0,
+      trackVideoUrl: 'https://cdn.example/song.mp3',
+      isPlaying: true,
+      baseTime: 12.5,
+      playbackUpdatedAt: 50_000,
+      updatedAt: 50_000,
+    });
+    const anchorAfterJoinOrVolume = mod.getPavilionPlaybackAnchorKey({
+      currentIndex: 0,
+      trackVideoUrl: 'https://cdn.example/song.mp3',
+      isPlaying: true,
+      baseTime: 12.5,
+      playbackUpdatedAt: 50_000,
+      updatedAt: 99_999,
+    });
+    assert.equal(anchorA, anchorAfterJoinOrVolume);
+
+    const anchorAfterSeek = mod.getPavilionPlaybackAnchorKey({
+      currentIndex: 0,
+      trackVideoUrl: 'https://cdn.example/song.mp3',
+      isPlaying: true,
+      baseTime: 48.0,
+      playbackUpdatedAt: 101_000,
+      updatedAt: 101_000,
+    });
+    assert.notEqual(anchorA, anchorAfterSeek);
+
+    assert.equal(
+      mod.shouldAcceptIncomingPavilionState({
+        currentUpdatedAt: 2000,
+        incomingUpdatedAt: 3000,
+        currentVersion: 5,
+        incomingVersion: 4,
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldAcceptIncomingPavilionState({
+        currentUpdatedAt: 2000,
+        incomingUpdatedAt: 2001,
+        currentVersion: 5,
+        incomingVersion: 6,
+      }),
+      true
+    );
+  });
 });
+
 
 

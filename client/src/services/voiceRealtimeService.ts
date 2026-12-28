@@ -2,7 +2,7 @@
 // 语音房权威状态同步服务（Supabase Postgres RPC + Realtime postgres_changes + Presence 在线感知）
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { getSupabaseKeepaliveCredentials, isSupabaseConfigured, supabase } from '../lib/supabase';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import {
   createDefaultWatchPartyState,
@@ -13,7 +13,7 @@ import {
   type WatchControlMode,
 } from './voiceTypes';
 import { normalizeMusicControlMode } from '../utils/voiceRoomHelpers';
-import type { ActivePersonaEntry } from '../utils/musicPavilionHelpers';
+import { shouldAcceptIncomingPavilionState, type ActivePersonaEntry } from '../utils/musicPavilionHelpers';
 import { APP_RESUME_EVENT } from './authLifecycleService';
 import {
   DEFAULT_RECOVERY_COOLDOWN_MS,
@@ -165,8 +165,63 @@ class VoiceRealtimeService {
   private subscriptions: Map<string, VoiceSubscriptionRecord> = new Map();
   private memberSnapshots: Map<string, VoiceRoomMember[]> = new Map();
   private rawStateSnapshots: Map<string, { creatorId: string; rawState: unknown }> = new Map();
+  private exitedRoomIds: Set<string> = new Set();
   private lifecycleAttached = false;
   private lastRecoveryAtMs = 0;
+
+  markAccountLeftRoom(roomId: string) {
+    if (!roomId) return;
+    this.exitedRoomIds.add(roomId);
+    this.memberSnapshots.delete(roomId);
+    this.rawStateSnapshots.delete(roomId);
+  }
+
+  clearAccountLeftRoom(roomId: string) {
+    if (!roomId) return;
+    this.exitedRoomIds.delete(roomId);
+  }
+
+  hasAccountLeftRoom(roomId: string): boolean {
+    return this.exitedRoomIds.has(roomId);
+  }
+
+  keepaliveLeaveAccount(roomId: string) {
+    if (!roomId || typeof fetch !== 'function') return;
+    const creds = getSupabaseKeepaliveCredentials();
+    if (!creds.configured || !creds.accessToken) return;
+    const baseUrl = creds.url.trim().replace(/\/+$/, '');
+    try {
+      void fetch(`${baseUrl}/rest/v1/rpc/rpc_voice_room_multi_persona`, {
+        method: 'POST',
+        headers: {
+          apikey: creds.key,
+          Authorization: `Bearer ${creds.accessToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({
+          p_room_id: roomId,
+          p_action: 'leave_account',
+          p_payload: {},
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // ignore keepalive failures
+    }
+  }
+
+  private extractUpdatedAt(rawState: unknown): number {
+    if (!rawState || typeof rawState !== 'object') return 0;
+    const val = (rawState as Record<string, unknown>).updatedAt;
+    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+  }
+
+  private extractStateVersion(rawState: unknown): number {
+    if (!rawState || typeof rawState !== 'object') return 0;
+    const val = (rawState as Record<string, unknown>).stateVersion;
+    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+  }
 
   private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
     if (timer !== null) {
@@ -245,7 +300,18 @@ class VoiceRealtimeService {
       p_payload: payload,
     });
     if (error) throw new Error(error.message || '语音房操作失败');
-    this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    const prevSnap = this.rawStateSnapshots.get(roomId);
+    if (
+      shouldAcceptIncomingPavilionState({
+        currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
+        incomingUpdatedAt: this.extractUpdatedAt(data),
+        currentVersion: this.extractStateVersion(prevSnap?.rawState),
+        incomingVersion: this.extractStateVersion(data),
+        sameRoom: true,
+      })
+    ) {
+      this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    }
     return normalizeVoiceRoomState(
       roomId,
       creatorId,
@@ -266,7 +332,18 @@ class VoiceRealtimeService {
       p_payload: payload,
     });
     if (error) throw new Error(error.message || '语音房角色操作失败');
-    this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    const prevSnap = this.rawStateSnapshots.get(roomId);
+    if (
+      shouldAcceptIncomingPavilionState({
+        currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
+        incomingUpdatedAt: this.extractUpdatedAt(data),
+        currentVersion: this.extractStateVersion(prevSnap?.rawState),
+        incomingVersion: this.extractStateVersion(data),
+        sameRoom: true,
+      })
+    ) {
+      this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    }
     return normalizeVoiceRoomState(
       roomId,
       creatorId,
@@ -389,6 +466,7 @@ class VoiceRealtimeService {
     });
 
     const emitMerged = () => {
+      if (this.exitedRoomIds.has(roomId)) return;
       const snap = this.rawStateSnapshots.get(roomId);
       if (!snap) return;
       handlers.onStateChange(
@@ -414,9 +492,22 @@ class VoiceRealtimeService {
           filter: `id=eq.${roomId}`,
         },
         (payload) => {
+          if (this.exitedRoomIds.has(roomId)) return;
           const updated = payload.new as Record<string, unknown>;
           if (updated.is_active === false) {
             handlers.onRoomClosed('closed');
+            return;
+          }
+          const prevSnap = this.rawStateSnapshots.get(roomId);
+          if (
+            !shouldAcceptIncomingPavilionState({
+              currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
+              incomingUpdatedAt: this.extractUpdatedAt(updated.state),
+              currentVersion: this.extractStateVersion(prevSnap?.rawState),
+              incomingVersion: this.extractStateVersion(updated.state),
+              sameRoom: true,
+            })
+          ) {
             return;
           }
           this.rawStateSnapshots.set(roomId, {
@@ -461,6 +552,9 @@ class VoiceRealtimeService {
         }
       )
       .on('presence', { event: 'sync' }, () => {
+        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record || this.exitedRoomIds.has(roomId)) {
+          return;
+        }
         const presenceState = channel.presenceState<VoiceRoomMember>();
         const list: VoiceRoomMember[] = [];
         const seenKeys = new Set<string>();
@@ -487,7 +581,7 @@ class VoiceRealtimeService {
         emitMerged();
       })
       .subscribe(async (status) => {
-        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record) {
+        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record || this.exitedRoomIds.has(roomId)) {
           return;
         }
         if (status === 'SUBSCRIBED') {
@@ -507,7 +601,7 @@ class VoiceRealtimeService {
           const delay = computeReconnectDelayMs(record.retryCount++);
           record.retryTimer = setTimeout(() => {
             record.retryTimer = null;
-            if (this.subscriptions.get(roomId) === record) {
+            if (this.subscriptions.get(roomId) === record && !this.exitedRoomIds.has(roomId)) {
               this.openRoomChannel(record);
             }
           }, delay);
@@ -517,7 +611,23 @@ class VoiceRealtimeService {
     this.channels.set(roomId, channel);
   }
 
-  unsubscribeRoom(roomId: string) {
+  private async teardownChannelGracefully(channel: RealtimeChannel): Promise<void> {
+    try {
+      await Promise.race([
+        channel.untrack().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 260)),
+      ]);
+    } catch {
+      // ignore untrack timeout/errors
+    }
+    try {
+      await supabase.removeChannel(channel);
+    } catch {
+      // ignore removeChannel errors
+    }
+  }
+
+  unsubscribeRoomGracefully(roomId: string): Promise<void> {
     const record = this.subscriptions.get(roomId);
     if (record) {
       this.clearTimer(record.retryTimer);
@@ -525,16 +635,15 @@ class VoiceRealtimeService {
     }
     const ch = this.channels.get(roomId);
     if (ch) {
-      try {
-        void ch.untrack();
-      } catch {
-        // ignore
-      }
-      void supabase.removeChannel(ch);
       this.channels.delete(roomId);
     }
     this.memberSnapshots.delete(roomId);
     this.rawStateSnapshots.delete(roomId);
+    return ch ? this.teardownChannelGracefully(ch) : Promise.resolve();
+  }
+
+  unsubscribeRoom(roomId: string) {
+    void this.unsubscribeRoomGracefully(roomId);
   }
 
   unsubscribeAll() {

@@ -18,7 +18,7 @@ import { useAppData } from './contexts/appDataContextShared';
 import { CropDraftProvider } from './contexts/CropDraftContext';
 import { ByokPromptProvider } from './contexts/ByokPromptContext';
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext';
-import { ActiveRoomProvider } from './contexts/ActiveRoomContext';
+import { ActiveRoomProvider, useActiveRoom } from './contexts/ActiveRoomContext';
 import { MiniChatDockProvider } from './contexts/MiniChatDockContext';
 import { MusicPavilionPlaybackProvider } from './contexts/MusicPavilionPlaybackContext';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
@@ -160,6 +160,7 @@ function AppContent() {
   const location = useLocation();
   const navigate = useNavigate();
   const { isInitialized, isAuthenticated, userInfo } = useAppData();
+  const { roomTransitionIntent } = useActiveRoom();
   const { isPipMode } = useMusicPlayer();
   const { setAFKEligible, setPipSuppressed } = useAFK();
   const { triggerStartupNotificationCheck } = usePermissionContext();
@@ -316,7 +317,7 @@ function AppContent() {
           }}
         />
       ) : (
-        <RouteTransition transitionKey={routeTransitionKey}>
+        <RouteTransition transitionKey={routeTransitionKey} roomTransitionIntent={roomTransitionIntent}>
           <Suspense fallback={<RouteSkeleton pathname={location.pathname} />}>
           <Routes location={location}>
             {/* 公开与门户页面 */}

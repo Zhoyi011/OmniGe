@@ -2,11 +2,12 @@
 // 乐音阁纯听歌聊天房间服务（Supabase Realtime + RPC，零 Agora 依赖，私有待播列表严格去标识化）
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { getSupabaseKeepaliveCredentials, isSupabaseConfigured, supabase } from '../lib/supabase';
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import {
   DEFAULT_UNIFIED_VOLUME,
   clampUnitVolume,
+  estimateClockOffsetFromRtt,
   normalizeLoopMode,
   normalizePavilionTrack,
   normalizePermissionMode,
@@ -54,6 +55,8 @@ export interface MusicPavilionState {
   isPlaying: boolean;
   baseTime: number;
   updatedAt: number;
+  playbackUpdatedAt: number;
+  stateVersion: number;
   queue: PavilionTrack[];
   activePersonas: ActivePersonaEntry[];
 }
@@ -117,6 +120,16 @@ export function normalizeMusicPavilionState(
     isPlaying: Boolean(s.isPlaying),
     baseTime: typeof s.baseTime === 'number' && Number.isFinite(s.baseTime) ? Math.max(0, s.baseTime) : 0,
     updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
+    playbackUpdatedAt:
+      typeof s.playbackUpdatedAt === 'number' && Number.isFinite(s.playbackUpdatedAt) && s.playbackUpdatedAt > 0
+        ? s.playbackUpdatedAt
+        : typeof s.updatedAt === 'number' && Number.isFinite(s.updatedAt) && s.updatedAt > 0
+          ? s.updatedAt
+          : Date.now(),
+    stateVersion:
+      typeof s.stateVersion === 'number' && Number.isFinite(s.stateVersion) && s.stateVersion >= 0
+        ? s.stateVersion
+        : 0,
     queue,
     activePersonas,
   };
@@ -189,8 +202,13 @@ class MusicPavilionService {
   private presencePersonas = new Map<string, ActivePersonaEntry[]>();
   private stateSnapshots = new Map<string, { creatorId: string; rawState: unknown }>();
   private exitedRoomIds = new Set<string>();
+  private serverClockOffsetMs: number | null = null;
   private lifecycleAttached = false;
   private lastRecoveryAtMs = 0;
+
+  getServerClockOffsetMs(): number {
+    return this.serverClockOffsetMs ?? 0;
+  }
 
   private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
     if (timer !== null) {
@@ -333,19 +351,39 @@ class MusicPavilionService {
     action: string,
     payload: Record<string, unknown> = {}
   ): Promise<MusicPavilionState> {
+    const sentAtMs = Date.now();
     const { data, error } = await supabase.rpc('rpc_music_pavilion_action', {
       p_room_id: roomId,
       p_action: action,
       p_payload: payload,
     });
+    const receivedAtMs = Date.now();
     if (error) throw new Error(error.message || '乐音阁操作失败');
+
+    if (action !== 'init_state' && action !== 'close_room') {
+      const serverTsMs = this.extractUpdatedAt(data);
+      const nextOffset = estimateClockOffsetFromRtt({
+        serverTsMs,
+        sentAtMs,
+        receivedAtMs,
+        previousOffsetMs: this.serverClockOffsetMs,
+      });
+      if (nextOffset !== null) {
+        this.serverClockOffsetMs = nextOffset;
+      }
+    }
+
     const prevSnap = this.stateSnapshots.get(roomId);
     const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
     const nextTs = this.extractUpdatedAt(data);
+    const prevVer = this.extractStateVersion(prevSnap?.rawState);
+    const nextVer = this.extractStateVersion(data);
     if (
       shouldAcceptIncomingPavilionState({
         currentUpdatedAt: prevTs,
         incomingUpdatedAt: nextTs,
+        currentVersion: prevVer,
+        incomingVersion: nextVer,
         sameRoom: true,
       })
     ) {
@@ -354,9 +392,41 @@ class MusicPavilionService {
     return this.mergeWithPresence(roomId, creatorId, data);
   }
 
+  keepaliveExitOrCloseRoom(roomId: string, isCreator: boolean) {
+    if (!roomId || typeof fetch !== 'function') return;
+    const creds = getSupabaseKeepaliveCredentials();
+    if (!creds.configured || !creds.accessToken) return;
+    const baseUrl = creds.url.trim().replace(/\/+$/, '');
+    try {
+      void fetch(`${baseUrl}/rest/v1/rpc/rpc_music_pavilion_action`, {
+        method: 'POST',
+        headers: {
+          apikey: creds.key,
+          Authorization: `Bearer ${creds.accessToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({
+          p_room_id: roomId,
+          p_action: isCreator ? 'close_room' : 'leave_account',
+          p_payload: {},
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // ignore pagehide keepalive failures
+    }
+  }
+
   private extractUpdatedAt(rawState: unknown): number {
     if (!rawState || typeof rawState !== 'object') return 0;
     const val = (rawState as Record<string, unknown>).updatedAt;
+    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+  }
+
+  private extractStateVersion(rawState: unknown): number {
+    if (!rawState || typeof rawState !== 'object') return 0;
+    const val = (rawState as Record<string, unknown>).stateVersion;
     return typeof val === 'number' && Number.isFinite(val) ? val : 0;
   }
 
@@ -577,10 +647,14 @@ class MusicPavilionService {
           const prevSnap = this.stateSnapshots.get(roomId);
           const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
           const nextTs = this.extractUpdatedAt(updated.state);
+          const prevVer = this.extractStateVersion(prevSnap?.rawState);
+          const nextVer = this.extractStateVersion(updated.state);
           if (
             !shouldAcceptIncomingPavilionState({
               currentUpdatedAt: prevTs,
               incomingUpdatedAt: nextTs,
+              currentVersion: prevVer,
+              incomingVersion: nextVer,
               sameRoom: true,
             })
           ) {
@@ -616,6 +690,9 @@ class MusicPavilionService {
         }
       )
       .on('presence', { event: 'sync' }, () => {
+        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record) {
+          return;
+        }
         const presenceState = channel.presenceState<ActivePersonaEntry>();
         const list: ActivePersonaEntry[] = [];
         const seen = new Set<string>();
@@ -659,7 +736,23 @@ class MusicPavilionService {
     this.channels.set(roomId, channel);
   }
 
-  unsubscribeRoom(roomId: string) {
+  private async teardownChannelGracefully(channel: RealtimeChannel): Promise<void> {
+    try {
+      await Promise.race([
+        channel.untrack().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 260)),
+      ]);
+    } catch {
+      // ignore untrack timeout/errors
+    }
+    try {
+      await supabase.removeChannel(channel);
+    } catch {
+      // ignore removeChannel errors
+    }
+  }
+
+  unsubscribeRoomGracefully(roomId: string): Promise<void> {
     const record = this.subscriptions.get(roomId);
     if (record) {
       this.clearTimer(record.retryTimer);
@@ -667,16 +760,15 @@ class MusicPavilionService {
     }
     const ch = this.channels.get(roomId);
     if (ch) {
-      try {
-        void ch.untrack();
-      } catch {
-        // ignore
-      }
-      void supabase.removeChannel(ch);
       this.channels.delete(roomId);
     }
     this.presencePersonas.delete(roomId);
     this.stateSnapshots.delete(roomId);
+    return ch ? this.teardownChannelGracefully(ch) : Promise.resolve();
+  }
+
+  unsubscribeRoom(roomId: string) {
+    void this.unsubscribeRoomGracefully(roomId);
   }
 
   unsubscribeAll() {

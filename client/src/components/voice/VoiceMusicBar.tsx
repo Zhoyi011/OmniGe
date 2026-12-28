@@ -10,6 +10,8 @@ import type { MusicControlMode, VoiceSharedMusicState } from '../../services/voi
 import {
   MUSIC_CONTROL_MODE_DESCRIPTIONS,
   computeDuckedVolume,
+  getVoiceSharedMusicAnchorKey,
+  hasVolumeDelta,
   shouldCleanupGlobalMusicForRoom,
 } from '../../utils/voiceRoomHelpers';
 
@@ -59,6 +61,7 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
   const lastSyncSigRef = useRef<string>('');
+  const lastAppliedVolumeRef = useRef<number | null>(null);
   const permissionDeniedMsg = MUSIC_CONTROL_MODE_DESCRIPTIONS[musicControlMode];
   const effectiveMuted = localMuted || globalMuted;
 
@@ -76,8 +79,8 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
       return;
     }
 
-    const sig = `${sharedMusic.track.videoUrl}:${sharedMusic.isPlaying}:${sharedMusic.baseTime}:${sharedMusic.updatedAt}`;
-    if (sig === lastSyncSigRef.current) return;
+    const sig = getVoiceSharedMusicAnchorKey(sharedMusic);
+    if (!sig || sig === lastSyncSigRef.current) return;
     lastSyncSigRef.current = sig;
 
     const targetKey = getTrackKey({
@@ -129,11 +132,18 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
     togglePlayPause,
   ]);
 
-  // 统一音量 + 人声闪避（Ducking）：基于用户统一音量进行温和衰减，不再硬编码覆盖
+  // 统一音量 + 人声闪避（Ducking）：仅在音量发生真实变化时写入 audio.volume
   useEffect(() => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    audioEl.volume = computeDuckedVolume(volume, isAnyoneSpeaking, effectiveMuted);
+    const nextVol = computeDuckedVolume(volume, isAnyoneSpeaking, effectiveMuted);
+    if (
+      hasVolumeDelta(lastAppliedVolumeRef.current, nextVol, 0.002) ||
+      hasVolumeDelta(audioEl.volume, nextVol, 0.002)
+    ) {
+      lastAppliedVolumeRef.current = nextVol;
+      audioEl.volume = nextVol;
+    }
   }, [audioRef, effectiveMuted, isAnyoneSpeaking, volume]);
 
   // 若房间共享音乐被清空且全局播放器正在播放本房来源歌曲，同步关闭清理
@@ -362,7 +372,11 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
             max={1}
             step={0.01}
             value={effectiveMuted ? 0 : volume}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
             onChange={(e) => {
+              e.stopPropagation();
               const next = parseFloat(e.target.value);
               if (next > 0 && localMuted) setLocalMuted(false);
               setVolume(next);

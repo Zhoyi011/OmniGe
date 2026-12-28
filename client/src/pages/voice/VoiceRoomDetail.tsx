@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   Crown,
@@ -38,6 +39,7 @@ import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitche
 import { ensurePermission } from '../../services/permissionService';
 import { voiceApi, type Persona, type VoiceRoom } from '../../services/api';
 import { MAINTENANCE_ACTIVATED_EVENT } from '../../utils/maintenanceHelpers';
+import { ROOM_TRANSITION_EASE } from '../../utils/roomTransitionHelpers';
 import { agoraService } from '../../services/agoraService';
 import { VoiceMicrophoneManager } from '../../services/voiceMicrophoneManager';
 import { APP_RESUME_EVENT } from '../../services/authLifecycleService';
@@ -552,11 +554,12 @@ export const VoiceRoomDetail: React.FC = () => {
               voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
             }
             roomClosedHandledRef.current = true;
-            voiceRealtimeService.unsubscribeRoom(roomId);
+            await voiceRealtimeService.unsubscribeRoomGracefully(roomId);
             emitVoiceRoomClosedEvent(roomId);
             notifyRoomClosed(roomId, 'voice_room');
             toast.success('已退出，语音房已即刻销毁');
           } else {
+            voiceRealtimeService.markAccountLeftRoom(roomId);
             try {
               await voiceRealtimeService.performMultiPersonaAction(
                 roomId,
@@ -576,6 +579,7 @@ export const VoiceRoomDetail: React.FC = () => {
                   );
                 } catch (fallbackErr) {
                   if (!isRoomNotFoundOrClosedError(fallbackErr)) {
+                    voiceRealtimeService.clearAccountLeftRoom(roomId);
                     isExitingRef.current = false;
                     toast.error(
                       fallbackErr instanceof Error ? fallbackErr.message : '退出语音房失败，请重试'
@@ -584,14 +588,27 @@ export const VoiceRoomDetail: React.FC = () => {
                   }
                 }
               } else if (!isRoomNotFoundOrClosedError(err)) {
+                voiceRealtimeService.clearAccountLeftRoom(roomId);
                 isExitingRef.current = false;
                 toast.error(msg || '退出语音房失败，请重试');
                 return false;
               }
             }
             roomClosedHandledRef.current = true;
+            setLocalJoinedPersonas([]);
+            if (uid) {
+              setRoomState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      activePersonas: prev.activePersonas.filter((p) => p.userId !== uid),
+                      members: prev.members.filter((m) => m.userId !== uid),
+                    }
+                  : prev
+              );
+            }
             await agoraService.destroy().catch(() => {});
-            voiceRealtimeService.unsubscribeRoom(roomId);
+            await voiceRealtimeService.unsubscribeRoomGracefully(roomId);
             clearRoomForMemberLeave(roomId, 'voice_room');
           }
         } else {
@@ -603,6 +620,9 @@ export const VoiceRoomDetail: React.FC = () => {
         }
         return true;
       } catch (err) {
+        if (roomId) {
+          voiceRealtimeService.clearAccountLeftRoom(roomId);
+        }
         isExitingRef.current = false;
         toast.error(err instanceof Error ? err.message : '退出语音房失败，请重试');
         return false;
@@ -614,23 +634,26 @@ export const VoiceRoomDetail: React.FC = () => {
   // 注册到全局 ActiveRoomContext，支持跨房切换确认、缩小浮窗与关闭清理
   useEffect(() => {
     if (!roomId || !room) return undefined;
-    registerActiveRoom({
-      type: 'voice_room',
-      roomId,
-      roomName: room.name,
-      subtitle: roomState?.sharedMusic?.isPlaying
-        ? `听歌：${roomState.sharedMusic.track.title}`
-        : `${roomState?.members.length || 1} 人在房`,
-      trackTitle: roomState?.sharedMusic?.track?.title,
-      trackArtist: roomState?.sharedMusic?.track?.artist,
-      coverUrl: roomState?.sharedMusic?.track?.coverUrl || undefined,
-      isPlaying: Boolean(roomState?.sharedMusic?.isPlaying),
-      isMinimized: false,
-      isCreator: Boolean(userInfo?._id && room.creatorId === userInfo._id),
-      personaCount: localJoinedPersonas.length || 1,
-      onlineCount: roomState?.members.length || 1,
-      canToggleMute: false,
-    });
+    registerActiveRoom(
+      {
+        type: 'voice_room',
+        roomId,
+        roomName: room.name,
+        subtitle: roomState?.sharedMusic?.isPlaying
+          ? `听歌：${roomState.sharedMusic.track.title}`
+          : `${roomState?.members.length || 1} 人在房`,
+        trackTitle: roomState?.sharedMusic?.track?.title,
+        trackArtist: roomState?.sharedMusic?.track?.artist,
+        coverUrl: roomState?.sharedMusic?.track?.coverUrl || undefined,
+        isPlaying: Boolean(roomState?.sharedMusic?.isPlaying),
+        isMinimized: Boolean(isMinimizingRef.current || isRoomMinimizing(roomId)),
+        isCreator: Boolean(userInfo?._id && room.creatorId === userInfo._id),
+        personaCount: localJoinedPersonas.length || 1,
+        onlineCount: roomState?.members.length || 1,
+        canToggleMute: false,
+      },
+      { preserveMinimizedIfActive: true }
+    );
     return registerLeaveHandler(
       roomId,
       () => handleExitRoom('/voice-rooms', false),
@@ -712,7 +735,9 @@ export const VoiceRoomDetail: React.FC = () => {
             voiceApi.closeRoomKeepalive(roomId, currentRoom.creatorId);
           });
         } else {
+          voiceRealtimeService.markAccountLeftRoom(roomId);
           clearRoomForMemberLeave(roomId, 'voice_room');
+          voiceRealtimeService.keepaliveLeaveAccount(roomId);
           void voiceRealtimeService
             .performMultiPersonaAction(roomId, currentRoom.creatorId, 'leave_account', {})
             .catch(() =>
@@ -723,7 +748,7 @@ export const VoiceRoomDetail: React.FC = () => {
         }
       }
       if (roomId) {
-        voiceRealtimeService.unsubscribeRoom(roomId);
+        void voiceRealtimeService.unsubscribeRoomGracefully(roomId);
       }
       void agoraService.destroy().catch(() => {});
     };
@@ -859,6 +884,7 @@ export const VoiceRoomDetail: React.FC = () => {
 
     reconcileVoiceSessionRef.current = reconcileVoiceAfterReconnect;
 
+    voiceRealtimeService.clearAccountLeftRoom(roomId);
     const memberPayload = toMemberPayload(selectedPersona, userInfo._id);
     const unsubscribe = voiceRealtimeService.subscribeRoom(
       roomId,
@@ -866,6 +892,7 @@ export const VoiceRoomDetail: React.FC = () => {
       memberPayload,
       {
         onStateChange: (nextState) => {
+          if (isExitingRef.current || roomClosedHandledRef.current) return;
           setRoomState(nextState);
         },
         onRoomClosed: () => {
@@ -876,12 +903,13 @@ export const VoiceRoomDetail: React.FC = () => {
           notifyRoomClosed(roomId, 'voice_room');
           toast('房主已离开，语音房已销毁', { icon: '🚪' });
           void agoraService.destroy().catch(() => {});
-          voiceRealtimeService.unsubscribeRoom(roomId);
+          void voiceRealtimeService.unsubscribeRoomGracefully(roomId);
           if (locationPathRef.current === `/voice-room/${roomId}`) {
             navigate('/voice-rooms', { replace: true });
           }
         },
         onMessageReceived: (msg) => {
+          if (isExitingRef.current || roomClosedHandledRef.current) return;
           setChatMessages((prev) => {
             if (prev.some((m) => m.id === msg.id)) return prev;
             return [...prev, msg].slice(-120);
@@ -922,13 +950,8 @@ export const VoiceRoomDetail: React.FC = () => {
           voiceApi.closeRoomKeepalive(roomId, room.creatorId);
         }
       } else {
-        void voiceRealtimeService
-          .performMultiPersonaAction(roomId, room.creatorId, 'leave_account', {})
-          .catch(() =>
-            voiceRealtimeService
-              .performAction(roomId, room.creatorId, 'leave_my_seats', {})
-              .catch(() => {})
-          );
+        voiceRealtimeService.markAccountLeftRoom(roomId);
+        voiceRealtimeService.keepaliveLeaveAccount(roomId);
       }
     };
 
@@ -1470,7 +1493,13 @@ export const VoiceRoomDetail: React.FC = () => {
       );
       if (remaining.length > 0) {
         const fallback = allMyPersonas.find((p) => p._id === remaining[0].personaId) || null;
-        if (fallback) setManualPersona(fallback);
+        if (fallback) {
+          setManualPersona(fallback);
+          void voiceRealtimeService.updatePresencePersona(
+            roomId,
+            toMemberPayload(fallback, userInfo._id)
+          );
+        }
       }
     }
 
@@ -1710,26 +1739,16 @@ export const VoiceRoomDetail: React.FC = () => {
     }
   };
 
-  if (loading || !room || !roomState) {
-    return (
-      <div
-        data-unified-ui="true"
-        className="h-[100dvh] bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col items-center justify-center gap-3 text-slate-600 dark:text-slate-300"
-      >
-        <Loader2 className="w-8 h-8 text-sky-500 animate-spin" />
-        <p className="text-sm font-medium">正在进入万物阁语音房...</p>
-      </div>
-    );
-  }
+  const isReady = !loading && Boolean(room && roomState);
 
   const hostLevel =
-    roomState.hostSeat?.persona && !roomState.hostSeat.muted && roomState.hostSeat.userId
+    roomState?.hostSeat?.persona && !roomState.hostSeat.muted && roomState.hostSeat.userId
       ? speakingLevels.get(roomState.hostSeat.userId) || 0
       : 0;
   const hostSpeaking = hostLevel > 8;
 
   const intimacyLevel =
-    roomState.intimacySeat?.persona &&
+    roomState?.intimacySeat?.persona &&
     !roomState.intimacySeat.muted &&
     roomState.intimacySeat.userId
       ? speakingLevels.get(roomState.intimacySeat.userId) || 0
@@ -1738,7 +1757,7 @@ export const VoiceRoomDetail: React.FC = () => {
 
   const isCurrentPersonaApplyingForIntimacy = Boolean(
     selectedPersona &&
-      (roomState.intimacySeatApplicants || []).some(
+      (roomState?.intimacySeatApplicants || []).some(
         (a) => a.personaId === selectedPersona._id
       )
   );
@@ -1746,7 +1765,7 @@ export const VoiceRoomDetail: React.FC = () => {
   const canControlSharedMusic = canUserRequestSong({
     isCreator,
     isAdmin,
-    mode: roomState.musicControlMode,
+    mode: roomState?.musicControlMode || 'host_only',
   });
 
   // 聊天列表组件片段（桌面右侧栏和手机 Tab 共用）
@@ -1764,7 +1783,7 @@ export const VoiceRoomDetail: React.FC = () => {
               msg.msgType === 'music_card' ? extractVoiceMusicCardTrack(msg.metadata) : null;
             const isCardPlaying = Boolean(
               cardTrack &&
-                roomState.sharedMusic?.isPlaying &&
+                roomState?.sharedMusic?.isPlaying &&
                 roomState.sharedMusic.track.videoUrl === cardTrack.videoUrl
             );
             return (
@@ -1859,7 +1878,7 @@ export const VoiceRoomDetail: React.FC = () => {
         >
           <Search className="w-4 h-4" />
         </button>
-        {roomState.sharedMusic?.track && (
+        {roomState?.sharedMusic?.track && (
           <button
             type="button"
             onClick={() =>
@@ -1990,27 +2009,64 @@ export const VoiceRoomDetail: React.FC = () => {
   );
 
   return (
-    <div
-      data-unified-ui="true"
-      className="h-[100dvh] w-full overflow-hidden flex flex-col bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 select-none"
-    >
+    <AnimatePresence mode="wait">
+      {!isReady || !room || !roomState ? (
+        <motion.div
+          key="voice-room-loading"
+          data-unified-ui="true"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16, ease: ROOM_TRANSITION_EASE }}
+          className="h-[100dvh] bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col items-center justify-center gap-3 text-slate-600 dark:text-slate-300"
+        >
+          <Loader2 className="w-8 h-8 text-sky-500 animate-spin" />
+          <p className="text-sm font-medium">正在进入万物阁语音房...</p>
+        </motion.div>
+      ) : (
+        <motion.div
+          key={`voice-room-ready-${room._id}`}
+          data-unified-ui="true"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+          className="h-[100dvh] w-full overflow-hidden flex flex-col bg-gradient-to-br from-[#f8fafc] via-[#f0f9ff] to-[#eff6ff] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 select-none"
+        >
       {/* 角色切换浮层提示 */}
-      {showSwitchNotification && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-sky-600 text-white text-xs font-semibold shadow-xl flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-amber-300" />
-          <span>已切换至「{showSwitchNotification}」，原角色与麦位已保留</span>
-        </div>
-      )}
+      <AnimatePresence>
+        {showSwitchNotification && (
+          <motion.div
+            key="voice-switch-toast"
+            initial={{ opacity: 0, y: -14, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.94 }}
+            transition={{ duration: 0.2, ease: ROOM_TRANSITION_EASE }}
+            className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-sky-600 text-white text-xs font-semibold shadow-xl flex items-center gap-2"
+          >
+            <Sparkles className="w-4 h-4 text-amber-300" />
+            <span>已切换至「{showSwitchNotification}」，原角色与麦位已保留</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 礼物飘屏横幅 */}
-      {giftBanner && (
-        <div className="fixed top-28 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-xs font-bold shadow-xl flex items-center gap-2 animate-bounce">
-          <Gift className="w-4 h-4" />
-          <span>
-            {giftBanner.senderName} 送给 {giftBanner.targetName} 「{giftBanner.giftName}」
-          </span>
-        </div>
-      )}
+      <AnimatePresence>
+        {giftBanner && (
+          <motion.div
+            key="voice-gift-banner"
+            initial={{ opacity: 0, y: -16, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -12, scale: 0.92 }}
+            transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+            className="fixed top-28 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-xs font-bold shadow-xl flex items-center gap-2"
+          >
+            <Gift className="w-4 h-4" />
+            <span>
+              {giftBanner.senderName} 送给 {giftBanner.targetName} 「{giftBanner.giftName}」
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 顶部栏 */}
       <header className="shrink-0 z-20 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-sky-100 dark:border-slate-800 px-3 sm:px-6 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5">
@@ -2042,8 +2098,9 @@ export const VoiceRoomDetail: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => setIsWatchPanelOpen((v) => !v)}
               className={`min-h-[40px] px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer ${
                 isWatchPanelOpen || roomState.watchParty.enabled
@@ -2056,11 +2113,12 @@ export const VoiceRoomDetail: React.FC = () => {
               <span className="hidden sm:inline">
                 {isWatchPanelOpen ? '收起观影' : '同步观影'}
               </span>
-            </button>
+            </motion.button>
 
             {canManage && (
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.94 }}
                 onClick={() => setIsHostManualOpen(true)}
                 className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
               >
@@ -2068,11 +2126,12 @@ export const VoiceRoomDetail: React.FC = () => {
                 <span className="hidden sm:inline">
                   {isCreator ? '房主管理' : '房管控制'}
                 </span>
-              </button>
+              </motion.button>
             )}
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => {
                 isMinimizingRef.current = true;
                 minimizeActiveRoom('/voice-rooms');
@@ -2083,17 +2142,18 @@ export const VoiceRoomDetail: React.FC = () => {
             >
               <Minimize2 className="w-4 h-4" />
               <span className="hidden md:inline">缩小</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => void handleExitRoom('/voice-rooms')}
               className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900 flex items-center justify-center gap-1 text-xs font-semibold transition cursor-pointer"
               title={isCreator ? '退出并销毁语音房' : '退出语音房'}
             >
               <PhoneOff className="w-4 h-4" />
               <span className="hidden md:inline">{isCreator ? '退出销毁' : '离开'}</span>
-            </button>
+            </motion.button>
           </div>
         </div>
       </header>
@@ -2123,24 +2183,34 @@ export const VoiceRoomDetail: React.FC = () => {
         {/* 左侧主舞台区 */}
         <section className="lg:flex-1 min-w-0 max-h-[54dvh] lg:max-h-none overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-3 sm:px-5 lg:px-6 py-3 sm:py-4 space-y-3 sm:space-y-4 shrink-0 lg:shrink">
           {/* 同步观影模块 */}
-          {isWatchPanelOpen && (
-            <VoiceWatchParty
-              watchParty={roomState.watchParty}
-              isCreator={isCreator}
-              isAdmin={isAdmin}
-              isSpeaker={isUserSpeakerAnySeat}
-              currentUserId={myUserKey}
-              currentPersonaId={selectedPersona?._id}
-              currentPersonaName={
-                selectedPersona?.displayName || selectedPersona?.name || '旅人'
-              }
-              isExpanded={isWatchTheaterExpanded}
-              onToggleExpand={() => setIsWatchTheaterExpanded((v) => !v)}
-              onUpdateWatchParty={handleUpdateWatchParty}
-              onChangeControlMode={isCreator ? handleChangeWatchControlMode : undefined}
-              onSafeCloseLocal={() => setIsWatchPanelOpen(false)}
-            />
-          )}
+          <AnimatePresence>
+            {isWatchPanelOpen && (
+              <motion.div
+                key="voice-watch-party-panel"
+                initial={{ opacity: 0, y: -10, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                transition={{ duration: 0.2, ease: ROOM_TRANSITION_EASE }}
+              >
+                <VoiceWatchParty
+                  watchParty={roomState.watchParty}
+                  isCreator={isCreator}
+                  isAdmin={isAdmin}
+                  isSpeaker={isUserSpeakerAnySeat}
+                  currentUserId={myUserKey}
+                  currentPersonaId={selectedPersona?._id}
+                  currentPersonaName={
+                    selectedPersona?.displayName || selectedPersona?.name || '旅人'
+                  }
+                  isExpanded={isWatchTheaterExpanded}
+                  onToggleExpand={() => setIsWatchTheaterExpanded((v) => !v)}
+                  onUpdateWatchParty={handleUpdateWatchParty}
+                  onChangeControlMode={isCreator ? handleChangeWatchControlMode : undefined}
+                  onSafeCloseLocal={() => setIsWatchPanelOpen(false)}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* 房主主麦与亲密座位 */}
           <div className="rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm space-y-4">
@@ -2453,9 +2523,28 @@ export const VoiceRoomDetail: React.FC = () => {
 
         {/* 手机/平板端内容面板 */}
         <div className="lg:hidden flex-1 min-h-0 flex flex-col bg-white/80 dark:bg-slate-900/80 overflow-hidden">
-          {mobileTab === 'chat' && renderChatFeed()}
+          <AnimatePresence mode="wait">
+          {mobileTab === 'chat' && (
+            <motion.div
+              key="voice-mobile-tab-chat"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 min-h-0 flex flex-col"
+            >
+              {renderChatFeed()}
+            </motion.div>
+          )}
           {mobileTab === 'members' && (
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
+            <motion.div
+              key="voice-mobile-tab-members"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 overflow-y-auto p-3.5 space-y-2"
+            >
               {roomState.members.map((member) => {
                 const isMemCreator = member.userId === room.creatorId;
                 const isMemAdmin = roomState.admins.includes(member._id);
@@ -2485,11 +2574,21 @@ export const VoiceRoomDetail: React.FC = () => {
                   </div>
                 );
               })}
-            </div>
+            </motion.div>
           )}
           {mobileTab === 'audio' && (
-            <div className="flex-1 overflow-y-auto p-3.5">{renderAudioDevicePanel()}</div>
+            <motion.div
+              key="voice-mobile-tab-audio"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 overflow-y-auto p-3.5"
+            >
+              {renderAudioDevicePanel()}
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
 
         {/* 桌面端右侧在线成员 + 聊天栏 */}
@@ -2580,8 +2679,9 @@ export const VoiceRoomDetail: React.FC = () => {
           <div className="flex items-center gap-2">
             {mySeat ? (
               <>
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.94 }}
                   onClick={() => void handleToggleMute(mySeat.index, mySeat.muted)}
                   className={`min-w-[44px] min-h-[44px] px-4 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer ${
                     mySeat.muted
@@ -2595,11 +2695,12 @@ export const VoiceRoomDetail: React.FC = () => {
                     <Mic className="w-4 h-4" />
                   )}
                   <span>{mySeat.muted ? '开麦' : '静音'}</span>
-                </button>
+                </motion.button>
 
                 {!(isCreator && mySeat.index === -1) && (
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.94 }}
                     onClick={() => {
                       const actionName =
                         mySeat.index === 'intimacy' ? 'leave_intimacy' : 'seat_leave';
@@ -2613,32 +2714,34 @@ export const VoiceRoomDetail: React.FC = () => {
                     className="min-h-[44px] px-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs font-semibold cursor-pointer"
                   >
                     下麦
-                  </button>
+                  </motion.button>
                 )}
               </>
             ) : (
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.94 }}
                 onClick={() => void handleQuickSitFirstEmpty()}
                 className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
               >
                 <Mic className="w-4 h-4" />
                 <span>一键上麦</span>
-              </button>
+              </motion.button>
             )}
           </div>
 
           {/* 右侧送礼按钮 */}
           <div className="flex items-center gap-1.5">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => setIsGiftModalOpen(true)}
               className="min-w-[44px] min-h-[44px] px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-300 flex items-center justify-center gap-1.5 text-xs font-semibold transition cursor-pointer"
               title="向麦上嘉宾赠送礼物"
             >
               <Gift className="w-4 h-4" />
               <span className="hidden sm:inline">送礼</span>
-            </button>
+            </motion.button>
           </div>
         </div>
       </footer>
@@ -2712,9 +2815,24 @@ export const VoiceRoomDetail: React.FC = () => {
       />
 
       {/* 弹窗 B：房主 / 房管控制面板 */}
-      {isHostManualOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm">
-          <div className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
+      <AnimatePresence>
+        {isHostManualOpen && (
+          <motion.div
+            key="voice-host-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm"
+          >
+            <motion.div
+              key="voice-host-modal-dialog"
+              initial={{ opacity: 0, y: 26, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 20, scale: 0.96 }}
+              transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom"
+            >
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-sky-50/70 dark:bg-slate-800/70 flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                 <Crown className="w-4 h-4 text-amber-500" />
@@ -3043,16 +3161,19 @@ export const VoiceRoomDetail: React.FC = () => {
                 完成
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <MusicSearchModal
         isOpen={isMusicSearchOpen}
         onClose={() => setIsMusicSearchOpen(false)}
         onSelect={(item) => void handleShareMusicCardToChat(item)}
       />
-    </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };
 

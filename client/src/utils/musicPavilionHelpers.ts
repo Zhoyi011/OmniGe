@@ -432,7 +432,37 @@ export function clampSeekTime(sec: number, maxDuration = 0): number {
 }
 
 /**
- * 基于房间权威时间戳推导当前应该处于的播放秒数
+ * 通过 RPC 往返中点时间估算客户端与 Postgres 服务端之间的时钟偏差（clientMs - serverMs），
+ * 消除跨设备系统时间偏差导致的周期性漂移校准卡顿。
+ */
+export function estimateClockOffsetFromRtt(params: {
+  serverTsMs: number;
+  sentAtMs: number;
+  receivedAtMs: number;
+  previousOffsetMs?: number | null;
+}): number | null {
+  const { serverTsMs, sentAtMs, receivedAtMs, previousOffsetMs } = params;
+  if (!Number.isFinite(serverTsMs) || serverTsMs <= 0) return previousOffsetMs ?? null;
+  if (!Number.isFinite(sentAtMs) || !Number.isFinite(receivedAtMs) || receivedAtMs < sentAtMs) {
+    return previousOffsetMs ?? null;
+  }
+  const rtt = receivedAtMs - sentAtMs;
+  if (rtt > 5000) {
+    return previousOffsetMs ?? null;
+  }
+  const clientMidpoint = Math.round((sentAtMs + receivedAtMs) / 2);
+  const sample = clientMidpoint - serverTsMs;
+  if (previousOffsetMs === null || previousOffsetMs === undefined || !Number.isFinite(previousOffsetMs)) {
+    return sample;
+  }
+  if (Math.abs(sample - previousOffsetMs) > 4000) {
+    return sample;
+  }
+  return Math.round(previousOffsetMs * 0.5 + sample * 0.5);
+}
+
+/**
+ * 基于房间权威时间戳推导当前应该处于的播放秒数（支持时钟偏差补偿）
  */
 export function computeAuthoritativePlaybackTime(params: {
   baseTime: number;
@@ -440,15 +470,60 @@ export function computeAuthoritativePlaybackTime(params: {
   isPlaying: boolean;
   nowMs?: number;
   maxDuration?: number;
+  clockOffsetMs?: number;
 }): number {
   const base = Number.isFinite(params.baseTime) ? Math.max(0, params.baseTime) : 0;
   if (!params.isPlaying) {
     return clampSeekTime(base, params.maxDuration ?? 0);
   }
   const now = typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
-  const updated = Number.isFinite(params.updatedAt) && params.updatedAt > 0 ? params.updatedAt : now;
-  const elapsed = Math.max(0, (now - updated) / 1000);
+  const offset =
+    typeof params.clockOffsetMs === 'number' && Number.isFinite(params.clockOffsetMs)
+      ? params.clockOffsetMs
+      : 0;
+  const adjustedNow = now - offset;
+  const updated = Number.isFinite(params.updatedAt) && params.updatedAt > 0 ? params.updatedAt : adjustedNow;
+  const elapsed = Math.max(0, (adjustedNow - updated) / 1000);
   return clampSeekTime(base + elapsed, params.maxDuration ?? 0);
+}
+
+/**
+ * 构造仅反映曲目、播放状态、基准秒数与播控时间戳的锚点签名，
+ * 确保进房/退房/调音量/改权限/改循环模式等非播控状态变更绝不会触发重播或回退 seek。
+ */
+export function getPavilionPlaybackAnchorKey(params: {
+  currentIndex?: number;
+  trackVideoUrl?: string;
+  isPlaying?: boolean;
+  baseTime?: number;
+  playbackUpdatedAt?: number;
+  updatedAt?: number;
+}): string {
+  const idx = Number.isFinite(params.currentIndex) ? Number(params.currentIndex) : -1;
+  const url = String(params.trackVideoUrl || '');
+  const playing = params.isPlaying ? '1' : '0';
+  const baseCenti = Number.isFinite(params.baseTime) ? Math.round(Math.max(0, Number(params.baseTime)) * 100) : 0;
+  const ts =
+    typeof params.playbackUpdatedAt === 'number' && Number.isFinite(params.playbackUpdatedAt) && params.playbackUpdatedAt > 0
+      ? params.playbackUpdatedAt
+      : typeof params.updatedAt === 'number' && Number.isFinite(params.updatedAt) && params.updatedAt > 0
+        ? params.updatedAt
+        : 0;
+  return `${idx}|${url}|${playing}|${baseCenti}|${ts}`;
+}
+
+/**
+ * 当媒体元素尚处于缓冲阶段或正在执行 seek 时，跳过后台周期性漂移校准以避免播放卡顿
+ */
+export function shouldSkipAutoDriftSeek(params: {
+  force?: boolean;
+  readyState?: number;
+  seeking?: boolean;
+}): boolean {
+  if (params.force) return false;
+  if (params.seeking) return true;
+  if (typeof params.readyState === 'number' && params.readyState < 3) return true;
+  return false;
 }
 
 /**
@@ -470,7 +545,7 @@ export function shouldCorrectPlaybackDrift(params: {
     return { shouldSeek: false, driftSec };
   }
   const threshold = params.isPlaying
-    ? Math.max(0.5, params.playingThresholdSec ?? 2.2)
+    ? Math.max(0.5, params.playingThresholdSec ?? 3.2)
     : Math.max(0.2, params.pausedThresholdSec ?? 0.6);
   return { shouldSeek: driftSec > threshold, driftSec };
 }
@@ -481,9 +556,20 @@ export function shouldCorrectPlaybackDrift(params: {
 export function shouldAcceptIncomingPavilionState(params: {
   currentUpdatedAt: number;
   incomingUpdatedAt: number;
+  currentVersion?: number;
+  incomingVersion?: number;
   sameRoom?: boolean;
 }): boolean {
   if (params.sameRoom === false) return true;
+  const curVer = params.currentVersion ?? 0;
+  const incVer = params.incomingVersion ?? 0;
+  if (curVer > 0 && incVer > 0) {
+    if (incVer !== curVer) return incVer > curVer;
+    if (Number.isFinite(params.currentUpdatedAt) && Number.isFinite(params.incomingUpdatedAt)) {
+      return params.incomingUpdatedAt >= params.currentUpdatedAt;
+    }
+    return true;
+  }
   if (!Number.isFinite(params.currentUpdatedAt) || params.currentUpdatedAt <= 0) return true;
   if (!Number.isFinite(params.incomingUpdatedAt) || params.incomingUpdatedAt <= 0) return false;
   return params.incomingUpdatedAt >= params.currentUpdatedAt;

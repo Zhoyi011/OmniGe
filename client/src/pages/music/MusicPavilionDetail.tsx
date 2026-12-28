@@ -10,6 +10,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowDown,
@@ -52,11 +53,13 @@ import { useAppData } from '../../contexts/appDataContextShared';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import {
   isDirectAudioUrl,
+  useMusicPavilionClock,
   useMusicPavilionPlayback,
 } from '../../contexts/MusicPavilionPlaybackContext';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitcherModal';
+import { ROOM_TRANSITION_EASE } from '../../utils/roomTransitionHelpers';
 import MusicSearchModal, { type MusicResult } from '../../components/chat/MusicSearchModal';
 import { musicPavilionService } from '../../services/musicPavilionService';
 import { musicApi } from '../../services/musicApi';
@@ -85,6 +88,279 @@ function formatClock(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+interface PavilionLyricsStageLayerProps {
+  stageTab: 'video' | 'lyrics';
+  currentTrack: PavilionTrack | null;
+  lyricsLines: LrcLine[];
+  plainLyrics: string;
+  loadingLyrics: boolean;
+  canControlProgress: boolean;
+  progressControlMode: RoomPermissionMode;
+  onGoToQueue: () => void;
+  onRetryLyrics: () => void;
+  onSeek: (sec: number) => Promise<void>;
+}
+
+const PavilionLyricsStageLayer = React.memo<PavilionLyricsStageLayerProps>(
+  ({
+    stageTab,
+    currentTrack,
+    lyricsLines,
+    plainLyrics,
+    loadingLyrics,
+    canControlProgress,
+    progressControlMode,
+    onGoToQueue,
+    onRetryLyrics,
+    onSeek,
+  }) => {
+    const { playbackTime } = useMusicPavilionClock();
+    const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
+
+    const activeLyricIndex = useMemo(() => {
+      if (lyricsLines.length === 0) return -1;
+      let idx = 0;
+      for (let i = 0; i < lyricsLines.length; i++) {
+        if (lyricsLines[i].time <= playbackTime + 0.2) idx = i;
+        else break;
+      }
+      return idx;
+    }, [lyricsLines, playbackTime]);
+
+    useEffect(() => {
+      if (stageTab !== 'lyrics' || activeLyricIndex < 0) return;
+      const container = lyricsScrollRef.current;
+      if (!container) return;
+      const activeEl = container.querySelector<HTMLElement>(
+        `[data-lyric-index="${activeLyricIndex}"]`
+      );
+      if (!activeEl) return;
+      const targetTop = Math.max(
+        0,
+        activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2
+      );
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    }, [activeLyricIndex, stageTab]);
+
+    return (
+      <div
+        data-stage-layer="lyrics"
+        aria-hidden={stageTab !== 'lyrics'}
+        className={`absolute inset-0 z-20 flex flex-col bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-950 transition-opacity duration-150 ${
+          stageTab === 'lyrics'
+            ? 'opacity-100 visible pointer-events-auto'
+            : 'opacity-0 invisible pointer-events-none'
+        }`}
+      >
+        {currentTrack && (
+          <div className="shrink-0 px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 text-left">
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                {currentTrack.title}
+              </p>
+              <p className="text-[11px] text-indigo-200/75 truncate">
+                {currentTrack.artist}
+              </p>
+            </div>
+            {lyricsLines.length > 0 && (
+              <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline-flex items-center gap-1">
+                {!canControlProgress && <Lock className="w-3 h-3" />}
+                {canControlProgress
+                  ? '点击歌词跳转'
+                  : `进度仅限${getPermissionModeLabel(progressControlMode)}`}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div
+          ref={lyricsScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-center"
+        >
+          {!currentTrack ? (
+            <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2">
+              <Music2 className="w-8 h-8 text-indigo-400/75" />
+              <p className="text-xs sm:text-sm">点播一首歌后即可查看同步歌词</p>
+              <button
+                type="button"
+                onClick={onGoToQueue}
+                className="mt-1 min-h-[38px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                去点歌队列
+              </button>
+            </div>
+          ) : loadingLyrics ? (
+            <div className="h-full flex items-center justify-center text-slate-200 text-xs sm:text-sm gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+              正在查找歌词...
+            </div>
+          ) : lyricsLines.length > 0 ? (
+            <div className="space-y-2.5 py-6">
+              {lyricsLines.map((line, i) => (
+                <button
+                  key={`${line.time}-${i}`}
+                  type="button"
+                  data-lyric-index={i}
+                  onClick={() => {
+                    if (!canControlProgress) {
+                      toast.error(
+                        `当前房间仅限${getPermissionModeLabel(progressControlMode)}拖动进度条`
+                      );
+                      return;
+                    }
+                    void onSeek(line.time);
+                  }}
+                  className={`block w-full max-w-xl mx-auto px-2 py-1 rounded-lg transition leading-relaxed ${
+                    canControlProgress ? 'cursor-pointer' : 'cursor-default'
+                  } ${
+                    i === activeLyricIndex
+                      ? 'text-white text-sm sm:text-base font-semibold bg-white/10'
+                      : 'text-slate-300/75 text-xs sm:text-sm hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {line.text}
+                </button>
+              ))}
+            </div>
+          ) : plainLyrics ? (
+            <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-wrap leading-relaxed max-w-xl mx-auto py-2">
+              {plainLyrics}
+            </p>
+          ) : (
+            <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2.5">
+              <p className="text-xs sm:text-sm text-slate-400">暂无匹配歌词</p>
+              <button
+                type="button"
+                onClick={onRetryLyrics}
+                className="min-h-[36px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-indigo-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                重新查找
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+
+PavilionLyricsStageLayer.displayName = 'PavilionLyricsStageLayer';
+
+interface PavilionProgressScrubberProps {
+  canControlProgress: boolean;
+  hasTrack: boolean;
+  progressControlMode: RoomPermissionMode;
+  setScrubbing: (scrubbing: boolean) => void;
+  onSeek: (sec: number) => Promise<void>;
+}
+
+const PavilionProgressScrubber = React.memo<PavilionProgressScrubberProps>(
+  ({ canControlProgress, hasTrack, progressControlMode, setScrubbing, onSeek }) => {
+    const { playbackTime, duration } = useMusicPavilionClock();
+    const [scrubTime, setScrubTime] = useState<number | null>(null);
+    const scrubTimeRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      return () => {
+        setScrubbing(false);
+      };
+    }, [setScrubbing]);
+
+    const displayedTime = scrubTime ?? playbackTime;
+
+    const commitScrub = (explicitVal?: number) => {
+      const val = explicitVal ?? scrubTimeRef.current;
+      scrubTimeRef.current = null;
+      setScrubTime(null);
+      setScrubbing(false);
+      if (val !== null && Number.isFinite(val)) {
+        void onSeek(val);
+      }
+    };
+
+    const cancelScrub = () => {
+      if (scrubTimeRef.current === null) {
+        setScrubbing(false);
+        return;
+      }
+      scrubTimeRef.current = null;
+      setScrubTime(null);
+      setScrubbing(false);
+    };
+
+    return (
+      <div className="w-full sm:w-auto sm:flex-1 min-w-0 min-h-[36px] flex items-center gap-2">
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-8 text-right">
+          {formatClock(displayedTime)}
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, Math.round(duration || 100))}
+          step={0.5}
+          disabled={!canControlProgress || !hasTrack}
+          value={Math.min(displayedTime, Math.max(1, duration || 100))}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (canControlProgress && hasTrack) setScrubbing(true);
+          }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            if (canControlProgress && hasTrack) setScrubbing(true);
+          }}
+          onTouchStart={(e) => {
+            e.stopPropagation();
+            if (canControlProgress && hasTrack) setScrubbing(true);
+          }}
+          onChange={(e) => {
+            e.stopPropagation();
+            if (!canControlProgress || !hasTrack) return;
+            const next = Number(e.target.value);
+            scrubTimeRef.current = next;
+            setScrubTime(next);
+          }}
+          onPointerUp={() => commitScrub()}
+          onMouseUp={() => commitScrub()}
+          onTouchEnd={() => commitScrub()}
+          onPointerCancel={cancelScrub}
+          onKeyUp={(e) => {
+            if (
+              e.key === 'ArrowLeft' ||
+              e.key === 'ArrowRight' ||
+              e.key === 'ArrowUp' ||
+              e.key === 'ArrowDown' ||
+              e.key === 'Home' ||
+              e.key === 'End' ||
+              e.key === 'PageUp' ||
+              e.key === 'PageDown'
+            ) {
+              commitScrub(Number((e.target as HTMLInputElement).value));
+            }
+          }}
+          onBlur={cancelScrub}
+          title={
+            canControlProgress
+              ? '拖动统一进度条（松手后同步全房）'
+              : `当前房间仅限${getPermissionModeLabel(progressControlMode)}拖动进度条`
+          }
+          aria-label={
+            canControlProgress
+              ? '统一播放进度'
+              : `统一播放进度（仅限${getPermissionModeLabel(progressControlMode)}调整）`
+          }
+          className="flex-1 min-w-0 accent-violet-600 h-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+        />
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-8">
+          {formatClock(duration)}
+        </span>
+      </div>
+    );
+  }
+);
+
+PavilionProgressScrubber.displayName = 'PavilionProgressScrubber';
+
 export const MusicPavilionDetail: React.FC = () => {
   const { roomId } = useParams<{ roomId: string }>();
   const { userInfo, currentPersona, personas: allMyPersonas } = useAppData();
@@ -95,8 +371,6 @@ export const MusicPavilionDetail: React.FC = () => {
     messages,
     loading,
     currentTrack,
-    playbackTime,
-    duration,
     volPref,
     effectiveVolume,
     isLocalMuted,
@@ -160,17 +434,24 @@ export const MusicPavilionDetail: React.FC = () => {
   const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isMusicSearchOpen, setIsMusicSearchOpen] = useState(false);
-  const [scrubTime, setScrubTime] = useState<number | null>(null);
 
-  const scrubTimeRef = useRef<number | null>(null);
-  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const unifiedVolTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingUnifiedVolRef = useRef<{
+    roomId: string;
+    creatorId: string;
+    volume: number;
+  } | null>(null);
 
   useEffect(() => {
     return () => {
-      setScrubbing(false);
+      if (unifiedVolTimerRef.current) {
+        clearTimeout(unifiedVolTimerRef.current);
+        unifiedVolTimerRef.current = null;
+      }
+      pendingUnifiedVolRef.current = null;
     };
-  }, [setScrubbing]);
+  }, []);
 
   const isCreator = Boolean(room && myUserKey && room.creatorId === myUserKey);
   const myJoinedPersonas = useMemo(
@@ -297,33 +578,6 @@ export const MusicPavilionDetail: React.FC = () => {
 
   // 媒体播放、切歌推进与进度时钟已上提至全局 MusicPavilionPlaybackProvider 保活
 
-  // 当前歌词高亮行
-  const activeLyricIndex = useMemo(() => {
-    if (lyricsLines.length === 0) return -1;
-    let idx = 0;
-    for (let i = 0; i < lyricsLines.length; i++) {
-      if (lyricsLines[i].time <= playbackTime + 0.2) idx = i;
-      else break;
-    }
-    return idx;
-  }, [lyricsLines, playbackTime]);
-
-  // 歌词容器内平滑居中滚动（避免触发外层页面滚动）
-  useEffect(() => {
-    if (stageTab !== 'lyrics' || activeLyricIndex < 0) return;
-    const container = lyricsScrollRef.current;
-    if (!container) return;
-    const activeEl = container.querySelector<HTMLElement>(
-      `[data-lyric-index="${activeLyricIndex}"]`
-    );
-    if (!activeEl) return;
-    const targetTop = Math.max(
-      0,
-      activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2
-    );
-    container.scrollTo({ top: targetTop, behavior: 'smooth' });
-  }, [activeLyricIndex, stageTab]);
-
   // 离开 / 销毁房间（委托全局宿主清理播放器、Realtime 与历史记录）
   const handleExitRoom = async () => {
     await exitRoom(true);
@@ -338,27 +592,6 @@ export const MusicPavilionDetail: React.FC = () => {
   const handleAdvanceTrack = advanceTrack;
   const handleTogglePlay = togglePlay;
   const handleSeek = seek;
-  const displayedTime = scrubTime ?? playbackTime;
-
-  const commitScrub = (explicitVal?: number) => {
-    const val = explicitVal ?? scrubTimeRef.current;
-    scrubTimeRef.current = null;
-    setScrubTime(null);
-    setScrubbing(false);
-    if (val !== null && Number.isFinite(val)) {
-      void handleSeek(val);
-    }
-  };
-
-  const cancelScrub = () => {
-    if (scrubTimeRef.current === null) {
-      setScrubbing(false);
-      return;
-    }
-    scrubTimeRef.current = null;
-    setScrubTime(null);
-    setScrubbing(false);
-  };
 
   const handleToggleLoopMode = async () => {
     if (!roomId || !room || !roomState) return;
@@ -383,8 +616,26 @@ export const MusicPavilionDetail: React.FC = () => {
   const handlePersonalVolumeChange = setPersonalVolume;
   const handleResetToUnifiedVolume = resetToUnifiedVolume;
 
-  // 统一音量（受房主设置权限控制）
-  const handleUnifiedVolumeChange = async (val: number) => {
+  const flushUnifiedVolumeRpc = useCallback(() => {
+    if (unifiedVolTimerRef.current) {
+      clearTimeout(unifiedVolTimerRef.current);
+      unifiedVolTimerRef.current = null;
+    }
+    const pending = pendingUnifiedVolRef.current;
+    if (!pending) return;
+    pendingUnifiedVolRef.current = null;
+    void musicPavilionService
+      .performAction(pending.roomId, pending.creatorId, 'set_unified_volume', {
+        unifiedVolume: pending.volume,
+      })
+      .then((nextState) => {
+        if (nextState) setRoomState(nextState);
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : '调整统一音量失败'));
+  }, [setRoomState]);
+
+  // 统一音量（受房主设置权限控制；滑块拖动防抖，松手立即落库同步）
+  const handleUnifiedVolumeChange = (val: number) => {
     if (!roomId || !room || !roomState) return;
     if (!canControlUnifiedVolume) {
       toast.error(`当前房间仅限${getPermissionModeLabel(roomState.volumeControlMode)}调整统一音量`);
@@ -392,9 +643,17 @@ export const MusicPavilionDetail: React.FC = () => {
     }
     const clamped = Math.min(1, Math.max(0, Math.round(val * 100) / 100));
     setRoomState((prev) => (prev ? { ...prev, unifiedVolume: clamped } : prev));
-    await musicPavilionService
-      .performAction(roomId, room.creatorId, 'set_unified_volume', { unifiedVolume: clamped })
-      .catch((err) => toast.error(err instanceof Error ? err.message : '调整统一音量失败'));
+    pendingUnifiedVolRef.current = {
+      roomId,
+      creatorId: room.creatorId,
+      volume: clamped,
+    };
+    if (unifiedVolTimerRef.current) {
+      clearTimeout(unifiedVolTimerRef.current);
+    }
+    unifiedVolTimerRef.current = setTimeout(() => {
+      flushUnifiedVolumeRpc();
+    }, 180);
   };
 
   // 队列操作
@@ -747,24 +1006,30 @@ export const MusicPavilionDetail: React.FC = () => {
     if (nextState) setRoomState(nextState);
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-[100dvh] flex flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300">
-        <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
-        <p className="text-sm">正在进入乐音阁...</p>
-      </div>
-    );
-  }
-
-  if (!room || !roomState) {
-    return null;
-  }
-
   return (
-    <div
-      data-unified-ui="true"
-      className="h-[100dvh] flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden"
-    >
+    <AnimatePresence mode="wait">
+      {loading ? (
+        <motion.div
+          key="music-pavilion-loading"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16, ease: ROOM_TRANSITION_EASE }}
+          className="min-h-[100dvh] flex flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300"
+        >
+          <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
+          <p className="text-sm">正在进入乐音阁...</p>
+        </motion.div>
+      ) : room && roomState ? (
+        <motion.div
+          key={`music-pavilion-ready-${room._id}`}
+          data-unified-ui="true"
+          data-room-ready-container="true"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+          className="h-[100dvh] flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden"
+        >
       {/* 播放器节点已常驻于 MusicPavilionPlaybackProvider 中 */}
 
       {/* 顶栏（单行紧凑、触控热区 >= 40px、窄屏不溢出） */}
@@ -790,8 +1055,9 @@ export const MusicPavilionDetail: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={() => setIsPersonaModalOpen(true)}
               className="min-h-[40px] px-2 sm:px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               title="切换或添加在房角色"
@@ -803,10 +1069,11 @@ export const MusicPavilionDetail: React.FC = () => {
               <span className="tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                 {myJoinedPersonas.length}/{MAX_ROOM_PERSONAS_PER_ACCOUNT}
               </span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={handleMinimize}
               className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               title="缩小为全局悬浮卡片"
@@ -814,11 +1081,12 @@ export const MusicPavilionDetail: React.FC = () => {
             >
               <Minimize2 className="w-4 h-4" />
               <span className="hidden md:inline">缩小</span>
-            </button>
+            </motion.button>
 
             {isCreator && (
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.94 }}
                 onClick={() => setIsSettingsOpen(true)}
                 className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                 title="房主管理"
@@ -826,32 +1094,40 @@ export const MusicPavilionDetail: React.FC = () => {
               >
                 <Crown className="w-4 h-4" />
                 <span className="hidden md:inline">管理</span>
-              </button>
+              </motion.button>
             )}
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => void handleExitRoom()}
               className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               title={isCreator ? '退出并解散房间' : '退出房间'}
             >
               <X className="w-4 h-4" />
               <span className="hidden md:inline">{isCreator ? '解散' : '退出'}</span>
-            </button>
+            </motion.button>
           </div>
         </div>
       </header>
 
-      {autoplayBlocked && (
-        <button
-          type="button"
-          onClick={() => void resumeAudioPlayback()}
-          className="shrink-0 w-full px-4 py-2 bg-amber-50 dark:bg-amber-950/70 border-b border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <Volume2 className="w-4 h-4 animate-pulse" />
-          <span>浏览器限制了自动播放 · 点击此处立即开启乐音阁声音</span>
-        </button>
-      )}
+      <AnimatePresence>
+        {autoplayBlocked && (
+          <motion.button
+            key="music-autoplay-banner"
+            type="button"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
+            onClick={() => void resumeAudioPlayback()}
+            className="shrink-0 w-full px-4 py-2 bg-amber-50 dark:bg-amber-950/70 border-b border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Volume2 className="w-4 h-4 animate-pulse" />
+            <span>浏览器限制了自动播放 · 点击此处立即开启乐音阁声音</span>
+          </motion.button>
+        )}
+      </AnimatePresence>
 
       {/* 主体：单树智能弹性布局 — 桌面常规双栏，宽屏与窄屏上下分层，切换零重建播放器 */}
       <div
@@ -970,105 +1246,19 @@ export const MusicPavilionDetail: React.FC = () => {
               )}
             </div>
 
-            {/* 歌词独立浮层：显式 z-20 与不透明渐变背景，完全隔离播放器合成层 */}
-            <div
-              data-stage-layer="lyrics"
-              aria-hidden={stageTab !== 'lyrics'}
-              className={`absolute inset-0 z-20 flex flex-col bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-950 transition-opacity duration-150 ${
-                stageTab === 'lyrics'
-                  ? 'opacity-100 visible pointer-events-auto'
-                  : 'opacity-0 invisible pointer-events-none'
-              }`}
-            >
-              {currentTrack && (
-                <div className="shrink-0 px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 text-left">
-                  <div className="min-w-0">
-                    <p className="text-xs sm:text-sm font-semibold text-white truncate">
-                      {currentTrack.title}
-                    </p>
-                    <p className="text-[11px] text-indigo-200/75 truncate">
-                      {currentTrack.artist}
-                    </p>
-                  </div>
-                  {lyricsLines.length > 0 && (
-                    <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline-flex items-center gap-1">
-                      {!canControlProgress && <Lock className="w-3 h-3" />}
-                      {canControlProgress
-                        ? '点击歌词跳转'
-                        : `进度仅限${getPermissionModeLabel(roomState.progressControlMode)}`}
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <div
-                ref={lyricsScrollRef}
-                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-center"
-              >
-                {!currentTrack ? (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2">
-                    <Music2 className="w-8 h-8 text-indigo-400/75" />
-                    <p className="text-xs sm:text-sm">点播一首歌后即可查看同步歌词</p>
-                    <button
-                      type="button"
-                      onClick={() => setBottomTab('queue')}
-                      className="mt-1 min-h-[38px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      去点歌队列
-                    </button>
-                  </div>
-                ) : loadingLyrics ? (
-                  <div className="h-full flex items-center justify-center text-slate-200 text-xs sm:text-sm gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
-                    正在查找歌词...
-                  </div>
-                ) : lyricsLines.length > 0 ? (
-                  <div className="space-y-2.5 py-6">
-                    {lyricsLines.map((line, i) => (
-                      <button
-                        key={`${line.time}-${i}`}
-                        type="button"
-                        data-lyric-index={i}
-                        onClick={() => {
-                          if (!canControlProgress) {
-                            toast.error(
-                              `当前房间仅限${getPermissionModeLabel(roomState.progressControlMode)}拖动进度条`
-                            );
-                            return;
-                          }
-                          void handleSeek(line.time);
-                        }}
-                        className={`block w-full max-w-xl mx-auto px-2 py-1 rounded-lg transition leading-relaxed ${
-                          canControlProgress ? 'cursor-pointer' : 'cursor-default'
-                        } ${
-                          i === activeLyricIndex
-                            ? 'text-white text-sm sm:text-base font-semibold bg-white/10'
-                            : 'text-slate-300/75 text-xs sm:text-sm hover:text-white hover:bg-white/5'
-                        }`}
-                      >
-                        {line.text}
-                      </button>
-                    ))}
-                  </div>
-                ) : plainLyrics ? (
-                  <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-wrap leading-relaxed max-w-xl mx-auto py-2">
-                    {plainLyrics}
-                  </p>
-                ) : (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2.5">
-                    <p className="text-xs sm:text-sm text-slate-400">暂无匹配歌词</p>
-                    <button
-                      type="button"
-                      onClick={handleRetryLyrics}
-                      className="min-h-[36px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-indigo-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      重新查找
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+            {/* 歌词独立浮层：显式 z-20 与不透明渐变背景，完全隔离播放器合成层与高频进度时钟重绘 */}
+            <PavilionLyricsStageLayer
+              stageTab={stageTab}
+              currentTrack={currentTrack}
+              lyricsLines={lyricsLines}
+              plainLyrics={plainLyrics}
+              loadingLyrics={loadingLyrics}
+              canControlProgress={canControlProgress}
+              progressControlMode={roomState.progressControlMode}
+              onGoToQueue={() => setBottomTab('queue')}
+              onRetryLyrics={handleRetryLyrics}
+              onSeek={handleSeek}
+            />
           </div>
 
           {/* 当前曲目摘要（仅在视频模式显示，歌词模式顶部已内置避免重复占用） */}
@@ -1125,16 +1315,18 @@ export const MusicPavilionDetail: React.FC = () => {
           {/* 播控与统一进度条（窄屏分两行防拥挤，触控热区更舒适；桌面自适应单行） */}
           <div className="shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => void handleAdvanceTrack('prev')}
                 className="min-w-[38px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer shrink-0"
                 aria-label="上一首"
               >
                 <SkipBack className="w-4 h-4" />
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => void handleTogglePlay()}
                 className="min-w-[40px] min-h-[40px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center cursor-pointer shrink-0 shadow-sm"
                 aria-label={roomState.isPlaying ? '暂停' : '播放'}
@@ -1144,15 +1336,16 @@ export const MusicPavilionDetail: React.FC = () => {
                 ) : (
                   <Play className="w-4 h-4 ml-0.5" />
                 )}
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => void handleAdvanceTrack('next')}
                 className="min-w-[38px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer shrink-0"
                 aria-label="下一首"
               >
                 <SkipForward className="w-4 h-4" />
-              </button>
+              </motion.button>
               <button
                 type="button"
                 onClick={() => void handleToggleLoopMode()}
@@ -1185,67 +1378,13 @@ export const MusicPavilionDetail: React.FC = () => {
               </button>
             </div>
 
-            <div className="w-full sm:w-auto sm:flex-1 min-w-0 min-h-[36px] flex items-center gap-2">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-8 text-right">
-                {formatClock(displayedTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, Math.round(duration || 100))}
-                step={0.5}
-                disabled={!canControlProgress || !currentTrack}
-                value={Math.min(displayedTime, Math.max(1, duration || 100))}
-                onPointerDown={() => {
-                  if (canControlProgress && currentTrack) setScrubbing(true);
-                }}
-                onMouseDown={() => {
-                  if (canControlProgress && currentTrack) setScrubbing(true);
-                }}
-                onTouchStart={() => {
-                  if (canControlProgress && currentTrack) setScrubbing(true);
-                }}
-                onChange={(e) => {
-                  if (!canControlProgress || !currentTrack) return;
-                  const next = Number(e.target.value);
-                  scrubTimeRef.current = next;
-                  setScrubTime(next);
-                }}
-                onPointerUp={() => commitScrub()}
-                onMouseUp={() => commitScrub()}
-                onTouchEnd={() => commitScrub()}
-                onPointerCancel={cancelScrub}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === 'ArrowLeft' ||
-                    e.key === 'ArrowRight' ||
-                    e.key === 'ArrowUp' ||
-                    e.key === 'ArrowDown' ||
-                    e.key === 'Home' ||
-                    e.key === 'End' ||
-                    e.key === 'PageUp' ||
-                    e.key === 'PageDown'
-                  ) {
-                    commitScrub(Number((e.target as HTMLInputElement).value));
-                  }
-                }}
-                onBlur={cancelScrub}
-                title={
-                  canControlProgress
-                    ? '拖动统一进度条（松手后同步全房）'
-                    : `当前房间仅限${getPermissionModeLabel(roomState.progressControlMode)}拖动进度条`
-                }
-                aria-label={
-                  canControlProgress
-                    ? '统一播放进度'
-                    : `统一播放进度（仅限${getPermissionModeLabel(roomState.progressControlMode)}调整）`
-                }
-                className="flex-1 min-w-0 accent-violet-600 h-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              />
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-8">
-                {formatClock(duration)}
-              </span>
-            </div>
+            <PavilionProgressScrubber
+              canControlProgress={canControlProgress}
+              hasTrack={Boolean(currentTrack)}
+              progressControlMode={roomState.progressControlMode}
+              setScrubbing={setScrubbing}
+              onSeek={handleSeek}
+            />
           </div>
 
           {/* 双轨音量（窄屏单列宽敞易拖，横屏/大屏双列与单行自适应） */}
@@ -1272,7 +1411,13 @@ export const MusicPavilionDetail: React.FC = () => {
                 max={1}
                 step={0.01}
                 value={isLocalMuted ? 0 : effectiveVolume}
-                onChange={(e) => handlePersonalVolumeChange(Number(e.target.value))}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  handlePersonalVolumeChange(Number(e.target.value));
+                }}
                 className="flex-1 min-w-0 accent-indigo-600 h-1.5 cursor-pointer"
                 aria-label="我的音量"
               />
@@ -1303,7 +1448,17 @@ export const MusicPavilionDetail: React.FC = () => {
                 step={0.01}
                 disabled={!canControlUnifiedVolume}
                 value={roomState.unifiedVolume}
-                onChange={(e) => void handleUnifiedVolumeChange(Number(e.target.value))}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  handleUnifiedVolumeChange(Number(e.target.value));
+                }}
+                onPointerUp={flushUnifiedVolumeRpc}
+                onMouseUp={flushUnifiedVolumeRpc}
+                onTouchEnd={flushUnifiedVolumeRpc}
+                onBlur={flushUnifiedVolumeRpc}
                 className="flex-1 min-w-0 accent-cyan-600 h-1.5 cursor-pointer disabled:opacity-40"
                 aria-label="房间统一音量"
               />
@@ -1352,8 +1507,16 @@ export const MusicPavilionDetail: React.FC = () => {
 
           {/* 内容区 */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <AnimatePresence mode="wait">
           {bottomTab === 'chat' && (
-            <div className="flex-1 min-h-0 flex flex-col w-full">
+            <motion.div
+              key="music-tab-chat"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 min-h-0 flex flex-col w-full"
+            >
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-2.5 sm:px-5 py-3 space-y-2.5 w-full">
                 {messages.length === 0 ? (
                   <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center text-xs text-slate-400">
@@ -1502,11 +1665,18 @@ export const MusicPavilionDetail: React.FC = () => {
                   <Send className="w-4 h-4" />
                 </button>
               </form>
-            </div>
+            </motion.div>
           )}
 
           {bottomTab === 'queue' && (
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-3 sm:px-5 py-3 space-y-4">
+            <motion.div
+              key="music-tab-queue"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] px-3 sm:px-5 py-3 space-y-4"
+            >
               {/* 搜索与链接点歌 */}
               <div className="space-y-2.5">
                 <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-2">
@@ -1681,11 +1851,18 @@ export const MusicPavilionDetail: React.FC = () => {
                   })
                 )}
               </div>
-            </div>
+            </motion.div>
           )}
 
           {bottomTab === 'playlists' && (
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 space-y-4">
+            <motion.div
+              key="music-tab-playlists"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 space-y-4"
+            >
               <div className="space-y-2">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   仅保存于云端私有空间，不会展示或关联任何可见用户名与账号标识。
@@ -1793,11 +1970,18 @@ export const MusicPavilionDetail: React.FC = () => {
                   ))}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
 
           {bottomTab === 'members' && (
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 space-y-2">
+            <motion.div
+              key="music-tab-members"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: ROOM_TRANSITION_EASE }}
+              className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 space-y-2"
+            >
               {roomState.activePersonas.length === 0 ? (
                 <p className="text-xs text-slate-400 py-8 text-center">暂无在房角色</p>
               ) : (
@@ -1843,8 +2027,9 @@ export const MusicPavilionDetail: React.FC = () => {
                   );
                 })
               )}
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
           </div>
         </section>
       </div>
@@ -1862,15 +2047,26 @@ export const MusicPavilionDetail: React.FC = () => {
       />
 
       {/* 房主权限管理弹窗 */}
-      {isSettingsOpen && isCreator && (
-        <div
-          className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm"
-          onClick={() => setIsSettingsOpen(false)}
-        >
-          <div
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {isSettingsOpen && isCreator && (
+          <motion.div
+            key="music-settings-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
+            className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm"
+            onClick={() => setIsSettingsOpen(false)}
           >
+            <motion.div
+              key="music-settings-dialog"
+              initial={{ opacity: 0, y: 26, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 20, scale: 0.96 }}
+              transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h3 className="text-base font-bold">房主权限管理</h3>
               <button
@@ -1948,16 +2144,19 @@ export const MusicPavilionDetail: React.FC = () => {
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <MusicSearchModal
         isOpen={isMusicSearchOpen}
         onClose={() => setIsMusicSearchOpen(false)}
         onSelect={(item) => void handleSelectMusicFromModal(item)}
       />
-    </div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 };
 

@@ -1,8 +1,9 @@
 // client/src/contexts/ActiveRoomContext.tsx
 // 全局单账号单房会话管理：跨「乐音阁」与「星海语音房」互斥确认、缩小悬浮卡片状态、路由历史去回跳与销毁清理
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Disc3, Mic, AlertTriangle, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
@@ -11,6 +12,10 @@ import {
   getRoomRoute,
   type PavilionRoomType,
 } from '../utils/musicPavilionHelpers';
+import {
+  ROOM_TRANSITION_EASE,
+  type RoomTransitionIntent,
+} from '../utils/roomTransitionHelpers';
 import {
   clearRoomClosedPath,
   getMinimizedRoomPath,
@@ -49,8 +54,10 @@ interface SwitchConfirmState {
 
 interface ActiveRoomContextValue {
   activeRoom: ActiveRoomSession | null;
+  roomTransitionIntent: RoomTransitionIntent;
   registerActiveRoom: (
-    session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean }
+    session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean },
+    options?: { preserveMinimizedIfActive?: boolean }
   ) => void;
   updateActiveRoomMeta: (roomId: string, patch: Partial<ActiveRoomSession>) => void;
   registerLeaveHandler: (
@@ -82,6 +89,7 @@ const ActiveRoomContext = createContext<ActiveRoomContextValue | null>(null);
 export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const [activeRoom, setActiveRoom] = useState<ActiveRoomSession | null>(null);
+  const [roomTransitionIntent, setRoomTransitionIntent] = useState<RoomTransitionIntent>('idle');
   const [switchConfirm, setSwitchConfirm] = useState<SwitchConfirmState | null>(null);
   const [switching, setSwitching] = useState(false);
 
@@ -152,8 +160,19 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, []);
 
   const registerActiveRoom = useCallback(
-    (session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean }) => {
-      const isMinimized = session.isMinimized ?? false;
+    (
+      session: Omit<ActiveRoomSession, 'isMinimized'> & { isMinimized?: boolean },
+      options?: { preserveMinimizedIfActive?: boolean }
+    ) => {
+      const prevSameRoom =
+        activeRoomRef.current && activeRoomRef.current.roomId === session.roomId
+          ? activeRoomRef.current
+          : null;
+      const shouldPreserveMinimized = Boolean(
+        minimizingRoomIdRef.current === session.roomId ||
+          (options?.preserveMinimizedIfActive && prevSameRoom?.isMinimized)
+      );
+      const isMinimized = shouldPreserveMinimized ? true : (session.isMinimized ?? false);
       const roomRoute = getRoomRoute(session.type, session.roomId);
       clearRoomClosedPath(roomRoute);
       if (!isMinimized) {
@@ -220,6 +239,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const clearRoomForMemberLeave = useCallback(
     (roomId: string, roomType: PavilionRoomType) => {
+      setRoomTransitionIntent('leave');
       const roomRoute = getRoomRoute(roomType, roomId);
       removePathsFromHistory((p) => p === roomRoute);
       clearActiveRoom(roomId);
@@ -234,6 +254,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const notifyRoomClosed = useCallback(
     (roomId: string, roomType?: PavilionRoomType) => {
+      setRoomTransitionIntent('leave');
       const musicRoute = getRoomRoute('music_pavilion', roomId);
       const voiceRoute = getRoomRoute('voice_room', roomId);
 
@@ -272,8 +293,17 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // 注意：绝不在 setState updater 内调用 navigate，避免 React 渲染期跨组件 setState 警告
   const minimizeActiveRoom = useCallback(
     (fallbackPath?: string) => {
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      setRoomTransitionIntent('minimize');
       const current = activeRoomRef.current;
-      if (!current) return;
+      if (!current) {
+        if (fallbackPath) {
+          navigate(fallbackPath, { replace: true });
+        }
+        return;
+      }
       const roomRoute = getRoomRoute(current.type, current.roomId);
       const target = fallbackPath || getRoomLobbyRoute(current.type);
 
@@ -293,6 +323,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const expandActiveRoom = useCallback(() => {
     const current = activeRoomRef.current;
     if (!current) return;
+    setRoomTransitionIntent('expand');
     const roomRoute = getRoomRoute(current.type, current.roomId);
 
     minimizingRoomIdRef.current = null;
@@ -307,6 +338,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [navigate]);
 
   const leaveActiveRoom = useCallback(async (): Promise<boolean> => {
+    setRoomTransitionIntent('leave');
     const current = activeRoomRef.current;
     if (!current) return true;
     const handler = leaveHandlersRef.current.get(current.roomId);
@@ -353,6 +385,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const targetRoute = getRoomRoute(target.type, target.roomId);
       clearRoomClosedPath(targetRoute);
       if (current && current.roomId === target.roomId && current.type === target.type) {
+        setRoomTransitionIntent('expand');
         minimizingRoomIdRef.current = null;
         if (getMinimizedRoomPath() === targetRoute) {
           setMinimizedRoomPath(null);
@@ -360,6 +393,8 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const next: ActiveRoomSession = { ...current, isMinimized: false };
         activeRoomRef.current = next;
         setActiveRoom(next);
+      } else {
+        setRoomTransitionIntent('enter');
       }
       onProceed();
     },
@@ -390,6 +425,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         clearRoomForMemberLeave(oldRoom.roomId, oldRoom.type);
       }
       setSwitchConfirm(null);
+      setRoomTransitionIntent('enter');
       clearRoomClosedPath(getRoomRoute(targetRoom.type, targetRoom.roomId));
       onProceed();
     } finally {
@@ -438,35 +474,68 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, [clearActiveRoom, notifyRoomClosed]);
 
+  const contextValue = useMemo<ActiveRoomContextValue>(
+    () => ({
+      activeRoom,
+      roomTransitionIntent,
+      registerActiveRoom,
+      updateActiveRoomMeta,
+      registerLeaveHandler,
+      registerMuteHandler,
+      toggleActiveRoomMute,
+      isRoomMinimizing,
+      minimizeActiveRoom,
+      expandActiveRoom,
+      clearActiveRoom,
+      clearRoomForMemberLeave,
+      notifyRoomClosed,
+      leaveActiveRoom,
+      requestEnterRoom,
+    }),
+    [
+      activeRoom,
+      clearActiveRoom,
+      clearRoomForMemberLeave,
+      expandActiveRoom,
+      isRoomMinimizing,
+      leaveActiveRoom,
+      minimizeActiveRoom,
+      notifyRoomClosed,
+      registerActiveRoom,
+      registerLeaveHandler,
+      registerMuteHandler,
+      requestEnterRoom,
+      roomTransitionIntent,
+      toggleActiveRoomMute,
+      updateActiveRoomMeta,
+    ]
+  );
+
   return (
-    <ActiveRoomContext.Provider
-      value={{
-        activeRoom,
-        registerActiveRoom,
-        updateActiveRoomMeta,
-        registerLeaveHandler,
-        registerMuteHandler,
-        toggleActiveRoomMute,
-        isRoomMinimizing,
-        minimizeActiveRoom,
-        expandActiveRoom,
-        clearActiveRoom,
-        clearRoomForMemberLeave,
-        notifyRoomClosed,
-        leaveActiveRoom,
-        requestEnterRoom,
-      }}
-    >
+    <ActiveRoomContext.Provider value={contextValue}>
       {children}
 
       {/* 单账号单房切换确认弹窗 */}
-      {switchConfirm && (
-        <div
-          data-unified-ui="true"
-          className="fixed inset-0 z-[12000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm"
-        >
-          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+      <AnimatePresence>
+        {switchConfirm && (
+          <motion.div
+            key="active-room-switch-backdrop"
+            data-unified-ui="true"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
+            className="fixed inset-0 z-[12000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm"
+          >
+            <motion.div
+              key="active-room-switch-dialog"
+              initial={{ opacity: 0, y: 24, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 18, scale: 0.96 }}
+              transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -534,9 +603,10 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </ActiveRoomContext.Provider>
   );
 };

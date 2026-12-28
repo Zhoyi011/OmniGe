@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUpRight, Disc3, Mic, MicOff, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import { useMusicPavilionPlayback } from '../../contexts/MusicPavilionPlaybackContext';
@@ -16,6 +17,11 @@ import {
   type FloatingCardPos,
   type FloatingCardViewport,
 } from '../../utils/musicPavilionHelpers';
+import {
+  buildMinimizedCardMotion,
+  ROOM_CARD_SPRING,
+  ROOM_TRANSITION_EASE,
+} from '../../utils/roomTransitionHelpers';
 
 const STORAGE_KEY_ROOM_FLOAT_POS = 'omnige_minimized_room_pos_v2';
 const DEFAULT_BOTTOM_OFFSET = 88;
@@ -120,13 +126,6 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
     };
   }, [reclampPosition]);
 
-  // 每次重新展示或切页时重新校正坐标，确保不会被越界裁切
-  useEffect(() => {
-    if (activeRoom?.isMinimized) {
-      reclampPosition(false);
-    }
-  }, [activeRoom?.isMinimized, activeRoom?.roomId, location.pathname, reclampPosition]);
-
   const roomRoute = activeRoom ? getRoomRoute(activeRoom.type, activeRoom.roomId) : '';
   const visible = shouldShowMinimizedRoomCard({
     hasRoom: Boolean(activeRoom),
@@ -136,34 +135,40 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
     roomRoute,
   });
 
-  if (!activeRoom || !visible || isKeyboardOpen) {
-    return null;
-  }
+  // 每次重新展示或切页时重新校正坐标，确保不会被越界裁切
+  useEffect(() => {
+    if (visible && !isKeyboardOpen) {
+      reclampPosition(false);
+    }
+  }, [visible, isKeyboardOpen, activeRoom?.roomId, location.pathname, reclampPosition]);
 
-  const isMusicPavilion = activeRoom.type === 'music_pavilion';
-  const hasTrack = Boolean(activeRoom.trackTitle);
+  const showCard = Boolean(activeRoom && visible && !isKeyboardOpen);
+  const cardMotion = buildMinimizedCardMotion(isDragging);
+
+  const isMusicPavilion = activeRoom?.type === 'music_pavilion';
+  const hasTrack = Boolean(activeRoom?.trackTitle);
   const progressPct =
-    typeof activeRoom.progressPct === 'number' && Number.isFinite(activeRoom.progressPct)
+    typeof activeRoom?.progressPct === 'number' && Number.isFinite(activeRoom.progressPct)
       ? Math.min(100, Math.max(0, activeRoom.progressPct))
       : 0;
 
-  const displayTitle = hasTrack ? activeRoom.trackTitle! : activeRoom.roomName;
+  const displayTitle = hasTrack ? activeRoom!.trackTitle! : activeRoom?.roomName || '';
   const countLabel =
-    typeof activeRoom.onlineCount === 'number' && activeRoom.onlineCount > 0
+    typeof activeRoom?.onlineCount === 'number' && activeRoom.onlineCount > 0
       ? `${activeRoom.onlineCount}人在线`
-      : typeof activeRoom.personaCount === 'number' && activeRoom.personaCount > 0
+      : typeof activeRoom?.personaCount === 'number' && activeRoom.personaCount > 0
         ? `${activeRoom.personaCount}角色`
         : '';
 
-  const voiceStatusLabel = activeRoom.isOnSeat
+  const voiceStatusLabel = activeRoom?.isOnSeat
     ? activeRoom.isMuted
       ? '麦上静音'
       : '连麦发言中'
     : '后台收听中';
 
   const displayMeta = hasTrack
-    ? [activeRoom.roomName, activeRoom.trackArtist].filter(Boolean).join(' · ')
-    : activeRoom.subtitle ||
+    ? [activeRoom?.roomName, activeRoom?.trackArtist].filter(Boolean).join(' · ')
+    : activeRoom?.subtitle ||
       (isMusicPavilion ? '乐音阁 · 等待点歌' : `星海语音房 · ${voiceStatusLabel}`);
 
   const finishDrag = (el: HTMLDivElement, pointerId: number, cancelled: boolean) => {
@@ -250,25 +255,38 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
   };
 
   return (
-    <div
-      ref={cardRef}
-      data-unified-ui="true"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerCancel}
-      className={`fixed z-[8600] w-[min(324px,calc(100vw-24px))] rounded-2xl overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border shadow-xl select-none touch-none cursor-grab active:cursor-grabbing ${
-        isDragging ? 'transition-shadow scale-[1.01]' : 'transition-[right,bottom,box-shadow] duration-200 ease-out'
-      } ${
-        isMusicPavilion
-          ? 'border-indigo-200/80 dark:border-indigo-700/60 shadow-indigo-950/15'
-          : 'border-sky-200/80 dark:border-sky-700/60 shadow-sky-950/15'
-      }`}
-      style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
-      role="region"
-      aria-label={isMusicPavilion ? '已缩小的乐音阁房间' : '已缩小的星海语音房'}
-    >
-      <div className="px-2.5 py-2 flex items-center gap-2.5">
+    <AnimatePresence>
+      {showCard && activeRoom && (
+        <motion.div
+          key={`minimized-room-card-${activeRoom.type}-${activeRoom.roomId}`}
+          ref={cardRef}
+          data-unified-ui="true"
+          initial={cardMotion.initial}
+          animate={cardMotion.animate}
+          exit={cardMotion.exit}
+          transition={{
+            opacity: { duration: 0.18, ease: ROOM_TRANSITION_EASE },
+            y: ROOM_CARD_SPRING,
+            scale: ROOM_CARD_SPRING,
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          className={`fixed z-[8600] w-[min(324px,calc(100vw-24px))] origin-bottom-right rounded-2xl overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border shadow-xl select-none touch-none cursor-grab active:cursor-grabbing ${
+            isDragging
+              ? 'transition-shadow shadow-2xl'
+              : 'transition-[right,bottom,box-shadow] duration-200 ease-out'
+          } ${
+            isMusicPavilion
+              ? 'border-indigo-200/80 dark:border-indigo-700/60 shadow-indigo-950/15'
+              : 'border-sky-200/80 dark:border-sky-700/60 shadow-sky-950/15'
+          }`}
+          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
+          role="region"
+          aria-label={isMusicPavilion ? '已缩小的乐音阁房间' : '已缩小的星海语音房'}
+        >
+          <div className="px-2.5 py-2 flex items-center gap-2.5">
         <div
           className={`relative w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center text-white shadow-sm ${
             isMusicPavilion
@@ -316,8 +334,9 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
 
         <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
           {isMusicPavilion && hasTrack && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.92 }}
               onClick={(e) => {
                 e.stopPropagation();
                 void togglePlayFromCard();
@@ -331,12 +350,13 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
               ) : (
                 <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
               )}
-            </button>
+            </motion.button>
           )}
 
           {!isMusicPavilion && activeRoom.canToggleMute && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.92 }}
               onClick={(e) => {
                 e.stopPropagation();
                 void toggleActiveRoomMute();
@@ -376,11 +396,12 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
               ) : (
                 <Volume2 className="w-3.5 h-3.5" />
               )}
-            </button>
+            </motion.button>
           )}
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.94 }}
             onClick={(e) => {
               e.stopPropagation();
               expandActiveRoom();
@@ -395,10 +416,11 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
           >
             <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
             <span>回房</span>
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.92 }}
             disabled={leaving}
             onClick={(e) => void handleLeave(e)}
             className="min-w-[34px] min-h-[38px] rounded-xl text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-50 flex items-center justify-center transition cursor-pointer"
@@ -406,7 +428,7 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
             aria-label={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
           >
             <X className="w-4 h-4" />
-          </button>
+          </motion.button>
         </div>
       </div>
 
@@ -420,7 +442,9 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
           }}
         />
       </div>
-    </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };
 

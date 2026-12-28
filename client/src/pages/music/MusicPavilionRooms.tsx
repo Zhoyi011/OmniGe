@@ -3,6 +3,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ChevronRight,
   Disc3,
@@ -26,6 +27,8 @@ import {
 } from '../../services/musicPavilionService';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { filterRoomsExcludingIds, type RoomPermissionMode } from '../../utils/musicPavilionHelpers';
+import { createCardMountMotionProps } from '../../utils/cardMotion';
+import { ROOM_TRANSITION_EASE } from '../../utils/roomTransitionHelpers';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
@@ -362,14 +365,23 @@ export const MusicPavilionRooms: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredRooms.map((room) => {
+            {filteredRooms.map((room, idx) => {
               const currentTrack =
                 room.state.currentIndex >= 0
                   ? room.state.queue[room.state.currentIndex]
                   : null;
               return (
-                <div
+                <motion.div
                   key={room._id}
+                  {...createCardMountMotionProps({
+                    index: idx,
+                    step: 0.04,
+                    maxDelay: 0.2,
+                    duration: 0.26,
+                    y: 12,
+                    scale: 0.975,
+                  })}
+                  whileTap={{ scale: 0.985 }}
                   onClick={() => handleEnterRoom(room)}
                   className="group rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-600 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-sm hover:shadow-md transition cursor-pointer"
                 >
@@ -417,16 +429,31 @@ export const MusicPavilionRooms: React.FC = () => {
                       <ChevronRight className="w-4 h-4" />
                     </span>
                   </div>
-                </div>
+                </motion.div>
               );
             })}
           </div>
         )}
       </main>
 
-      {isCreateOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm overscroll-contain touch-none">
-          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom,0px)] touch-auto">
+      <AnimatePresence>
+        {isCreateOpen && (
+          <motion.div
+            key="music-create-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm overscroll-contain touch-none"
+          >
+            <motion.div
+              key="music-create-dialog"
+              initial={{ opacity: 0, y: 26, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 20, scale: 0.96 }}
+              transition={{ duration: 0.22, ease: ROOM_TRANSITION_EASE }}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom,0px)] touch-auto"
+            >
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 创建乐音阁房间
@@ -565,9 +592,10 @@ export const MusicPavilionRooms: React.FC = () => {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
