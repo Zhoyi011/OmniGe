@@ -15,7 +15,19 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { supabase } from '../../lib/supabase';
+import {
+  resendSignupVerificationOtp,
+  supabase,
+  verifySignupEmailOtp,
+} from '../../lib/supabase';
+import {
+  DEFAULT_OTP_RESEND_COOLDOWN_SECONDS,
+  classifyEmailOtpError,
+  extractRateLimitCooldownSeconds,
+  isEmailNotConfirmedError,
+  normalizeEmailOtpToken,
+  validateEmailOtpInput,
+} from '../../utils/emailVerificationHelpers';
 import { useI18n } from '../../i18n/i18nContextShared';
 import { useAppData } from '../../contexts/appDataContextShared';
 import { useLogout } from '../../contexts/logoutContextShared';
@@ -53,7 +65,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
 }) => {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { isAuthenticated, userInfo } = useAppData();
+  const { isAuthenticated, userInfo, refreshUserInfo } = useAppData();
   const { logoutWithTransition } = useLogout();
 
   const [showAdminLogin, setShowAdminLogin] = useState(false);
@@ -63,6 +75,11 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
+  const [adminOtpMode, setAdminOtpMode] = useState(false);
+  const [adminOtpCode, setAdminOtpCode] = useState('');
+  const [adminOtpCooldown, setAdminOtpCooldown] = useState(0);
+  const [sendingAdminOtp, setSendingAdminOtp] = useState(false);
+  const [verifyingAdminOtp, setVerifyingAdminOtp] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const formattedEndTime = format24HourDateTime(endTime);
@@ -86,6 +103,14 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
     return () => window.clearInterval(timer);
   }, [endTime]);
 
+  useEffect(() => {
+    if (adminOtpCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setAdminOtpCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [adminOtpCooldown]);
+
   const handleGoLanding = () => {
     navigate('/?portal=1', { replace: false });
   };
@@ -101,33 +126,69 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
     e.preventDefault();
     const trimmed = passcode.trim();
     if (!trimmed) {
-      toast.error('请输入 24h 维护通行密码');
+      toast.error(t('maintenance.passcodeRequired'));
       return;
     }
     setVerifyingPasscode(true);
     try {
       const res = await verifyMaintenancePasscode(trimmed);
       if (!res.valid) {
-        toast.error(res.errorMessage || '通行密码无效，请核对后重试');
+        toast.error(res.errorMessage || t('maintenance.passcodeInvalid'));
         return;
       }
       writeMaintenanceBypassFlag(24 * 60 * 60 * 1000);
-      toast.success('通行密码验证通过，已解锁 24 小时白名单访问权限');
+      toast.success(t('maintenance.passcodeSuccess'));
       setShowAdminLogin(false);
       setPasscode('');
       window.dispatchEvent(new CustomEvent('maintenanceToggled'));
       onAdminLoginSuccess?.();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '验证失败，请稍后重试');
+      toast.error(err instanceof Error ? err.message : t('maintenance.verifyFailed'));
     } finally {
       setVerifyingPasscode(false);
     }
   };
 
+  const verifyAdminRoleAndEnter = async (userId: string) => {
+    const [{ data: profile, error: profileError }, latestConfig] = await Promise.all([
+      supabase.from('profiles').select('role').eq('id', userId).maybeSingle(),
+      fetchMaintenanceConfig(),
+    ]);
+
+    if (profileError) {
+      throw new Error(
+        t('maintenance.roleCheckFailed', {
+          reason: profileError.message || t('maintenance.verifyFailed'),
+        })
+      );
+    }
+
+    const role = normalizeMaintenanceRole(profile?.role, true);
+    const isAlwaysExempt = role === 'owner' || role === 'super_admin';
+    const isAllowedAdmin = role === 'admin' && latestConfig.allow_admin_during_maintenance;
+
+    if (!isAlwaysExempt && !isAllowedAdmin) {
+      await supabase.auth.signOut().catch(() => {});
+      if (role === 'admin') {
+        throw new Error(t('maintenance.adminDisabledError'));
+      }
+      throw new Error(t('maintenance.userBlockedError'));
+    }
+
+    await refreshUserInfo();
+    toast.success(t('maintenance.adminVerified'));
+    setShowAdminLogin(false);
+    setAdminOtpMode(false);
+    setAdminOtpCode('');
+    setAdminPassword('');
+    window.dispatchEvent(new CustomEvent('maintenanceToggled'));
+    onAdminLoginSuccess?.();
+  };
+
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminEmail.trim() || !adminPassword.trim()) {
-      toast.error('请输入管理员邮箱和密码');
+      toast.error(t('maintenance.adminCredentialsRequired'));
       return;
     }
 
@@ -138,35 +199,85 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
         password: adminPassword,
       });
       if (error || !data.user) {
-        throw new Error(error?.message || '登录失败');
-      }
-
-      const [{ data: profile }, latestConfig] = await Promise.all([
-        supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle(),
-        fetchMaintenanceConfig(),
-      ]);
-
-      const role = normalizeMaintenanceRole(profile?.role, true);
-      const isAlwaysExempt = role === 'owner' || role === 'super_admin';
-      const isAllowedAdmin = role === 'admin' && latestConfig.allow_admin_during_maintenance;
-
-      if (!isAlwaysExempt && !isAllowedAdmin) {
-        await supabase.auth.signOut().catch(() => {});
-        if (role === 'admin') {
-          throw new Error('当前维护期间未开启「允许 Admin 访问」，请使用 24h 通行密码或联系站长');
+        if (error && isEmailNotConfirmedError(error)) {
+          setAdminOtpMode(true);
+          setAdminOtpCode('');
+          toast.error(t('maintenance.emailNotConfirmedError'));
+          return;
         }
-        throw new Error('维护期间暂停普通账号登录，仅限站长、超级管理员及授权通行人员进入');
+        throw new Error(error?.message || t('maintenance.loginFailed'));
       }
 
-      toast.success('管理员身份验证通过');
-      setShowAdminLogin(false);
-      setAdminPassword('');
-      window.dispatchEvent(new CustomEvent('maintenanceToggled'));
-      onAdminLoginSuccess?.();
+      await verifyAdminRoleAndEnter(data.user.id);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '管理员验证失败');
+      toast.error(err instanceof Error ? err.message : t('maintenance.adminVerifyFailed'));
     } finally {
       setLoggingIn(false);
+    }
+  };
+
+  const handleSendAdminOtp = async () => {
+    if (sendingAdminOtp || verifyingAdminOtp || adminOtpCooldown > 0) return;
+    const targetEmail = adminEmail.trim().toLowerCase();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      toast.error(t('auth.verifyOtpEmailRequired'));
+      return;
+    }
+    setSendingAdminOtp(true);
+    try {
+      await resendSignupVerificationOtp(targetEmail);
+      setAdminOtpCooldown(DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
+      toast.success(t('auth.verifyOtpSentToast'));
+    } catch (err: unknown) {
+      const category = classifyEmailOtpError(err);
+      if (category === 'rate_limited') {
+        const seconds = extractRateLimitCooldownSeconds(err, DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
+        setAdminOtpCooldown((prev) => Math.max(prev, seconds));
+        toast.error(t('auth.verifyOtpRateLimitError', { seconds }));
+      } else {
+        toast.error(err instanceof Error ? err.message : t('auth.verifyOtpInvalidError'));
+      }
+    } finally {
+      setSendingAdminOtp(false);
+    }
+  };
+
+  const handleVerifyAdminOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingAdminOtp || sendingAdminOtp) return;
+
+    const validation = validateEmailOtpInput({ email: adminEmail, token: adminOtpCode });
+    if (!validation.valid) {
+      if (validation.reason === 'empty_email' || validation.reason === 'invalid_email') {
+        toast.error(t('auth.verifyOtpEmailRequired'));
+      } else {
+        toast.error(t('auth.verifyOtpCodeRequired'));
+      }
+      return;
+    }
+
+    setVerifyingAdminOtp(true);
+    try {
+      const data = await verifySignupEmailOtp(
+        validation.normalizedEmail,
+        validation.normalizedToken
+      );
+      if (!data.user?.id) {
+        throw new Error(t('maintenance.loginFailed'));
+      }
+      await verifyAdminRoleAndEnter(data.user.id);
+    } catch (err: unknown) {
+      const category = classifyEmailOtpError(err);
+      if (category === 'invalid_or_expired') {
+        toast.error(t('auth.verifyOtpInvalidError'));
+      } else if (category === 'rate_limited') {
+        const seconds = extractRateLimitCooldownSeconds(err, DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
+        toast.error(t('auth.verifyOtpRateLimitError', { seconds }));
+      } else {
+        toast.error(err instanceof Error ? err.message : t('maintenance.adminVerifyFailed'));
+      }
+    } finally {
+      setVerifyingAdminOtp(false);
     }
   };
 
@@ -200,7 +311,9 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center shadow-md shrink-0">
             <Wrench className="w-4 h-4 text-white" />
           </div>
-          <span className="text-sm font-bold tracking-tight truncate">万物阁 OmniGe</span>
+          <span className="text-sm font-bold tracking-tight truncate">
+            {t('maintenance.brandName')}
+          </span>
         </button>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -209,10 +322,10 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
               type="button"
               onClick={() => void logoutWithTransition()}
               className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-slate-300 hover:text-white transition cursor-pointer"
-              title="退出当前账号"
+              title={t('maintenance.logoutTitle')}
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">退出</span>
+              <span className="hidden sm:inline">{t('maintenance.logoutLabel')}</span>
             </button>
           )}
           <button
@@ -250,7 +363,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
             {blockReason === 'admin_disallowed' && (
               <div className="inline-flex items-start gap-2 text-left px-3.5 py-2.5 rounded-2xl bg-amber-500/15 border border-amber-400/30 text-amber-200 text-xs leading-relaxed">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
-                <span>当前维护窗口未开启「允许 Admin 访问」，待站长恢复服务或放行权限后将自动进入。</span>
+                <span>{t('maintenance.adminDisallowedNotice')}</span>
               </div>
             )}
           </div>
@@ -294,7 +407,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
               ) : (
                 formattedEndTime && (
                   <p className="text-xs text-sky-300/90">
-                    已接近预计恢复时间，服务恢复后本页面将自动进入。
+                    {t('maintenance.nearEndHint')}
                   </p>
                 )
               )}
@@ -324,7 +437,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                 </div>
               </div>
               <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-white/15 group-hover:bg-white/25 transition shrink-0 whitespace-nowrap">
-                加入
+                {t('maintenance.joinLabel')}
               </span>
             </a>
 
@@ -334,12 +447,12 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
               className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-semibold text-white inline-flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <Home className="w-4 h-4 shrink-0" />
-              <span>返回首页（Landing Page）</span>
+              <span>{t('maintenance.backLanding')}</span>
             </button>
           </div>
 
           <p className="text-xs text-slate-400 leading-relaxed pt-1">
-            维护期间登录、注册及社区功能暂停使用；维护结束后本页面将实时自动恢复。
+            {t('maintenance.footerHint')}
           </p>
         </motion.div>
       </main>
@@ -358,7 +471,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                 type="button"
                 onClick={() => setShowAdminLogin(false)}
                 className="absolute top-4 right-4 w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
-                aria-label="关闭弹窗"
+                aria-label={t('maintenance.closeModal')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -383,7 +496,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  24h 通行密码
+                  {t('maintenance.tabPasscode')}
                 </button>
                 <button
                   type="button"
@@ -394,7 +507,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  管理员账号登录
+                  {t('maintenance.tabAccount')}
                 </button>
               </div>
 
@@ -402,18 +515,18 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                 <form onSubmit={(e) => void handlePasscodeSubmit(e)} className="space-y-4">
                   <div>
                     <label className="block text-xs text-slate-300 font-medium mb-1.5">
-                      24 小时维护通行密码
+                      {t('maintenance.passcodeLabel')}
                     </label>
                     <input
                       type="password"
                       value={passcode}
                       onChange={(e) => setPasscode(e.target.value)}
-                      placeholder="请输入 24h 通行密码"
+                      placeholder={t('maintenance.passcodePlaceholder')}
                       className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-sky-400 transition"
                       autoFocus
                     />
                     <p className="text-[11px] text-emerald-300/85 mt-1.5 leading-relaxed">
-                      仅限受控白名单使用，验证通过后可在当前设备通行 24 小时。
+                      {t('maintenance.passcodeHint')}
                     </p>
                   </div>
                   <button
@@ -421,33 +534,97 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                     disabled={verifyingPasscode}
                     className="w-full min-h-[44px] py-2.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-sky-500/20 transition disabled:opacity-50 cursor-pointer"
                   >
-                    {verifyingPasscode ? '正在校验...' : '验证通行密码'}
+                    {verifyingPasscode
+                      ? t('maintenance.passcodeVerifying')
+                      : t('maintenance.passcodeSubmit')}
+                  </button>
+                </form>
+              ) : adminOtpMode ? (
+                <form onSubmit={(e) => void handleVerifyAdminOtp(e)} className="space-y-4">
+                  <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-200 text-xs leading-relaxed">
+                    <p className="font-semibold">{t('maintenance.otpNoticeTitle')}</p>
+                    <p className="text-amber-100/85 mt-0.5">
+                      {t('maintenance.emailNotConfirmedError')}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 font-medium mb-1.5">
+                      {t('maintenance.adminEmailLabel')}
+                    </label>
+                    <input
+                      type="email"
+                      value={adminEmail}
+                      onChange={(e) => setAdminEmail(e.target.value)}
+                      placeholder={t('maintenance.adminEmailPlaceholder')}
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-base sm:text-sm focus:outline-none focus:border-sky-400 transition"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 font-medium mb-1.5">
+                      {t('auth.verifyOtpCodeLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={adminOtpCode}
+                      onChange={(e) => setAdminOtpCode(normalizeEmailOtpToken(e.target.value))}
+                      placeholder={t('maintenance.otpCodePlaceholder')}
+                      maxLength={12}
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-base sm:text-sm tracking-widest font-mono placeholder:tracking-normal placeholder:font-sans focus:outline-none focus:border-sky-400 transition"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={verifyingAdminOtp || sendingAdminOtp}
+                    className="w-full min-h-[44px] py-2.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-sky-500/20 transition disabled:opacity-50 cursor-pointer"
+                  >
+                    {verifyingAdminOtp ? t('auth.verifyOtpVerifying') : t('maintenance.otpVerifyAndEnter')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendAdminOtp()}
+                    disabled={sendingAdminOtp || verifyingAdminOtp || adminOtpCooldown > 0}
+                    className="w-full min-h-[44px] py-2.5 bg-white/10 hover:bg-white/15 border border-white/15 font-medium rounded-xl text-slate-200 text-xs transition disabled:opacity-50 cursor-pointer"
+                  >
+                    {sendingAdminOtp
+                      ? t('auth.verifyOtpSending')
+                      : adminOtpCooldown > 0
+                        ? t('maintenance.otpResendCooldown', { seconds: adminOtpCooldown })
+                        : t('maintenance.otpResendBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdminOtpMode(false)}
+                    className="w-full min-h-[44px] text-xs text-sky-300 hover:text-sky-200 font-medium py-1.5 transition cursor-pointer"
+                  >
+                    {t('maintenance.otpBackAccount')}
                   </button>
                 </form>
               ) : (
                 <form onSubmit={(e) => void handleAdminLogin(e)} className="space-y-4">
                   <div>
                     <label className="block text-xs text-slate-300 font-medium mb-1.5">
-                      管理员邮箱
+                      {t('maintenance.adminEmailLabel')}
                     </label>
                     <input
                       type="email"
                       value={adminEmail}
                       onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="请输入站长或管理员邮箱"
-                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-sky-400 transition"
+                      placeholder={t('maintenance.adminEmailPlaceholder')}
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-base sm:text-sm focus:outline-none focus:border-sky-400 transition"
                     />
                   </div>
                   <div>
                     <label className="block text-xs text-slate-300 font-medium mb-1.5">
-                      登录密码
+                      {t('maintenance.adminPasswordLabel')}
                     </label>
                     <input
                       type="password"
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="请输入密码"
-                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-sky-400 transition"
+                      placeholder={t('maintenance.adminPasswordPlaceholder')}
+                      className="w-full px-4 py-3 bg-white/5 border border-white/15 rounded-xl text-white placeholder-slate-500 text-base sm:text-sm focus:outline-none focus:border-sky-400 transition"
                     />
                   </div>
                   <button
@@ -455,7 +632,7 @@ const MaintenancePage: React.FC<MaintenancePageProps> = ({
                     disabled={loggingIn}
                     className="w-full min-h-[44px] py-2.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 font-semibold rounded-xl text-white text-sm shadow-lg shadow-sky-500/20 transition disabled:opacity-50 cursor-pointer"
                   >
-                    {loggingIn ? '验证中...' : '登录并进入后台'}
+                    {loggingIn ? t('maintenance.loggingIn') : t('maintenance.loginAndEnter')}
                   </button>
                 </form>
               )}

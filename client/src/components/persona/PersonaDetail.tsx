@@ -87,7 +87,8 @@ const PersonaDetail = () => {
   const [switchingPersona, setSwitchingPersona] = useState(false);
   const switchPanelRef = useRef<HTMLDivElement>(null);
   const { language } = useI18n();
-  const { userInfo, personas: appPersonas, currentPersona, switchPersona } = useAppData();
+  const { userInfo, personas: appPersonas, currentPersona, switchPersona, refreshPersonas } =
+    useAppData();
   const {
     friends,
     requests,
@@ -620,7 +621,16 @@ const PersonaDetail = () => {
     );
   }
 
-  const frameName = getFrameNameFromUrl(persona.equipped?.avatarFrame || persona.equipped?.avatarFrameUrl);
+  const fallbackFrameStr = getFrameNameFromUrl(
+    persona.equipped?.avatarFrame || persona.equipped?.avatarFrameUrl || persona.avatarFrame
+  );
+  const frameName =
+    persona.equipped?.avatarFrameId || fallbackFrameStr
+      ? {
+          id: persona.equipped?.avatarFrameId || undefined,
+          imageUrl: fallbackFrameStr || undefined,
+        }
+      : null;
   const ocTagText = language === 'en-US' ? 'OC' : language === 'zh-TW' ? '原創' : '原创';
   const styleCfg = persona.speechStyleConfig || {};
   const hasStyleContent = Boolean(
@@ -907,7 +917,14 @@ const PersonaDetail = () => {
       <div className="p-4 max-w-4xl mx-auto">
         {activeTab === 'info' && (
           <div className="space-y-4">
-            <PersonaEquipments persona={persona} isOwner={isCurrentUserPersona} onUpdate={loadPersona} />
+            <PersonaEquipments
+              persona={persona}
+              isOwner={isCurrentUserPersona}
+              onUpdate={() => {
+                void loadPersona();
+                void refreshPersonas();
+              }}
+            />
 
             {/* 关于我 / 背景设定 */}
             <div className="bg-white dark:bg-slate-800 rounded-2xl shadow p-5 border border-slate-100 dark:border-slate-700/60">

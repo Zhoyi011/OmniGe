@@ -22,6 +22,8 @@ import { copyTextWithPermission } from '../../utils/clipboard';
 import { applyRoomWordFilter } from '../../utils/bannedWordFilter';
 import { getStableMessageRenderKey } from '../../utils/optimisticMessageHelpers';
 import { formatPersonaNameWithNumber } from '../../utils/personaNumber';
+import type { MentionPersonaCandidate, MentionSegment } from '../../utils/mentionHelper';
+import type { RoomAiMember } from '../../services/groupAiService';
 import {
   DEFAULT_OVERSCAN_PX,
   MAX_MEASURED_HEIGHT_ENTRIES,
@@ -129,6 +131,8 @@ export interface MessageListProps {
   onOpenPat?: (target: PatTarget) => void;
   onJumpToMessage?: (messageId: string) => void;
   isPrependingRef?: React.RefObject<boolean>;
+  roomMemberPersonas?: MentionPersonaCandidate[];
+  roomAiMembers?: RoomAiMember[];
 }
 
 interface MessageListRowProps {
@@ -159,6 +163,8 @@ interface MessageListRowProps {
   onOpenPat?: (target: PatTarget) => void;
   onJumpToMessage?: (messageId: string) => void;
   observeRowElement: (el: HTMLDivElement | null, rowKey: string, index: number) => void;
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
 }
 
 const MessageListRowBase: React.FC<MessageListRowProps> = ({
@@ -186,6 +192,8 @@ const MessageListRowBase: React.FC<MessageListRowProps> = ({
   onOpenPat,
   onJumpToMessage,
   observeRowElement,
+  mentionCandidates,
+  onMentionClick,
 }) => {
   const rowRef = useRef<HTMLDivElement | null>(null);
 
@@ -514,6 +522,8 @@ const MessageListRowBase: React.FC<MessageListRowProps> = ({
         onJumpToMessage={onJumpToMessage}
         shouldAnimate={shouldAnimate}
         preferLazyImage={preferLazyImage}
+        mentionCandidates={mentionCandidates}
+        onMentionClick={onMentionClick}
       />
     );
   };
@@ -596,6 +606,8 @@ const MessageListInner = forwardRef<MessageListHandle, MessageListProps>(
       onOpenPat,
       onJumpToMessage,
       isPrependingRef,
+      roomMemberPersonas,
+      roomAiMembers,
     },
     ref
   ) => {
@@ -604,6 +616,111 @@ const MessageListInner = forwardRef<MessageListHandle, MessageListProps>(
     const lastSeenMs = useMemo(
       () => (lastSeenAt ? getMessageTimestampMs(lastSeenAt) : 0),
       [lastSeenAt]
+    );
+
+    // 使用原始字符串签名避免每次新消息到达都改变 mentionCandidates 引用，保护 React.memo 列表性能
+    const senderSignature = useMemo(() => {
+      const seen = new Map<string, string>();
+      for (const m of safeMessages) {
+        const p = typeof m.personaId === 'object' && m.personaId ? m.personaId : null;
+        if (!p?._id) continue;
+        const isAi = Boolean(
+          m.aiPersonaId || m.metadata?.isAiReply || p.isAi || p.category === 'ai'
+        );
+        const formatted = formatPersonaNameWithNumber({
+          name: p.name,
+          displayName: p.displayName,
+          category: isAi ? 'ai' : p.category,
+          roleMode: p.roleMode,
+          aiOrigin: p.aiOrigin,
+          isAi,
+          instanceNumber: p.instanceNumber,
+          sameNameNumber: p.sameNameNumber,
+        });
+        seen.set(
+          p._id,
+          [
+            p._id,
+            formatted,
+            p.displayName || p.name || '',
+            isAi ? 'ai' : p.category || '',
+            p.roleMode || '',
+            p.aiOrigin || '',
+            p.instanceNumber ?? p.sameNameNumber ?? '',
+            isAi ? '1' : '0',
+          ].join('\x1f')
+        );
+      }
+      return Array.from(seen.values()).sort().join('\x1e');
+    }, [safeMessages]);
+
+    const mentionCandidates = useMemo<MentionPersonaCandidate[]>(() => {
+      const list: MentionPersonaCandidate[] = [];
+      if (Array.isArray(roomAiMembers)) {
+        for (const m of roomAiMembers) {
+          const ai = m.aiPersona;
+          const formatted = formatPersonaNameWithNumber({
+            name: ai.name,
+            category: 'ai',
+            aiOrigin: ai.aiOrigin,
+            isAi: true,
+            instanceNumber: ai.instanceNumber,
+          });
+          list.push({
+            personaId: ai._id,
+            linkedPersonaId: ai.linkedPersonaId || null,
+            name: formatted,
+            displayName: ai.name,
+            isAi: true,
+            category: 'ai',
+            aiOrigin: ai.aiOrigin ?? null,
+            instanceNumber: ai.instanceNumber ?? null,
+          });
+        }
+      }
+      if (Array.isArray(roomMemberPersonas)) {
+        list.push(...roomMemberPersonas);
+      }
+      if (selectedPersona?._id) {
+        list.push({
+          personaId: selectedPersona._id,
+          userId: selectedPersona.userId,
+          name: formatPersonaNameWithNumber(selectedPersona),
+          displayName: selectedPersona.displayName || selectedPersona.name,
+          isAi: Boolean(selectedPersona.category === 'ai'),
+          category: selectedPersona.category,
+          roleMode: selectedPersona.roleMode,
+          aiOrigin: selectedPersona.aiOrigin ?? null,
+          instanceNumber: selectedPersona.instanceNumber ?? selectedPersona.sameNameNumber ?? null,
+        });
+      }
+      if (senderSignature) {
+        for (const row of senderSignature.split('\x1e')) {
+          const [id, formatted, rawName, category, roleMode, aiOrigin, numRaw, aiFlag] =
+            row.split('\x1f');
+          if (!id) continue;
+          const isAi = aiFlag === '1';
+          list.push({
+            personaId: id,
+            name: formatted || rawName,
+            displayName: rawName || formatted,
+            isAi,
+            category: category || undefined,
+            roleMode: roleMode || undefined,
+            aiOrigin: aiOrigin || null,
+            instanceNumber: numRaw ? Number(numRaw) : null,
+          });
+        }
+      }
+      return list;
+    }, [roomAiMembers, roomMemberPersonas, selectedPersona, senderSignature]);
+
+    const handleMentionClick = useCallback(
+      (seg: Extract<MentionSegment, { type: 'mention' }>) => {
+        if (!seg.targetPersonaId) return;
+        navigate(`/persona/${encodeURIComponent(seg.targetPersonaId)}`);
+      },
+      [navigate]
     );
 
     const effectiveIdentity = useMemo(
@@ -1633,6 +1750,8 @@ const MessageListInner = forwardRef<MessageListHandle, MessageListProps>(
           onOpenPat={onOpenPat}
           onJumpToMessage={onJumpToMessage}
           observeRowElement={observeRowElement}
+          mentionCandidates={mentionCandidates}
+          onMentionClick={handleMentionClick}
         />
       );
     }

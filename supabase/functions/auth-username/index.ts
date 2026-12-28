@@ -607,11 +607,17 @@ Deno.serve(async (req: Request) => {
       }
 
       // 区分「未验证邮箱」与「密码错误」：避免误判，若非凭证错误则透出明确日志
-      if (String(error.code || '').toLowerCase() === 'email_not_confirmed') {
+      const errCode = String(error.code || '').toLowerCase();
+      const errMessage = String(error.message || '').toLowerCase();
+      if (errCode === 'email_not_confirmed' || errMessage.includes('email not confirmed')) {
         console.info('[auth-username] login blocked: email not confirmed');
         return jsonRes(
           req,
-          { success: false, code: 'EMAIL_NOT_CONFIRMED', error: '账号邮箱尚未完成验证，请先查收验证邮件' },
+          {
+            success: false,
+            code: 'EMAIL_NOT_CONFIRMED',
+            error: '账号邮箱尚未完成验证，请通过邮箱验证码完成激活后再登录',
+          },
           403
         );
       }

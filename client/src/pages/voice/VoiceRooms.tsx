@@ -32,6 +32,8 @@ import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { filterRoomsExcludingIds } from '../../utils/musicPavilionHelpers';
 import { createCardMountMotionProps } from '../../utils/cardMotion';
 import { ROOM_TRANSITION_EASE } from '../../utils/roomTransitionHelpers';
+import { MediaRoomsGridSkeleton } from '../../components/common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 import type { WatchControlMode } from '../../services/voiceTypes';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
@@ -390,13 +392,23 @@ export const VoiceRooms: React.FC = () => {
 
       {/* 房间网格 */}
       <main className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 flex-1">
+        <AnimatePresence mode="wait" initial={false}>
         {loading ? (
-          <div className="min-h-[45dvh] flex flex-col items-center justify-center gap-3">
-            <Loader2 className="w-8 h-8 text-sky-500 animate-spin" />
-            <p className="text-slate-500 dark:text-slate-400 text-sm">正在加载语音房间...</p>
-          </div>
+          <motion.div
+            key="voice-rooms-skeleton"
+            {...createListContentSwapMotion().skeleton}
+            role="status"
+            aria-label="正在加载语音房间"
+          >
+            <span className="sr-only">正在加载语音房间...</span>
+            <MediaRoomsGridSkeleton accent="sky" />
+          </motion.div>
         ) : filteredRooms.length === 0 ? (
-          <div className="min-h-[45dvh] rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-800 p-8 flex flex-col items-center justify-center text-center shadow-sm">
+          <motion.div
+            key="voice-rooms-empty"
+            {...createListContentSwapMotion().content}
+            className="min-h-[45dvh] rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-sky-100 dark:border-slate-800 p-8 flex flex-col items-center justify-center text-center shadow-sm"
+          >
             <div className="w-16 h-16 rounded-2xl bg-sky-50 dark:bg-sky-900/30 border border-sky-100 dark:border-sky-800 flex items-center justify-center mb-4">
               <Mic className="w-8 h-8 text-sky-500" />
             </div>
@@ -416,9 +428,13 @@ export const VoiceRooms: React.FC = () => {
               <Plus className="w-4 h-4" />
               <span>立即创建语音房</span>
             </button>
-          </div>
+          </motion.div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <motion.div
+            key="voice-rooms-grid"
+            {...createListContentSwapMotion().content}
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+          >
             {filteredRooms.map((room, idx) => {
               const isWatching = Boolean(room.state?.watchParty?.enabled && room.state?.watchParty?.videoId);
               return (
@@ -498,8 +514,9 @@ export const VoiceRooms: React.FC = () => {
                 </motion.div>
               );
             })}
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </main>
 
       {/* 创建房间弹窗 */}

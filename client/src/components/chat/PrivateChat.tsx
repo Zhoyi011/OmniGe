@@ -63,6 +63,11 @@ import { RoleIdentityBadges, SpeakModeTag } from '../common/RoleBadge';
 import LinkPreviewContainer from './LinkPreviewContainer';
 import { useMessageTranslation } from '../../hooks/useMessageTranslation';
 import TranslatableMessage, { BubbleOuterActions } from './TranslatableMessage';
+import {
+  isValidPersonaUuid,
+  type MentionPersonaCandidate,
+  type MentionSegment,
+} from '../../utils/mentionHelper';
 import MusicSearchModal, { type MusicResult } from './MusicSearchModal';
 import CodeUploadModal from './CodeUploadModal';
 import CodeBundleCard from './CodeBundleCard';
@@ -237,9 +242,20 @@ const PrivateAiBubble: React.FC<{
   msg: AiChatEntry;
   roomKey: string;
   displayTargetName: string;
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
   onReply: (entry: AiChatEntry) => void;
   onOpenLightbox: (url: string, alt: string) => void;
-}> = React.memo(({ msg, roomKey, displayTargetName, onReply, onOpenLightbox }) => {
+}> = React.memo(
+  ({
+    msg,
+    roomKey,
+    displayTargetName,
+    mentionCandidates,
+    onMentionClick,
+    onReply,
+    onOpenLightbox,
+  }) => {
   const isSelf = msg.role === 'user';
   const parsedImage = useMemo(
     () =>
@@ -342,6 +358,11 @@ const PrivateAiBubble: React.FC<{
                 content={msg.content}
                 isOwn={isSelf}
                 controller={translation}
+                mentions={
+                  Array.isArray(msg.metadata?.mentions) ? msg.metadata.mentions : undefined
+                }
+                mentionCandidates={mentionCandidates}
+                onMentionClick={onMentionClick}
                 className="break-words whitespace-pre-wrap max-w-full"
               />
             )}
@@ -381,6 +402,8 @@ const PrivateHumanBubble: React.FC<{
   isSelf: boolean;
   displayTargetName: string;
   canRecall: boolean;
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
   onReply: (msg: Message) => void;
   onOpenLightbox: (url: string, alt: string) => void;
   onRecall: (msg: Message) => void;
@@ -391,6 +414,8 @@ const PrivateHumanBubble: React.FC<{
     isSelf,
     displayTargetName,
     canRecall,
+    mentionCandidates,
+    onMentionClick,
     onReply,
     onOpenLightbox,
     onRecall,
@@ -579,6 +604,15 @@ const PrivateHumanBubble: React.FC<{
                     content={msg.content}
                     isOwn={isSelf}
                     controller={translation}
+                    mentions={
+                      Array.isArray(msg.mentions)
+                        ? msg.mentions
+                        : Array.isArray(msg.metadata?.mentions)
+                        ? msg.metadata.mentions
+                        : undefined
+                    }
+                    mentionCandidates={mentionCandidates}
+                    onMentionClick={onMentionClick}
                     className="text-sm whitespace-pre-wrap break-words max-w-full"
                   />
                 )}
@@ -2314,6 +2348,142 @@ const PrivateChat: React.FC<Props> = ({
     navigate(`/persona/${targetPersonaId}`);
   };
 
+  const mentionCandidates = useMemo<MentionPersonaCandidate[]>(() => {
+    const list: MentionPersonaCandidate[] = [];
+    const seen = new Set<string>();
+    const pushCandidate = (candidate: MentionPersonaCandidate) => {
+      const key = `${candidate.personaId || ''}|${candidate.linkedPersonaId || ''}|${
+        candidate.displayName || candidate.name || ''
+      }`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(candidate);
+    };
+
+    if (currentPersona?._id) {
+      const isAi = currentPersona.category === 'ai';
+      pushCandidate({
+        personaId: currentPersona._id,
+        linkedPersonaId: isAi && isValidPersonaUuid(currentPersona._id) ? currentPersona._id : null,
+        userId: currentPersona.userId,
+        name: formatPersonaNameWithNumber(currentPersona),
+        displayName: currentPersona.displayName || currentPersona.name,
+        isAi,
+        category: currentPersona.category,
+        roleMode: currentPersona.roleMode,
+        aiOrigin: currentPersona.aiOrigin ?? null,
+        instanceNumber: currentPersona.instanceNumber ?? currentPersona.sameNameNumber ?? null,
+      });
+    }
+
+    for (const p of myPersonas || []) {
+      if (!p?._id) continue;
+      const isAi = p.category === 'ai';
+      pushCandidate({
+        personaId: p._id,
+        linkedPersonaId: isAi && isValidPersonaUuid(p._id) ? p._id : null,
+        userId: p.userId,
+        name: formatPersonaNameWithNumber(p),
+        displayName: p.displayName || p.name,
+        isAi,
+        category: p.category,
+        roleMode: p.roleMode,
+        aiOrigin: p.aiOrigin ?? null,
+        instanceNumber: p.instanceNumber ?? p.sameNameNumber ?? null,
+      });
+    }
+
+    if (targetMeta) {
+      const isTargetAi = targetMeta.category === 'ai';
+      const resolvedAiProfileId =
+        aiPersona?.linkedPersonaId && isValidPersonaUuid(aiPersona.linkedPersonaId)
+          ? aiPersona.linkedPersonaId
+          : targetMeta.id !== targetMeta.linkedAiPersonaId && isValidPersonaUuid(targetMeta.id)
+          ? targetMeta.id
+          : null;
+      pushCandidate({
+        personaId: targetMeta.id,
+        linkedPersonaId: isTargetAi ? resolvedAiProfileId : null,
+        userId: targetMeta.userId,
+        name: formatPersonaNameWithNumber({
+          name: targetMeta.name,
+          category: targetMeta.category,
+          roleMode: targetMeta.roleMode,
+          aiOrigin: targetMeta.aiOrigin,
+          isAi: isTargetAi,
+          instanceNumber: targetMeta.instanceNumber,
+          sameNameNumber: targetMeta.sameNameNumber,
+        }),
+        displayName: targetMeta.name,
+        isAi: isTargetAi,
+        category: targetMeta.category,
+        roleMode: targetMeta.roleMode,
+        aiOrigin: targetMeta.aiOrigin ?? null,
+        instanceNumber: targetMeta.instanceNumber ?? targetMeta.sameNameNumber ?? null,
+      });
+    } else if (aiPersona) {
+      pushCandidate({
+        personaId: aiPersona._id,
+        linkedPersonaId: aiPersona.linkedPersonaId || null,
+        name: formatPersonaNameWithNumber({
+          name: aiPersona.name,
+          category: 'ai',
+          aiOrigin: aiPersona.aiOrigin,
+          isAi: true,
+          instanceNumber: aiPersona.instanceNumber,
+        }),
+        displayName: aiPersona.name,
+        isAi: true,
+        category: 'ai',
+        aiOrigin: aiPersona.aiOrigin ?? null,
+        instanceNumber: aiPersona.instanceNumber ?? null,
+      });
+    }
+
+    for (const m of messages) {
+      const p = typeof m.personaId === 'object' && m.personaId ? m.personaId : null;
+      if (!p?._id) continue;
+      const isAi = Boolean(p.isAi || p.category === 'ai' || m.aiPersonaId || m.metadata?.isAiReply);
+      pushCandidate({
+        personaId: p._id,
+        linkedPersonaId: isAi
+          ? typeof m.metadata?.linkedPersonaId === 'string' && isValidPersonaUuid(m.metadata.linkedPersonaId)
+            ? m.metadata.linkedPersonaId
+            : m.aiPersonaId && p._id !== m.aiPersonaId && isValidPersonaUuid(p._id)
+            ? p._id
+            : null
+          : null,
+        name: formatPersonaNameWithNumber({
+          name: p.name,
+          displayName: p.displayName,
+          category: isAi ? 'ai' : p.category,
+          roleMode: p.roleMode,
+          aiOrigin: p.aiOrigin,
+          isAi,
+          instanceNumber: p.instanceNumber,
+          sameNameNumber: p.sameNameNumber,
+        }),
+        displayName: p.displayName || p.name,
+        isAi,
+        category: isAi ? 'ai' : p.category,
+        roleMode: p.roleMode,
+        aiOrigin: p.aiOrigin ?? null,
+        instanceNumber: p.instanceNumber ?? p.sameNameNumber ?? null,
+      });
+    }
+
+    return list;
+  }, [currentPersona, myPersonas, targetMeta, aiPersona, messages]);
+
+  const handleMentionClick = useCallback(
+    (seg: Extract<MentionSegment, { type: 'mention' }>) => {
+      if (!seg.targetPersonaId) return;
+      if (!embedded) onClose();
+      navigate(`/persona/${encodeURIComponent(seg.targetPersonaId)}`);
+    },
+    [embedded, navigate, onClose]
+  );
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -2894,6 +3064,8 @@ const PrivateChat: React.FC<Props> = ({
                   msg={msg}
                   roomKey={privateRoomId || targetPersonaId}
                   displayTargetName={displayTargetName}
+                  mentionCandidates={mentionCandidates}
+                  onMentionClick={handleMentionClick}
                   onOpenLightbox={(url, alt) =>
                     setLightboxState({ isOpen: true, url, alt })
                   }
@@ -2987,6 +3159,8 @@ const PrivateChat: React.FC<Props> = ({
                   isSelf={isSelf}
                   displayTargetName={displayTargetName}
                   canRecall={canRecall}
+                  mentionCandidates={mentionCandidates}
+                  onMentionClick={handleMentionClick}
                   onOpenLightbox={(url, alt) =>
                     setLightboxState({ isOpen: true, url, alt })
                   }

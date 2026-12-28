@@ -1,7 +1,14 @@
 // client/src/services/cloudinaryUpload.ts
 // Cloudinary Unsigned 直传图床服务（用于头像、表情包、动态配图与小说封面前端直传）
 
-export type UploadFolderCategory = 'avatars' | 'personas' | 'emojis' | 'posts' | 'covers' | 'general';
+export type UploadFolderCategory =
+  | 'avatars'
+  | 'personas'
+  | 'emojis'
+  | 'posts'
+  | 'covers'
+  | 'cosmetics'
+  | 'general';
 
 export interface CloudinaryConfig {
   cloudName: string;
@@ -41,6 +48,7 @@ export const MAX_SIZE_BYTES_BY_CATEGORY: Record<
   emojis: { defaultMax: 2 * 1024 * 1024, gifMax: 5 * 1024 * 1024 },
   posts: { defaultMax: 10 * 1024 * 1024, gifMax: 10 * 1024 * 1024 },
   covers: { defaultMax: 10 * 1024 * 1024, gifMax: 10 * 1024 * 1024 },
+  cosmetics: { defaultMax: 12 * 1024 * 1024, gifMax: 12 * 1024 * 1024 },
   general: { defaultMax: 10 * 1024 * 1024, gifMax: 10 * 1024 * 1024 },
 };
 
@@ -279,4 +287,17 @@ export const uploadPostImageToCloudinary = (
     ...options,
     folder: 'posts',
     tags: ['omnige', 'post', ...(options.tags || [])],
+  });
+
+/**
+ * 装扮/头像框素材直传 Cloudinary（跳过图片敏感检测 Edge Function，保留完整透明通道）
+ */
+export const uploadCosmeticAssetToCloudinary = (
+  input: File | Blob | string,
+  options: Omit<CloudinaryUploadOptions, 'folder'> = {}
+) =>
+  uploadImageToCloudinary(input, {
+    ...options,
+    folder: 'cosmetics',
+    tags: ['omnige', 'cosmetic', ...(options.tags || [])],
   });

@@ -13,6 +13,8 @@ import {
 import { EmojiUploader } from './EmojiUploader';
 import SmartBackButton from '../common/SmartBackButton';
 import { useCropDraft } from '../../contexts/cropDraftContextShared';
+import { EmojiGridSkeleton } from '../common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 import toast from 'react-hot-toast';
 
 const EMOJI_MANAGER_UPLOADER_DRAFT = 'emoji_manager_uploader_open';
@@ -364,20 +366,34 @@ export const EmojiManager: React.FC = () => {
 
       {/* 表情网格 */}
       <div className="max-w-7xl mx-auto px-4 py-4 pb-12">
+        <AnimatePresence mode="wait" initial={false}>
         {loading && page === 1 ? (
-          <div className="flex justify-center py-12">
-            <Loader2 className="w-8 h-8 text-purple-500 animate-spin" />
-          </div>
+          <motion.div
+            key="emoji-skeleton"
+            {...createListContentSwapMotion().skeleton}
+            role="status"
+            aria-label="正在加载表情包"
+          >
+            <span className="sr-only">正在加载表情包...</span>
+            <EmojiGridSkeleton />
+          </motion.div>
         ) : filteredEmojis.length === 0 ? (
-          <div className="text-center py-16">
+          <motion.div
+            key="emoji-empty"
+            {...createListContentSwapMotion().content}
+            className="text-center py-16"
+          >
             <div className="w-20 h-20 mx-auto bg-gray-100 dark:bg-gray-800 rounded-full flex items-center justify-center mb-4">
               <Grid3x3 className="w-10 h-10 text-gray-400" />
             </div>
             <p className="text-gray-500 mb-2">还没有表情</p>
             <p className="text-sm text-gray-400">点击右上角「上传」添加你的第一个表情~</p>
-          </div>
+          </motion.div>
         ) : (
-          <>
+          <motion.div
+            key={`emoji-grid-${selectedCategory || 'all'}-${sortBy}`}
+            {...createListContentSwapMotion().content}
+          >
             <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 xl:grid-cols-12 gap-2 sm:gap-3">
               {filteredEmojis.map((emoji) => (
                 <div
@@ -454,8 +470,9 @@ export const EmojiManager: React.FC = () => {
                 </button>
               </div>
             )}
-          </>
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* 创建分组弹窗 */}

@@ -67,11 +67,14 @@ import { extractSupabaseErrorInfo } from '../../utils/adminErrorHelpers';
 import MaintenanceControl from './MaintenanceControl';
 import MaintenanceScheduler from './MaintenanceScheduler';
 import ClientLogsPanel from './ClientLogsPanel';
+import CosmeticsAdminPanel from './CosmeticsAdminPanel';
+import { canAccessCosmeticsAdmin } from '../../utils/cosmeticHelpers';
 
 export type AdminModuleTab =
   | 'overview'
   | 'users'
   | 'personas'
+  | 'cosmetics'
   | 'reports'
   | 'landing'
   | 'operations'
@@ -114,6 +117,7 @@ const MODULE_NAV: Array<{
   { id: 'overview', label: '概览指标', subtitle: '全站实时统计', icon: BarChart3 },
   { id: 'users', label: '用户与权限', subtitle: '4级权限与冻结封禁', icon: Users },
   { id: 'personas', label: '角色审核', subtitle: '去重名单与 AI 辅助', icon: UserCheck },
+  { id: 'cosmetics', label: '装扮与头像框', subtitle: '抠图精修与全局校准', icon: Crown },
   { id: 'reports', label: '举报审核', subtitle: '社区违规举报处理', icon: Flag },
   { id: 'landing', label: '落地页配置', subtitle: '品牌内容与展示角色', icon: Sparkles },
   { id: 'operations', label: '运维与邀请码', subtitle: '维护计划与邀请配额', icon: Server },
@@ -729,7 +733,9 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
     }
   };
 
-  const activeNavMeta = MODULE_NAV.find((m) => m.id === activeTab) || MODULE_NAV[0];
+  const canManageCosmetics = canAccessCosmeticsAdmin(currentRole);
+  const visibleModuleNav = MODULE_NAV.filter((m) => m.id !== 'cosmetics' || canManageCosmetics);
+  const activeNavMeta = visibleModuleNav.find((m) => m.id === activeTab) || visibleModuleNav[0];
   const currentRoleMeta = getRoleDisplayMeta(currentRole);
 
   const superAdminMonthlyExhausted =
@@ -760,7 +766,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {MODULE_NAV.map((item) => {
+          {visibleModuleNav.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -855,7 +861,7 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
           {/* 移动端横向滚动单行胶囊导航 */}
           <div className="lg:hidden border-t border-slate-200/70 dark:border-slate-800 px-3 py-2 overflow-x-auto scrollbar-none">
             <div className="flex items-center gap-2 min-w-max">
-              {MODULE_NAV.map((item) => {
+              {visibleModuleNav.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -2273,6 +2279,8 @@ export const AdminWorkbench: React.FC<AdminWorkbenchProps> = ({
               </div>
             </div>
           )}
+          {/* ==================== 6. 装扮与头像框（仅 admin 及以上） ==================== */}
+          {activeTab === 'cosmetics' && canManageCosmetics && <CosmeticsAdminPanel />}
         </main>
       </div>
 

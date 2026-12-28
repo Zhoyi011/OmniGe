@@ -23,6 +23,7 @@ import { MiniChatDockProvider } from './contexts/MiniChatDockContext';
 import { MusicPavilionPlaybackProvider } from './contexts/MusicPavilionPlaybackContext';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
 import { MaintenanceProvider, useMaintenance } from './contexts/MaintenanceContext';
+import { CosmeticsProvider } from './contexts/CosmeticsContext';
 import GlobalMusicPlayerBar from './components/common/GlobalMusicPlayerBar';
 import GlobalMinimizedRoomCard from './components/common/GlobalMinimizedRoomCard';
 import MaintenancePage from './components/common/MaintenancePage';
@@ -106,7 +107,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   const location = useLocation();
 
   if (!isInitialized || (isAuthenticated && !userInfo)) {
-    return <RouteSkeleton pathname={location.pathname} />;
+    return <RouteSkeleton pathname={location.pathname} immediate />;
   }
 
   if (!isAuthenticated) {
@@ -167,6 +168,7 @@ function AppContent() {
   const {
     config: maintenanceConfig,
     loaded: maintenanceLoaded,
+    isResolvingAccess,
     isLandingRoute,
     isBlocked: isMaintenanceBlocked,
     blockReason: maintenanceBlockReason,
@@ -271,8 +273,8 @@ function AppContent() {
     });
   }, [navigate]);
 
-  const showMaintenanceGate = !isLandingRoute && isMaintenanceBlocked;
-  const showMaintenanceBootLoader = !isLandingRoute && !maintenanceLoaded;
+  const showMaintenanceBootLoader = !isLandingRoute && (!maintenanceLoaded || isResolvingAccess);
+  const showMaintenanceGate = !isLandingRoute && !showMaintenanceBootLoader && isMaintenanceBlocked;
   const routeTransitionKey = getRouteTransitionKey(location.pathname);
 
   const isBubbleMiniMode = new URLSearchParams(location.search).get('mini') === '1';
@@ -306,7 +308,7 @@ function AppContent() {
       )}
 
       {showMaintenanceBootLoader ? (
-        <RouteSkeleton pathname={location.pathname} />
+        <RouteSkeleton pathname={location.pathname} immediate />
       ) : showMaintenanceGate ? (
         <MaintenancePage
           message={maintenanceConfig.message}
@@ -378,6 +380,7 @@ function AppContent() {
         position="top-center"
         reverseOrder={false}
         gutter={8}
+        containerStyle={{ zIndex: 99999 }}
         toastOptions={{
           duration: 3500,
         }}
@@ -444,7 +447,9 @@ function App() {
                                 <MiniChatDockProvider>
                                   <MusicPavilionPlaybackProvider>
                                     <PermissionProvider>
-                                      <AppContent />
+                                      <CosmeticsProvider>
+                                        <AppContent />
+                                      </CosmeticsProvider>
                                     </PermissionProvider>
                                   </MusicPavilionPlaybackProvider>
                                 </MiniChatDockProvider>

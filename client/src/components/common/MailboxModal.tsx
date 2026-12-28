@@ -11,6 +11,7 @@ import {
   CheckCheck,
   ChevronLeft,
   ExternalLink,
+  Gift,
   Inbox,
   Mail,
   MessageCircle,
@@ -43,7 +44,6 @@ import {
   formatMailboxRelativeTime,
   isMailboxItemActionablePending,
   MAILBOX_CATEGORIES,
-  MAILBOX_CATEGORY_LABEL_MAP,
   mapFriendRequestToMailItem,
   mapNotificationRowToMailItem,
   mergeAndDedupeMailboxItems,
@@ -53,6 +53,7 @@ import {
   type MailboxItem,
   type MailboxSortOption,
 } from '../../utils/mailboxHelpers';
+import { useI18n } from '../../i18n/i18nContextShared';
 import AvatarFrame from './AvatarFrame';
 
 export interface Props {
@@ -120,6 +121,7 @@ function getCategoryAccent(category: MailboxContentCategory): {
 
 export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const {
     userInfo,
     personas,
@@ -243,7 +245,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        setLoadError(err instanceof Error ? err.message : '加载邮件箱失败，请稍后重试');
+        setLoadError(err instanceof Error ? err.message : t('mailbox.loadError'));
         setHasLoadedOnce(true);
       } finally {
         if (seq === fetchSeqRef.current) {
@@ -252,7 +254,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         }
       }
     },
-    [currentUserId, hasLoadedOnce, refreshFriends, refreshNotifications]
+    [currentUserId, hasLoadedOnce, refreshFriends, refreshNotifications, t]
   );
 
   // 打开时拉取最新全量消息
@@ -396,7 +398,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
             ),
           }));
         } catch {
-          toast.error('标记已读失败，请检查网络后重试');
+          toast.error(t('mailbox.markReadError'));
         }
         return;
       }
@@ -413,7 +415,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
           await friendApi.markDmRead(dmKey);
           void refreshDmSummaries();
         } catch {
-          toast.error('同步私聊已读状态失败');
+          toast.error(t('mailbox.dmSyncError'));
           void loadMailbox({ silent: true });
         }
         return;
@@ -423,7 +425,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
       next.add(item.id);
       persistLocalRead(next);
     },
-    [loadMailbox, localReadIds, markNotificationRead, persistLocalRead, refreshDmSummaries]
+    [loadMailbox, localReadIds, markNotificationRead, persistLocalRead, refreshDmSummaries, t]
   );
 
   const handleSelectItem = useCallback(
@@ -466,18 +468,18 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
           }
         }
       } catch {
-        toast.error('处理好友申请失败，请稍后重试');
+        toast.error(t('mailbox.friendDecisionError'));
       } finally {
         setRespondingId(null);
       }
     },
-    [acceptRequest, localReadIds, navigate, onClose, persistLocalRead, refreshFriends, rejectRequest, respondingId]
+    [acceptRequest, localReadIds, navigate, onClose, persistLocalRead, refreshFriends, rejectRequest, respondingId, t]
   );
 
   const handleRoomJoinDecision = useCallback(
     async (item: MailboxItem, approve: boolean) => {
       const roomId = typeof item.meta.roomId === 'string' ? item.meta.roomId : '';
-      const roomName = typeof item.meta.roomName === 'string' ? item.meta.roomName : '万物阁群聊';
+      const roomName = typeof item.meta.roomName === 'string' ? item.meta.roomName : t('mailbox.defaultRoomName');
       const applicantUserId =
         typeof item.meta.applicantUserId === 'string' ? item.meta.applicantUserId : undefined;
       const applicantName =
@@ -500,7 +502,11 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
             ...prev,
             roomAiJoinItems: prev.roomAiJoinItems.filter((r) => r.id !== item.id),
           }));
-          toast.success(approve ? `已批准「${applicantName}」加入群聊` : `已拒绝「${applicantName}」的入群邀请`);
+          toast.success(
+            approve
+              ? t('mailbox.aiApprovedToast', { name: applicantName })
+              : t('mailbox.aiRejectedToast', { name: applicantName })
+          );
         } else {
           await respondRoomJoinRequestFromMailbox({
             roomId,
@@ -514,16 +520,16 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
             ...prev,
             roomJoinItems: prev.roomJoinItems.filter((r) => r.id !== item.id),
           }));
-          toast.success(approve ? '已批准入群申请' : '已拒绝入群申请');
+          toast.success(approve ? t('mailbox.roomApprovedToast') : t('mailbox.roomRejectedToast'));
         }
         await loadMailbox({ silent: true });
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '审批操作失败，请稍后重试');
+        toast.error(err instanceof Error ? err.message : t('mailbox.approvalError'));
       } finally {
         setRespondingId(null);
       }
     },
-    [loadMailbox, respondingId]
+    [loadMailbox, respondingId, t]
   );
 
   const handleActionClick = useCallback(
@@ -570,7 +576,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         const nextDismissed = new Set(dismissedIds);
         nextDismissed.add(item.id);
         persistDismissed(nextDismissed);
-        toast.success('已从收件箱隐藏该私聊摘要（聊天记录已保留）');
+        toast.success(t('mailbox.dmHiddenToast'));
         return;
       }
 
@@ -580,12 +586,12 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
           ...prev,
           notificationItems: prev.notificationItems.filter((n) => n.id !== item.id),
         }));
-        toast.success('邮件已删除');
+        toast.success(t('mailbox.deletedToast'));
       } catch {
-        toast.error('删除失败，请稍后重试');
+        toast.error(t('mailbox.deleteError'));
       }
     },
-    [deleteNotification, dismissedIds, handleFriendDecision, handleRoomJoinDecision, persistDismissed]
+    [deleteNotification, dismissedIds, handleFriendDecision, handleRoomJoinDecision, persistDismissed, t]
   );
 
   const handleMarkAllRead = useCallback(async () => {
@@ -622,9 +628,9 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
           meta: { ...dm.meta, unreadCount: 0 },
         })),
       }));
-      toast.success('已全部标记为已读');
+      toast.success(t('mailbox.markAllSuccessToast'));
     } catch {
-      toast.error('一键已读失败，请稍后重试');
+      toast.error(t('mailbox.markAllErrorToast'));
     } finally {
       setIsBatchBusy(false);
     }
@@ -637,6 +643,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
     refreshDmSummaries,
     snapshot.privateMessageItems,
     stats.unread.all,
+    t,
   ]);
 
   const executeClearRead = useCallback(async () => {
@@ -655,13 +662,13 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         ...prev,
         notificationItems: prev.notificationItems.filter((n) => !n.isRead),
       }));
-      toast.success('已清空已读通知（待处理申请与聊天记录已保留）');
+      toast.success(t('mailbox.clearReadSuccessToast'));
     } catch {
-      toast.error('清空已读失败，请稍后重试');
+      toast.error(t('mailbox.clearReadErrorToast'));
     } finally {
       setIsBatchBusy(false);
     }
-  }, [allMailItems, deleteReadNotifications, dismissedIds, persistDismissed]);
+  }, [allMailItems, deleteReadNotifications, dismissedIds, persistDismissed, t]);
 
   const executeClearAll = useCallback(async () => {
     setConfirmMode(null);
@@ -679,13 +686,13 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
         ...prev,
         notificationItems: [],
       }));
-      toast.success('已清空全部通知邮件（待审批申请与私聊原文已保留）');
+      toast.success(t('mailbox.clearAllSuccessToast'));
     } catch {
-      toast.error('清空全部失败，请稍后重试');
+      toast.error(t('mailbox.clearAllErrorToast'));
     } finally {
       setIsBatchBusy(false);
     }
-  }, [allMailItems, deleteAllNotifications, dismissedIds, persistDismissed]);
+  }, [allMailItems, deleteAllNotifications, dismissedIds, persistDismissed, t]);
 
   const clearableReadCount = useMemo(
     () =>
@@ -710,7 +717,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
           onClick={handleClose}
           role="dialog"
           aria-modal="true"
-          aria-label="信封邮件箱"
+          aria-label={t('mailbox.title')}
         >
           <motion.div
             initial={{ opacity: 0, y: 12, scale: 0.985 }}
@@ -729,16 +736,18 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-white truncate">
-                      信封邮件箱
+                      {t('mailbox.title')}
                     </h2>
                     {hasLoadedOnce && (
                       <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                        {stats.unread.all > 0 ? `${stats.unread.all} 未读` : `${stats.total.all} 封`}
+                        {stats.unread.all > 0
+                          ? t('mailbox.unreadBadge', { count: stats.unread.all })
+                          : t('mailbox.totalBadge', { count: stats.total.all })}
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
-                    集中处理好友申请、审核结果、入群审批、私聊未读与系统公告
+                    {t('mailbox.subtitle')}
                   </p>
                 </div>
               </div>
@@ -749,8 +758,8 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                   onClick={() => void loadMailbox({ silent: true })}
                   disabled={isRefreshing}
                   className="min-w-[44px] min-h-[44px] md:min-w-[36px] md:min-h-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition cursor-pointer disabled:opacity-50"
-                  title="刷新消息"
-                  aria-label="刷新消息"
+                  title={t('mailbox.refresh')}
+                  aria-label={t('mailbox.refresh')}
                 >
                   <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
                 </button>
@@ -758,8 +767,8 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                   type="button"
                   onClick={handleClose}
                   className="min-w-[44px] min-h-[44px] md:min-w-[36px] md:min-h-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
-                  title="关闭邮件箱"
-                  aria-label="关闭邮件箱"
+                  title={t('mailbox.close')}
+                  aria-label={t('mailbox.close')}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -768,7 +777,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
             {/* 移动 / 平板 横向可滚动分类栏 */}
             <nav
-              aria-label="邮件分类"
+              aria-label={t('mailbox.navAria')}
               className="lg:hidden shrink-0 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-2 md:px-4 overflow-x-auto scrollbar-none"
             >
               <div className="flex items-center gap-1 min-w-max py-1.5">
@@ -790,7 +799,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       }`}
                     >
                       <CategoryIcon category={cat.id} className="w-3.5 h-3.5 shrink-0" />
-                      <span>{cat.label}</span>
+                      <span>{t(`mailbox.cat.${cat.id}`)}</span>
                       {unreadCount > 0 && (
                         <span
                           className={`text-[11px] font-semibold tabular-nums ${
@@ -835,7 +844,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                               isActive ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400 dark:text-slate-500'
                             }`}
                           />
-                          <span className="truncate">{cat.label}</span>
+                          <span className="truncate">{t(`mailbox.cat.${cat.id}`)}</span>
                         </span>
                         <span
                           className={`text-xs tabular-nums shrink-0 ${
@@ -860,7 +869,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                     className="w-full min-h-[36px] px-3 rounded-xl text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-500/10 flex items-center gap-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <CheckCheck className="w-4 h-4 shrink-0" />
-                    <span>一键已读</span>
+                    <span>{t('mailbox.markAllRead')}</span>
                   </button>
                   <button
                     type="button"
@@ -869,7 +878,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                     className="w-full min-h-[36px] px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-4 h-4 shrink-0" />
-                    <span>清空已读</span>
+                    <span>{t('mailbox.clearRead')}</span>
                   </button>
                   <button
                     type="button"
@@ -878,14 +887,14 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                     className="w-full min-h-[36px] px-3 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 flex items-center gap-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-4 h-4 shrink-0" />
-                    <span>清空全部</span>
+                    <span>{t('mailbox.clearAll')}</span>
                   </button>
                 </div>
               </aside>
 
               {/* 邮件列表栏 */}
               <section
-                aria-label="邮件列表"
+                aria-label={t('mailbox.listAria')}
                 className={`w-full md:w-[44%] lg:w-80 xl:w-[22rem] shrink-0 flex-col min-h-0 border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${
                   mobileShowDetail ? 'hidden md:flex' : 'flex'
                 }`}
@@ -898,14 +907,14 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="搜索标题、发送方或内容"
+                      placeholder={t('mailbox.searchPlaceholder')}
                       className="w-full h-10 md:h-9 pl-9 pr-8 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 text-sm md:text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition"
                     />
                     {searchQuery && (
                       <button
                         type="button"
                         onClick={() => setSearchQuery('')}
-                        aria-label="清空搜索"
+                        aria-label={t('mailbox.clearSearch')}
                         className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -923,7 +932,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                           : 'text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
                       }`}
                     >
-                      <span>仅看未读</span>
+                      <span>{t('mailbox.onlyUnread')}</span>
                       {stats.unread[activeCategory] > 0 && (
                         <span className="tabular-nums opacity-85">
                           {stats.unread[activeCategory]}
@@ -939,7 +948,9 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       className="min-h-[36px] md:min-h-[30px] px-2.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                     >
                       <ArrowUpDown className="w-3.5 h-3.5" />
-                      <span>{sortBy === 'newest' ? '最新优先' : '未读优先'}</span>
+                      <span>
+                        {sortBy === 'newest' ? t('mailbox.sortNewest') : t('mailbox.sortUnreadFirst')}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -953,7 +964,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       onClick={() => void loadMailbox({ silent: true })}
                       className="shrink-0 font-semibold underline cursor-pointer"
                     >
-                      重试
+                      {t('mailbox.retry')}
                     </button>
                   </div>
                 )}
@@ -961,7 +972,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 {/* 可滚动消息列表 */}
                 <div className="flex-1 overflow-y-auto overscroll-contain custom-scrollbar">
                   {showLoadingSkeleton ? (
-                    <div className="p-3 space-y-2.5" aria-label="正在加载邮件">
+                    <div className="p-3 space-y-2.5" aria-label={t('mailbox.loadingAria')}>
                       {Array.from({ length: 5 }).map((_, idx) => (
                         <div key={idx} className="p-3 rounded-xl flex items-start gap-3 animate-pulse">
                           <div className="w-9 h-9 rounded-xl bg-slate-200 dark:bg-slate-800 shrink-0" />
@@ -981,15 +992,15 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       <div className="space-y-1">
                         <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                           {onlyUnread
-                            ? '当前分类没有未读消息'
+                            ? t('mailbox.emptyUnread')
                             : searchQuery.trim()
-                            ? '未找到匹配的邮件'
-                            : '这里暂时空空如也'}
+                            ? t('mailbox.emptySearch')
+                            : t('mailbox.emptyAll')}
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           {searchQuery.trim() || onlyUnread
-                            ? '试试清空搜索词或切换分类查看全部记录'
-                            : '新的好友申请、审核结果、入群审批与私聊未读会汇总在这里'}
+                            ? t('mailbox.emptyFilteredHint')
+                            : t('mailbox.emptyAllHint')}
                         </p>
                       </div>
                       {(searchQuery.trim() || onlyUnread) && (
@@ -1001,7 +1012,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                           }}
                           className="min-h-[40px] px-4 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
                         >
-                          重置筛选
+                          {t('mailbox.resetFilter')}
                         </button>
                       )}
                     </div>
@@ -1038,6 +1049,8 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                                   >
                                     {item.source === 'room_ai_join_request' ? (
                                       <Bot className="w-4 h-4" />
+                                    ) : item.rawType === 'cosmetic_granted' ? (
+                                      <Gift className="w-4 h-4 text-sky-500" />
                                     ) : (
                                       <CategoryIcon category={item.category} className="w-4 h-4" />
                                     )}
@@ -1045,7 +1058,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                                 )}
                                 {!item.isRead && (
                                   <span
-                                    aria-label="未读"
+                                    aria-label={t('mailbox.unreadDot')}
                                     className="w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900 absolute -top-0.5 -right-0.5"
                                   />
                                 )}
@@ -1075,13 +1088,13 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                                   <span className="truncate">{item.sender.name}</span>
                                   <span aria-hidden="true">·</span>
                                   <span className="shrink-0">
-                                    {MAILBOX_CATEGORY_LABEL_MAP[item.category]}
+                                    {t(`mailbox.cat.${item.category}`)}
                                   </span>
                                   {isPending && (
                                     <>
                                       <span aria-hidden="true">·</span>
                                       <span className="shrink-0 font-medium text-amber-600 dark:text-amber-400">
-                                        待处理
+                                        {t('mailbox.pendingTag')}
                                       </span>
                                     </>
                                   )}
@@ -1104,7 +1117,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                     className="min-h-[44px] md:min-h-[36px] px-2.5 rounded-xl text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/70 dark:hover:bg-sky-500/15 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
                   >
                     <CheckCheck className="w-4 h-4 shrink-0" />
-                    <span>一键已读</span>
+                    <span>{t('mailbox.markAllRead')}</span>
                   </button>
                   <div className="flex items-center gap-1">
                     <button
@@ -1113,7 +1126,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       onClick={() => setConfirmMode('clear_read')}
                       className="min-h-[44px] md:min-h-[36px] px-2.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-1 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
                     >
-                      <span>清空已读</span>
+                      <span>{t('mailbox.clearRead')}</span>
                     </button>
                     <button
                       type="button"
@@ -1121,7 +1134,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       onClick={() => setConfirmMode('clear_all')}
                       className="min-h-[44px] md:min-h-[36px] px-2.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center gap-1 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
                     >
-                      <span>清空全部</span>
+                      <span>{t('mailbox.clearAll')}</span>
                     </button>
                   </div>
                 </div>
@@ -1129,7 +1142,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
               {/* 右侧详情阅读与操作区 */}
               <section
-                aria-label="邮件详情"
+                aria-label={t('mailbox.detailAria')}
                 className={`flex-1 min-w-0 flex-col min-h-0 bg-slate-50/45 dark:bg-slate-950/25 ${
                   mobileShowDetail ? 'flex' : 'hidden md:flex'
                 }`}
@@ -1144,7 +1157,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                         className="min-h-[44px] px-2.5 rounded-xl flex items-center gap-1 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <ChevronLeft className="w-4 h-4" />
-                        <span>返回列表</span>
+                        <span>{t('mailbox.backToList')}</span>
                       </button>
 
                       <button
@@ -1156,10 +1169,10 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                         <Trash2 className="w-4 h-4" />
                         <span>
                           {isMailboxItemActionablePending(selectedItem)
-                            ? '拒绝'
+                            ? t('mailbox.reject')
                             : selectedItem.source === 'private_message'
-                            ? '隐藏'
-                            : '删除'}
+                            ? t('mailbox.hide')
+                            : t('mailbox.delete')}
                         </span>
                       </button>
                     </div>
@@ -1184,6 +1197,8 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                               >
                                 {selectedItem.source === 'room_ai_join_request' ? (
                                   <Bot className="w-5 h-5" />
+                                ) : selectedItem.rawType === 'cosmetic_granted' ? (
+                                  <Gift className="w-5 h-5 text-sky-500" />
                                 ) : (
                                   <CategoryIcon category={selectedItem.category} className="w-5 h-5" />
                                 )}
@@ -1203,12 +1218,14 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                                   {formatMailboxFullTime(selectedItem.createdAt)}
                                 </span>
                                 <span aria-hidden="true">·</span>
-                                <span>{MAILBOX_CATEGORY_LABEL_MAP[selectedItem.category]}</span>
+                                <span>{t(`mailbox.cat.${selectedItem.category}`)}</span>
                                 {selectedItem.expiresAt && (
                                   <>
                                     <span aria-hidden="true">·</span>
                                     <span className="text-amber-600 dark:text-amber-400 tabular-nums">
-                                      有效期至 {formatMailboxFullTime(selectedItem.expiresAt)}
+                                      {t('mailbox.expiresAt', {
+                                        time: formatMailboxFullTime(selectedItem.expiresAt),
+                                      })}
                                     </span>
                                   </>
                                 )}
@@ -1223,7 +1240,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                                 onClick={() => void handleMarkItemRead(selectedItem)}
                                 className="min-h-[34px] px-2.5 rounded-xl text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-500/15 transition cursor-pointer whitespace-nowrap"
                               >
-                                标为已读
+                                {t('mailbox.markRead')}
                               </button>
                             )}
                             <button
@@ -1233,26 +1250,66 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                               className="min-h-[34px] px-2.5 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 flex items-center gap-1 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
                               title={
                                 isMailboxItemActionablePending(selectedItem)
-                                  ? '拒绝并移除此待办'
+                                  ? t('mailbox.rejectTitle')
                                   : selectedItem.source === 'private_message'
-                                  ? '从邮件箱隐藏（不删除聊天记录）'
-                                  : '从云端删除此邮件'
+                                  ? t('mailbox.hideTitle')
+                                  : t('mailbox.deleteTitle')
                               }
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>
                                 {isMailboxItemActionablePending(selectedItem)
-                                  ? '拒绝申请'
+                                  ? t('mailbox.rejectAction')
                                   : selectedItem.source === 'private_message'
-                                  ? '隐藏摘要'
-                                  : '删除'}
+                                  ? t('mailbox.hideAction')
+                                  : t('mailbox.delete')}
                               </span>
                             </button>
                           </div>
                         </div>
 
                         {/* 正文阅读区 */}
-                        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm">
+                        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
+                          {selectedItem.rawType.startsWith('cosmetic_') &&
+                            typeof selectedItem.meta.imageUrl === 'string' &&
+                            selectedItem.meta.imageUrl && (
+                              <div className="flex items-center gap-4 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                                {selectedItem.rawType === 'cosmetic_deleted' ? (
+                                  <div className="w-14 h-14 rounded-2xl bg-slate-200/70 dark:bg-slate-700/60 flex items-center justify-center text-slate-400 shrink-0">
+                                    <Sparkles className="w-6 h-6" />
+                                  </div>
+                                ) : selectedItem.meta.slot === 'frame' ? (
+                                  <div className="w-14 h-14 flex items-center justify-center shrink-0">
+                                    <AvatarFrame
+                                      avatarUrl="/icons/favicon.svg"
+                                      frameName={selectedItem.meta.imageUrl}
+                                      size="md"
+                                    />
+                                  </div>
+                                ) : (
+                                  <img
+                                    src={selectedItem.meta.imageUrl}
+                                    alt={String(selectedItem.meta.cosmeticName || selectedItem.title)}
+                                    className="w-14 h-14 object-contain shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                    {String(
+                                      selectedItem.meta.cosmeticName ||
+                                        t('mailbox.cosmeticDefaultName')
+                                    )}
+                                  </p>
+                                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {selectedItem.rawType === 'cosmetic_granted'
+                                      ? t('mailbox.cosmeticGrantedDesc')
+                                      : selectedItem.rawType === 'cosmetic_deactivated'
+                                      ? t('mailbox.cosmeticDeactivatedDesc')
+                                      : t('mailbox.cosmeticDeletedDesc')}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
                           <p className="text-sm leading-7 text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words">
                             {selectedItem.content}
                           </p>
@@ -1361,8 +1418,8 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                     </div>
                     <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
                       {showLoadingSkeleton
-                        ? '正在同步站内消息…'
-                        : '从左侧选择一封邮件查看详情'}
+                        ? t('mailbox.syncingDetail')
+                        : t('mailbox.selectDetailPrompt')}
                     </p>
                   </div>
                 )}
@@ -1373,18 +1430,20 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
             <footer className="hidden md:flex shrink-0 items-center justify-between px-5 h-12 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-xs text-slate-500 dark:text-slate-400">
               <div className="flex items-center gap-3 tabular-nums">
                 {showLoadingSkeleton ? (
-                  <span>正在同步云端消息…</span>
+                  <span>{t('mailbox.syncingFooter')}</span>
                 ) : (
                   <>
-                    <span>共 {stats.total.all} 封邮件</span>
+                    <span>{t('mailbox.footerTotal', { count: stats.total.all })}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{stats.unread.all} 封未读</span>
+                    <span>{t('mailbox.footerUnread', { count: stats.unread.all })}</span>
                   </>
                 )}
                 {snapshot.partialErrors.length > 0 && hasLoadedOnce && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-amber-600 dark:text-amber-400">部分源同步异常</span>
+                    <span className="text-amber-600 dark:text-amber-400">
+                      {t('mailbox.partialError')}
+                    </span>
                   </>
                 )}
               </div>
@@ -1393,7 +1452,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 onClick={onClose}
                 className="min-h-[32px] px-4 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-medium text-xs hover:opacity-90 transition cursor-pointer"
               >
-                关闭
+                {t('mailbox.closeBtn')}
               </button>
             </footer>
 
@@ -1421,12 +1480,14 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       </div>
                       <div className="space-y-1">
                         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                          {confirmMode === 'clear_all' ? '确认清空全部通知邮件？' : '确认清空已读邮件？'}
+                          {confirmMode === 'clear_all'
+                            ? t('mailbox.confirmClearAllTitle')
+                            : t('mailbox.confirmClearReadTitle')}
                         </h3>
                         <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                           {confirmMode === 'clear_all'
-                            ? '将从云端删除所有通知记录并隐藏私聊摘要。待审批的好友申请、入群申请以及私聊原文不会被删除。'
-                            : '将从云端删除所有已读通知记录，未读通知、待审批申请和私聊原文均会保留。'}
+                            ? t('mailbox.confirmClearAllDesc')
+                            : t('mailbox.confirmClearReadDesc')}
                         </p>
                       </div>
                     </div>
@@ -1437,7 +1498,7 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                         onClick={() => setConfirmMode(null)}
                         className="min-h-[44px] md:min-h-[36px] px-4 rounded-xl text-sm md:text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
                       >
-                        取消
+                        {t('mailbox.cancel')}
                       </button>
                       <button
                         type="button"
@@ -1446,7 +1507,9 @@ export const MailboxModal: React.FC<Props> = ({ isOpen, onClose }) => {
                         }
                         className="min-h-[44px] md:min-h-[36px] px-4 rounded-xl text-sm md:text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white transition cursor-pointer"
                       >
-                        {confirmMode === 'clear_all' ? '确认清空全部' : '确认清空已读'}
+                        {confirmMode === 'clear_all'
+                          ? t('mailbox.confirmClearAllBtn')
+                          : t('mailbox.confirmClearReadBtn')}
                       </button>
                     </div>
                   </motion.div>

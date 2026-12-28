@@ -10,6 +10,8 @@ import {
 } from '../../hooks/useMessageTranslation';
 import AudioPlayer from './AudioPlayer';
 import MusicCard from './MusicCard';
+import MentionText from './MentionText';
+import type { MentionPersonaCandidate, MentionSegment } from '../../utils/mentionHelper';
 import {
   Languages,
   Globe,
@@ -28,10 +30,25 @@ export interface TranslatableMessageProps {
   audioUrl?: string;
   audioDuration?: number;
   controller?: TranslationController;
+  mentions?: unknown[];
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
+  shouldSuppressMentionClick?: () => boolean;
 }
 
-// 🎭 沉浸式对戏动作、心理活动与清洁富文本渲染（消除 ** / ### 等原始 Markdown 噪点）
-const renderRoleplayText = (text: string, isOwn: boolean) => {
+interface MentionRenderOptions {
+  mentions?: unknown[];
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
+  shouldSuppressMentionClick?: () => boolean;
+}
+
+// 🎭 沉浸式对戏动作、心理活动与清洁富文本渲染（消除 ** / ### 等原始 Markdown 噪点，同时支持 @提及 跳转与 AI/OC 上标）
+const renderRoleplayText = (
+  text: string,
+  isOwn: boolean,
+  mentionOpts?: MentionRenderOptions
+) => {
   if (!text) return null;
 
   // 清除行首 Markdown 标题井号（保留角色编号如 #12），并将行内反引号转为干净文本
@@ -39,11 +56,25 @@ const renderRoleplayText = (text: string, isOwn: boolean) => {
     .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, '$1')
     .replace(/`([^`\n]+)`/g, '$1');
 
+  const renderInline = (chunk: string) => {
+    if (!chunk.includes('@')) return chunk;
+    return (
+      <MentionText
+        text={chunk}
+        isOwn={isOwn}
+        mentions={mentionOpts?.mentions}
+        mentionCandidates={mentionOpts?.mentionCandidates}
+        onMentionClick={mentionOpts?.onMentionClick}
+        shouldSuppressClick={mentionOpts?.shouldSuppressMentionClick}
+      />
+    );
+  };
+
   // 匹配 **加粗**、*动作*、【动作】或（心理活动）
   const parts = cleaned.split(/(\*\*[^*\n]+\*\*|\*[^*\n]+\*|【[^】]+】|（[^）]+）)/g);
 
   if (parts.length <= 1) {
-    return cleaned;
+    return renderInline(cleaned);
   }
 
   return parts.map((part, index) => {
@@ -52,7 +83,7 @@ const renderRoleplayText = (text: string, isOwn: boolean) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={index} className="font-semibold">
-          {part.slice(2, -2)}
+          {renderInline(part.slice(2, -2))}
         </strong>
       );
     }
@@ -71,12 +102,12 @@ const renderRoleplayText = (text: string, isOwn: boolean) => {
               : 'bg-purple-500/15 dark:bg-purple-900/40 text-purple-600 dark:text-purple-300 border border-purple-500/30'
           }`}
         >
-          {part}
+          {renderInline(part)}
         </span>
       );
     }
 
-    return <span key={index}>{part}</span>;
+    return <span key={index}>{renderInline(part)}</span>;
   });
 };
 
@@ -323,6 +354,10 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
   audioUrl,
   audioDuration,
   controller,
+  mentions,
+  mentionCandidates,
+  onMentionClick,
+  shouldSuppressMentionClick,
 }) => {
   const { t } = useI18n();
   const { controller: internalController } = useMessageTranslation({
@@ -378,7 +413,14 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
     <div className={`max-w-full transition-all duration-200 ${className}`}>
       {isTranslated && translatedContent ? (
         <div>
-          <span>{renderRoleplayText(translatedContent, isOwn)}</span>
+          <span>
+            {renderRoleplayText(translatedContent, isOwn, {
+              mentions,
+              mentionCandidates,
+              onMentionClick,
+              shouldSuppressMentionClick,
+            })}
+          </span>
           <div className="text-[10px] text-sky-600 dark:text-sky-300 mt-1.5 flex flex-wrap items-center gap-1.5 select-none font-medium">
             <button
               type="button"
@@ -413,7 +455,12 @@ const TranslatableMessage: React.FC<TranslatableMessageProps> = ({
           </div>
         </div>
       ) : (
-        renderRoleplayText(content, isOwn)
+        renderRoleplayText(content, isOwn, {
+          mentions,
+          mentionCandidates,
+          onMentionClick,
+          shouldSuppressMentionClick,
+        })
       )}
 
       {errorMsg && (

@@ -1532,19 +1532,16 @@ export const MusicPavilionDetail: React.FC = () => {
                         key={msg.id}
                         className={`flex items-start gap-2 w-full ${isMine ? 'flex-row-reverse' : ''}`}
                       >
-                        <div className="w-8 h-8 aspect-square shrink-0 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800">
-                          {msg.senderAvatar ? (
-                            <img
-                              src={msg.senderAvatar}
-                              alt={msg.sender}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-xs font-semibold text-slate-500">
-                              {msg.sender.slice(0, 1)}
-                            </div>
-                          )}
+                        <div className="w-8 h-8 aspect-square shrink-0 flex items-center justify-center">
+                          <AvatarFrame
+                            avatarUrl={msg.senderAvatar || ''}
+                            frameName={
+                              roomState.activePersonas.find((ap) => ap.personaId === msg.personaId)
+                                ?.avatarFrame || null
+                            }
+                            pixelSize={32}
+                            alt={msg.sender}
+                          />
                         </div>
 
                         <div

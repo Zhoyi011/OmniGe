@@ -23,6 +23,11 @@ import {
   validateUsername,
 } from '../utils/usernameHelpers';
 import {
+  EmailNotConfirmedAuthError,
+  isEmailNotConfirmedError,
+  validateEmailOtpInput,
+} from '../utils/emailVerificationHelpers';
+import {
   classifyNetworkError,
   createSupabaseResilientFetch,
   fetchWithTimeoutRetry,
@@ -547,6 +552,13 @@ export async function signInWithEmailPassword(email: string, password: string) {
     password,
   });
   if (error) {
+    if (isEmailNotConfirmedError(error)) {
+      throw new EmailNotConfirmedAuthError('账号邮箱尚未完成验证，请使用邮箱验证码完成激活', {
+        email: normalizedEmail,
+        identifierKind: 'email',
+        cause: error,
+      });
+    }
     const msg = String(error.message || '').toLowerCase();
     if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
       throw new Error(UNIFIED_LOGIN_ERROR);
@@ -633,7 +645,10 @@ export async function signInWithIdentifierPassword(identifier: string, password:
     }
 
     if (response.status === 403 && code === 'EMAIL_NOT_CONFIRMED') {
-      throw new Error(serverMsg || '账号邮箱尚未完成验证，请先查收验证邮件');
+      throw new EmailNotConfirmedAuthError(
+        serverMsg || '账号邮箱尚未完成验证，请使用邮箱验证码完成激活',
+        { identifierKind: 'username' }
+      );
     }
 
     logAuthEvent('warn', '用户名登录 Edge Function 返回非凭证异常', {
@@ -718,6 +733,67 @@ export async function signUpWithEmailPassword(
     if (mapped) throw new Error(mapped);
     throw error;
   }
+  return data;
+}
+
+/**
+ * 重新发送注册邮箱激活验证码（OTP）
+ */
+export async function resendSignupVerificationOtp(email: string): Promise<void> {
+  assertSupabaseConfigured();
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail || !normalizedEmail.includes('@')) {
+    throw new Error('请输入有效的注册邮箱地址');
+  }
+  const { error } = await supabase.auth.resend({
+    type: 'signup',
+    email: normalizedEmail,
+    options: {
+      emailRedirectTo: getAuthRedirectUrl(),
+    },
+  });
+  if (error) {
+    logAuthEvent('warn', '重发邮箱激活验证码失败', {
+      status: (error as { status?: number }).status,
+      code: (error as { code?: string }).code,
+    });
+    throw error;
+  }
+  logAuthEvent('info', '已触发重发邮箱激活验证码');
+}
+
+/**
+ * 使用邮箱验证码（OTP）完成注册邮箱确认并直接建立登录态
+ */
+export async function verifySignupEmailOtp(email: string, token: string) {
+  assertSupabaseConfigured();
+  const check = validateEmailOtpInput({ email, token });
+  if (!check.valid) {
+    if (check.reason === 'empty_email' || check.reason === 'invalid_email') {
+      throw new Error('请输入有效的注册邮箱地址');
+    }
+    if (check.reason === 'empty_token') {
+      throw new Error('请输入邮箱验证码');
+    }
+    throw new Error('请输入 6-12 位有效的邮箱验证码');
+  }
+
+  const { data, error } = await supabase.auth.verifyOtp({
+    email: check.normalizedEmail,
+    token: check.normalizedToken,
+    type: 'signup',
+  });
+  if (error) {
+    logAuthEvent('warn', '邮箱 OTP 确认失败', {
+      status: (error as { status?: number }).status,
+      code: (error as { code?: string }).code,
+    });
+    throw error;
+  }
+  if (!data?.session) {
+    throw new Error('邮箱验证已完成，但未获取到登录会话，请使用账号密码登录');
+  }
+  logAuthEvent('info', '邮箱 OTP 确认并登录成功');
   return data;
 }
 
@@ -845,14 +921,18 @@ export function mapSupabaseUserToAppUser(
     (typeof metadata.picture === 'string' && metadata.picture) ||
     DEFAULT_AVATAR_URL;
 
-  const profileRole = profile?.role;
+  const rawProfileRole =
+    typeof profile?.role === 'string' ? profile.role.trim().toLowerCase() : '';
   const role: User['role'] =
-    profileRole === 'owner' ||
-    profileRole === 'super_admin' ||
-    profileRole === 'admin' ||
-    profileRole === 'user'
-      ? profileRole
-      : 'user';
+    rawProfileRole === 'owner'
+      ? 'owner'
+      : rawProfileRole === 'super_admin' ||
+          rawProfileRole === 'superadmin' ||
+          rawProfileRole === 'super-admin'
+        ? 'super_admin'
+        : rawProfileRole === 'admin'
+          ? 'admin'
+          : 'user';
 
   const rawFrozenUntil =
     typeof profile?.frozen_until === 'string' && profile.frozen_until

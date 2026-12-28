@@ -94,12 +94,18 @@ async function resolveCallbackSession(params: ReturnType<typeof parseOAuthCallba
     return pending;
   }
 
-  if (params.tokenHash && params.type === 'recovery') {
-    const key = `otp:${params.tokenHash}`;
+  if (
+    params.tokenHash &&
+    (params.type === 'recovery' ||
+      params.type === 'signup' ||
+      params.type === 'email' ||
+      params.type === 'email_change')
+  ) {
+    const key = `otp:${params.type}:${params.tokenHash}`;
     let pending = callbackExchangeCache.get(key);
     if (!pending) {
       pending = withTimeout(
-        supabase.auth.verifyOtp({ token_hash: params.tokenHash, type: 'recovery' }),
+        supabase.auth.verifyOtp({ token_hash: params.tokenHash, type: params.type }),
         OAUTH_CALLBACK_EXCHANGE_TIMEOUT_MS,
         '验证链接校验超时，请检查网络后重试'
       ).then(({ data, error }) => {

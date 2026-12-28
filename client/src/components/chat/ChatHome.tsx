@@ -28,7 +28,11 @@ import AvatarFrame from '../common/AvatarFrame';
 import { useQuickSwitchPersona } from '../../hooks/useQuickSwitchPersona';
 import type { PatSendPayload } from './PatPanel';
 import { buildAiPatPrompt, resolveSafePatActorName } from '../../utils/patActions';
-import { buildMentionPayload, hasExactAtMention } from '../../utils/mentionHelper';
+import {
+  buildMentionPayload,
+  hasExactAtMention,
+  type MentionPersonaCandidate,
+} from '../../utils/mentionHelper';
 import { formatPersonaNameWithNumber, resolvePersonaNumber } from '../../utils/personaNumber';
 import { ArrowLeft, Users, MessageCircle, Plus, Search, X, Bot, Clock, Compass, UserPlus, BellRing, Archive, History, RefreshCw, WifiOff, Maximize2 } from 'lucide-react';
 import {
@@ -230,6 +234,7 @@ const ChatHome = () => {
     sameNameNumber?: number | null;
   } | null>(null);
   const [roomAiMembers, setRoomAiMembers] = useState<RoomAiMember[]>([]);
+  const [roomMemberPersonas, setRoomMemberPersonas] = useState<MentionPersonaCandidate[]>([]);
   const [aiThinkingNames, setAiThinkingNames] = useState<string[]>([]);
   const inFlightAiTriggerKeysRef = useRef<Set<string>>(new Set());
   const lastAiTriggerAtRef = useRef<Map<string, number>>(new Map());
@@ -1478,9 +1483,10 @@ const ChatHome = () => {
         }
       : null;
 
-    const mentionCandidates = [
+    const mentionCandidates: MentionPersonaCandidate[] = [
       ...roomAiMembers.map((m) => ({
         personaId: m.aiPersona._id,
+        linkedPersonaId: m.aiPersona.linkedPersonaId || null,
         name: formatPersonaNameWithNumber({
           name: m.aiPersona.name,
           category: 'ai',
@@ -1488,13 +1494,23 @@ const ChatHome = () => {
           isAi: true,
           instanceNumber: m.aiPersona.instanceNumber,
         }),
+        displayName: m.aiPersona.name,
         isAi: true,
+        category: 'ai',
+        aiOrigin: m.aiPersona.aiOrigin ?? null,
+        instanceNumber: m.aiPersona.instanceNumber ?? null,
       })),
+      ...roomMemberPersonas,
       ...roomPersonas.map((p) => ({
         personaId: p._id,
         name: formatPersonaNameWithNumber(p),
+        displayName: p.displayName || p.name,
         userId: p.userId,
         isAi: Boolean(p.category === 'ai'),
+        category: p.category,
+        roleMode: p.roleMode,
+        aiOrigin: p.aiOrigin ?? null,
+        instanceNumber: p.instanceNumber ?? p.sameNameNumber ?? null,
       })),
     ];
     const mentionsPayload = isEmoji
@@ -1507,6 +1523,11 @@ const ChatHome = () => {
                 personaId: replyTargetPersonaId,
                 name: replyTargetName,
                 isAi: replyTargetIsAi,
+                category: replyTargetIsAi ? 'ai' : replyTargetPersonaObj?.category,
+                roleMode: replyTargetPersonaObj?.roleMode,
+                aiOrigin: replyTargetPersonaObj?.aiOrigin ?? null,
+                instanceNumber:
+                  replyTargetPersonaObj?.instanceNumber ?? replyTargetPersonaObj?.sameNameNumber ?? null,
               }
             : null,
           candidates: mentionCandidates,
@@ -1520,6 +1541,7 @@ const ChatHome = () => {
       _id: tempMsgId,
       content: messageContent,
       isAction,
+      mentions: mentionsPayload,
       isEmoji,
       emojiUrl: isEmoji ? content : undefined,
       speakMode: effectiveMode,
@@ -1781,7 +1803,7 @@ const ChatHome = () => {
       console.error('发送消息失败:', error);
       toast.error(error instanceof Error ? error.message : '发送失败，请稍后重试');
     }
-  }, [selectedRoom, selectedPersona, roomPersonas, user, replyToMessage, speakerMode, roomAiMembers, triggerAiMemberSafely, scheduleCacheMessages]);
+  }, [selectedRoom, selectedPersona, roomPersonas, roomMemberPersonas, user, replyToMessage, speakerMode, roomAiMembers, triggerAiMemberSafely, scheduleCacheMessages]);
 
   // ========== 🎙️ 发送语音消息 ==========
   const handleSendAudio = useCallback(async (audioBlob: Blob, duration: number) => {
@@ -2741,14 +2763,82 @@ const ChatHome = () => {
     }
   }, [selectedRoomId]);
 
+  const loadRoomMemberDirectory = useCallback(async () => {
+    if (!selectedRoomId || !/^[0-9a-f-]{36}$/i.test(selectedRoomId)) {
+      setRoomMemberPersonas([]);
+      return;
+    }
+    try {
+      const { data } = await supabase
+        .from('room_members')
+        .select(
+          'user_id, personas:persona_id(id, name, display_name, category, role_mode, ai_origin, instance_number, same_name_number)'
+        )
+        .eq('room_id', selectedRoomId)
+        .eq('status', 'active')
+        .limit(120);
+
+      type RawDirRow = {
+        user_id?: string | null;
+        personas?: {
+          id?: string | null;
+          name?: string | null;
+          display_name?: string | null;
+          category?: string | null;
+          role_mode?: string | null;
+          ai_origin?: string | null;
+          instance_number?: number | string | null;
+          same_name_number?: number | string | null;
+        } | null;
+      };
+
+      const rows = (data || []) as unknown as RawDirRow[];
+      const mapped: MentionPersonaCandidate[] = [];
+      for (const row of rows) {
+        const p = row.personas;
+        if (!p?.id) continue;
+        const formatted = formatPersonaNameWithNumber({
+          name: p.name ?? undefined,
+          displayName: p.display_name ?? undefined,
+          category: p.category ?? undefined,
+          roleMode: p.role_mode ?? undefined,
+          aiOrigin: p.ai_origin ?? undefined,
+          instanceNumber: p.instance_number ?? undefined,
+          sameNameNumber: p.same_name_number ?? undefined,
+        });
+        mapped.push({
+          personaId: String(p.id),
+          userId: row.user_id ? String(row.user_id) : null,
+          name: formatted,
+          displayName: p.display_name || p.name || undefined,
+          isAi: p.category === 'ai',
+          category: p.category ?? null,
+          roleMode: p.role_mode ?? null,
+          aiOrigin: p.ai_origin ?? null,
+          instanceNumber:
+            p.instance_number != null
+              ? Number(p.instance_number)
+              : p.same_name_number != null
+                ? Number(p.same_name_number)
+                : null,
+        });
+      }
+      setRoomMemberPersonas(mapped);
+    } catch {
+      // 目录拉取失败时仍可依靠消息自身 mentions 与历史发言者兜底解析
+    }
+  }, [selectedRoomId]);
+
   const loadRoomPersonasRef = useRef(loadRoomPersonas);
   const loadRoomPermissionsRef = useRef(loadRoomPermissions);
   const loadRoomAiMembersRef = useRef(loadRoomAiMembers);
+  const loadRoomMemberDirectoryRef = useRef(loadRoomMemberDirectory);
   useEffect(() => {
     loadRoomPersonasRef.current = loadRoomPersonas;
     loadRoomPermissionsRef.current = loadRoomPermissions;
     loadRoomAiMembersRef.current = loadRoomAiMembers;
-  }, [loadRoomPersonas, loadRoomPermissions, loadRoomAiMembers]);
+    loadRoomMemberDirectoryRef.current = loadRoomMemberDirectory;
+  }, [loadRoomPersonas, loadRoomPermissions, loadRoomAiMembers, loadRoomMemberDirectory]);
 
   useEffect(() => {
     let active = true;
@@ -2757,23 +2847,26 @@ const ChatHome = () => {
       if (selectedRoom?._id) {
         void loadRoomPersonas();
         void loadRoomAiMembers();
+        void loadRoomMemberDirectory();
       } else {
         setRoomPersonas([]);
         setAvailablePersonas([]);
         setSelectedPersona(null);
         setRoomAiMembers([]);
+        setRoomMemberPersonas([]);
       }
     });
     return () => {
       active = false;
     };
-  }, [selectedRoom?._id, loadRoomPersonas, loadRoomAiMembers]);
+  }, [selectedRoom?._id, loadRoomPersonas, loadRoomAiMembers, loadRoomMemberDirectory]);
 
   useEffect(() => {
     const handleFocusRefresh = () => {
       void loadRoomAiMembers();
       void loadRoomPermissions();
       void loadRoomPersonas();
+      void loadRoomMemberDirectory();
     };
     window.addEventListener('focus', handleFocusRefresh);
     window.addEventListener('omnige:room-ai-updated', handleFocusRefresh);
@@ -2781,7 +2874,7 @@ const ChatHome = () => {
       window.removeEventListener('focus', handleFocusRefresh);
       window.removeEventListener('omnige:room-ai-updated', handleFocusRefresh);
     };
-  }, [loadRoomAiMembers, loadRoomPermissions, loadRoomPersonas]);
+  }, [loadRoomAiMembers, loadRoomPermissions, loadRoomPersonas, loadRoomMemberDirectory]);
 
   // ========== Socket 连接与事件（不破坏全局 Friend / AppData 监听器） ==========
   useEffect(() => {
@@ -2943,6 +3036,7 @@ const ChatHome = () => {
       void loadRoomPermissionsRef.current();
       void loadRoomPersonasRef.current();
       void loadRoomAiMembersRef.current();
+      void loadRoomMemberDirectoryRef.current();
       socketService.joinRoom(targetRoomId, activeUid, selectedPersonaRef.current?._id || '');
 
       // 仅在当前尚无消息（如首屏断网后首次连上）时走全量初始化；已有列表时做增量补齐避免滚动跳动与乐观消息丢失
@@ -4096,6 +4190,8 @@ const ChatHome = () => {
                 onOpenPat={handleOpenPat}
                 onJumpToMessage={handleJumpToMessage}
                 isPrependingRef={isPrependingRef}
+                roomMemberPersonas={roomMemberPersonas}
+                roomAiMembers={roomAiMembers}
               />
             </ChatOriginProvider>
             </div>

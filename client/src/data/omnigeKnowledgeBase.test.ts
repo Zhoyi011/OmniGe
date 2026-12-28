@@ -39,6 +39,8 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('不叫「角色阁」') && full.includes('不要说成「角色阁」'));
   assert.ok(full.includes('最多保存 50 条'));
   assert.ok(full.includes('[有人@我]'));
+  assert.ok(full.includes('标准 ASCII 上标小字 AI / OC'));
+  assert.ok(full.includes('点击跳转到对应角色主页'));
   assert.ok(full.includes('原创角色及原创 AI 角色不显示编号'));
   assert.ok(full.includes('上传代码文件'));
   assert.ok(full.includes('最多 5 个文件') && full.includes('1MB') && full.includes('5MB'));
@@ -56,11 +58,17 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('立即播放') && full.includes('加入待播'));
   assert.ok(full.includes('自动吸附左右安全边缘') && full.includes('退出并解散房间'));
   assert.ok(full.includes('奇妙商城') && full.includes('我的背包'));
+  assert.ok(full.includes('头像框装扮规则') && full.includes('装扮与头像框'));
+  assert.ok(full.includes('使用并解锁到角色') && full.includes('默认防重复发放'));
+  assert.ok(full.includes('不跨角色共享') && full.includes('单选互斥'));
+  assert.ok(full.includes('已解锁头像框') && full.includes('静默回退为无框'));
+  assert.ok(full.includes('2000×2000 PNG'));
   assert.ok(full.includes('全能收件箱') && full.includes('P2P'));
   assert.ok(full.includes('简繁转换') && full.includes('无需 API 密钥'));
   assert.ok(full.includes('BYOK'));
   assert.ok(full.includes('1234'));
   assert.ok(full.includes('快捷回复') && full.includes('气泡通知'));
+  assert.ok(full.includes('邮箱验证码激活账号') && full.includes('Email not confirmed'));
   assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 13);
 });
 

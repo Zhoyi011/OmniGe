@@ -10,6 +10,9 @@ import SmartBackButton from '../common/SmartBackButton';
 import { useSmartBack } from '../../hooks/useSmartBack';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
 import { dispatchRoomJoinDecisionFcmPush } from '../../services/fcmPushDispatch';
+import { AnimatePresence, motion } from 'framer-motion';
+import { PendingListSkeleton } from '../common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 
 interface RawPendingMemberPersona {
   id?: unknown;
@@ -206,14 +209,6 @@ const PendingRequests = () => {
 
   const totalPending = requests.length + pendingAiRequests.length;
 
-  if (loading) {
-    return (
-      <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
-        <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-[100dvh] bg-gradient-to-br from-slate-50 to-sky-50/40 dark:from-slate-950 dark:to-slate-900">
       <div className="bg-white/85 dark:bg-slate-900/90 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800 px-4 py-3 sticky top-0 z-10">
@@ -241,8 +236,23 @@ const PendingRequests = () => {
       </div>
 
       <div className={`${isMobile ? 'p-3' : 'p-4'} max-w-2xl mx-auto`}>
-        {totalPending === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-2xl shadow-sm p-8 text-center">
+        <AnimatePresence mode="wait" initial={false}>
+        {loading ? (
+          <motion.div
+            key="pending-skeleton"
+            {...createListContentSwapMotion().skeleton}
+            role="status"
+            aria-label="加载待审核申请中"
+          >
+            <span className="sr-only">加载待审核申请中...</span>
+            <PendingListSkeleton />
+          </motion.div>
+        ) : totalPending === 0 ? (
+          <motion.div
+            key="pending-empty"
+            {...createListContentSwapMotion().content}
+            className="bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-2xl shadow-sm p-8 text-center"
+          >
             <div className="w-20 h-20 mx-auto bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-4">
               <svg className="w-10 h-10 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -256,9 +266,13 @@ const PendingRequests = () => {
             >
               返回群聊
             </button>
-          </div>
+          </motion.div>
         ) : (
-          <div className="space-y-4">
+          <motion.div
+            key="pending-list"
+            {...createListContentSwapMotion().content}
+            className="space-y-4"
+          >
             <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-800/50 rounded-xl p-3">
               <p className="text-sm text-sky-700 dark:text-sky-300">
                 共有 <span className="font-bold">{totalPending}</span> 个申请待处理
@@ -403,8 +417,9 @@ const PendingRequests = () => {
                 </div>
               </div>
             ))}
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {showDetail && selectedRequest && (

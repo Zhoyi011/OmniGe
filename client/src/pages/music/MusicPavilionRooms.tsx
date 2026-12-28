@@ -29,6 +29,8 @@ import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { filterRoomsExcludingIds, type RoomPermissionMode } from '../../utils/musicPavilionHelpers';
 import { createCardMountMotionProps } from '../../utils/cardMotion';
 import { ROOM_TRANSITION_EASE } from '../../utils/roomTransitionHelpers';
+import { MediaRoomsGridSkeleton } from '../../components/common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 
 const getFrameNameFromUrl = (url: unknown): string | null => {
   if (!url) return null;
@@ -319,13 +321,23 @@ export const MusicPavilionRooms: React.FC = () => {
       </div>
 
       <main className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 flex-1">
+        <AnimatePresence mode="wait" initial={false}>
         {loading ? (
-          <div className="min-h-[45dvh] flex flex-col items-center justify-center gap-3">
-            <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
-            <p className="text-slate-500 dark:text-slate-400 text-sm">正在加载乐音阁房间...</p>
-          </div>
+          <motion.div
+            key="music-rooms-skeleton"
+            {...createListContentSwapMotion().skeleton}
+            role="status"
+            aria-label="正在加载乐音阁房间"
+          >
+            <span className="sr-only">正在加载乐音阁房间...</span>
+            <MediaRoomsGridSkeleton accent="indigo" />
+          </motion.div>
         ) : setupMissing ? (
-          <div className="min-h-[40dvh] rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-amber-200/80 dark:border-amber-800/60 p-8 flex flex-col items-center justify-center text-center">
+          <motion.div
+            key="music-rooms-setup"
+            {...createListContentSwapMotion().content}
+            className="min-h-[40dvh] rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-amber-200/80 dark:border-amber-800/60 p-8 flex flex-col items-center justify-center text-center"
+          >
             <Disc3 className="w-10 h-10 text-amber-500 mb-3" />
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
               尚未初始化乐音阁数据表
@@ -340,9 +352,13 @@ export const MusicPavilionRooms: React.FC = () => {
             >
               重新检测
             </button>
-          </div>
+          </motion.div>
         ) : filteredRooms.length === 0 ? (
-          <div className="min-h-[45dvh] rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 p-8 flex flex-col items-center justify-center text-center">
+          <motion.div
+            key="music-rooms-empty"
+            {...createListContentSwapMotion().content}
+            className="min-h-[45dvh] rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 p-8 flex flex-col items-center justify-center text-center"
+          >
             <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center mb-4">
               <Disc3 className="w-7 h-7 text-indigo-500" />
             </div>
@@ -362,9 +378,13 @@ export const MusicPavilionRooms: React.FC = () => {
               <Plus className="w-4 h-4" />
               <span>创建第一间乐音阁</span>
             </button>
-          </div>
+          </motion.div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <motion.div
+            key="music-rooms-grid"
+            {...createListContentSwapMotion().content}
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+          >
             {filteredRooms.map((room, idx) => {
               const currentTrack =
                 room.state.currentIndex >= 0
@@ -432,8 +452,9 @@ export const MusicPavilionRooms: React.FC = () => {
                 </motion.div>
               );
             })}
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </main>
 
       <AnimatePresence>

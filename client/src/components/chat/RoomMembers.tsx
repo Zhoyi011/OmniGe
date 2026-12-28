@@ -13,6 +13,9 @@ import SmartBackButton from '../common/SmartBackButton';
 import { RoleIdentityBadges, AiRoleBadge, OriginalRoleBadge, PublicNumberBadge } from '../common/RoleBadge';
 import { p2pHistorySync } from '../../services/p2pHistorySync';
 import { RoomArchiveModal } from './P2PHistorySyncModal';
+import { AnimatePresence, motion } from 'framer-motion';
+import { MembersListSkeleton } from '../common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 
 interface Member {
   _id: string;
@@ -292,17 +295,6 @@ const RoomMembers = () => {
   const canManage = userRole === 'owner' || userRole === 'admin';
   const isOwner = userRole === 'owner';
 
-  if (loading) {
-    return (
-      <div className="min-h-[100dvh] bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500 mx-auto mb-4"></div>
-          <p className="text-gray-500 dark:text-gray-400">加载成员列表中...</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       className={`min-h-[100dvh] transition-colors duration-300 ${
@@ -342,6 +334,23 @@ const RoomMembers = () => {
       </div>
 
       <div className="max-w-2xl mx-auto p-4 space-y-3">
+        <AnimatePresence mode="wait" initial={false}>
+        {loading ? (
+          <motion.div
+            key="members-skeleton"
+            {...createListContentSwapMotion().skeleton}
+            role="status"
+            aria-label="加载成员列表中"
+          >
+            <span className="sr-only">加载成员列表中...</span>
+            <MembersListSkeleton />
+          </motion.div>
+        ) : (
+        <motion.div
+          key="members-content"
+          {...createListContentSwapMotion().content}
+          className="space-y-3"
+        >
         {aiMembers.length > 0 && (
           <div className={`p-4 rounded-2xl border ${theme === 'dark' ? 'bg-slate-800/80 border-slate-700' : 'bg-sky-50/70 border-sky-200/70'} space-y-2.5`}>
             <div className="flex items-center justify-between gap-2">
@@ -613,6 +622,9 @@ const RoomMembers = () => {
             );
           })
         )}
+        </motion.div>
+        )}
+        </AnimatePresence>
       </div>
 
       {roomId && (

@@ -47,7 +47,9 @@ export function normalizeMaintenanceRole(
   if (!isAuthenticated) return 'guest';
   const raw = typeof role === 'string' ? role.trim().toLowerCase() : '';
   if (raw === 'owner') return 'owner';
-  if (raw === 'super_admin' || raw === 'superadmin') return 'super_admin';
+  if (raw === 'super_admin' || raw === 'superadmin' || raw === 'super-admin') {
+    return 'super_admin';
+  }
   if (raw === 'admin') return 'admin';
   return 'user';
 }
@@ -55,6 +57,56 @@ export function normalizeMaintenanceRole(
 export function isAlwaysExemptMaintenanceRole(role: unknown, isAuthenticated: boolean): boolean {
   const normalized = normalizeMaintenanceRole(role, isAuthenticated);
   return normalized === 'owner' || normalized === 'super_admin';
+}
+
+export function shouldDeferMaintenanceCheck(params: {
+  isLandingRoute: boolean;
+  maintenanceLoaded: boolean;
+  configEnabled: boolean;
+  isInitialized: boolean;
+  isAuthenticated: boolean;
+  hasUserInfo: boolean;
+  isVerifyingRole?: boolean;
+}): boolean {
+  if (params.isLandingRoute) return false;
+  if (!params.maintenanceLoaded) return true;
+  if (!params.configEnabled) return false;
+  if (!params.isInitialized) return true;
+  if (params.isAuthenticated && !params.hasUserInfo) return true;
+  if (params.isAuthenticated && params.isVerifyingRole) return true;
+  return false;
+}
+
+export function resolveEffectiveMaintenanceRole(params: {
+  cachedRole: unknown;
+  verifiedRole?: unknown;
+  verifiedUserId?: string | null;
+  currentUserId?: string | null;
+  isAuthenticated: boolean;
+}): NormalizedMaintenanceRole {
+  if (!params.isAuthenticated) return 'guest';
+  const hasMatchedVerifiedRole =
+    Boolean(params.currentUserId) &&
+    params.verifiedUserId === params.currentUserId &&
+    typeof params.verifiedRole === 'string' &&
+    params.verifiedRole.trim().length > 0;
+  return normalizeMaintenanceRole(
+    hasMatchedVerifiedRole ? params.verifiedRole : params.cachedRole,
+    true
+  );
+}
+
+export function buildMaintenanceRoleCheckKey(params: {
+  needsCheck: boolean;
+  currentUserId?: string | null;
+  enabled: boolean;
+  updatedAt?: string | null;
+  allowAdminDuringMaintenance: boolean;
+  toggleEpoch: number;
+  activationEpoch: number;
+}): string | null {
+  if (!params.needsCheck || !params.currentUserId) return null;
+  return `${params.currentUserId}:${params.enabled ? 1 : 0}:${params.updatedAt ?? 'default'}:${params.allowAdminDuringMaintenance ? 1 : 0}:${params.toggleEpoch}:${params.activationEpoch}`;
 }
 
 export function normalizeMaintenanceConfig(raw: unknown): MaintenanceConfig {

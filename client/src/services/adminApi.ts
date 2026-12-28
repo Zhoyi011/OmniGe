@@ -13,7 +13,20 @@ import {
   buildDetailedAdminError,
   extractSupabaseErrorInfo,
 } from '../utils/adminErrorHelpers';
+import {
+  buildGrantAccountsPaginationMeta,
+  isValidUuid,
+  sanitizeGrantAccountSearchTerm,
+  type AccountGrantCandidate,
+  type GrantAccountsPaginationMeta,
+} from '../utils/cosmeticHelpers';
 import { recordClientLog } from './clientLogService';
+
+export const GRANT_ACCOUNT_PAGE_SIZE = 10;
+
+export interface SearchGrantAccountsResult extends GrantAccountsPaginationMeta {
+  items: AccountGrantCandidate[];
+}
 
 type SupabaseUserParam = Parameters<typeof mapSupabaseUserToAppUser>[0];
 
@@ -57,6 +70,71 @@ export const adminApi = {
         row as Record<string, unknown>
       )
     );
+  },
+
+  searchGrantAccounts: async (params?: {
+    query?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<SearchGrantAccountsResult> => {
+    await requireAuthUser();
+    const pageSize = Math.max(
+      1,
+      Math.min(50, Math.floor(params?.pageSize ?? GRANT_ACCOUNT_PAGE_SIZE))
+    );
+    const requestedPage = Math.max(1, Math.floor(params?.page ?? 1));
+    const from = (requestedPage - 1) * pageSize;
+    const to = from + pageSize - 1;
+    const rawQuery = (params?.query ?? '').trim();
+
+    let qb = supabase
+      .from('profiles')
+      .select('id, username, display_name, email, avatar_url', { count: 'exact' });
+
+    if (isValidUuid(rawQuery)) {
+      qb = qb.eq('id', rawQuery);
+    } else {
+      const safe = sanitizeGrantAccountSearchTerm(rawQuery);
+      if (safe) {
+        qb = qb.or(
+          `username.ilike.%${safe}%,display_name.ilike.%${safe}%,email.ilike.%${safe}%`
+        );
+      }
+    }
+
+    const { data, error, count } = await qb
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      const info = extractSupabaseErrorInfo(error, '检索账号列表失败');
+      console.error('[adminApi.searchGrantAccounts] failed:', info);
+      throw buildDetailedAdminError(error, '检索账号列表失败');
+    }
+
+    const items: AccountGrantCandidate[] = (data || []).map((row) => ({
+      id: String(row.id),
+      username: typeof row.username === 'string' ? row.username : null,
+      nickname:
+        typeof row.display_name === 'string' && row.display_name.trim()
+          ? row.display_name
+          : typeof row.username === 'string'
+            ? row.username
+            : null,
+      email: typeof row.email === 'string' ? row.email : null,
+      avatar: typeof row.avatar_url === 'string' ? row.avatar_url : null,
+    }));
+
+    const meta = buildGrantAccountsPaginationMeta({
+      page: requestedPage,
+      pageSize,
+      total: typeof count === 'number' ? count : items.length,
+    });
+
+    return {
+      items,
+      ...meta,
+    };
   },
 
   updateUserStatus: async (

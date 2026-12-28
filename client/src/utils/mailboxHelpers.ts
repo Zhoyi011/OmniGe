@@ -337,6 +337,12 @@ export function extractMailboxTargetRoute(
   if (type === 'persona_approved' || type === 'persona_rejected' || type === 'persona_appeal') {
     return personaId ? sanitizeNotificationPath(`/persona/${encodeURIComponent(personaId)}`, '/persona') : '/persona';
   }
+  if (type === 'cosmetic_granted' || type === 'cosmetic_deleted') {
+    return '/inventory';
+  }
+  if (type === 'cosmetic_deactivated') {
+    return '/persona';
+  }
   if (type === 'like' || type === 'comment' || postId) {
     return '/feed';
   }
@@ -382,6 +388,12 @@ function defaultTitleForNotificationType(rawType: string, category: MailboxConte
     case 'dm':
     case 'private_message':
       return '收到新的私聊消息';
+    case 'cosmetic_granted':
+      return '收到新装扮道具';
+    case 'cosmetic_deactivated':
+      return '装扮已暂时停用';
+    case 'cosmetic_deleted':
+      return '装扮已移除下架';
     default:
       if (category === 'review_security') return '审核与安全通知';
       if (category === 'community') return '社群与房间通知';
@@ -394,6 +406,13 @@ function defaultTitleForNotificationType(rawType: string, category: MailboxConte
 function defaultSenderForCategory(category: MailboxContentCategory, rawType: string): MailboxSender {
   if (rawType === 'moderation_warning') {
     return { name: '万物阁安全中心', isSystem: true };
+  }
+  if (
+    rawType === 'cosmetic_granted' ||
+    rawType === 'cosmetic_deactivated' ||
+    rawType === 'cosmetic_deleted'
+  ) {
+    return { name: '万物阁装扮中心', isSystem: true };
   }
   switch (category) {
     case 'review_security':
@@ -411,6 +430,8 @@ function defaultSenderForCategory(category: MailboxContentCategory, rawType: str
 
 function defaultActionLabel(rawType: string, targetRoute: string | null): string {
   if (!targetRoute) return '前往查看';
+  if (rawType === 'cosmetic_granted' && targetRoute.startsWith('/inventory')) return '前往背包使用';
+  if (targetRoute.startsWith('/inventory')) return '查看背包';
   if (targetRoute.startsWith('/private-chat/')) return '前往私聊';
   if (targetRoute.endsWith('/pending')) return '前往审批页';
   if (targetRoute.startsWith('/chat/')) return '进入群聊';
@@ -448,7 +469,12 @@ export function mapNotificationRowToMailItem(row: RawNotificationRow): MailboxIt
       id: `nav_${rawId}`,
       kind: 'navigate',
       label: defaultActionLabel(rawType, targetRoute),
-      variant: rawType === 'friend_accepted' || rawType === 'room_join_approved' ? 'primary' : 'secondary',
+      variant:
+        rawType === 'friend_accepted' ||
+        rawType === 'room_join_approved' ||
+        rawType === 'cosmetic_granted'
+          ? 'primary'
+          : 'secondary',
       route: targetRoute,
     });
   }
@@ -1000,7 +1026,7 @@ export function buildMailboxNotificationToastCopy(input: {
   const body = truncateSummary(rawBody || '您有一条新的站内消息', 64);
 
   const kind: MailboxToastCopy['kind'] =
-    rawType === 'moderation_warning'
+    rawType === 'moderation_warning' || rawType === 'cosmetic_deactivated' || rawType === 'cosmetic_deleted'
       ? 'warning'
       : rawType === 'friend_request' || rawType === 'friend_accepted'
       ? 'friend'

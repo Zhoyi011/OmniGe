@@ -21,6 +21,7 @@ import {
   formatMiniRelativeTime,
 } from '../../utils/miniChatHelpers';
 import type { MediaModerationStatus } from '../../services/moderationService';
+import type { MentionPersonaCandidate, MentionSegment } from '../../utils/mentionHelper';
 
 export interface MiniThreadMessage {
   id: string;
@@ -43,8 +44,10 @@ export interface MiniThreadMessage {
   moderationStatus?: MediaModerationStatus;
   moderationMeta?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
+  mentions?: unknown[];
+  aiPersonaId?: string | null;
   createdAt: string;
-  // 供「灵感回复」上下文复用（buildSpeakerAwareSuggestContext）
+  // 供「灵感回复」上下文复用（buildSpeakerAwareSuggestContext）与 @提及 解析
   speakMode?: 'character' | 'self';
   personaIdObj?: {
     _id?: string;
@@ -52,6 +55,13 @@ export interface MiniThreadMessage {
     displayName?: string;
     personality?: string;
     speakingTone?: string;
+    category?: string;
+    roleMode?: string;
+    aiOrigin?: string | null;
+    instanceNumber?: number | null;
+    sameNameNumber?: number | null;
+    isAi?: boolean;
+    linkedPersonaId?: string | null;
   } | null;
 }
 
@@ -61,6 +71,8 @@ interface MiniChatMessageItemProps {
   roomKey: string;
   roomBannedWords?: string[];
   roomAllowSensitiveImages?: boolean;
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
   onOpenImageLightbox: (url: string, alt?: string) => void;
   onExpandToFullChat: () => void;
 }
@@ -71,6 +83,8 @@ export const MiniChatMessageItem: React.FC<MiniChatMessageItemProps> = ({
   roomKey,
   roomBannedWords,
   roomAllowSensitiveImages = false,
+  mentionCandidates,
+  onMentionClick,
   onOpenImageLightbox,
   onExpandToFullChat,
 }) => {
@@ -442,6 +456,15 @@ export const MiniChatMessageItem: React.FC<MiniChatMessageItemProps> = ({
             isAudio={msg.isAudio}
             audioUrl={msg.audioUrl}
             audioDuration={msg.audioDuration}
+            mentions={
+              Array.isArray(msg.mentions)
+                ? msg.mentions
+                : Array.isArray(msg.metadata?.mentions)
+                ? msg.metadata.mentions
+                : undefined
+            }
+            mentionCandidates={mentionCandidates}
+            onMentionClick={onMentionClick}
             className={
               isRichCard
                 ? 'max-w-[290px]'

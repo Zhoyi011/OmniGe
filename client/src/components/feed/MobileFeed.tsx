@@ -8,10 +8,10 @@ import {
   Hash,
   Plus,
   RefreshCw,
-  Loader2,
   X,
   TrendingUp,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { friendApi, type FeedPost } from '../../services/friendApi';
@@ -26,6 +26,8 @@ import FeedPostCard from './FeedPostCard';
 import FeedCommentsDrawer from './FeedCommentsDrawer';
 import FeedComposerModal from './FeedComposerModal';
 import FeedSidebar from './FeedSidebar';
+import { FeedListSkeleton } from '../common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 import {
   readFeedSnapshot,
   writeFeedSnapshot,
@@ -474,76 +476,91 @@ export const MobileFeed: React.FC = () => {
           )}
 
           {/* 动态列表 */}
-          {loading && posts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-2.5">
-              <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
-              <span className="text-sm">正在同步动态...</span>
-            </div>
-          ) : posts.length === 0 ? (
-            <div className="mx-3 sm:mx-0 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 py-16 px-6 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                {activeTab === 'friends'
-                  ? '暂无好友动态'
-                  : selectedTag
-                  ? `标签 #${selectedTag} 下还没有动态`
-                  : '广场暂时还没有动态'}
-              </p>
-              <p className="mt-1.5 text-xs text-slate-400 dark:text-slate-500">
-                {activeTab === 'friends'
-                  ? '添加角色好友或前往“全部广场”发现更多内容'
-                  : '点击右上角“发布”，分享角色的第一个故事'}
-              </p>
-              <div className="mt-5 flex items-center justify-center gap-2.5">
-                {activeTab === 'friends' && (
+          <AnimatePresence mode="wait" initial={false}>
+            {loading && posts.length === 0 ? (
+              <motion.div
+                key="feed-skeleton"
+                {...createListContentSwapMotion().skeleton}
+                role="status"
+                aria-label="正在同步动态"
+              >
+                <span className="sr-only">正在同步动态...</span>
+                <FeedListSkeleton />
+              </motion.div>
+            ) : posts.length === 0 ? (
+              <motion.div
+                key="feed-empty"
+                {...createListContentSwapMotion().content}
+                className="mx-3 sm:mx-0 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 py-16 px-6 text-center"
+              >
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  {activeTab === 'friends'
+                    ? '暂无好友动态'
+                    : selectedTag
+                    ? `标签 #${selectedTag} 下还没有动态`
+                    : '广场暂时还没有动态'}
+                </p>
+                <p className="mt-1.5 text-xs text-slate-400 dark:text-slate-500">
+                  {activeTab === 'friends'
+                    ? '添加角色好友或前往“全部广场”发现更多内容'
+                    : '点击右上角“发布”，分享角色的第一个故事'}
+                </p>
+                <div className="mt-5 flex items-center justify-center gap-2.5">
+                  {activeTab === 'friends' && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('square')}
+                      className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                    >
+                      逛逛广场
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setActiveTab('square')}
-                    className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                    onClick={() => setIsComposerOpen(true)}
+                    className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium transition"
                   >
-                    逛逛广场
+                    发布动态
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setIsComposerOpen(true)}
-                  className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium transition"
-                >
-                  发布动态
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-0 sm:space-y-4">
-              {posts.map((post) => {
-                const isOwn = Boolean(
-                  (currentUserId && post.userId && post.userId === currentUserId) ||
-                    (post.personaId?._id && myPersonaIdSet.has(post.personaId._id))
-                );
-                return (
-                  <FeedPostCard
-                    key={post._id}
-                    post={post}
-                    isOwnPost={isOwn}
-                    onLike={handleLike}
-                    onOpenComments={(p) => setCommentTarget(p)}
-                    onSelectTag={handleSelectTag}
-                    onOpenLightbox={(images, initialIndex) =>
-                      setLightboxState({ isOpen: true, images, initialIndex })
-                    }
-                    onReport={(p) =>
-                      setReportTarget({
-                        targetType: 'post',
-                        targetId: p._id,
-                        targetName: `${p.personaId?.displayName || p.personaId?.name || '旅人'}的动态`,
-                      })
-                    }
-                    onDelete={handleDeletePost}
-                    onOpenPersona={(pid) => navigate(`/persona/${pid}`)}
-                  />
-                );
-              })}
-            </div>
-          )}
+                </div>
+              </motion.div>
+            ) : (
+              <motion.div
+                key={`feed-list-${activeTab}-${selectedTag || 'all'}`}
+                {...createListContentSwapMotion().content}
+                className="space-y-0 sm:space-y-4"
+              >
+                {posts.map((post) => {
+                  const isOwn = Boolean(
+                    (currentUserId && post.userId && post.userId === currentUserId) ||
+                      (post.personaId?._id && myPersonaIdSet.has(post.personaId._id))
+                  );
+                  return (
+                    <FeedPostCard
+                      key={post._id}
+                      post={post}
+                      isOwnPost={isOwn}
+                      onLike={handleLike}
+                      onOpenComments={(p) => setCommentTarget(p)}
+                      onSelectTag={handleSelectTag}
+                      onOpenLightbox={(images, initialIndex) =>
+                        setLightboxState({ isOpen: true, images, initialIndex })
+                      }
+                      onReport={(p) =>
+                        setReportTarget({
+                          targetType: 'post',
+                          targetId: p._id,
+                          targetName: `${p.personaId?.displayName || p.personaId?.name || '旅人'}的动态`,
+                        })
+                      }
+                      onDelete={handleDeletePost}
+                      onOpenPersona={(pid) => navigate(`/persona/${pid}`)}
+                    />
+                  );
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* 桌面端右侧边栏 */}

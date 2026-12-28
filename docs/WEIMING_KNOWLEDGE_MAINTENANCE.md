@@ -12,7 +12,7 @@
 ## 每次新增或修改功能后的必做清单
 
 1. 打开 `client/src/data/omnigeKnowledgeBase.ts`：
-   - 递增 `OMNIGE_KNOWLEDGE_VERSION`（如当前 `'2026.12.7'`）。
+   - 递增 `OMNIGE_KNOWLEDGE_VERSION`（如当前 `'2026.12.10'`）。
    - 在 `OMNIGE_KNOWLEDGE_SECTIONS` 中更新对应板块或新增一条 `KnowledgeSection`：
      - `id`：唯一英文标识（例如 `'voice_and_music_pavilion'`）。
      - `title`：简洁清晰的中文模块标题。

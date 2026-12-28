@@ -22,6 +22,8 @@ import {
   KeyRound,
   AlertTriangle,
   X,
+  MailCheck,
+  ShieldCheck,
 } from 'lucide-react';
 import { LanguageSelector } from '../common/LanguageSelector';
 import TermsAndPrivacyModal from '../legal/TermsAndPrivacyModal';
@@ -31,6 +33,7 @@ import {
   isSupabaseConfigured,
   readPostAuthRedirect,
   requestPasswordResetEmail,
+  resendSignupVerificationOtp,
   resolvePostAuthDestination,
   sanitizeInternalRedirectPath,
   savePostAuthRedirect,
@@ -38,6 +41,7 @@ import {
   signInWithOAuthProvider,
   signUpWithEmailPassword,
   supabase,
+  verifySignupEmailOtp,
   type SupportedOAuthProvider,
 } from '../../lib/supabase';
 import {
@@ -45,6 +49,15 @@ import {
   filterUsernameInput,
   validateUsername,
 } from '../../utils/usernameHelpers';
+import {
+  DEFAULT_OTP_RESEND_COOLDOWN_SECONDS,
+  EmailNotConfirmedAuthError,
+  classifyEmailOtpError,
+  extractRateLimitCooldownSeconds,
+  isEmailNotConfirmedError,
+  normalizeEmailOtpToken,
+  validateEmailOtpInput,
+} from '../../utils/emailVerificationHelpers';
 import {
   OAUTH_PENDING_TIMEOUT_MS,
   OAUTH_RESUME_GRACE_MS,
@@ -134,7 +147,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [showLegalModal, setShowLegalModal] = useState(false);
   const [legalTab, setLegalTab] = useState('tab1');
 
-  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>(initialMode);
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'verify_otp'>(
+    initialMode
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
@@ -157,6 +172,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
   const [syncingSession, setSyncingSession] = useState(false);
   const [resetEmailSent, setResetEmailSent] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpEmailSent, setOtpEmailSent] = useState(false);
+  const [otpTriggeredByUsername, setOtpTriggeredByUsername] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
   const resumeGraceTimerRef = useRef<number | null>(null);
   const usernameCheckTimerRef = useRef<number | null>(null);
   const usernameCheckSeqRef = useRef(0);
@@ -391,6 +413,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
 
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setOtpCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpCooldown]);
+
   const handleRegisterUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const filtered = filterUsernameInput(e.target.value);
     const nextUsername = filtered.sanitized;
@@ -607,8 +637,90 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     }
   };
 
+  const enterOtpVerificationMode = (options: {
+    prefillEmail?: string;
+    sentAlready?: boolean;
+    fromUsername?: boolean;
+  }) => {
+    const cleanEmail = (options.prefillEmail || '').trim().toLowerCase();
+    setOtpEmail(cleanEmail);
+    setOtpCode('');
+    setOtpEmailSent(Boolean(options.sentAlready));
+    setOtpTriggeredByUsername(Boolean(options.fromUsername && !cleanEmail));
+    setOtpCooldown(options.sentAlready ? DEFAULT_OTP_RESEND_COOLDOWN_SECONDS : 0);
+    setAuthMode('verify_otp');
+  };
+
+  const formatOtpErrorMessage = (err: unknown): string => {
+    const category = classifyEmailOtpError(err);
+    if (category === 'rate_limited') {
+      const seconds = extractRateLimitCooldownSeconds(err, DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
+      setOtpCooldown((prev) => Math.max(prev, seconds));
+      return t('auth.verifyOtpRateLimitError', { seconds });
+    }
+    if (category === 'invalid_or_expired') {
+      return t('auth.verifyOtpInvalidError');
+    }
+    if (category === 'already_confirmed') {
+      return t('auth.verifyOtpAlreadyConfirmed');
+    }
+    if (category === 'network') {
+      return t('auth.verifyOtpNetworkError');
+    }
+    return err instanceof Error ? err.message : t('auth.verifyOtpInvalidError');
+  };
+
+  const handleSendSignupOtp = async () => {
+    if (sendingOtp || verifyingOtp || otpCooldown > 0) return;
+    const targetEmail = otpEmail.trim().toLowerCase();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      toast.error(t('auth.verifyOtpEmailRequired'));
+      return;
+    }
+
+    setSendingOtp(true);
+    try {
+      await resendSignupVerificationOtp(targetEmail);
+      setOtpEmail(targetEmail);
+      setOtpEmailSent(true);
+      setOtpCooldown(DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
+      toast.success(t('auth.verifyOtpSentToast'));
+    } catch (err: unknown) {
+      toast.error(formatOtpErrorMessage(err));
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleVerifySignupOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingOtp || sendingOtp) return;
+
+    const validation = validateEmailOtpInput({ email: otpEmail, token: otpCode });
+    if (!validation.valid) {
+      if (validation.reason === 'empty_email' || validation.reason === 'invalid_email') {
+        toast.error(t('auth.verifyOtpEmailRequired'));
+      } else {
+        toast.error(t('auth.verifyOtpCodeRequired'));
+      }
+      return;
+    }
+
+    setVerifyingOtp(true);
+    try {
+      await verifySignupEmailOtp(validation.normalizedEmail, validation.normalizedToken);
+      toast.success(t('auth.verifyOtpSuccessToast'));
+      navigateAfterAuth('欢迎回到万物阁 ✨');
+    } catch (err: unknown) {
+      toast.error(formatOtpErrorMessage(err));
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
+
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || oauthLoading !== null) return;
     const trimmedIdentifier = email.trim();
 
     if (authMode === 'login') {
@@ -628,8 +740,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         toast.success('登录成功，欢迎回到万物阁');
         navigateAfterAuth('欢迎回到万物阁 ✨');
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : '账号或密码错误';
-        toast.error(msg);
+        if (err instanceof EmailNotConfirmedAuthError || isEmailNotConfirmedError(err)) {
+          const emailCandidate =
+            err instanceof EmailNotConfirmedAuthError && err.email
+              ? err.email
+              : classified.kind === 'email'
+                ? classified.value
+                : '';
+          toast.error(t('auth.emailNotConfirmedToast'));
+          enterOtpVerificationMode({
+            prefillEmail: emailCandidate,
+            sentAlready: false,
+            fromUsername: classified.kind === 'username',
+          });
+        } else {
+          const msg = err instanceof Error ? err.message : '账号或密码错误';
+          toast.error(msg);
+        }
       } finally {
         setLoading(false);
       }
@@ -668,8 +795,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         toast.success('注册并登录成功！');
         navigateAfterAuth('星海通行证已就绪 ✨');
       } else {
-        toast.success('验证邮件已发送，请查收邮箱完成激活');
-        setAuthMode('login');
+        toast.success(t('auth.registerVerifyOtpToast'));
+        enterOtpVerificationMode({
+          prefillEmail: trimmedIdentifier,
+          sentAlready: true,
+          fromUsername: false,
+        });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '注册失败，请检查填写信息';
@@ -679,7 +810,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     }
   };
 
-  const isBusy = loading || oauthLoading !== null;
+  const isBusy = loading || oauthLoading !== null || sendingOtp || verifyingOtp;
 
   if (isAuthenticated || (!isInitialized && hasLocalAuthSession())) {
     return (
@@ -889,7 +1020,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           <div className="relative flex items-center justify-center mb-4">
             <div className="w-full border-t border-slate-200/80 dark:border-slate-800" />
             <span className="px-3 bg-white dark:bg-slate-900 text-[11px] text-slate-400 dark:text-slate-500 font-medium whitespace-nowrap">
-              {authMode === 'forgot' ? t('auth.forgotSubtitle') : t('auth.orEmailPass')}
+              {authMode === 'forgot'
+                ? t('auth.forgotSubtitle')
+                : authMode === 'verify_otp'
+                  ? t('auth.verifyOtpSubtitle')
+                  : t('auth.orEmailPass')}
             </span>
             <div className="w-full border-t border-slate-200/80 dark:border-slate-800" />
           </div>
@@ -927,7 +1062,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={t('auth.resetEmailPlaceholder')}
                   autoComplete="email"
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-base sm:text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
                   required
                 />
               </div>
@@ -958,7 +1093,131 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                   setAuthMode('login');
                   setResetEmailSent(false);
                 }}
-                className="w-full text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold py-1.5 transition"
+                className="w-full min-h-[44px] text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold py-2 transition"
+              >
+                {t('auth.backToLogin')}
+              </button>
+            </motion.form>
+          ) : authMode === 'verify_otp' ? (
+            <motion.form
+              key="auth-form-verify-otp"
+              {...createSubCardMotionProps({ y: 8, scale: 0.985, duration: 0.24 })}
+              onSubmit={handleVerifySignupOtp}
+              className="space-y-3"
+            >
+              <div className="p-3 rounded-xl bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/60 text-xs text-sky-800 dark:text-sky-200 flex items-start gap-2.5 leading-relaxed">
+                <MailCheck className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
+                <span>
+                  {otpTriggeredByUsername && !otpEmail.trim()
+                    ? t('auth.verifyOtpUsernameHint')
+                    : t('auth.verifyOtpHint')}
+                </span>
+              </div>
+
+              {otpEmailSent && otpEmail.trim() && (
+                <div className="p-3 rounded-xl bg-emerald-50/95 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">{t('auth.verifyOtpSentTitle')}</p>
+                    <p className="text-emerald-700 dark:text-emerald-300 mt-0.5 leading-relaxed">
+                      {t('auth.verifyOtpSentDesc', { email: otpEmail.trim() })}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="sr-only" htmlFor="otp-verify-email">
+                  {t('auth.verifyOtpEmailLabel')}
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="otp-verify-email"
+                    type="email"
+                    value={otpEmail}
+                    onChange={(e) => setOtpEmail(e.target.value)}
+                    placeholder={t('auth.resetEmailPlaceholder')}
+                    aria-label={t('auth.verifyOtpEmailLabel')}
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-base sm:text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="sr-only" htmlFor="otp-verify-code">
+                  {t('auth.verifyOtpCodeLabel')}
+                </label>
+                <div className="relative">
+                  <ShieldCheck className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="otp-verify-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(normalizeEmailOtpToken(e.target.value))}
+                    placeholder={t('auth.verifyOtpCodePlaceholder')}
+                    aria-label={t('auth.verifyOtpCodeLabel')}
+                    maxLength={12}
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-base sm:text-sm tracking-widest font-mono placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-800 outline-none transition"
+                    required
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="w-full min-h-[44px] bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 text-white py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition flex items-center justify-center gap-2 shadow-md shadow-sky-500/20 disabled:opacity-50"
+              >
+                {verifyingOtp ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{t('auth.verifyOtpVerifying')}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{t('auth.verifyOtpSubmit')}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSendSignupOtp()}
+                disabled={isBusy || otpCooldown > 0}
+                className="w-full min-h-[44px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {sendingOtp ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
+                    <span>{t('auth.verifyOtpSending')}</span>
+                  </>
+                ) : otpCooldown > 0 ? (
+                  <span>{t('auth.verifyOtpCooldown', { seconds: otpCooldown })}</span>
+                ) : (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 text-sky-500" />
+                    <span>
+                      {otpEmailSent ? t('auth.verifyOtpResendBtn') : t('auth.verifyOtpSendBtn')}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                }}
+                className="w-full min-h-[44px] text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold py-2 transition"
               >
                 {t('auth.backToLogin')}
               </button>
@@ -1099,14 +1358,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
                 </div>
 
                 {authMode === 'login' && (
-                  <div className="flex justify-end">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        enterOtpVerificationMode({
+                          prefillEmail: email.includes('@') ? email : '',
+                          sentAlready: false,
+                          fromUsername: false,
+                        })
+                      }
+                      className="text-xs text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 font-medium transition py-1"
+                    >
+                      {t('auth.verifyOtpEntryBtn')}
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         setResetEmailSent(false);
                         setAuthMode('forgot');
                       }}
-                      className="text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold transition"
+                      className="text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 font-semibold transition py-1"
                     >
                       {t('auth.forgotPassword')}
                     </button>

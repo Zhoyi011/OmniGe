@@ -12,6 +12,7 @@ import { parseCodeBundleContent } from '../../utils/codeSandboxHelpers';
 import { Loader2 } from 'lucide-react';
 import { applyRoomWordFilter } from '../../utils/bannedWordFilter';
 import { isMessageSending } from '../../utils/optimisticMessageHelpers';
+import type { MentionPersonaCandidate, MentionSegment } from '../../utils/mentionHelper';
 import { DEFAULT_AVATAR_URL } from '../../constants/assets';
 import AvatarFrame from '../common/AvatarFrame';
 import SafeImage from '../common/SafeImage';
@@ -59,6 +60,9 @@ export interface MessageBubbleProps {
   shouldAnimate?: boolean;
   /** 历史消息图片启用 lazy 加载，降低长列表滚动时的解码与内存压力 */
   preferLazyImage?: boolean;
+  /** 房间与历史消息中可解析的 @提及 角色候选目录（需引用稳定以保持 memo 性能） */
+  mentionCandidates?: MentionPersonaCandidate[];
+  onMentionClick?: (segment: Extract<MentionSegment, { type: 'mention' }>) => void;
 }
 
 const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
@@ -76,6 +80,8 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
   onJumpToMessage,
   shouldAnimate = false,
   preferLazyImage = false,
+  mentionCandidates,
+  onMentionClick,
 }) => {
   const maskedContent = useMemo(
     () => applyRoomWordFilter(message.content, roomBannedWords),
@@ -144,11 +150,18 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
   }, [codeBundle, message.content]);
   const isRichCard = musicCheck || Boolean(codeBundle);
 
+  const lastLongPressAtRef = useRef(0);
+  const shouldSuppressMentionClick = useCallback(
+    () => Date.now() - lastLongPressAtRef.current < 650,
+    []
+  );
+
   const longPressProps = useLongPress({
     duration: 500,
     enableMobile: true,
     enableContextMenu: true,
     onLongPress: (_e, pos) => {
+      lastLongPressAtRef.current = Date.now();
       if (pos) onLongPress(message, pos);
     },
   });
@@ -596,6 +609,10 @@ const MessageBubbleBase: React.FC<MessageBubbleProps> = ({
                 audioUrl={message.audioUrl}
                 audioDuration={message.audioDuration}
                 controller={translation}
+                mentions={message.mentions}
+                mentionCandidates={mentionCandidates}
+                onMentionClick={onMentionClick}
+                shouldSuppressMentionClick={shouldSuppressMentionClick}
                 className={`break-words whitespace-pre-wrap ${
                   isSelf
                     ? '[&_a]:text-yellow-200 [&_a]:underline [&_a]:hover:text-yellow-100 [&_a]:break-all'

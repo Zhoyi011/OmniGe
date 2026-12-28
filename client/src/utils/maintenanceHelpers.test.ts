@@ -2,13 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_MAINTENANCE_CONFIG,
+  buildMaintenanceRoleCheckKey,
   computeMaintenanceCountdown,
   format24HourDateTime,
   hasValidMaintenanceBypass,
   isLandingPageRoute,
   normalizeMaintenanceConfig,
   normalizeMaintenanceRole,
+  resolveEffectiveMaintenanceRole,
   shouldBlockForMaintenance,
+  shouldDeferMaintenanceCheck,
 } from './maintenanceHelpers.ts';
 
 describe('maintenanceHelpers', () => {
@@ -187,5 +190,196 @@ describe('maintenanceHelpers', () => {
     assert.equal(computeMaintenanceCountdown(new Date(now - 1).toISOString(), now), null);
     assert.match(format24HourDateTime(target), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     assert.equal(format24HourDateTime('not-a-date'), '');
+  });
+
+  it('normalizes role casing, whitespace, and super-admin aliases safely', () => {
+    assert.equal(normalizeMaintenanceRole(' OWNER ', true), 'owner');
+    assert.equal(normalizeMaintenanceRole('Owner', true), 'owner');
+    assert.equal(normalizeMaintenanceRole('SUPER_ADMIN', true), 'super_admin');
+    assert.equal(normalizeMaintenanceRole('super-admin', true), 'super_admin');
+    assert.equal(normalizeMaintenanceRole(' Admin ', true), 'admin');
+    assert.equal(normalizeMaintenanceRole('owner', false), 'guest');
+  });
+
+  it('defers maintenance blocking while auth, profile, or authoritative role check is in flight', () => {
+    // Landing routes never defer
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: true,
+        maintenanceLoaded: false,
+        configEnabled: true,
+        isInitialized: false,
+        isAuthenticated: false,
+        hasUserInfo: false,
+      }),
+      false
+    );
+
+    // Non-landing defers before maintenance config loads
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: false,
+        maintenanceLoaded: false,
+        configEnabled: false,
+        isInitialized: true,
+        isAuthenticated: false,
+        hasUserInfo: false,
+      }),
+      true
+    );
+
+    // Disabled maintenance never defers after loaded
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: false,
+        maintenanceLoaded: true,
+        configEnabled: false,
+        isInitialized: false,
+        isAuthenticated: false,
+        hasUserInfo: false,
+      }),
+      false
+    );
+
+    // Enabled maintenance defers cold load even before authSession resolves
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: false,
+        maintenanceLoaded: true,
+        configEnabled: true,
+        isInitialized: false,
+        isAuthenticated: false,
+        hasUserInfo: false,
+      }),
+      true
+    );
+
+    // Enabled maintenance defers when authenticated but profile/userInfo not hydrated yet
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: false,
+        maintenanceLoaded: true,
+        configEnabled: true,
+        isInitialized: true,
+        isAuthenticated: true,
+        hasUserInfo: false,
+      }),
+      true
+    );
+
+    // Enabled maintenance defers during authoritative DB role verification
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: false,
+        maintenanceLoaded: true,
+        configEnabled: true,
+        isInitialized: true,
+        isAuthenticated: true,
+        hasUserInfo: true,
+        isVerifyingRole: true,
+      }),
+      true
+    );
+
+    // Ready guest does not defer
+    assert.equal(
+      shouldDeferMaintenanceCheck({
+        isLandingRoute: false,
+        maintenanceLoaded: true,
+        configEnabled: true,
+        isInitialized: true,
+        isAuthenticated: false,
+        hasUserInfo: false,
+      }),
+      false
+    );
+  });
+
+  it('prefers verified DB role strictly scoped to matching currentUserId', () => {
+    // Stale cached user overridden by DB owner for same user
+    assert.equal(
+      resolveEffectiveMaintenanceRole({
+        cachedRole: 'user',
+        verifiedRole: 'owner',
+        verifiedUserId: 'u-1',
+        currentUserId: 'u-1',
+        isAuthenticated: true,
+      }),
+      'owner'
+    );
+
+    // Verified role from previous user MUST be ignored
+    assert.equal(
+      resolveEffectiveMaintenanceRole({
+        cachedRole: 'user',
+        verifiedRole: 'owner',
+        verifiedUserId: 'u-old',
+        currentUserId: 'u-new',
+        isAuthenticated: true,
+      }),
+      'user'
+    );
+
+    // Unauthenticated always resolves to guest
+    assert.equal(
+      resolveEffectiveMaintenanceRole({
+        cachedRole: 'owner',
+        verifiedRole: 'owner',
+        verifiedUserId: 'u-1',
+        currentUserId: 'u-1',
+        isAuthenticated: false,
+      }),
+      'guest'
+    );
+  });
+
+  it('builds role check keys that invalidate when maintenance re-activates even with null updatedAt', () => {
+    assert.equal(
+      buildMaintenanceRoleCheckKey({
+        needsCheck: false,
+        currentUserId: 'u-1',
+        enabled: true,
+        updatedAt: null,
+        allowAdminDuringMaintenance: true,
+        toggleEpoch: 0,
+        activationEpoch: 0,
+      }),
+      null
+    );
+
+    assert.equal(
+      buildMaintenanceRoleCheckKey({
+        needsCheck: true,
+        currentUserId: null,
+        enabled: true,
+        updatedAt: null,
+        allowAdminDuringMaintenance: true,
+        toggleEpoch: 0,
+        activationEpoch: 0,
+      }),
+      null
+    );
+
+    const firstActivation = buildMaintenanceRoleCheckKey({
+      needsCheck: true,
+      currentUserId: 'u-1',
+      enabled: true,
+      updatedAt: null,
+      allowAdminDuringMaintenance: true,
+      toggleEpoch: 0,
+      activationEpoch: 1,
+    });
+    const secondActivation = buildMaintenanceRoleCheckKey({
+      needsCheck: true,
+      currentUserId: 'u-1',
+      enabled: true,
+      updatedAt: null,
+      allowAdminDuringMaintenance: true,
+      toggleEpoch: 0,
+      activationEpoch: 2,
+    });
+
+    assert.ok(firstActivation && secondActivation);
+    assert.notEqual(firstActivation, secondActivation);
   });
 });

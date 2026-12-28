@@ -440,14 +440,21 @@ html.dark .persona-switch-panel .panel-item-name {
 .route-skeleton-block {
   position: relative;
   overflow: hidden;
-  background-color: rgba(203, 213, 225, 0.55);
+  background-color: rgba(203, 213, 225, 0.5);
 }
 
 html.dark .route-skeleton-block {
-  background-color: rgba(51, 65, 85, 0.65);
+  background-color: rgba(51, 65, 85, 0.58);
 }
 
-.route-skeleton-block::after {
+.route-skeleton-block-dark {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(39, 39, 42, 0.85);
+}
+
+.route-skeleton-block::after,
+.route-skeleton-block-dark::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -455,20 +462,33 @@ html.dark .route-skeleton-block {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(255, 255, 255, 0.65) 50%,
+    rgba(240, 249, 255, 0.58) 50%,
     transparent 100%
   );
-  animation: route-skeleton-shimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: route-skeleton-shimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   will-change: transform;
 }
 
-html.dark .route-skeleton-block::after {
+html.dark .route-skeleton-block::after,
+.route-skeleton-block-dark::after {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(148, 163, 184, 0.22) 50%,
+    rgba(148, 163, 184, 0.16) 50%,
     transparent 100%
   );
+}
+
+.route-skeleton-wave-1::after {
+  animation-delay: 0.08s;
+}
+
+.route-skeleton-wave-2::after {
+  animation-delay: 0.16s;
+}
+
+.route-skeleton-wave-3::after {
+  animation-delay: 0.24s;
 }
 
 @layer components {
@@ -499,7 +519,8 @@ html.dark .route-skeleton-block::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .route-skeleton-block::after {
+  .route-skeleton-block::after,
+  .route-skeleton-block-dark::after {
     animation: none;
     display: none;
   }

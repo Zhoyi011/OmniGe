@@ -3,7 +3,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -42,7 +42,15 @@ import { socketService } from '../../services/socket';
 import { ByokRequiredError } from '../../utils/aiProxyClient';
 import { formatDmRoomId } from '../../utils/chatHelpers';
 import { computeChatScrollMetrics, resolveScrollBehavior } from '../../utils/scrollHelpers';
-import { formatMessageSenderWithNumber } from '../../utils/personaNumber';
+import {
+  formatMessageSenderWithNumber,
+  formatPersonaNameWithNumber,
+} from '../../utils/personaNumber';
+import {
+  isValidPersonaUuid,
+  type MentionPersonaCandidate,
+  type MentionSegment,
+} from '../../utils/mentionHelper';
 import { maskBannedWords } from '../../utils/bannedWordFilter';
 import {
   createClientMsgId,
@@ -190,6 +198,12 @@ function mapRoomMessageToMini(
     moderationStatus: msg.moderationStatus,
     moderationMeta: (msg.moderationMeta as Record<string, unknown> | undefined) || null,
     metadata: rawMeta,
+    mentions: Array.isArray(msg.mentions)
+      ? msg.mentions
+      : Array.isArray(rawMeta?.mentions)
+      ? rawMeta.mentions
+      : undefined,
+    aiPersonaId: msg.aiPersonaId ?? null,
     createdAt: String(msg.createdAt || new Date().toISOString()),
     speakMode: msg.speakMode === 'self' ? 'self' : 'character',
     personaIdObj: personaObj
@@ -197,6 +211,19 @@ function mapRoomMessageToMini(
           _id: personaObj._id,
           name: personaObj.name,
           displayName: personaObj.displayName,
+          category: isAi ? 'ai' : personaObj.category,
+          roleMode: personaObj.roleMode,
+          aiOrigin: personaObj.aiOrigin ?? null,
+          instanceNumber: personaObj.instanceNumber ?? null,
+          sameNameNumber: personaObj.sameNameNumber,
+          isAi,
+          linkedPersonaId: isAi
+            ? typeof rawMeta?.linkedPersonaId === 'string' && isValidPersonaUuid(rawMeta.linkedPersonaId)
+              ? rawMeta.linkedPersonaId
+              : msg.aiPersonaId && personaObj._id !== msg.aiPersonaId && isValidPersonaUuid(personaObj._id)
+              ? personaObj._id
+              : null
+            : null,
         }
       : null,
   };
@@ -261,6 +288,12 @@ function mapPrivateMessageToMini(
     moderationStatus: msg.moderationStatus,
     moderationMeta: msg.moderationMeta || null,
     metadata: rawMeta,
+    mentions: Array.isArray(msg.mentions)
+      ? msg.mentions
+      : Array.isArray(rawMeta?.mentions)
+      ? rawMeta.mentions
+      : undefined,
+    aiPersonaId: msg.aiPersonaId ?? null,
     createdAt: String(msg.createdAt || new Date().toISOString()),
     speakMode: msg.speakMode === 'self' ? 'self' : 'character',
     personaIdObj: msg.personaId
@@ -268,6 +301,20 @@ function mapPrivateMessageToMini(
           _id: msg.personaId._id,
           name: msg.personaId.name,
           displayName: msg.personaId.displayName,
+          category: msg.personaId.category,
+          roleMode: msg.personaId.roleMode,
+          aiOrigin: msg.personaId.aiOrigin ?? null,
+          instanceNumber: msg.personaId.instanceNumber ?? null,
+          sameNameNumber: msg.personaId.sameNameNumber,
+          isAi: Boolean(msg.personaId.isAi || msg.personaId.category === 'ai'),
+          linkedPersonaId:
+            msg.personaId.isAi || msg.personaId.category === 'ai'
+              ? typeof rawMeta?.linkedPersonaId === 'string' && isValidPersonaUuid(rawMeta.linkedPersonaId)
+                ? rawMeta.linkedPersonaId
+                : isValidPersonaUuid(msg.personaId._id) && msg.personaId._id !== msg.aiPersonaId
+                ? msg.personaId._id
+                : null
+              : null,
         }
       : null,
   };
@@ -275,6 +322,7 @@ function mapPrivateMessageToMini(
 
 export const MiniChatDock: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { isDesktop, isTablet } = useResponsive();
   const { isAuthenticated, userInfo, rooms, personas, currentPersona } = useAppData();
   const { friends, dmUnreadByPersona, lastDmByPersona, markDmConversationRead } = useFriend();
@@ -352,6 +400,114 @@ export const MiniChatDock: React.FC = () => {
     if (currentPersona?._id) set.add(String(currentPersona._id));
     return set;
   }, [personas, currentPersona]);
+
+  const mentionCandidates = useMemo<MentionPersonaCandidate[]>(() => {
+    const list: MentionPersonaCandidate[] = [];
+    const seen = new Set<string>();
+    const pushCandidate = (candidate: MentionPersonaCandidate) => {
+      const idKey = `${candidate.personaId || ''}|${candidate.linkedPersonaId || ''}|${
+        candidate.displayName || candidate.name || ''
+      }`;
+      if (seen.has(idKey)) return;
+      seen.add(idKey);
+      list.push(candidate);
+    };
+
+    if (currentPersona?._id) {
+      const isAi = currentPersona.category === 'ai';
+      pushCandidate({
+        personaId: currentPersona._id,
+        linkedPersonaId: isAi && isValidPersonaUuid(currentPersona._id) ? currentPersona._id : null,
+        userId: currentPersona.userId,
+        name: formatPersonaNameWithNumber(currentPersona),
+        displayName: currentPersona.displayName || currentPersona.name,
+        isAi,
+        category: currentPersona.category,
+        roleMode: currentPersona.roleMode,
+        aiOrigin: currentPersona.aiOrigin ?? null,
+        instanceNumber: currentPersona.instanceNumber ?? currentPersona.sameNameNumber ?? null,
+      });
+    }
+
+    for (const p of personas || []) {
+      if (!p?._id) continue;
+      const isAi = p.category === 'ai';
+      pushCandidate({
+        personaId: p._id,
+        linkedPersonaId: isAi && isValidPersonaUuid(p._id) ? p._id : null,
+        userId: p.userId,
+        name: formatPersonaNameWithNumber(p),
+        displayName: p.displayName || p.name,
+        isAi,
+        category: p.category,
+        roleMode: p.roleMode,
+        aiOrigin: p.aiOrigin ?? null,
+        instanceNumber: p.instanceNumber ?? p.sameNameNumber ?? null,
+      });
+    }
+
+    for (const f of friends || []) {
+      const peer = f?.friend;
+      if (!peer?.id) continue;
+      const isAi = peer.category === 'ai';
+      pushCandidate({
+        personaId: peer.id,
+        linkedPersonaId: isAi && isValidPersonaUuid(peer.id) ? peer.id : null,
+        userId: peer.userId,
+        name: formatPersonaNameWithNumber({
+          name: peer.name,
+          displayName: peer.displayName,
+          category: peer.category,
+          roleMode: peer.roleMode,
+          aiOrigin: peer.aiOrigin,
+          isAi,
+          instanceNumber: peer.instanceNumber ?? peer.sameNameNumber,
+        }),
+        displayName: peer.displayName || peer.name,
+        isAi,
+        category: peer.category,
+        roleMode: peer.roleMode,
+        aiOrigin: peer.aiOrigin ?? null,
+        instanceNumber: peer.instanceNumber ?? peer.sameNameNumber ?? null,
+      });
+    }
+
+    for (const m of messages) {
+      const p = m.personaIdObj;
+      if (!p?._id) continue;
+      const isAi = Boolean(p.isAi || p.category === 'ai' || m.aiPersonaId || m.metadata?.isAiReply);
+      pushCandidate({
+        personaId: p._id,
+        linkedPersonaId: isAi ? p.linkedPersonaId ?? null : null,
+        userId: m.userId,
+        name: formatPersonaNameWithNumber({
+          name: p.name,
+          displayName: p.displayName,
+          category: isAi ? 'ai' : p.category,
+          roleMode: p.roleMode,
+          aiOrigin: p.aiOrigin,
+          isAi,
+          instanceNumber: p.instanceNumber ?? p.sameNameNumber,
+        }),
+        displayName: p.displayName || p.name || m.senderName,
+        isAi,
+        category: isAi ? 'ai' : p.category,
+        roleMode: p.roleMode,
+        aiOrigin: p.aiOrigin ?? null,
+        instanceNumber: p.instanceNumber ?? p.sameNameNumber ?? null,
+      });
+    }
+
+    return list;
+  }, [currentPersona, personas, friends, messages]);
+
+  const handleMentionClick = useCallback(
+    (seg: Extract<MentionSegment, { type: 'mention' }>) => {
+      if (!seg.targetPersonaId) return;
+      navigate(`/persona/${encodeURIComponent(seg.targetPersonaId)}`);
+    },
+    [navigate]
+  );
 
   const visible = shouldShowMiniChatDock({
     isAuthenticated,
@@ -1505,6 +1661,8 @@ export const MiniChatDock: React.FC = () => {
                     roomKey={activeTarget.type === 'room' ? activeTarget.roomId : resolvedDmKey || ''}
                     roomBannedWords={activeRoomBannedWords}
                     roomAllowSensitiveImages={activeRoomAllowSensitiveImages}
+                    mentionCandidates={mentionCandidates}
+                    onMentionClick={handleMentionClick}
                     onOpenImageLightbox={handleOpenLightbox}
                     onExpandToFullChat={handleExpandCurrent}
                   />

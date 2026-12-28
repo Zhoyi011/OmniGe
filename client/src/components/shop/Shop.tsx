@@ -1,10 +1,12 @@
 // client/src/components/shop/Shop.tsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion } from 'framer-motion';
-import { Gift, ShoppingBag, Sparkles } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Gift, ShoppingBag } from 'lucide-react';
 import { GiftModal } from '../gift/GiftModal';
 import AvatarFrame from '../common/AvatarFrame';
 import SmartBackButton from '../common/SmartBackButton';
+import { ShopGridSkeleton } from '../common/ListSkeletonBlocks';
+import { createListContentSwapMotion } from '../../utils/skeletonLayout';
 import toast from 'react-hot-toast';
 import { shopApi } from '../../services/shopApi';
 import type { ShopItem, InventoryItem } from '../../services/shopApi';
@@ -199,18 +201,32 @@ export const Shop: React.FC = () => {
       </div>
 
       <div className="max-w-6xl mx-auto px-4 py-6">
+        <AnimatePresence mode="wait" initial={false}>
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-3">
-            <Sparkles className="w-8 h-8 text-pink-400 animate-spin" />
-            <p className="text-sm">{t('shop.loading')}</p>
-          </div>
+          <motion.div
+            key="shop-skeleton"
+            {...createListContentSwapMotion().skeleton}
+            role="status"
+            aria-label={t('shop.loading')}
+          >
+            <span className="sr-only">{t('shop.loading')}</span>
+            <ShopGridSkeleton />
+          </motion.div>
         ) : items.length === 0 ? (
-          <div className="text-center py-20 text-slate-400 bg-slate-900/40 rounded-3xl border border-slate-800">
+          <motion.div
+            key="shop-empty"
+            {...createListContentSwapMotion().content}
+            className="text-center py-20 text-slate-400 bg-slate-900/40 rounded-3xl border border-slate-800"
+          >
             <p className="text-base font-bold text-slate-300 mb-1">{t('shop.empty')}</p>
             <p className="text-xs">{t('shop.emptyHint')}</p>
-          </div>
+          </motion.div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+          <motion.div
+            key={`shop-grid-${activeTab}`}
+            {...createListContentSwapMotion().content}
+            className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4"
+          >
             {items.map((item) => {
               const ownedItem = inventory.find(i => i.itemId === item._id);
               const ownedCount = ownedItem ? (ownedItem.quantity || 1) : 0;
@@ -313,8 +329,9 @@ export const Shop: React.FC = () => {
                 </motion.div>
               );
             })}
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* 赠送礼物弹窗 */}

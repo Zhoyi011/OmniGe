@@ -267,3 +267,48 @@ test('realtime toast copy builders and dedupe tracker prevent duplicate alerts',
   assert.equal(deduper.shouldEmit('friend_req:f-99', 7000), true);
 });
 
+test('cosmetic grant, deactivate, and delete notifications map to mailbox cleanly', () => {
+  const granted = mapNotificationRowToMailItem({
+    id: 'cg-1',
+    type: 'cosmetic_granted',
+    title: '收到新头像框 · 星海银环',
+    message: '已发放到你的账号背包',
+    is_read: false,
+    created_at: '2026-12-28T10:00:00Z',
+    metadata: { cosmeticName: '星海银环', slot: 'frame', imageUrl: 'https://example.com/frame.png' },
+  })!;
+  assert.equal(granted.category, 'system');
+  assert.equal(granted.sender.name, '万物阁装扮中心');
+  assert.equal(granted.targetRoute, '/inventory');
+  assert.equal(granted.actions[0]?.label, '前往背包使用');
+  assert.equal(granted.actions[0]?.variant, 'primary');
+
+  const deactivated = mapNotificationRowToMailItem({
+    id: 'cd-1',
+    type: 'cosmetic_deactivated',
+    message: '头像框已暂时停用',
+    is_read: false,
+    created_at: '2026-12-28T11:00:00Z',
+  })!;
+  assert.equal(deactivated.targetRoute, '/persona');
+  assert.equal(deactivated.actions[0]?.label, '查看角色');
+  assert.equal(
+    buildMailboxNotificationToastCopy({ id: 'cd-1', type: 'cosmetic_deactivated', message: '停用' }).kind,
+    'warning'
+  );
+
+  const deleted = mapNotificationRowToMailItem({
+    id: 'cx-1',
+    type: 'cosmetic_deleted',
+    message: '头像框已下架',
+    is_read: false,
+    created_at: '2026-12-28T12:00:00Z',
+  })!;
+  assert.equal(deleted.targetRoute, '/inventory');
+  assert.equal(deleted.actions[0]?.label, '查看背包');
+  assert.equal(
+    buildMailboxNotificationToastCopy({ id: 'cx-1', type: 'cosmetic_deleted', message: '删除' }).kind,
+    'warning'
+  );
+});
+
