@@ -16,9 +16,15 @@ class AgoraService {
   private isJoined = false;
   private currentChannelName: string | null = null;
   private isAudioPublished = false;
+  private clientRole: 'audience' | 'host' = 'audience';
+  private micOpSeq = 0;
   private desiredMuted = true;
+  private remoteAudioMuted = false;
   private preferredDeviceId: string = '';
   private lifecycleEpoch = 0;
+  private joinInFlight: Promise<boolean> | null = null;
+  private publishInFlight: Promise<boolean> | null = null;
+  private volumeIndicatorEnabled = false;
 
   private onUserJoinedCallback: ((uid: number | string) => void) | null = null;
   private onUserLeftCallback: ((uid: number | string) => void) | null = null;
@@ -68,8 +74,14 @@ class AgoraService {
     this.client.on(
       'connection-state-change',
       (curState: string, revState: string, reason?: string) => {
-        if (curState === 'CONNECTED' && this.localAudioTrack) {
-          void this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
+        if (curState === 'CONNECTED') {
+          if (this.localAudioTrack) {
+            if (this.isLocalTrackEnded() && !this.desiredMuted) {
+              void this.recreateAndPublishEndedTrack();
+            } else {
+              void this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
+            }
+          }
         }
         this.onConnectionStateChangeCallback?.(curState, revState, reason || '');
       }
@@ -102,6 +114,7 @@ class AgoraService {
           if (remoteAudioTrack) {
             this.remoteUsers.set(user.uid, remoteAudioTrack);
             try {
+              remoteAudioTrack.setVolume(this.remoteAudioMuted ? 0 : 100);
               remoteAudioTrack.play();
             } catch {
               this.onAutoplayBlockedCallback?.(true);
@@ -129,9 +142,10 @@ class AgoraService {
       }
     );
 
-    // 启用音量指示器，采集本地与远端说话波纹电平 (0-100)
+    // 启用音量指示器，采集本地与远端说话波纹电平 (0-100)（每个客户端实例仅启用一次）
+    this.volumeIndicatorEnabled = false;
+    this.enableVolumeIndicatorOnce();
     try {
-      this.client.enableAudioVolumeIndicator();
       this.client.on(
         'volume-indicator',
         (volumes: Array<{ uid: number | string; level: number }>) => {
@@ -147,8 +161,25 @@ class AgoraService {
     }
   }
 
+  private enableVolumeIndicatorOnce() {
+    if (!this.client || this.volumeIndicatorEnabled) return;
+    try {
+      this.client.enableAudioVolumeIndicator();
+      this.volumeIndicatorEnabled = true;
+    } catch {
+      // ignore if unsupported or already enabled
+    }
+  }
+
   private async emitMicrophoneList() {
     const list = await this.getMicrophones();
+    if (
+      this.preferredDeviceId &&
+      list.length > 0 &&
+      !list.some((d) => d.deviceId === this.preferredDeviceId)
+    ) {
+      this.preferredDeviceId = '';
+    }
     this.onDevicesChangedCallback?.(list);
   }
 
@@ -188,12 +219,30 @@ class AgoraService {
   async resumeAudioPlayback(): Promise<void> {
     this.remoteUsers.forEach((track) => {
       try {
+        track.setVolume(this.remoteAudioMuted ? 0 : 100);
         track.play();
       } catch {
         // ignore
       }
     });
     this.onAutoplayBlockedCallback?.(false);
+  }
+
+  setRemoteAudioMuted(muted: boolean): boolean {
+    this.remoteAudioMuted = muted;
+    const volume = muted ? 0 : 100;
+    this.remoteUsers.forEach((track) => {
+      try {
+        track.setVolume(volume);
+      } catch {
+        // ignore
+      }
+    });
+    return this.remoteAudioMuted;
+  }
+
+  isRemoteAudioMuted(): boolean {
+    return this.remoteAudioMuted;
   }
 
   isJoinedToChannel(channelName: string): boolean {
@@ -206,157 +255,251 @@ class AgoraService {
   }
 
   async joinChannel(appId: string, channelName: string, token: string | null, uid: number) {
-    const joinEpoch = this.lifecycleEpoch;
-    if (!this.client) {
-      await this.init(appId);
+    if (this.joinInFlight) {
+      return this.joinInFlight;
     }
 
-    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
-      return false;
-    }
+    const task = (async () => {
+      const joinEpoch = this.lifecycleEpoch;
+      if (!this.client) {
+        await this.init(appId);
+      }
 
-    if (this.isJoined && this.client.connectionState === 'CONNECTED') {
+      if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+        return false;
+      }
+
+      if (
+        this.isJoined &&
+        this.currentChannelName === channelName &&
+        this.client.connectionState === 'CONNECTED'
+      ) {
+        return true;
+      }
+
+      if (this.client.connectionState !== 'DISCONNECTED') {
+        try {
+          await this.client.leave();
+        } catch {
+          // ignore
+        }
+        this.isJoined = false;
+      }
+
+      if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+        return false;
+      }
+
+      const numericUid = typeof uid === 'string' ? parseInt(uid, 10) : uid;
+      await this.client.setClientRole('audience');
+      this.clientRole = 'audience';
+      if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+        return false;
+      }
+
+      await this.client.join(appId, channelName, token || null, numericUid);
+      if (joinEpoch !== this.lifecycleEpoch || !this.client) {
+        try {
+          await this.client?.leave();
+        } catch {
+          // ignore
+        }
+        this.isJoined = false;
+        return false;
+      }
+
+      this.isJoined = true;
+      this.currentChannelName = channelName;
+      this.enableVolumeIndicatorOnce();
+
       return true;
-    }
+    })();
 
-    if (this.client.connectionState !== 'DISCONNECTED') {
-      try {
-        await this.client.leave();
-      } catch {
-        // ignore
-      }
-      this.isJoined = false;
-    }
-
-    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
-      return false;
-    }
-
-    const numericUid = typeof uid === 'string' ? parseInt(uid, 10) : uid;
-    await this.client.setClientRole('audience');
-    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
-      return false;
-    }
-
-    await this.client.join(appId, channelName, token || null, numericUid);
-    if (joinEpoch !== this.lifecycleEpoch || !this.client) {
-      try {
-        await this.client?.leave();
-      } catch {
-        // ignore
-      }
-      this.isJoined = false;
-      return false;
-    }
-
-    this.isJoined = true;
-    this.currentChannelName = channelName;
-
+    this.joinInFlight = task;
     try {
-      this.client.enableAudioVolumeIndicator();
-    } catch {
-      // ignore
+      return await task;
+    } finally {
+      if (this.joinInFlight === task) {
+        this.joinInFlight = null;
+      }
     }
-
-    return true;
   }
 
   async publishMicrophone(initialMuted?: boolean): Promise<boolean> {
     if (typeof initialMuted === 'boolean') {
       this.desiredMuted = initialMuted;
     }
-    const publishEpoch = this.lifecycleEpoch;
-    if (!this.client || !this.isJoined || this.client.connectionState !== 'CONNECTED') {
-      return false;
+    if (this.publishInFlight) {
+      const ok = await this.publishInFlight;
+      if (ok && this.localAudioTrack) {
+        await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
+      }
+      return ok;
     }
 
-    if (this.isAudioPublished && this.localAudioTrack) {
-      await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
-      return true;
-    }
-
-    try {
-      await this.client.setClientRole('host');
-      if (publishEpoch !== this.lifecycleEpoch || !this.client || !this.isJoined) {
+    const opSeq = ++this.micOpSeq;
+    const task = (async () => {
+      const publishEpoch = this.lifecycleEpoch;
+      if (!this.client || !this.isJoined || this.client.connectionState !== 'CONNECTED') {
         return false;
       }
 
-      const trackConfig: MicrophoneAudioTrackInitConfig = {
-        encoderConfig: 'speech_standard',
-        AEC: true,
-        ANS: true,
-        AGC: true,
-      };
-      if (this.preferredDeviceId) {
-        trackConfig.microphoneId = this.preferredDeviceId;
+      if (this.isAudioPublished && this.localAudioTrack && !this.isLocalTrackEnded()) {
+        await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
+        return true;
       }
 
-      let createdTrack: IMicrophoneAudioTrack;
-      try {
-        createdTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
-      } catch (firstErr) {
-        if (trackConfig.microphoneId) {
-          delete trackConfig.microphoneId;
-          this.preferredDeviceId = '';
-          createdTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
-        } else {
-          throw firstErr;
-        }
-      }
-
-      if (publishEpoch !== this.lifecycleEpoch || !this.client || !this.isJoined) {
+      if (this.localAudioTrack && this.isLocalTrackEnded()) {
         try {
-          createdTrack.stop();
-          createdTrack.close();
-        } catch {
-          // ignore
-        }
-        return false;
-      }
-
-      // 关键修复：必须在 publish 之前应用静音状态，避免上麦瞬间泄露麦克风声音或造成“假静音”
-      await createdTrack.setMuted(this.desiredMuted).catch(() => {});
-
-      this.localAudioTrack = createdTrack;
-      await this.client.publish(this.localAudioTrack);
-
-      if (publishEpoch !== this.lifecycleEpoch || !this.client) {
-        try {
-          await this.unpublishMicrophone();
-        } catch {
-          // ignore
-        }
-        return false;
-      }
-
-      // 再次确认发布后的静音态与期望值一致
-      await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
-
-      this.isAudioPublished = true;
-      void this.emitMicrophoneList();
-      return true;
-    } catch (error) {
-      console.error('[Agora] 创建/发布麦克风轨道失败:', error);
-      try {
-        if (this.localAudioTrack) {
+          if (this.isAudioPublished) {
+            await this.client.unpublish(this.localAudioTrack).catch(() => {});
+          }
           this.localAudioTrack.stop();
           this.localAudioTrack.close();
-          this.localAudioTrack = null;
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
+        this.localAudioTrack = null;
+        this.isAudioPublished = false;
       }
+
       try {
-        await this.client.setClientRole('audience');
-      } catch {
-        // ignore
+        if (this.clientRole !== 'host') {
+          await this.client.setClientRole('host');
+          this.clientRole = 'host';
+        }
+        if (
+          publishEpoch !== this.lifecycleEpoch ||
+          opSeq !== this.micOpSeq ||
+          !this.client ||
+          !this.isJoined
+        ) {
+          return false;
+        }
+
+        const trackConfig: MicrophoneAudioTrackInitConfig = {
+          encoderConfig: 'speech_standard',
+          AEC: true,
+          ANS: true,
+          AGC: true,
+        };
+        if (this.preferredDeviceId) {
+          trackConfig.microphoneId = this.preferredDeviceId;
+        }
+
+        let createdTrack: IMicrophoneAudioTrack;
+        try {
+          createdTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
+        } catch (firstErr) {
+          if (trackConfig.microphoneId) {
+            delete trackConfig.microphoneId;
+            this.preferredDeviceId = '';
+            createdTrack = await AgoraRTC.createMicrophoneAudioTrack(trackConfig);
+          } else {
+            throw firstErr;
+          }
+        }
+
+        if (
+          publishEpoch !== this.lifecycleEpoch ||
+          opSeq !== this.micOpSeq ||
+          !this.client ||
+          !this.isJoined
+        ) {
+          try {
+            createdTrack.stop();
+            createdTrack.close();
+          } catch {
+            // ignore
+          }
+          return false;
+        }
+
+        // 关键修复：必须在 publish 之前应用静音状态，避免上麦瞬间泄露麦克风声音或造成“假静音”
+        await createdTrack.setMuted(this.desiredMuted).catch(() => {});
+
+        this.localAudioTrack = createdTrack;
+        await this.client.publish(this.localAudioTrack);
+
+        if (
+          publishEpoch !== this.lifecycleEpoch ||
+          opSeq !== this.micOpSeq ||
+          !this.client
+        ) {
+          try {
+            await this.unpublishMicrophone();
+          } catch {
+            // ignore
+          }
+          return false;
+        }
+
+        // 再次确认发布后的静音态与期望值一致
+        await this.localAudioTrack.setMuted(this.desiredMuted).catch(() => {});
+
+        this.isAudioPublished = true;
+        void this.emitMicrophoneList();
+        return true;
+      } catch (error) {
+        console.error('[Agora] 创建/发布麦克风轨道失败:', error);
+        try {
+          if (this.localAudioTrack) {
+            this.localAudioTrack.stop();
+            this.localAudioTrack.close();
+            this.localAudioTrack = null;
+          }
+        } catch {
+          // ignore
+        }
+        try {
+          await this.client.setClientRole('audience');
+          this.clientRole = 'audience';
+        } catch {
+          // ignore
+        }
+        return false;
       }
-      return false;
+    })();
+
+    this.publishInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.publishInFlight === task) {
+        this.publishInFlight = null;
+      }
+    }
+  }
+
+  private async recreateAndPublishEndedTrack(): Promise<void> {
+    const savedMuted = this.desiredMuted;
+    await this.unpublishMicrophone();
+    if (!savedMuted && this.isJoined && this.client?.connectionState === 'CONNECTED') {
+      await this.publishMicrophone(false);
     }
   }
 
   async unpublishMicrophone(): Promise<void> {
-    if (!this.client) return;
+    this.micOpSeq += 1;
+    this.desiredMuted = true;
+    if (!this.client) {
+      this.isAudioPublished = false;
+      this.clientRole = 'audience';
+      return;
+    }
+
+    const pendingPublish = this.publishInFlight;
+    if (pendingPublish) {
+      try {
+        await pendingPublish;
+      } catch {
+        // ignore publish error during teardown
+      }
+    }
+
+    if (!this.isAudioPublished && !this.localAudioTrack && this.clientRole === 'audience') {
+      return;
+    }
 
     try {
       if (this.isAudioPublished && this.localAudioTrack) {
@@ -377,13 +520,14 @@ class AgoraService {
     }
 
     try {
-      if (this.isJoined && this.client) {
+      if (this.isJoined && this.client && this.clientRole !== 'audience') {
         await this.client.setClientRole('audience');
       }
     } catch {
       // ignore
     }
 
+    this.clientRole = 'audience';
     this.isAudioPublished = false;
     this.desiredMuted = true;
   }
@@ -402,7 +546,12 @@ class AgoraService {
 
     this.isJoined = false;
     this.isAudioPublished = false;
+    this.clientRole = 'audience';
     this.desiredMuted = true;
+    this.remoteAudioMuted = false;
+    this.currentChannelName = null;
+    this.joinInFlight = null;
+    this.publishInFlight = null;
     this.remoteUsers.forEach((track) => {
       try {
         track.stop();
@@ -431,8 +580,22 @@ class AgoraService {
     return this.localAudioTrack ? Boolean(this.localAudioTrack.muted) : true;
   }
 
+  isLocalTrackEnded(): boolean {
+    if (!this.localAudioTrack) return false;
+    try {
+      const mediaTrack = (
+        this.localAudioTrack as unknown as {
+          getMediaStreamTrack?: () => MediaStreamTrack | undefined;
+        }
+      ).getMediaStreamTrack?.();
+      return Boolean(mediaTrack && mediaTrack.readyState === 'ended');
+    } catch {
+      return false;
+    }
+  }
+
   isPublishingAudio(): boolean {
-    return Boolean(this.isAudioPublished && this.localAudioTrack);
+    return Boolean(this.isAudioPublished && this.localAudioTrack && !this.isLocalTrackEnded());
   }
 
   getConnectionState(): string {
@@ -490,6 +653,7 @@ class AgoraService {
       }
       this.client = null;
     }
+    this.volumeIndicatorEnabled = false;
   }
 }
 

@@ -34,6 +34,7 @@ import {
   clampSeekTime,
   classifyYouTubePlayerError,
   computeAuthoritativePlaybackTime,
+  formatSyncTimeLabel,
   getAccountPersonasInRoom,
   getNextQueueTrackIndex,
   getPavilionPlaybackAnchorKey,
@@ -42,13 +43,26 @@ import {
   isRoomNotFoundOrClosedError,
   resetToUnifiedVolume,
   resolveEffectiveVolume,
+  resolvePreferredSyncTarget,
   shouldAcceptIncomingPavilionState,
+  shouldAcceptPlaybackBeacon,
   shouldCorrectPlaybackDrift,
   shouldSkipAutoDriftSeek,
+  shouldTriggerFallbackAutoAdvance,
+  smoothPlaybackTimeTick,
   type ActivePersonaEntry,
   type PavilionTrack,
+  type PlaybackSyncBeacon,
   type VolumePreferenceState,
 } from '../utils/musicPavilionHelpers';
+import {
+  computeFadeOutMultiplier,
+  computeFadeVolumeAtProgress,
+  readAudioFadeSeconds,
+  subscribeAudioFadeSeconds,
+  supportsProgrammaticVolumeFade,
+  writeAudioFadeSeconds,
+} from '../utils/audioFadeHelpers';
 import { hasVolumeDelta, isAutoplayNotAllowedError } from '../utils/voiceRoomHelpers';
 import { extractBilibiliBvid, extractYouTubeVideoId } from '../services/musicApi';
 import { buildBilibiliEmbedUrl } from '../utils/watchPartyParser';
@@ -65,6 +79,7 @@ export interface YTPlayerHandle {
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
+  getPlayerState?: () => number;
   setVolume: (vol: number) => void;
   mute: () => void;
   unMute: () => void;
@@ -206,9 +221,12 @@ interface MusicPavilionPlaybackContextValue {
   volPref: VolumePreferenceState;
   effectiveVolume: number;
   isLocalMuted: boolean;
+  fadeSeconds: number;
+  canFadeCurrentSource: boolean;
   canControlProgress: boolean;
   playbackError: string | null;
   autoplayBlocked: boolean;
+  isResyncing: boolean;
   ensureRoomJoined: (roomId: string, seedPersona: Persona | null) => Promise<void>;
   setRoomStateDirect: React.Dispatch<React.SetStateAction<MusicPavilionState | null>>;
   exitRoom: (navigateToLobby?: boolean) => Promise<boolean>;
@@ -221,6 +239,7 @@ interface MusicPavilionPlaybackContextValue {
   setPersonalVolume: (val: number) => void;
   resetToUnifiedVolume: () => void;
   toggleLocalMute: () => void;
+  setFadeSeconds: (sec: number) => void;
   setScrubbing: (scrubbing: boolean) => void;
   retryCurrentTrack: () => void;
   resyncPlayback: () => Promise<void>;
@@ -267,7 +286,9 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     isPersonalOverride: false,
   });
   const [isLocalMuted, setIsLocalMuted] = useState(false);
+  const [fadeSeconds, setFadeSecondsState] = useState<number>(() => readAudioFadeSeconds());
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [isResyncing, setIsResyncing] = useState(false);
 
   const [stageSlotEl, setStageSlotEl] = useState<HTMLDivElement | null>(null);
   const [stageMediaVisible, setStageMediaVisible] = useState(false);
@@ -294,9 +315,16 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
   const playbackTimeRef = useRef(playbackTime);
   const durationRef = useRef(duration);
   const seekLockUntilRef = useRef(0);
+  const seekSettlingUntilRef = useRef(0);
   const isScrubbingRef = useRef(false);
+  const isResyncingRef = useRef(false);
   const lastDriftSeekAtRef = useRef(0);
   const lastYtVolAppliedRef = useRef<{ volPct: number; muted: boolean } | null>(null);
+  const ytReadyRef = useRef(false);
+  const ytBufferingRef = useRef(false);
+  const liveBeaconRef = useRef<PlaybackSyncBeacon | null>(null);
+  const lastBeaconSentAtRef = useRef(0);
+  const resyncWaitersRef = useRef<Array<(beacon: PlaybackSyncBeacon) => void>>([]);
 
   useEffect(() => {
     activeRoomIdRef.current = activeRoomId;
@@ -382,25 +410,73 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     [isAdmin, isCreator, roomState]
   );
 
-  const applyIncomingState = useCallback((incoming: MusicPavilionState) => {
-    const prev = roomStateRef.current;
-    const sameRoom = !prev || prev.roomId === incoming.roomId;
-    if (
-      prev &&
-      sameRoom &&
-      !shouldAcceptIncomingPavilionState({
-        currentUpdatedAt: prev.updatedAt,
-        incomingUpdatedAt: incoming.updatedAt,
-        currentVersion: prev.stateVersion,
-        incomingVersion: incoming.stateVersion,
-        sameRoom: true,
-      })
-    ) {
-      return;
-    }
-    roomStateRef.current = incoming;
-    setRoomState(incoming);
-  }, []);
+  const applyIncomingState = useCallback(
+    (incoming: MusicPavilionState, options?: { force?: boolean }) => {
+      const prev = roomStateRef.current;
+      const sameRoom = !prev || prev.roomId === incoming.roomId;
+      if (
+        !options?.force &&
+        prev &&
+        sameRoom &&
+        !shouldAcceptIncomingPavilionState({
+          currentUpdatedAt: prev.updatedAt,
+          incomingUpdatedAt: incoming.updatedAt,
+          currentVersion: prev.stateVersion,
+          incomingVersion: incoming.stateVersion,
+          sameRoom: true,
+        })
+      ) {
+        return false;
+      }
+
+      const prevTrackUrl =
+        prev && prev.currentIndex >= 0 ? prev.queue[prev.currentIndex]?.videoUrl || '' : '';
+      const nextTrackUrl =
+        incoming.currentIndex >= 0 ? incoming.queue[incoming.currentIndex]?.videoUrl || '' : '';
+      const prevAnchor = prev
+        ? getPavilionPlaybackAnchorKey({
+            currentIndex: prev.currentIndex,
+            trackVideoUrl: prevTrackUrl,
+            isPlaying: prev.isPlaying,
+            baseTime: prev.baseTime,
+            playbackUpdatedAt: prev.playbackUpdatedAt,
+            updatedAt: prev.updatedAt,
+          })
+        : '';
+      const nextAnchor = getPavilionPlaybackAnchorKey({
+        currentIndex: incoming.currentIndex,
+        trackVideoUrl: nextTrackUrl,
+        isPlaying: incoming.isPlaying,
+        baseTime: incoming.baseTime,
+        playbackUpdatedAt: incoming.playbackUpdatedAt,
+        updatedAt: incoming.updatedAt,
+      });
+
+      if (prev && prevAnchor !== nextAnchor) {
+        // 另一端发起切歌/播停/拖动时，立即解除本地旧 seek 锁并丢弃过期实时信标
+        if (!sameRoom || incoming.playbackUpdatedAt !== prev.playbackUpdatedAt || options?.force) {
+          seekLockUntilRef.current = 0;
+        }
+        const curBeacon = liveBeaconRef.current;
+        if (
+          curBeacon &&
+          (curBeacon.roomId !== incoming.roomId ||
+            curBeacon.currentIndex !== incoming.currentIndex ||
+            curBeacon.isPlaying !== incoming.isPlaying ||
+            (incoming.playbackUpdatedAt > 0 &&
+              curBeacon.playbackUpdatedAt > 0 &&
+              Math.abs(curBeacon.playbackUpdatedAt - incoming.playbackUpdatedAt) > 2000))
+        ) {
+          liveBeaconRef.current = null;
+        }
+      }
+
+      roomStateRef.current = incoming;
+      setRoomState(incoming);
+      return true;
+    },
+    []
+  );
 
   const setRoomStateGuarded = useCallback<React.Dispatch<React.SetStateAction<MusicPavilionState | null>>>(
     (action) => {
@@ -437,89 +513,308 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     if (audioRef.current?.duration && Number.isFinite(audioRef.current.duration)) {
       return audioRef.current.duration;
     }
-    try {
-      const ytDur = ytPlayerRef.current?.getDuration();
-      if (typeof ytDur === 'number' && Number.isFinite(ytDur) && ytDur > 0) return ytDur;
-    } catch {
-      // ignore
+    if (ytReadyRef.current) {
+      try {
+        const ytDur = ytPlayerRef.current?.getDuration();
+        if (typeof ytDur === 'number' && Number.isFinite(ytDur) && ytDur > 0) return ytDur;
+      } catch {
+        // ignore
+      }
     }
     return currentTrackDurationRef.current > 0 ? currentTrackDurationRef.current : 0;
   }, []);
 
-  const syncPlayerToAuthoritativeTime = useCallback(
-    (force = false) => {
-      const cur = roomStateRef.current;
-      if (!cur || cur.currentIndex < 0 || !cur.queue[cur.currentIndex]) return;
-      if (isScrubbingRef.current) return;
-      const now = Date.now();
-      const seekLocked = now < seekLockUntilRef.current;
-      if (seekLocked) return;
-      if (!force && now - lastDriftSeekAtRef.current < 2000) return;
-
-      const maxDur = resolveMaxDuration();
-      const target = computeAuthoritativePlaybackTime({
+  const computeCurrentTarget = useCallback(
+    (cur: MusicPavilionState, nowMs = Date.now()) => {
+      const track = cur.currentIndex >= 0 ? cur.queue[cur.currentIndex] : null;
+      const trackDur =
+        track?.durationSeconds && Number.isFinite(track.durationSeconds) && track.durationSeconds > 0
+          ? track.durationSeconds
+          : 0;
+      const maxDur = resolveMaxDuration() || trackDur;
+      return resolvePreferredSyncTarget({
+        roomId: cur.roomId,
+        currentIndex: cur.currentIndex,
+        trackId: track?.id || '',
         baseTime: cur.baseTime,
-        updatedAt: cur.playbackUpdatedAt || cur.updatedAt,
+        playbackUpdatedAt: cur.playbackUpdatedAt || cur.updatedAt,
+        stateVersion: cur.stateVersion,
         isPlaying: cur.isPlaying,
-        nowMs: now,
+        nowMs,
         maxDuration: maxDur,
         clockOffsetMs: musicPavilionService.getServerClockOffsetMs(),
+        beacon: liveBeaconRef.current,
       });
+    },
+    [resolveMaxDuration]
+  );
 
-      const audio = audioRef.current;
-      if (audio && audio.readyState >= 1) {
-        if (shouldSkipAutoDriftSeek({ force, readyState: audio.readyState, seeking: audio.seeking })) {
-          return;
-        }
-        const localTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-        const shouldSeek = force
-          ? Math.abs(target - localTime) > 0.45
-          : shouldCorrectPlaybackDrift({
-              localTime,
-              targetTime: target,
-              isPlaying: cur.isPlaying,
-              isScrubbing: isScrubbingRef.current,
-              seekLocked,
-            }).shouldSeek;
-        if (shouldSeek) {
+  const emitPlaybackBeacon = useCallback(
+    (options?: {
+      overrideState?: MusicPavilionState;
+      overridePos?: number;
+      force?: boolean;
+    }) => {
+      const curRoom = roomRef.current;
+      const cur = options?.overrideState ?? roomStateRef.current;
+      const uid = myUserKeyRef.current;
+      if (!curRoom || !cur || !uid || cur.currentIndex < 0) return;
+      const track = cur.queue[cur.currentIndex];
+      if (!track) return;
+
+      const amCreator = curRoom.creatorId === uid;
+      const amAdmin = getAccountPersonasInRoom(cur.activePersonas, uid).some((p) =>
+        cur.admins.includes(p.personaId)
+      );
+      const canBroadcast =
+        amCreator ||
+        canPerformRoomAction({
+          isCreator: amCreator,
+          isAdmin: amAdmin,
+          mode: cur.musicControlMode,
+        });
+      if (!canBroadcast && !options?.force) return;
+      if (isScrubbingRef.current || ytBufferingRef.current) return;
+
+      const now = Date.now();
+      if (!options?.force && now - lastBeaconSentAtRef.current < 4500) return;
+
+      let livePos: number | null =
+        typeof options?.overridePos === 'number' && Number.isFinite(options.overridePos)
+          ? Math.max(0, options.overridePos)
+          : null;
+
+      if (livePos === null) {
+        const audio = audioRef.current;
+        if (audio && audio.readyState >= 1 && Number.isFinite(audio.currentTime)) {
+          livePos = audio.currentTime;
+        } else if (ytReadyRef.current && ytPlayerRef.current) {
           try {
-            audio.currentTime = target;
-            lastDriftSeekAtRef.current = now;
-            setPlaybackTime(target);
-            playbackTimeRef.current = target;
+            const ytPos = ytPlayerRef.current.getCurrentTime();
+            if (Number.isFinite(ytPos) && ytPos >= 0) livePos = ytPos;
           } catch {
-            // ignore seek failure while media transitions
+            // ignore
           }
+        } else {
+          // B站/外部 iframe 或尚未就绪时仅由房主广播推导后的权威时间，避免播控误差扩散
+          if (!amCreator) return;
+          livePos = computeAuthoritativePlaybackTime({
+            baseTime: cur.baseTime,
+            updatedAt: cur.playbackUpdatedAt || cur.updatedAt,
+            isPlaying: cur.isPlaying,
+            nowMs: now,
+            maxDuration: resolveMaxDuration() || track.durationSeconds || 0,
+            clockOffsetMs: musicPavilionService.getServerClockOffsetMs(),
+          });
         }
-        return;
       }
 
-      const yt = ytPlayerRef.current;
-      if (yt) {
-        try {
-          const localTime = yt.getCurrentTime();
-          if (!Number.isFinite(localTime)) return;
+      if (livePos === null || !Number.isFinite(livePos)) return;
+      lastBeaconSentAtRef.current = now;
+      void musicPavilionService.broadcastPlaybackSync(curRoom._id, {
+        roomId: curRoom._id,
+        senderId: uid,
+        isFromHost: amCreator,
+        currentIndex: cur.currentIndex,
+        trackId: track.id,
+        isPlaying: cur.isPlaying,
+        positionSec: Math.round(livePos * 100) / 100,
+        playbackUpdatedAt: cur.playbackUpdatedAt || cur.updatedAt,
+        stateVersion: cur.stateVersion,
+      });
+    },
+    [resolveMaxDuration]
+  );
+
+  const pauseFadeInFlightRef = useRef(false);
+
+  const syncPlayerToAuthoritativeTime = useCallback(
+    (
+      force = false,
+      options?: {
+        overrideState?: MusicPavilionState;
+        overrideTargetSec?: number;
+        enforcePlayState?: boolean;
+        playingThresholdSec?: number;
+      }
+    ): {
+      synced: boolean;
+      target: number;
+      source: 'beacon' | 'server_state';
+      playerMode: 'audio' | 'youtube' | 'iframe' | 'none';
+      blocked?: boolean;
+    } => {
+      const cur = options?.overrideState ?? roomStateRef.current;
+      if (!cur || cur.currentIndex < 0 || !cur.queue[cur.currentIndex]) {
+        return { synced: false, target: 0, source: 'server_state', playerMode: 'none' };
+      }
+      if (!force && isScrubbingRef.current) {
+        return {
+          synced: false,
+          target: playbackTimeRef.current,
+          source: 'server_state',
+          playerMode: 'none',
+        };
+      }
+      const now = Date.now();
+      const seekLocked = !force && now < seekLockUntilRef.current;
+      if (seekLocked) {
+        return {
+          synced: false,
+          target: playbackTimeRef.current,
+          source: 'server_state',
+          playerMode: 'none',
+        };
+      }
+      if (!force && now - lastDriftSeekAtRef.current < 1800) {
+        return {
+          synced: false,
+          target: playbackTimeRef.current,
+          source: 'server_state',
+          playerMode: 'none',
+        };
+      }
+
+      const preferred = computeCurrentTarget(cur, now);
+      const target =
+        typeof options?.overrideTargetSec === 'number' && Number.isFinite(options.overrideTargetSec)
+          ? clampSeekTime(
+              options.overrideTargetSec,
+              resolveMaxDuration() || cur.queue[cur.currentIndex]?.durationSeconds || 0
+            )
+          : preferred.targetTime;
+      const source = typeof options?.overrideTargetSec === 'number' ? 'beacon' : preferred.source;
+      const activeTrackUrl = cur.queue[cur.currentIndex]?.videoUrl || '';
+      const trackIsAudio = isDirectAudioUrl(activeTrackUrl);
+      const trackIsYt = !trackIsAudio && Boolean(extractYouTubeVideoId(activeTrackUrl));
+
+      const audio = audioRef.current;
+      if (trackIsAudio && audio) {
+        if (audio.readyState >= 1) {
+          if (
+            !force &&
+            shouldSkipAutoDriftSeek({ force, readyState: audio.readyState, seeking: audio.seeking })
+          ) {
+            return { synced: false, target, source, playerMode: 'audio' };
+          }
+          const localTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
           const shouldSeek = force
-            ? Math.abs(target - localTime) > 0.8
+            ? Math.abs(target - localTime) > 0.4
             : shouldCorrectPlaybackDrift({
                 localTime,
                 targetTime: target,
                 isPlaying: cur.isPlaying,
                 isScrubbing: isScrubbingRef.current,
                 seekLocked,
+                playingThresholdSec: options?.playingThresholdSec,
               }).shouldSeek;
+          // 房间处于暂停态且未在淡出收尾时，先强制暂停再校准进度，避免反复触发播放/回跳循环
+          if (!cur.isPlaying && !pauseFadeInFlightRef.current && !audio.paused) {
+            audio.pause();
+          }
           if (shouldSeek) {
-            yt.seekTo(target, true);
-            lastDriftSeekAtRef.current = now;
+            try {
+              audio.currentTime = target;
+              lastDriftSeekAtRef.current = now;
+              seekSettlingUntilRef.current = now + 1500;
+              setPlaybackTime(target);
+              playbackTimeRef.current = target;
+            } catch {
+              // ignore seek failure while media transitions
+            }
+          } else if (force) {
             setPlaybackTime(target);
             playbackTimeRef.current = target;
           }
+          if (!cur.isPlaying && !pauseFadeInFlightRef.current) {
+            if (!audio.paused) {
+              audio.pause();
+            }
+          } else if (options?.enforcePlayState && cur.isPlaying) {
+            void audio
+              .play()
+              .then(() => {
+                setAutoplayBlocked(false);
+              })
+              .catch((err) => {
+                if (isAutoplayNotAllowedError(err)) setAutoplayBlocked(true);
+              });
+          }
+          return { synced: true, target, source, playerMode: 'audio' };
+        }
+        if (force) {
+          setPlaybackTime(target);
+          playbackTimeRef.current = target;
+          seekSettlingUntilRef.current = now + 1500;
+        }
+        return { synced: force, target, source, playerMode: 'audio' };
+      }
+
+      const yt = ytPlayerRef.current;
+      if (trackIsYt && yt && ytReadyRef.current) {
+        if (!force && ytBufferingRef.current) {
+          return { synced: false, target, source, playerMode: 'youtube' };
+        }
+        try {
+          const localTime = yt.getCurrentTime();
+          if (!Number.isFinite(localTime)) {
+            return { synced: false, target, source, playerMode: 'youtube' };
+          }
+          const shouldSeek = force
+            ? Math.abs(target - localTime) > 0.55
+            : shouldCorrectPlaybackDrift({
+                localTime,
+                targetTime: target,
+                isPlaying: cur.isPlaying,
+                isScrubbing: isScrubbingRef.current,
+                seekLocked,
+                playingThresholdSec: options?.playingThresholdSec,
+              }).shouldSeek;
+          // 房间暂停态下若播放器仍在播放或即将执行 seekTo，必须强制 pauseVideo，防止 YouTube seekTo 自动续播导致 ~3s 循环回拉
+          const ytState = typeof yt.getPlayerState === 'function' ? yt.getPlayerState() : -1;
+          const ytPlayingCode = window.YT?.PlayerState?.PLAYING ?? 1;
+          if (!cur.isPlaying && !pauseFadeInFlightRef.current && ytState === ytPlayingCode) {
+            yt.pauseVideo();
+          }
+          if (shouldSeek) {
+            yt.seekTo(target, true);
+            lastDriftSeekAtRef.current = now;
+            seekSettlingUntilRef.current = now + 1800;
+            setPlaybackTime(target);
+            playbackTimeRef.current = target;
+            if (!cur.isPlaying && !pauseFadeInFlightRef.current) {
+              yt.pauseVideo();
+            }
+          } else if (force) {
+            setPlaybackTime(target);
+            playbackTimeRef.current = target;
+          }
+          if (!cur.isPlaying && !pauseFadeInFlightRef.current) {
+            if (options?.enforcePlayState || ytState === ytPlayingCode) {
+              yt.pauseVideo();
+            }
+          } else if (options?.enforcePlayState && cur.isPlaying) {
+            yt.playVideo();
+          }
+          return { synced: true, target, source, playerMode: 'youtube' };
         } catch {
           // player may not be ready yet
         }
       }
+
+      if (force) {
+        setPlaybackTime(target);
+        playbackTimeRef.current = target;
+        seekSettlingUntilRef.current = now + 1500;
+      }
+      return {
+        synced: force,
+        target,
+        source,
+        playerMode: trackIsYt ? 'youtube' : 'iframe',
+      };
     },
-    [resolveMaxDuration]
+    [computeCurrentTarget, resolveMaxDuration]
   );
 
   const effectiveVolume = useMemo(
@@ -535,14 +830,100 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
 
   const effectiveVolumeRef = useRef(effectiveVolume);
   const isLocalMutedRef = useRef(isLocalMuted);
+  const fadeSecondsRef = useRef(fadeSeconds);
+  const fadeTimerRef = useRef<number | null>(null);
+  const fadeActiveVolRef = useRef(effectiveVolume);
+
   useEffect(() => {
     effectiveVolumeRef.current = effectiveVolume;
   }, [effectiveVolume]);
   useEffect(() => {
     isLocalMutedRef.current = isLocalMuted;
   }, [isLocalMuted]);
+  useEffect(() => {
+    fadeSecondsRef.current = fadeSeconds;
+  }, [fadeSeconds]);
+  useEffect(() => {
+    return subscribeAudioFadeSeconds((nextSec) => {
+      setFadeSecondsState(nextSec);
+    });
+  }, []);
+
+  const cancelVolumeFade = useCallback(() => {
+    if (fadeTimerRef.current !== null) {
+      window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+    pauseFadeInFlightRef.current = false;
+  }, []);
+
+  const applyRawOutputVolume = useCallback((vol: number, muted: boolean) => {
+    const clamped = muted ? 0 : Math.min(1, Math.max(0, vol));
+    fadeActiveVolRef.current = clamped;
+    const audio = audioRef.current;
+    if (audio) {
+      if (hasVolumeDelta(audio.volume, clamped, 0.002)) {
+        audio.volume = clamped;
+      }
+      if (audio.muted !== muted) {
+        audio.muted = muted;
+      }
+    }
+    const yt = ytPlayerRef.current;
+    if (yt) {
+      const volPct = Math.round(clamped * 100);
+      const prev = lastYtVolAppliedRef.current;
+      if (!prev || prev.volPct !== volPct || prev.muted !== muted) {
+        lastYtVolAppliedRef.current = { volPct, muted };
+        try {
+          yt.setVolume(volPct);
+          if (muted) yt.mute();
+          else yt.unMute();
+        } catch {
+          // player may not be ready yet
+        }
+      }
+    }
+  }, []);
+
+  const runVolumeFade = useCallback(
+    (startVol: number, targetVol: number, durationSec: number, onComplete?: () => void) => {
+      cancelVolumeFade();
+      const clampedDurationMs = Math.max(0, durationSec * 1000);
+      if (clampedDurationMs < 60 || isLocalMutedRef.current) {
+        applyRawOutputVolume(targetVol, isLocalMutedRef.current);
+        onComplete?.();
+        return;
+      }
+      const startAt = Date.now();
+      applyRawOutputVolume(startVol, false);
+      fadeTimerRef.current = window.setInterval(() => {
+        const elapsed = Date.now() - startAt;
+        const progress = Math.min(1, elapsed / clampedDurationMs);
+        const nextVol = computeFadeVolumeAtProgress(startVol, targetVol, progress);
+        applyRawOutputVolume(nextVol, isLocalMutedRef.current);
+        if (progress >= 1 || isLocalMutedRef.current) {
+          cancelVolumeFade();
+          onComplete?.();
+        }
+      }, 45);
+    },
+    [applyRawOutputVolume, cancelVolumeFade]
+  );
+
+  const setFadeSeconds = useCallback((sec: number) => {
+    const next = writeAudioFadeSeconds(sec);
+    setFadeSecondsState(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelVolumeFade();
+    };
+  }, [cancelVolumeFade]);
 
   const teardownMediaAndState = useCallback((targetRoomId?: string | null) => {
+    cancelVolumeFade();
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.removeAttribute('src');
@@ -556,6 +937,8 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       }
       ytPlayerRef.current = null;
       ytVideoIdLoadedRef.current = '';
+      ytReadyRef.current = false;
+      ytBufferingRef.current = false;
     }
     ytContainerRef.current?.replaceChildren();
 
@@ -565,6 +948,8 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
 
     roomRef.current = null;
     roomStateRef.current = null;
+    liveBeaconRef.current = null;
+    resyncWaitersRef.current = [];
     setActiveRoomId(null);
     setRoom(null);
     setRoomState(null);
@@ -573,17 +958,62 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     setDuration(0);
     setPlaybackErrorEntry(null);
     setAutoplayBlocked(false);
+    setIsResyncing(false);
+    isResyncingRef.current = false;
     seekLockUntilRef.current = 0;
+    seekSettlingUntilRef.current = 0;
     isScrubbingRef.current = false;
     lastDriftSeekAtRef.current = 0;
     setStageSlotEl(null);
     setStageMediaVisible(false);
     setLoading(false);
-  }, []);
+  }, [cancelVolumeFade]);
+
+  const requestLiveBeacon = useCallback(
+    (roomId: string, state: MusicPavilionState, timeoutMs = 450): Promise<PlaybackSyncBeacon | null> => {
+      const uid = myUserKeyRef.current;
+      if (!uid || state.currentIndex < 0 || !state.queue[state.currentIndex]) {
+        return Promise.resolve(null);
+      }
+      const track = state.queue[state.currentIndex];
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (beacon: PlaybackSyncBeacon | null) => {
+          if (settled) return;
+          settled = true;
+          resyncWaitersRef.current = resyncWaitersRef.current.filter((fn) => fn !== onBeacon);
+          window.clearTimeout(timerId);
+          resolve(beacon);
+        };
+        const onBeacon = (beacon: PlaybackSyncBeacon) => {
+          if (
+            beacon.roomId === roomId &&
+            beacon.currentIndex === state.currentIndex &&
+            (!track.id || !beacon.trackId || beacon.trackId === track.id) &&
+            beacon.isPlaying === state.isPlaying &&
+            (state.playbackUpdatedAt <= 0 ||
+              beacon.playbackUpdatedAt <= 0 ||
+              Math.abs(beacon.playbackUpdatedAt - state.playbackUpdatedAt) <= 2000)
+          ) {
+            finish(beacon);
+          }
+        };
+        resyncWaitersRef.current.push(onBeacon);
+        const timerId = window.setTimeout(() => finish(null), timeoutMs);
+        void musicPavilionService.broadcastPlaybackSyncRequest(roomId, {
+          requesterId: uid,
+          requestId: `${Date.now()}`,
+        });
+      });
+    },
+    []
+  );
 
   const resyncPlayback = useCallback(async () => {
     const curRoom = roomRef.current;
-    if (!curRoom) return;
+    if (!curRoom || isResyncingRef.current) return;
+    isResyncingRef.current = true;
+    setIsResyncing(true);
     try {
       const detail = await musicPavilionService.getRoomDetails(curRoom._id);
       if (roomRef.current?._id !== curRoom._id) return;
@@ -596,16 +1026,78 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         }
         return;
       }
+
       setRoom(detail);
       roomRef.current = detail;
+      musicPavilionService.seedStateSnapshot(curRoom._id, detail.creatorId, detail.state, true);
       seekLockUntilRef.current = 0;
-      applyIncomingState(detail.state);
-      syncPlayerToAuthoritativeTime(true);
-      toast.success('已同步到房间最新进度', { id: 'omnige-mp-resync' });
+      lastDriftSeekAtRef.current = 0;
+      liveBeaconRef.current = null;
+      applyIncomingState(detail.state, { force: true });
+
+      const activeTrack =
+        detail.state.currentIndex >= 0 ? detail.state.queue[detail.state.currentIndex] : null;
+      if (!activeTrack) {
+        setPlaybackTime(0);
+        playbackTimeRef.current = 0;
+        toast('当前房间暂无在播曲目', { id: 'omnige-mp-resync' });
+        return;
+      }
+
+      const amCreator = Boolean(myUserKeyRef.current && detail.creatorId === myUserKeyRef.current);
+      let overrideTargetSec: number | undefined;
+      if (!amCreator) {
+        const freshBeacon = await requestLiveBeacon(curRoom._id, detail.state, 450);
+        if (roomRef.current?._id !== curRoom._id) return;
+        if (freshBeacon) {
+          liveBeaconRef.current = freshBeacon;
+          const elapsed = freshBeacon.isPlaying
+            ? Math.max(0, (Date.now() - freshBeacon.receivedAtMs) / 1000)
+            : 0;
+          overrideTargetSec = freshBeacon.positionSec + elapsed;
+        }
+      }
+
+      const result = syncPlayerToAuthoritativeTime(true, {
+        overrideState: detail.state,
+        overrideTargetSec,
+        enforcePlayState: true,
+      });
+
+      const timeLabel = formatSyncTimeLabel(result.target);
+      const sourceNote = result.source === 'beacon' ? '（已对齐房主）' : '';
+      if (result.playerMode === 'iframe') {
+        toast.success(`已同步曲目与进度条（${timeLabel}）${sourceNote}，嵌入播放器暂不支持自动跳转`, {
+          id: 'omnige-mp-resync',
+        });
+      } else if (detail.state.isPlaying) {
+        toast.success(`已同步至「${activeTrack.title}」${timeLabel}${sourceNote}`, {
+          id: 'omnige-mp-resync',
+        });
+      } else {
+        toast.success(`已同步暂停位置 ${timeLabel}${sourceNote}`, {
+          id: 'omnige-mp-resync',
+        });
+      }
+
+      if (amCreator) {
+        emitPlaybackBeacon({ overrideState: detail.state, overridePos: result.target, force: true });
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '同步房间进度失败');
+    } finally {
+      isResyncingRef.current = false;
+      setIsResyncing(false);
     }
-  }, [applyIncomingState, navigate, notifyRoomClosed, syncPlayerToAuthoritativeTime, teardownMediaAndState]);
+  }, [
+    applyIncomingState,
+    emitPlaybackBeacon,
+    navigate,
+    notifyRoomClosed,
+    requestLiveBeacon,
+    syncPlayerToAuthoritativeTime,
+    teardownMediaAndState,
+  ]);
 
   const exitRoom = useCallback(
     async (navigateToLobby = true): Promise<boolean> => {
@@ -778,6 +1270,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         const uid = myUserKeyRef.current;
         setRoom(detail);
         roomRef.current = detail;
+        musicPavilionService.seedStateSnapshot(roomId, detail.creatorId, detail.state, true);
         setVolPref(loadPersonalVolPref(roomId, detail.state.unifiedVolume));
         setIsLocalMuted(false);
 
@@ -869,14 +1362,53 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
                     }
                     setRoom(latest);
                     roomRef.current = latest;
+                    musicPavilionService.seedStateSnapshot(roomId, latest.creatorId, latest.state, true);
                     seekLockUntilRef.current = 0;
-                    applyIncomingState(latest.state);
-                    syncPlayerToAuthoritativeTime(true);
+                    applyIncomingState(latest.state, { force: true });
+                    syncPlayerToAuthoritativeTime(true, {
+                      overrideState: latest.state,
+                      enforcePlayState: true,
+                    });
                     if (recentMsgs && recentMsgs.length > 0) {
                       setMessages((prev) => mergeMessagesChronologically(prev, recentMsgs, 120));
                     }
                   })
                   .catch(() => {});
+              },
+              onPlaybackSync: (beacon) => {
+                if (roomRef.current?._id !== roomId || exitingRef.current) return;
+                const cur = roomStateRef.current;
+                if (!cur || cur.currentIndex < 0) return;
+                const track = cur.queue[cur.currentIndex];
+                if (
+                  !shouldAcceptPlaybackBeacon({
+                    beacon,
+                    roomId,
+                    currentIndex: cur.currentIndex,
+                    trackId: track?.id || '',
+                    isPlaying: cur.isPlaying,
+                    playbackUpdatedAt: cur.playbackUpdatedAt || cur.updatedAt,
+                    stateVersion: cur.stateVersion,
+                    existingBeacon: liveBeaconRef.current,
+                    nowMs: Date.now(),
+                  })
+                ) {
+                  return;
+                }
+                liveBeaconRef.current = beacon;
+                const waiters = resyncWaitersRef.current.slice();
+                waiters.forEach((fn) => fn(beacon));
+                // 收到房主/播控者实时信标后立即按更紧阈值校准漂移
+                if (beacon.isFromHost && !isScrubbingRef.current) {
+                  syncPlayerToAuthoritativeTime(false, {
+                    playingThresholdSec: 2.2,
+                  });
+                }
+              },
+              onPlaybackSyncRequest: (req) => {
+                if (roomRef.current?._id !== roomId || exitingRef.current) return;
+                if (req.requesterId && req.requesterId === myUserKeyRef.current) return;
+                emitPlaybackBeacon({ force: true });
               },
               onRoomClosed: () => {
                 if (exitingRef.current || roomRef.current?._id !== roomId) return;
@@ -893,6 +1425,16 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
               },
             }
           );
+          if (detail.creatorId !== uid && nextState.currentIndex >= 0) {
+            window.setTimeout(() => {
+              if (roomRef.current?._id === roomId && !exitingRef.current) {
+                void musicPavilionService.broadcastPlaybackSyncRequest(roomId, {
+                  requesterId: uid,
+                  requestId: `join-${Date.now()}`,
+                });
+              }
+            }, 600);
+          }
         }
       } catch (err) {
         if (seq === bootstrapSeqRef.current) {
@@ -906,6 +1448,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     },
     [
       applyIncomingState,
+      emitPlaybackBeacon,
       exitRoom,
       isRoomMinimizing,
       navigate,
@@ -1013,9 +1556,12 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
           toast.error(err instanceof Error ? err.message : '切歌失败');
           return null;
         });
-      if (nextState) applyIncomingState(nextState);
+      if (nextState) {
+        applyIncomingState(nextState);
+        emitPlaybackBeacon({ overrideState: nextState, overridePos: 0, force: true });
+      }
     },
-    [applyIncomingState]
+    [applyIncomingState, emitPlaybackBeacon]
   );
 
   const advanceTrackRef = useRef(advanceTrack);
@@ -1023,17 +1569,11 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     advanceTrackRef.current = advanceTrack;
   }, [advanceTrack]);
 
-  // 直链音频音量同步（仅变化时写入 DOM，绝不触碰播放进度）
+  // 直链音频音量同步（取消进行中的渐变并即时应用新音量）
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (hasVolumeDelta(audio.volume, effectiveVolume, 0.002)) {
-      audio.volume = effectiveVolume;
-    }
-    if (audio.muted !== isLocalMuted) {
-      audio.muted = isLocalMuted;
-    }
-  }, [effectiveVolume, isLocalMuted]);
+    cancelVolumeFade();
+    applyRawOutputVolume(effectiveVolume, isLocalMuted);
+  }, [applyRawOutputVolume, cancelVolumeFade, effectiveVolume, isLocalMuted]);
 
   const isRoomPlaying = Boolean(roomState?.isPlaying);
   const roomHasState = Boolean(roomState);
@@ -1057,27 +1597,59 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     ]
   );
 
+  const prevDirectTrackUrlRef = useRef('');
+  const prevDirectPlayingRef = useRef(false);
   useEffect(() => {
     if (!currentIsDirectAudio || !audioRef.current || !roomHasState) return;
     const audio = audioRef.current;
-    if (hasVolumeDelta(audio.volume, effectiveVolumeRef.current, 0.002)) {
-      audio.volume = effectiveVolumeRef.current;
-    }
-    syncPlayerToAuthoritativeTime(true);
-    if (roomStateRef.current?.isPlaying) {
+    const shouldBePlaying = Boolean(roomStateRef.current?.isPlaying);
+    const trackChanged = prevDirectTrackUrlRef.current !== currentTrackVideoUrl;
+    const startedPlaying = shouldBePlaying && !prevDirectPlayingRef.current;
+    const stoppedPlaying = !shouldBePlaying && prevDirectPlayingRef.current;
+    prevDirectTrackUrlRef.current = currentTrackVideoUrl;
+    prevDirectPlayingRef.current = shouldBePlaying;
+
+    if (shouldBePlaying) {
+      pauseFadeInFlightRef.current = false;
+      syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
+      const fadeSec = fadeSecondsRef.current;
+      const shouldFadeIn = (trackChanged || startedPlaying) && fadeSec > 0 && !isLocalMutedRef.current;
+      if (shouldFadeIn) {
+        applyRawOutputVolume(0, false);
+      } else {
+        applyRawOutputVolume(effectiveVolumeRef.current, isLocalMutedRef.current);
+      }
       void audio.play().then(() => {
         setAutoplayBlocked(false);
+        if (shouldFadeIn) {
+          runVolumeFade(0, effectiveVolumeRef.current, fadeSec);
+        }
       }).catch((err) => {
         if (isAutoplayNotAllowedError(err)) setAutoplayBlocked(true);
       });
     } else {
-      audio.pause();
+      const fadeSec = fadeSecondsRef.current;
+      if (stoppedPlaying && fadeSec > 0 && !isLocalMutedRef.current && !audio.paused) {
+        pauseFadeInFlightRef.current = true;
+        runVolumeFade(fadeActiveVolRef.current, 0, fadeSec, () => {
+          audio.pause();
+          syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
+          applyRawOutputVolume(effectiveVolumeRef.current, isLocalMutedRef.current);
+        });
+      } else {
+        cancelVolumeFade();
+        audio.pause();
+        syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
+      }
     }
   }, [
+    applyRawOutputVolume,
+    cancelVolumeFade,
     currentIsDirectAudio,
     currentTrackVideoUrl,
     playbackAnchorKey,
     roomHasState,
+    runVolumeFade,
     syncPlayerToAuthoritativeTime,
   ]);
 
@@ -1092,6 +1664,8 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         }
         ytPlayerRef.current = null;
         ytVideoIdLoadedRef.current = '';
+        ytReadyRef.current = false;
+        ytBufferingRef.current = false;
       }
       ytContainerRef.current?.replaceChildren();
       return;
@@ -1104,6 +1678,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       if (cancelled || !window.YT?.Player || !hostEl) return;
 
       if (ytPlayerRef.current && ytVideoIdLoadedRef.current === currentYtId) {
+        if (!ytReadyRef.current) return;
         try {
           ytPlayerRef.current.setVolume(Math.round(effectiveVolumeRef.current * 100));
           if (isLocalMutedRef.current) ytPlayerRef.current.mute();
@@ -1125,6 +1700,8 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         ytPlayerRef.current = null;
       }
 
+      ytReadyRef.current = false;
+      ytBufferingRef.current = false;
       hostEl.replaceChildren();
       const mountEl = document.createElement('div');
       mountEl.className = 'w-full h-full';
@@ -1144,35 +1721,61 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         },
         events: {
           onReady: (e) => {
+            if (cancelled) return;
+            ytReadyRef.current = true;
+            ytBufferingRef.current = false;
             setPlaybackErrorEntry(null);
             e.target.setVolume(Math.round(effectiveVolumeRef.current * 100));
             if (isLocalMutedRef.current) e.target.mute();
             else e.target.unMute();
             const cur = roomStateRef.current;
             if (cur) {
-              const target = computeAuthoritativePlaybackTime({
-                baseTime: cur.baseTime,
-                updatedAt: cur.playbackUpdatedAt || cur.updatedAt,
-                isPlaying: cur.isPlaying,
-                nowMs: Date.now(),
-                maxDuration: currentTrackDurationRef.current,
-                clockOffsetMs: musicPavilionService.getServerClockOffsetMs(),
-              });
-              if (target > 1) {
+              const preferred = computeCurrentTarget(cur, Date.now());
+              if (preferred.targetTime >= 0.4) {
                 try {
-                  e.target.seekTo(target, true);
+                  e.target.seekTo(preferred.targetTime, true);
                   lastDriftSeekAtRef.current = Date.now();
+                  seekSettlingUntilRef.current = Date.now() + 1800;
                 } catch {
                   // ignore
                 }
               }
+              setPlaybackTime(preferred.targetTime);
+              playbackTimeRef.current = preferred.targetTime;
+              if (cur.isPlaying) e.target.playVideo();
+              else e.target.pauseVideo();
             }
-            if (cur?.isPlaying) e.target.playVideo();
-            else e.target.pauseVideo();
           },
           onStateChange: (e) => {
             const endedCode = window.YT?.PlayerState?.ENDED ?? 0;
+            const playingCode = window.YT?.PlayerState?.PLAYING ?? 1;
+            const pausedCode = window.YT?.PlayerState?.PAUSED ?? 2;
+            const bufferingCode = 3;
+            if (e.data === bufferingCode) {
+              ytBufferingRef.current = true;
+              return;
+            }
+            if (e.data === playingCode) {
+              ytBufferingRef.current = false;
+              setAutoplayBlocked(false);
+              if (!roomStateRef.current?.isPlaying && !pauseFadeInFlightRef.current) {
+                try {
+                  e.target.pauseVideo();
+                } catch {
+                  // ignore
+                }
+                return;
+              }
+              // 缓冲完成起播瞬间立即核对一次漂移，避免长时间缓冲导致落后房间进度
+              syncPlayerToAuthoritativeTime(false, { playingThresholdSec: 2.2 });
+              return;
+            }
+            if (e.data === pausedCode) {
+              ytBufferingRef.current = false;
+              return;
+            }
             if (e.data === endedCode) {
+              ytBufferingRef.current = false;
               const cur = roomStateRef.current;
               const token = `${cur?.currentIndex}:${cur?.playbackUpdatedAt || cur?.updatedAt}`;
               if (lastAutoAdvanceRef.current !== token) {
@@ -1182,6 +1785,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
             }
           },
           onError: (e) => {
+            ytBufferingRef.current = false;
             const info = classifyYouTubePlayerError(e.data);
             setPlaybackErrorEntry({
               trackKey: currentTrackKeyRef.current,
@@ -1196,11 +1800,11 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     return () => {
       cancelled = true;
     };
-  }, [currentYtId, roomHasState, ytRetryNonce]);
+  }, [computeCurrentTarget, currentYtId, roomHasState, syncPlayerToAuthoritativeTime, ytRetryNonce]);
 
   useEffect(() => {
     const p = ytPlayerRef.current;
-    if (!p || !currentYtId) return;
+    if (!p || !currentYtId || !ytReadyRef.current) return;
     const volPct = Math.round(effectiveVolume * 100);
     const prev = lastYtVolAppliedRef.current;
     if (prev && prev.volPct === volPct && prev.muted === isLocalMuted) return;
@@ -1214,20 +1818,53 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     }
   }, [currentYtId, effectiveVolume, isLocalMuted]);
 
+  const prevYtIdRef = useRef('');
+  const prevYtPlayingRef = useRef(false);
   useEffect(() => {
     const p = ytPlayerRef.current;
-    if (!p || !currentYtId || !roomHasState) return;
+    if (!p || !currentYtId || !roomHasState || !ytReadyRef.current) return;
+    const shouldBePlaying = Boolean(roomStateRef.current?.isPlaying);
+    const trackChanged = prevYtIdRef.current !== currentYtId;
+    const startedPlaying = shouldBePlaying && !prevYtPlayingRef.current;
+    const stoppedPlaying = !shouldBePlaying && prevYtPlayingRef.current;
+    prevYtIdRef.current = currentYtId;
+    prevYtPlayingRef.current = shouldBePlaying;
+
     try {
-      syncPlayerToAuthoritativeTime(true);
-      if (roomStateRef.current?.isPlaying) p.playVideo();
-      else p.pauseVideo();
+      const fadeSec = fadeSecondsRef.current;
+      if (shouldBePlaying) {
+        pauseFadeInFlightRef.current = false;
+        syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
+        p.playVideo();
+        if ((trackChanged || startedPlaying) && fadeSec > 0 && !isLocalMutedRef.current) {
+          runVolumeFade(0, effectiveVolumeRef.current, fadeSec);
+        }
+      } else if (stoppedPlaying && fadeSec > 0 && !isLocalMutedRef.current) {
+        pauseFadeInFlightRef.current = true;
+        runVolumeFade(fadeActiveVolRef.current, 0, fadeSec, () => {
+          try {
+            p.pauseVideo();
+          } catch {
+            // ignore
+          }
+          syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
+          applyRawOutputVolume(effectiveVolumeRef.current, isLocalMutedRef.current);
+        });
+      } else {
+        cancelVolumeFade();
+        p.pauseVideo();
+        syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
+      }
     } catch {
       // ignore
     }
   }, [
+    applyRawOutputVolume,
+    cancelVolumeFade,
     currentYtId,
     playbackAnchorKey,
     roomHasState,
+    runVolumeFade,
     syncPlayerToAuthoritativeTime,
   ]);
 
@@ -1267,8 +1904,13 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
             }
             setRoom(latest);
             roomRef.current = latest;
-            applyIncomingState(latest.state);
-            syncPlayerToAuthoritativeTime(true);
+            musicPavilionService.seedStateSnapshot(curRoom._id, latest.creatorId, latest.state, true);
+            seekLockUntilRef.current = 0;
+            applyIncomingState(latest.state, { force: true });
+            syncPlayerToAuthoritativeTime(true, {
+              overrideState: latest.state,
+              enforcePlayState: true,
+            });
             if (recentMsgs && recentMsgs.length > 0) {
               setMessages((prev) => mergeMessagesChronologically(prev, recentMsgs, 120));
             }
@@ -1335,40 +1977,110 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     };
   }, [autoplayBlocked, resumeAudioPlayback]);
 
-  // 播放时钟刷新与漂移自动纠正（用于进度条、歌词同步与悬浮卡片微进度条）
+  // 播放时钟刷新、平滑防回跳、曲尾淡出与后台兜底自动切歌（不依赖详情页是否挂载）
   useEffect(() => {
     if (!roomHasState || !currentTrackKey) return undefined;
     const timer = window.setInterval(() => {
       syncPlayerToAuthoritativeTime(false);
       if (isScrubbingRef.current) return;
+      const cur = roomStateRef.current;
+      const isPlayingNow = Boolean(cur?.isPlaying);
       const fallbackDur = currentTrackDurationRef.current || 0;
+      const now = Date.now();
+      const settlingSeek = now < seekSettlingUntilRef.current;
+      let rawTime = playbackTimeRef.current;
+      let rawDur = fallbackDur;
+
       if (currentIsDirectAudio && audioRef.current) {
-        setPlaybackTime(audioRef.current.currentTime || 0);
-        setDuration(audioRef.current.duration || fallbackDur);
-      } else if (currentYtId && ytPlayerRef.current) {
-        try {
-          setPlaybackTime(ytPlayerRef.current.getCurrentTime() || 0);
-          setDuration(ytPlayerRef.current.getDuration() || fallbackDur);
-        } catch {
-          // ignore
+        if (!settlingSeek || !audioRef.current.seeking) {
+          rawTime = audioRef.current.currentTime || 0;
         }
-      } else if (roomStateRef.current) {
-        const cur = roomStateRef.current;
-        setPlaybackTime(
-          computeAuthoritativePlaybackTime({
-            baseTime: cur.baseTime,
-            updatedAt: cur.playbackUpdatedAt || cur.updatedAt,
-            isPlaying: cur.isPlaying,
-            nowMs: Date.now(),
-            maxDuration: fallbackDur,
-            clockOffsetMs: musicPavilionService.getServerClockOffsetMs(),
+        rawDur =
+          audioRef.current.duration && Number.isFinite(audioRef.current.duration)
+            ? audioRef.current.duration
+            : fallbackDur;
+      } else if (currentYtId && ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          const ytTime = ytPlayerRef.current.getCurrentTime();
+          if (Number.isFinite(ytTime) && (!settlingSeek || Math.abs(ytTime - playbackTimeRef.current) <= 2.5)) {
+            rawTime = ytTime;
+          }
+          const ytDur = ytPlayerRef.current.getDuration();
+          rawDur = ytDur && Number.isFinite(ytDur) && ytDur > 0 ? ytDur : fallbackDur;
+        } catch {
+          // ignore transient iframe read failures
+        }
+      } else if (cur) {
+        rawTime = computeCurrentTarget(cur, now).targetTime;
+      }
+
+      const smoothedTime = smoothPlaybackTimeTick({
+        previousTime: playbackTimeRef.current,
+        incomingTime: rawTime,
+        isPlaying: isPlayingNow,
+        duration: rawDur,
+      });
+
+      if (Math.abs(smoothedTime - playbackTimeRef.current) >= 0.08) {
+        playbackTimeRef.current = smoothedTime;
+        setPlaybackTime(smoothedTime);
+      }
+      if (Math.abs(rawDur - durationRef.current) >= 0.2) {
+        durationRef.current = rawDur;
+        setDuration(rawDur);
+      }
+
+      // 房主/播控者在稳定播放时周期性广播低频实时信标，保证新进房与跨端时钟零偏差对齐
+      if (cur && isPlayingNow && !ytBufferingRef.current) {
+        emitPlaybackBeacon({ overrideState: cur, overridePos: smoothedTime });
+      }
+
+      // 曲尾自然淡出（仅支持程序化音量控制的音源）
+      if (
+        isPlayingNow &&
+        !isLocalMutedRef.current &&
+        fadeSecondsRef.current > 0 &&
+        fadeTimerRef.current === null &&
+        !pauseFadeInFlightRef.current &&
+        rawDur > fadeSecondsRef.current + 1 &&
+        (currentIsDirectAudio || Boolean(currentYtId))
+      ) {
+        const remaining = rawDur - smoothedTime;
+        if (remaining <= fadeSecondsRef.current && remaining >= 0) {
+          const mult = computeFadeOutMultiplier(remaining, fadeSecondsRef.current);
+          applyRawOutputVolume(effectiveVolumeRef.current * mult, false);
+        }
+      }
+
+      // 后台/无原生 ended 事件（如 B站 iframe 或被浏览器节流的标签页）自动切歌兜底
+      if (cur) {
+        const token = `${cur.currentIndex}:${cur.playbackUpdatedAt || cur.updatedAt}`;
+        if (
+          shouldTriggerFallbackAutoAdvance({
+            isPlaying: isPlayingNow,
+            currentTime: smoothedTime,
+            duration: rawDur,
+            currentToken: token,
+            lastAdvanceToken: lastAutoAdvanceRef.current,
+            graceSec: 0.6,
           })
-        );
-        setDuration(fallbackDur);
+        ) {
+          lastAutoAdvanceRef.current = token;
+          void advanceTrackRef.current('auto');
+        }
       }
     }, 600);
     return () => window.clearInterval(timer);
-  }, [currentIsDirectAudio, currentTrackKey, currentYtId, roomHasState, syncPlayerToAuthoritativeTime]);
+  }, [
+    applyRawOutputVolume,
+    computeCurrentTarget,
+    currentIsDirectAudio,
+    currentTrackKey,
+    currentYtId,
+    emitPlaybackBeacon,
+    roomHasState,
+    syncPlayerToAuthoritativeTime,
+  ]);
 
   const togglePlay = useCallback(async () => {
     const curRoom = roomRef.current;
@@ -1383,7 +2095,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     let liveTime = playbackTimeRef.current;
     if (audioRef.current && Number.isFinite(audioRef.current.currentTime)) {
       liveTime = audioRef.current.currentTime;
-    } else if (ytPlayerRef.current) {
+    } else if (ytPlayerRef.current && ytReadyRef.current) {
       try {
         const ytTime = ytPlayerRef.current.getCurrentTime();
         if (Number.isFinite(ytTime) && ytTime >= 0) liveTime = ytTime;
@@ -1401,8 +2113,11 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         toast.error(err instanceof Error ? err.message : '操作失败');
         return null;
       });
-    if (nextState) applyIncomingState(nextState);
-  }, [applyIncomingState, canControlMusic]);
+    if (nextState) {
+      applyIncomingState(nextState);
+      emitPlaybackBeacon({ overrideState: nextState, overridePos: Math.max(0, liveTime), force: true });
+    }
+  }, [applyIncomingState, canControlMusic, emitPlaybackBeacon]);
 
   const togglePlayFromCard = useCallback(async () => {
     if (!currentTrack) return;
@@ -1430,14 +2145,17 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       const clampedSec = clampSeekTime(sec, maxDur);
 
       seekLockUntilRef.current = Date.now() + 2500;
+      seekSettlingUntilRef.current = Date.now() + 1800;
       lastDriftSeekAtRef.current = Date.now();
       setPlaybackTime(clampedSec);
       playbackTimeRef.current = clampedSec;
       if (audioRef.current) audioRef.current.currentTime = clampedSec;
-      try {
-        ytPlayerRef.current?.seekTo(clampedSec, true);
-      } catch {
-        // ignore player seek errors during transitions
+      if (ytReadyRef.current) {
+        try {
+          ytPlayerRef.current?.seekTo(clampedSec, true);
+        } catch {
+          // ignore player seek errors during transitions
+        }
       }
       try {
         let nextState: MusicPavilionState;
@@ -1462,13 +2180,14 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
           }
         }
         applyIncomingState(nextState);
+        emitPlaybackBeacon({ overrideState: nextState, overridePos: clampedSec, force: true });
       } catch (err) {
         seekLockUntilRef.current = 0;
         syncPlayerToAuthoritativeTime(true);
         toast.error(err instanceof Error ? err.message : '同步进度条失败');
       }
     },
-    [applyIncomingState, canControlProgress, resolveMaxDuration, syncPlayerToAuthoritativeTime]
+    [applyIncomingState, canControlProgress, emitPlaybackBeacon, resolveMaxDuration, syncPlayerToAuthoritativeTime]
   );
 
   const setScrubbing = useCallback((scrubbing: boolean) => {
@@ -1613,6 +2332,14 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
     };
   }, [shouldDockVisibly, stageSlotEl]);
 
+  const canFadeCurrentSource = useMemo(
+    () =>
+      supportsProgrammaticVolumeFade(
+        currentIsDirectAudio ? 'audio' : currentYtId ? 'youtube' : currentBiliId ? 'bilibili' : 'external'
+      ),
+    [currentBiliId, currentIsDirectAudio, currentYtId]
+  );
+
   const registerStageSlot = useCallback((el: HTMLDivElement | null) => {
     setStageSlotEl(el);
   }, []);
@@ -1628,9 +2355,12 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       volPref,
       effectiveVolume,
       isLocalMuted,
+      fadeSeconds,
+      canFadeCurrentSource,
       canControlProgress,
       playbackError,
       autoplayBlocked: autoplayBlocked && isRoomPlaying,
+      isResyncing,
       ensureRoomJoined,
       setRoomStateDirect: setRoomStateGuarded,
       exitRoom,
@@ -1643,6 +2373,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       setPersonalVolume,
       resetToUnifiedVolume: resetToUnified,
       toggleLocalMute,
+      setFadeSeconds,
       setScrubbing,
       retryCurrentTrack,
       resyncPlayback,
@@ -1653,11 +2384,14 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       advanceTrack,
       autoplayBlocked,
       canControlProgress,
+      canFadeCurrentSource,
       currentTrack,
       effectiveVolume,
       ensureRoomJoined,
       exitRoom,
+      fadeSeconds,
       isLocalMuted,
+      isResyncing,
       isRoomPlaying,
       loading,
       messages,
@@ -1670,6 +2404,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       room,
       roomState,
       seek,
+      setFadeSeconds,
       setPersonalVolume,
       setRoomStateGuarded,
       setScrubbing,
@@ -1698,6 +2433,11 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
           src={currentTrack.videoUrl}
           playsInline
           preload="auto"
+          onPlay={(e) => {
+            if (!roomStateRef.current?.isPlaying && !pauseFadeInFlightRef.current) {
+              e.currentTarget.pause();
+            }
+          }}
           onEnded={() => void advanceTrack('auto')}
           onLoadedMetadata={() => {
             setPlaybackErrorEntry(null);
@@ -1705,7 +2445,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
               setDuration(audioRef.current.duration);
               durationRef.current = audioRef.current.duration;
             }
-            syncPlayerToAuthoritativeTime(true);
+            syncPlayerToAuthoritativeTime(true, { enforcePlayState: true });
             if (roomStateRef.current?.isPlaying) {
               void audioRef.current?.play().then(() => {
                 setAutoplayBlocked(false);

@@ -190,14 +190,14 @@ describe('starlight voice room seat protection', () => {
     assert.equal(res.occupiedSeatIndex, 0);
   });
 
-  it('swaps host persona in place without leaving the host seat', () => {
+  it('keeps host seat intact when creator switches speaking persona without auto-swapping', () => {
     const res = resolveVoicePersonaSwitch({
       layout: baseLayout,
       userId: 'host-u1',
       isCreator: true,
       nextPersonaId: 'host-p2',
     });
-    assert.equal(res.action, 'swap_host_seat');
+    assert.equal(res.action, 'keep_existing_seat');
     assert.equal(res.shouldLeaveHostSeat, false);
     assert.equal(res.shouldMuteExistingSeat, false);
     assert.equal(res.occupiedSeatIndex, -1);
@@ -564,7 +564,248 @@ describe('floating minimized room card bounds and exit filtering', () => {
       true
     );
   });
+
+  it('smooths minor backward progress jitter while preserving seeks and resets', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    assert.equal(
+      mod.smoothPlaybackTimeTick({ previousTime: 42.5, incomingTime: 41.9, isPlaying: true, duration: 180 }),
+      42.5
+    );
+    assert.equal(
+      mod.smoothPlaybackTimeTick({ previousTime: 42.5, incomingTime: 43.2, isPlaying: true, duration: 180 }),
+      43.2
+    );
+    assert.equal(
+      mod.smoothPlaybackTimeTick({ previousTime: 42.5, incomingTime: 25.0, isPlaying: true, duration: 180 }),
+      25.0
+    );
+    assert.equal(
+      mod.smoothPlaybackTimeTick({ previousTime: 179.0, incomingTime: 0.2, isPlaying: true, duration: 180 }),
+      0.2
+    );
+    assert.equal(
+      mod.smoothPlaybackTimeTick({ previousTime: 42.5, incomingTime: 41.9, isPlaying: false, duration: 180 }),
+      41.9
+    );
+  });
+
+  it('triggers fallback auto-advance near track end once per token', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    assert.equal(
+      mod.shouldTriggerFallbackAutoAdvance({
+        isPlaying: true,
+        currentTime: 179.5,
+        duration: 180,
+        currentToken: '0:1000',
+        lastAdvanceToken: '',
+      }),
+      true
+    );
+    assert.equal(
+      mod.shouldTriggerFallbackAutoAdvance({
+        isPlaying: true,
+        currentTime: 179.5,
+        duration: 180,
+        currentToken: '0:1000',
+        lastAdvanceToken: '0:1000',
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldTriggerFallbackAutoAdvance({
+        isPlaying: false,
+        currentTime: 180,
+        duration: 180,
+        currentToken: '0:1000',
+        lastAdvanceToken: '',
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldTriggerFallbackAutoAdvance({
+        isPlaying: true,
+        currentTime: 170,
+        duration: 180,
+        currentToken: '0:1000',
+        lastAdvanceToken: '',
+      }),
+      false
+    );
+  });
+
+  it('prevents stale join_persona and no-op RPC responses from poisoning server clock offset', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    // Already-joined persona returns unchanged version and stale updatedAt 32s behind -> MUST reject
+    assert.equal(
+      mod.shouldCalibrateClockFromAction({
+        action: 'join_persona',
+        previousUpdatedAt: 100_000,
+        nextUpdatedAt: 100_000,
+        previousVersion: 5,
+        nextVersion: 5,
+        sentAtMs: 132_000,
+        receivedAtMs: 132_150,
+      }),
+      false
+    );
+    // First-time join_persona with missing previous snapshot and unchanged version -> MUST reject if version didn't advance
+    assert.equal(
+      mod.shouldCalibrateClockFromAction({
+        action: 'join_persona',
+        previousUpdatedAt: 0,
+        nextUpdatedAt: 100_000,
+        previousVersion: 5,
+        nextVersion: 5,
+        sentAtMs: 132_000,
+        receivedAtMs: 132_150,
+      }),
+      false
+    );
+    // Real join_persona that increments version & updatedAt -> accept
+    assert.equal(
+      mod.shouldCalibrateClockFromAction({
+        action: 'join_persona',
+        previousUpdatedAt: 100_000,
+        nextUpdatedAt: 132_080,
+        previousVersion: 5,
+        nextVersion: 6,
+        sentAtMs: 132_000,
+        receivedAtMs: 132_160,
+      }),
+      true
+    );
+    // init_state and close_room never calibrate
+    assert.equal(
+      mod.shouldCalibrateClockFromAction({
+        action: 'init_state',
+        previousUpdatedAt: 0,
+        nextUpdatedAt: 132_000,
+        previousVersion: 0,
+        nextVersion: 1,
+        sentAtMs: 132_000,
+        receivedAtMs: 132_100,
+      }),
+      false
+    );
+    // No-op seek/reorder with unchanged version/ts rejected
+    assert.equal(
+      mod.shouldCalibrateClockFromAction({
+        action: 'queue_reorder',
+        previousUpdatedAt: 100_000,
+        nextUpdatedAt: 100_000,
+        previousVersion: 8,
+        nextVersion: 8,
+        sentAtMs: 140_000,
+        receivedAtMs: 140_120,
+      }),
+      false
+    );
+    // Absurd >15m skew rejected
+    assert.equal(
+      mod.shouldCalibrateClockFromAction({
+        action: 'update_playback',
+        previousUpdatedAt: 100_000,
+        nextUpdatedAt: 1_200_000,
+        previousVersion: 8,
+        nextVersion: 9,
+        sentAtMs: 100_000,
+        receivedAtMs: 100_120,
+      }),
+      false
+    );
+  });
+
+  it('validates live playback beacons with host priority and zero-clock-skew extrapolation', async () => {
+    const mod = await import('./musicPavilionHelpers.ts');
+    const hostBeacon = {
+      roomId: 'r1',
+      senderId: 'host',
+      isFromHost: true,
+      currentIndex: 1,
+      trackId: 't-1',
+      isPlaying: true,
+      positionSec: 41.2,
+      playbackUpdatedAt: 100_000,
+      stateVersion: 10,
+      receivedAtMs: 200_000,
+    };
+    const guestBeacon = {
+      ...hostBeacon,
+      senderId: 'guest',
+      isFromHost: false,
+      positionSec: 9.0,
+      receivedAtMs: 202_000,
+    };
+
+    assert.equal(
+      mod.shouldAcceptPlaybackBeacon({
+        beacon: hostBeacon,
+        roomId: 'r1',
+        currentIndex: 1,
+        trackId: 't-1',
+        isPlaying: true,
+        playbackUpdatedAt: 100_000,
+        stateVersion: 10,
+        existingBeacon: null,
+        nowMs: 200_100,
+      }),
+      true
+    );
+
+    // Guest beacon cannot override a recent host beacon
+    assert.equal(
+      mod.shouldAcceptPlaybackBeacon({
+        beacon: guestBeacon,
+        roomId: 'r1',
+        currentIndex: 1,
+        trackId: 't-1',
+        isPlaying: true,
+        playbackUpdatedAt: 100_000,
+        stateVersion: 10,
+        existingBeacon: hostBeacon,
+        nowMs: 202_000,
+      }),
+      false
+    );
+
+    // Extrapolation uses receiver local time only (eliminates 0:09 vs 0:41 skew!)
+    const resolved = mod.resolvePreferredSyncTarget({
+      roomId: 'r1',
+      currentIndex: 1,
+      trackId: 't-1',
+      baseTime: 0,
+      playbackUpdatedAt: 100_000,
+      stateVersion: 10,
+      isPlaying: true,
+      nowMs: 203_000,
+      maxDuration: 180,
+      clockOffsetMs: 32_000, // even if offset were poisoned, beacon keeps accurate position
+      beacon: hostBeacon,
+    });
+    assert.equal(resolved.source, 'beacon');
+    assert.equal(resolved.targetTime, 44.2);
+
+    // Expired beacon falls back cleanly to server state
+    const expired = mod.resolvePreferredSyncTarget({
+      roomId: 'r1',
+      currentIndex: 1,
+      trackId: 't-1',
+      baseTime: 10,
+      playbackUpdatedAt: 100_000,
+      stateVersion: 10,
+      isPlaying: true,
+      nowMs: 230_000,
+      maxDuration: 180,
+      clockOffsetMs: 100_000,
+      beacon: hostBeacon,
+    });
+    assert.equal(expired.source, 'server_state');
+    assert.equal(expired.targetTime, 40);
+
+    // Formats MM:SS and H:MM:SS cleanly
+    assert.equal(mod.formatSyncTimeLabel(0), '00:00');
+    assert.equal(mod.formatSyncTimeLabel(41.8), '00:41');
+    assert.equal(mod.formatSyncTimeLabel(83), '01:23');
+    assert.equal(mod.formatSyncTimeLabel(3725), '1:02:05');
+  });
 });
-
-
-

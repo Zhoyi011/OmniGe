@@ -9,6 +9,7 @@ export const sendGift = async (data: SendGiftRequest): Promise<SendGiftResponse>
     toPersonaId: data.toPersonaId,
     itemId: data.itemId,
     message: data.message,
+    fromPersonaId: data.fromPersonaId,
   });
   return res as unknown as SendGiftResponse;
 };

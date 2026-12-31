@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowUpRight, Disc3, Mic, MicOff, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowUpRight, Disc3, Mic, MicOff, Pause, PhoneOff, Play, Volume2, VolumeX, X } from 'lucide-react';
 import { useActiveRoom } from '../../contexts/ActiveRoomContext';
 import { useMusicPavilionPlayback } from '../../contexts/MusicPavilionPlaybackContext';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
@@ -22,6 +22,7 @@ import {
   ROOM_CARD_SPRING,
   ROOM_TRANSITION_EASE,
 } from '../../utils/roomTransitionHelpers';
+import { getMinimizedVoiceCardControls } from '../../utils/voiceRoomHelpers';
 
 const STORAGE_KEY_ROOM_FLOAT_POS = 'omnige_minimized_room_pos_v2';
 const DEFAULT_BOTTOM_OFFSET = 88;
@@ -76,7 +77,13 @@ function loadFloatPos(): FloatingCardPos {
 
 export const GlobalMinimizedRoomCard: React.FC = () => {
   const location = useLocation();
-  const { activeRoom, expandActiveRoom, leaveActiveRoom, toggleActiveRoomMute } = useActiveRoom();
+  const {
+    activeRoom,
+    expandActiveRoom,
+    leaveActiveRoom,
+    toggleActiveRoomMute,
+    toggleActiveRoomSpeakerMute,
+  } = useActiveRoom();
   const { togglePlayFromCard } = useMusicPavilionPlayback();
   const { isPipMode } = useMusicPlayer();
   const { isKeyboardOpen } = useKeyboardHeight();
@@ -100,7 +107,7 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
   }, [pos]);
 
   const reclampPosition = useCallback((shouldSnap = false) => {
-    const cardH = cardRef.current?.offsetHeight || 76;
+    const cardH = cardRef.current?.offsetHeight || 108;
     const vp = getViewportMetrics(cardH);
     setPos((prev) => {
       const next = shouldSnap
@@ -160,16 +167,12 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
         ? `${activeRoom.personaCount}角色`
         : '';
 
-  const voiceStatusLabel = activeRoom?.isOnSeat
-    ? activeRoom.isMuted
-      ? '麦上静音'
-      : '连麦发言中'
-    : '后台收听中';
+  const voiceControls = getMinimizedVoiceCardControls(activeRoom);
 
   const displayMeta = hasTrack
     ? [activeRoom?.roomName, activeRoom?.trackArtist].filter(Boolean).join(' · ')
     : activeRoom?.subtitle ||
-      (isMusicPavilion ? '乐音阁 · 等待点歌' : `星海语音房 · ${voiceStatusLabel}`);
+      (isMusicPavilion ? '乐音阁 · 等待点歌' : `星海语音房 · ${voiceControls.statusLabel}`);
 
   const finishDrag = (el: HTMLDivElement, pointerId: number, cancelled: boolean) => {
     const drag = draggingRef.current;
@@ -182,7 +185,7 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
       // ignore
     }
     if (drag.moved) {
-      const vp = getViewportMetrics(cardRef.current?.offsetHeight || 76);
+      const vp = getViewportMetrics(cardRef.current?.offsetHeight || 108);
       const snapped = snapFloatingRoomPosToEdge(latestPosRef.current, vp);
       const nextPos: FloatingCardPos = { right: snapped.right, bottom: snapped.bottom };
       latestPosRef.current = nextPos;
@@ -223,7 +226,7 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
       drag.moved = true;
     }
-    const vp = getViewportMetrics(cardRef.current?.offsetHeight || 76);
+    const vp = getViewportMetrics(cardRef.current?.offsetHeight || 108);
     const nextPos = clampFloatingRoomPos(
       {
         right: drag.origRight - dx,
@@ -273,7 +276,9 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
-          className={`fixed z-[8600] w-[min(324px,calc(100vw-24px))] origin-bottom-right rounded-2xl overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border shadow-xl select-none touch-none cursor-grab active:cursor-grabbing ${
+          className={`fixed z-[8400] ${
+            isMusicPavilion ? 'w-[min(356px,calc(100vw-24px))]' : 'w-[min(360px,calc(100vw-24px))]'
+          } origin-bottom-right rounded-2xl overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border shadow-xl select-none touch-none cursor-grab active:cursor-grabbing ${
             isDragging
               ? 'transition-shadow shadow-2xl'
               : 'transition-[right,bottom,box-shadow] duration-200 ease-out'
@@ -286,151 +291,208 @@ export const GlobalMinimizedRoomCard: React.FC = () => {
           role="region"
           aria-label={isMusicPavilion ? '已缩小的乐音阁房间' : '已缩小的星海语音房'}
         >
-          <div className="px-2.5 py-2 flex items-center gap-2.5">
-        <div
-          className={`relative w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center text-white shadow-sm ${
-            isMusicPavilion
-              ? 'bg-gradient-to-br from-indigo-500 to-cyan-500'
-              : 'bg-gradient-to-br from-sky-500 to-cyan-500'
-          }`}
-        >
-          {activeRoom.coverUrl ? (
-            <img
-              src={activeRoom.coverUrl}
-              alt={displayTitle}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-              draggable={false}
-            />
-          ) : isMusicPavilion ? (
-            <Disc3
-              className={`w-5 h-5 ${activeRoom.isPlaying ? 'animate-[spin_6s_linear_infinite]' : ''}`}
-            />
-          ) : activeRoom.isMuted ? (
-            <MicOff className="w-5 h-5" />
-          ) : (
-            <Mic className="w-5 h-5" />
-          )}
-
-          {activeRoom.coverUrl && activeRoom.isPlaying && (
-            <span
-              className="absolute inset-0 bg-slate-950/25 flex items-center justify-center"
-              aria-hidden="true"
-            >
-              <Disc3 className="w-4 h-4 text-white animate-[spin_4s_linear_infinite]" />
-            </span>
-          )}
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate leading-snug">
-            {displayTitle}
-          </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
-            {displayMeta}
-            {countLabel ? ` · ${countLabel}` : ''}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
-          {isMusicPavilion && hasTrack && (
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                void togglePlayFromCard();
-              }}
-              className="min-w-[36px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-700/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 flex items-center justify-center transition cursor-pointer"
-              title={activeRoom.isPlaying ? '暂停播放' : '继续播放'}
-              aria-label={activeRoom.isPlaying ? '暂停播放' : '继续播放'}
-            >
-              {activeRoom.isPlaying ? (
-                <Pause className="w-3.5 h-3.5 fill-current" />
-              ) : (
-                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-              )}
-            </motion.button>
-          )}
-
-          {!isMusicPavilion && activeRoom.canToggleMute && (
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                void toggleActiveRoomMute();
-              }}
-              className={`min-w-[36px] min-h-[38px] rounded-xl flex items-center justify-center transition cursor-pointer ${
-                activeRoom.isMuted
-                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
-                  : 'bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-300'
+          <div className={`px-2.5 ${isMusicPavilion ? 'py-2' : 'pt-2.5 pb-1.5'} flex items-center gap-2.5`}>
+            <div
+              className={`relative w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center text-white shadow-sm ${
+                isMusicPavilion
+                  ? 'bg-gradient-to-br from-indigo-500 to-cyan-500'
+                  : 'bg-gradient-to-br from-sky-500 to-cyan-500'
               }`}
-              title={
-                activeRoom.isOnSeat
-                  ? activeRoom.isMuted
-                    ? '开启麦克风'
-                    : '静音麦克风'
-                  : activeRoom.isMuted
-                    ? '恢复声音'
-                    : '静音收听'
-              }
-              aria-label={
-                activeRoom.isOnSeat
-                  ? activeRoom.isMuted
-                    ? '开启麦克风'
-                    : '静音麦克风'
-                  : activeRoom.isMuted
-                    ? '恢复声音'
-                    : '静音收听'
-              }
             >
-              {activeRoom.isOnSeat ? (
-                activeRoom.isMuted ? (
-                  <MicOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Mic className="w-3.5 h-3.5" />
-                )
-              ) : activeRoom.isMuted ? (
-                <VolumeX className="w-3.5 h-3.5" />
+              {activeRoom.coverUrl ? (
+                <img
+                  src={activeRoom.coverUrl}
+                  alt={displayTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                  draggable={false}
+                />
+              ) : isMusicPavilion ? (
+                <Disc3
+                  className={`w-5 h-5 ${activeRoom.isPlaying ? 'animate-[spin_6s_linear_infinite]' : ''}`}
+                />
+              ) : activeRoom.isMuted || activeRoom.isMutedByHost || !activeRoom.isOnSeat ? (
+                <MicOff className="w-5 h-5" />
               ) : (
-                <Volume2 className="w-3.5 h-3.5" />
+                <Mic className="w-5 h-5" />
               )}
-            </motion.button>
+
+              {activeRoom.coverUrl && activeRoom.isPlaying && (
+                <span
+                  className="absolute inset-0 bg-slate-950/25 flex items-center justify-center"
+                  aria-hidden="true"
+                >
+                  <Disc3 className="w-4 h-4 text-white animate-[spin_4s_linear_infinite]" />
+                </span>
+              )}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate leading-snug">
+                  {displayTitle}
+                </p>
+                {!isMusicPavilion && (
+                  <span
+                    className={`shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none ${
+                      voiceControls.micTone === 'live'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : voiceControls.micTone === 'muted_host'
+                          ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                          : 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                    }`}
+                  >
+                    {voiceControls.statusLabel}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                {displayMeta}
+                {countLabel ? ` · ${countLabel}` : ''}
+              </p>
+            </div>
+
+            {isMusicPavilion && (
+              <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
+                {hasTrack && (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.92 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void togglePlayFromCard();
+                    }}
+                    className="min-w-[36px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-700/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 flex items-center justify-center transition cursor-pointer"
+                    title={activeRoom.isPlaying ? '暂停播放' : '继续播放'}
+                    aria-label={activeRoom.isPlaying ? '暂停播放' : '继续播放'}
+                  >
+                    {activeRoom.isPlaying ? (
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    )}
+                  </motion.button>
+                )}
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    expandActiveRoom();
+                  }}
+                  className="min-h-[38px] px-2.5 rounded-xl text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap"
+                  title="展开回到房间"
+                  aria-label="展开回到房间"
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                  <span>回房</span>
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  disabled={leaving}
+                  onClick={(e) => void handleLeave(e)}
+                  className="min-w-[34px] min-h-[38px] rounded-xl text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-50 flex items-center justify-center transition cursor-pointer"
+                  title={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
+                  aria-label={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
+                >
+                  <X className="w-4 h-4" />
+                </motion.button>
+              </div>
+            )}
+          </div>
+
+          {!isMusicPavilion && (
+            <div
+              className="px-2.5 pb-2 pt-1 grid grid-cols-4 gap-1.5"
+              data-no-drag="true"
+            >
+              <motion.button
+                type="button"
+                whileTap={voiceControls.micDisabled ? undefined : { scale: 0.94 }}
+                disabled={voiceControls.micDisabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleActiveRoomMute();
+                }}
+                className={`min-h-[38px] px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition whitespace-nowrap ${
+                  voiceControls.micTone === 'off_seat'
+                    ? 'bg-slate-100 dark:bg-slate-700/60 text-slate-400 dark:text-slate-400 cursor-not-allowed'
+                    : voiceControls.micTone === 'muted_host'
+                      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/60 cursor-pointer'
+                      : voiceControls.micTone === 'muted'
+                        ? 'bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-rose-600 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/60 cursor-pointer'
+                        : 'bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 cursor-pointer'
+                }`}
+                title={voiceControls.micTitle}
+                aria-label={voiceControls.micTitle}
+                data-testid="minimized-voice-mic-btn"
+              >
+                {voiceControls.micTone === 'live' ? (
+                  <Mic className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{voiceControls.micLabel}</span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleActiveRoomSpeakerMute();
+                }}
+                className={`min-h-[38px] px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                  voiceControls.isRemoteMuted
+                    ? 'bg-slate-200 dark:bg-slate-700 text-rose-600 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/50'
+                    : 'bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-950/70 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/60'
+                }`}
+                title={voiceControls.speakerTitle}
+                aria-label={voiceControls.speakerTitle}
+                data-testid="minimized-voice-speaker-btn"
+              >
+                {voiceControls.isRemoteMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{voiceControls.speakerLabel === '恢复声音' ? '恢复' : '静音'}</span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  expandActiveRoom();
+                }}
+                className="min-h-[38px] px-1.5 rounded-xl text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-700 flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap"
+                title="展开回到房间"
+                aria-label="展开回到房间"
+                data-testid="minimized-voice-return-btn"
+              >
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                <span>回房</span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                disabled={leaving}
+                onClick={(e) => void handleLeave(e)}
+                className="min-h-[38px] px-1.5 rounded-xl text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-rose-600 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/60 disabled:opacity-50 flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap"
+                title={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
+                aria-label={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
+                data-testid="minimized-voice-leave-btn"
+              >
+                <PhoneOff className="w-3.5 h-3.5 shrink-0" />
+                <span>退出</span>
+              </motion.button>
+            </div>
           )}
-
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.94 }}
-            onClick={(e) => {
-              e.stopPropagation();
-              expandActiveRoom();
-            }}
-            className={`min-h-[38px] px-2.5 rounded-xl text-[11px] font-semibold text-white flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
-              isMusicPavilion
-                ? 'bg-indigo-600 hover:bg-indigo-700'
-                : 'bg-sky-600 hover:bg-sky-700'
-            }`}
-            title="展开回到房间"
-            aria-label="展开回到房间"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-            <span>回房</span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.92 }}
-            disabled={leaving}
-            onClick={(e) => void handleLeave(e)}
-            className="min-w-[34px] min-h-[38px] rounded-xl text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-50 flex items-center justify-center transition cursor-pointer"
-            title={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
-            aria-label={activeRoom.isCreator ? '退出并关闭房间' : '退出房间'}
-          >
-            <X className="w-4 h-4" />
-          </motion.button>
-        </div>
-      </div>
 
       <div className="h-0.5 w-full bg-slate-200/80 dark:bg-slate-700/70 overflow-hidden">
         <div

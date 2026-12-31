@@ -95,8 +95,13 @@ function normalizePath(pathname: string): string {
   return clean;
 }
 
+export function isVoiceRoomRoute(pathname: string): boolean {
+  const normalized = normalizePath(pathname);
+  return normalized.startsWith('/voice-room/');
+}
+
 /**
- * 判断当前路由是否属于完整聊天室、登录引导或沉浸式音视频房页面（这些页面不显示悬浮聊天入口）。
+ * 判断当前路由是否属于完整聊天室、登录引导或沉浸式音视频房页面（这些页面默认不显示悬浮聊天入口）。
  */
 export function isMiniChatSuppressedRoute(pathname: string): boolean {
   const normalized = normalizePath(pathname);
@@ -110,11 +115,20 @@ export function shouldShowMiniChatDock(params: {
   isDesktopOrTablet: boolean;
   isPipMode?: boolean;
   isMaintenanceBlocked?: boolean;
+  isOpen?: boolean;
+  allowVoiceRoomWhenOpen?: boolean;
 }): boolean {
   if (!params.isAuthenticated) return false;
-  if (!params.isDesktopOrTablet) return false;
   if (params.isPipMode) return false;
   if (params.isMaintenanceBlocked) return false;
+  if (
+    params.allowVoiceRoomWhenOpen &&
+    params.isOpen &&
+    isVoiceRoomRoute(params.pathname)
+  ) {
+    return true;
+  }
+  if (!params.isDesktopOrTablet) return false;
   return !isMiniChatSuppressedRoute(params.pathname);
 }
 

@@ -72,6 +72,36 @@ test('isMiniChatSuppressedRoute and shouldShowMiniChatDock gate visibility clean
     }),
     false
   );
+  assert.equal(
+    shouldShowMiniChatDock({
+      isAuthenticated: true,
+      pathname: '/voice-room/vr-1',
+      isDesktopOrTablet: true,
+      isOpen: false,
+      allowVoiceRoomWhenOpen: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowMiniChatDock({
+      isAuthenticated: true,
+      pathname: '/voice-room/vr-1',
+      isDesktopOrTablet: false,
+      isOpen: true,
+      allowVoiceRoomWhenOpen: true,
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowMiniChatDock({
+      isAuthenticated: true,
+      pathname: '/music-pavilion/mp-1',
+      isDesktopOrTablet: true,
+      isOpen: true,
+      allowVoiceRoomWhenOpen: true,
+    }),
+    false
+  );
 });
 
 test('getMiniConversationKey and buildFullChatRoute return deterministic values', () => {

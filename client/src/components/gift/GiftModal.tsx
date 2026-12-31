@@ -7,6 +7,7 @@ import { friendApi, type Friend } from '../../services/friendApi';
 import toast from 'react-hot-toast';
 import AvatarFrame from '../common/AvatarFrame';
 import { resolvePersonaNumber } from '../../utils/personaNumber';
+import { useAppData } from '../../contexts/appDataContextShared';
 
 interface GiftModalProps {
   isOpen: boolean;
@@ -48,6 +49,7 @@ export const GiftModal: React.FC<GiftModalProps> = ({
   itemPrice,
   onSuccess,
 }) => {
+  const { currentPersona } = useAppData();
   const [friends, setFriends] = useState<Friend[]>([]);
   const [selectedFriend, setSelectedFriend] = useState<Friend | null>(null);
   const [message, setMessage] = useState('');
@@ -94,6 +96,7 @@ export const GiftModal: React.FC<GiftModalProps> = ({
         toPersonaId: selectedFriend.friend.id,
         itemId,
         message: message.trim() || undefined,
+        fromPersonaId: currentPersona?._id,
       });
 
       toast.success(result.message);

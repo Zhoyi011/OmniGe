@@ -32,6 +32,7 @@ export interface SendGiftRequest {
   toPersonaId: string;
   itemId: string;
   message?: string;
+  fromPersonaId?: string;
 }
 
 export interface SendGiftResponse {

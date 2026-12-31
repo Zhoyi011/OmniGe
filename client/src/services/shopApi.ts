@@ -3,6 +3,7 @@
 
 import { DEFAULT_AVATAR_URL } from '../constants/assets';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { statsApi } from './statsApi';
 
 export interface ShopItem {
   _id: string;
@@ -348,6 +349,7 @@ export const shopApi = {
     itemId: string;
     message?: string;
     quantity?: number;
+    fromPersonaId?: string;
   }): Promise<GiftResult> => {
     const { data, error } = await supabase.rpc('rpc_send_gift', {
       p_target_persona_id: payload.toPersonaId,
@@ -359,15 +361,44 @@ export const shopApi = {
 
     window.dispatchEvent(new CustomEvent('refreshData', { detail: { type: 'user' } }));
 
+    const diamondCost = Number(data?.wallet?.spent ?? 0);
+    const giftRecordId = typeof data?.giftRecordId === 'string' ? data.giftRecordId : '';
+
+    if (giftRecordId) {
+      let senderPersonaId = payload.fromPersonaId?.trim() || '';
+      if (!senderPersonaId) {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (user) {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('active_persona_id')
+            .eq('id', user.id)
+            .maybeSingle();
+          senderPersonaId =
+            typeof profile?.active_persona_id === 'string' ? profile.active_persona_id : '';
+        }
+      }
+      if (senderPersonaId) {
+        statsApi.settleGiftExp({
+          senderPersonaId,
+          targetPersonaId: payload.toPersonaId,
+          giftRecordId,
+          diamondCost,
+        });
+      }
+    }
+
     return {
       success: true,
       message: '礼物已成功送达 ✨',
       guardValue: Number(data?.guardianValue ?? 0),
       data: {
-        _id: `gift-${Date.now()}`,
+        _id: giftRecordId || `gift-${Date.now()}`,
         itemName: payload.itemId,
         itemType: 'gift',
-        diamondCost: Number(data?.wallet?.spent ?? 0),
+        diamondCost,
         guardValue: Number(data?.guardianValue ?? 0),
         message: payload.message || '',
         createdAt: new Date().toISOString(),

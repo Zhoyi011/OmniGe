@@ -336,6 +336,7 @@ export const VoiceRooms: React.FC = () => {
               onClick={fetchRooms}
               className="min-w-[40px] min-h-[40px] rounded-xl bg-white dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition cursor-pointer"
               title="刷新房间列表"
+              aria-label="刷新房间列表"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-sky-500' : ''}`} />
             </button>
@@ -528,7 +529,7 @@ export const VoiceRooms: React.FC = () => {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18, ease: ROOM_TRANSITION_EASE }}
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm overscroll-contain touch-none"
+            className="fixed inset-0 z-[8700] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm overscroll-contain touch-none"
           >
             <motion.div
               key="voice-create-dialog"
@@ -563,7 +564,7 @@ export const VoiceRooms: React.FC = () => {
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
                   placeholder="给语音房起个温柔好记的名字..."
-                  className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
+                  className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
                   required
                 />
               </div>
@@ -573,10 +574,11 @@ export const VoiceRooms: React.FC = () => {
                   房间公告 / 介绍（选填）
                 </label>
                 <textarea
+                  maxLength={200}
                   value={roomDesc}
                   onChange={(e) => setRoomDesc(e.target.value)}
                   placeholder="欢迎进来连麦聊天、一起看番听歌～"
-                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400 h-20 resize-none"
+                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400 h-20 resize-none"
                 />
               </div>
 
@@ -636,6 +638,9 @@ export const VoiceRooms: React.FC = () => {
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={isPublic}
+                  aria-label={isPublic ? '切换为私密房间' : '切换为公开房间'}
                   onClick={() => setIsPublic(!isPublic)}
                   className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer ${
                     isPublic ? 'bg-sky-500' : 'bg-slate-300 dark:bg-slate-600'

@@ -13,9 +13,11 @@ import {
   normalizePermissionMode,
   sanitizePlaylistForUi,
   shouldAcceptIncomingPavilionState,
+  shouldCalibrateClockFromAction,
   type ActivePersonaEntry,
   type PavilionLoopMode,
   type PavilionTrack,
+  type PlaybackSyncBeacon,
   type RoomPermissionMode,
   type SanitizedPrivatePlaylist,
 } from '../utils/musicPavilionHelpers';
@@ -190,6 +192,8 @@ interface MusicSubscriptionRecord {
     onRoomClosed: () => void;
     onMessage: (msg: MusicPavilionMessage) => void;
     onReconnect?: () => void;
+    onPlaybackSync?: (beacon: PlaybackSyncBeacon) => void;
+    onPlaybackSyncRequest?: (req: { roomId: string; requesterId: string; requestId?: string }) => void;
   };
   hasSubscribedOnce: boolean;
   retryCount: number;
@@ -208,6 +212,30 @@ class MusicPavilionService {
 
   getServerClockOffsetMs(): number {
     return this.serverClockOffsetMs ?? 0;
+  }
+
+  resetServerClockOffset() {
+    this.serverClockOffsetMs = null;
+  }
+
+  seedStateSnapshot(roomId: string, creatorId: string, rawState: unknown, force = false) {
+    if (!roomId || !rawState || typeof rawState !== 'object') return;
+    if (!force) {
+      const prevSnap = this.stateSnapshots.get(roomId);
+      if (
+        prevSnap &&
+        !shouldAcceptIncomingPavilionState({
+          currentUpdatedAt: this.extractUpdatedAt(prevSnap.rawState),
+          incomingUpdatedAt: this.extractUpdatedAt(rawState),
+          currentVersion: this.extractStateVersion(prevSnap.rawState),
+          incomingVersion: this.extractStateVersion(rawState),
+          sameRoom: true,
+        })
+      ) {
+        return;
+      }
+    }
+    this.stateSnapshots.set(roomId, { creatorId, rawState });
   }
 
   private clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
@@ -311,6 +339,7 @@ class MusicPavilionService {
     } = await supabase.auth.getUser();
     if (authErr || !user) throw new Error('请先登录后再创建乐音阁房间');
 
+    const nowMs = Date.now();
     const initialState = {
       creatorId: user.id,
       admins: [],
@@ -322,7 +351,9 @@ class MusicPavilionService {
       currentIndex: -1,
       isPlaying: false,
       baseTime: 0,
-      updatedAt: Date.now(),
+      updatedAt: nowMs,
+      playbackUpdatedAt: nowMs,
+      stateVersion: 0,
       queue: [],
       activePersonas: [],
     };
@@ -360,10 +391,25 @@ class MusicPavilionService {
     const receivedAtMs = Date.now();
     if (error) throw new Error(error.message || '乐音阁操作失败');
 
-    if (action !== 'init_state' && action !== 'close_room') {
-      const serverTsMs = this.extractUpdatedAt(data);
+    const prevSnap = this.stateSnapshots.get(roomId);
+    const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
+    const nextTs = this.extractUpdatedAt(data);
+    const prevVer = this.extractStateVersion(prevSnap?.rawState);
+    const nextVer = this.extractStateVersion(data);
+
+    if (
+      shouldCalibrateClockFromAction({
+        action,
+        previousUpdatedAt: prevTs,
+        nextUpdatedAt: nextTs,
+        previousVersion: prevVer,
+        nextVersion: nextVer,
+        sentAtMs,
+        receivedAtMs,
+      })
+    ) {
       const nextOffset = estimateClockOffsetFromRtt({
-        serverTsMs,
+        serverTsMs: nextTs,
         sentAtMs,
         receivedAtMs,
         previousOffsetMs: this.serverClockOffsetMs,
@@ -373,11 +419,6 @@ class MusicPavilionService {
       }
     }
 
-    const prevSnap = this.stateSnapshots.get(roomId);
-    const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
-    const nextTs = this.extractUpdatedAt(data);
-    const prevVer = this.extractStateVersion(prevSnap?.rawState);
-    const nextVer = this.extractStateVersion(data);
     if (
       shouldAcceptIncomingPavilionState({
         currentUpdatedAt: prevTs,
@@ -573,6 +614,40 @@ class MusicPavilionService {
     }
   }
 
+  async broadcastPlaybackSync(
+    roomId: string,
+    payload: Omit<PlaybackSyncBeacon, 'receivedAtMs'>
+  ): Promise<void> {
+    const ch = this.channels.get(roomId);
+    if (!ch || ch.state !== 'joined') return;
+    try {
+      await ch.send({
+        type: 'broadcast',
+        event: 'playback-sync',
+        payload,
+      });
+    } catch {
+      // ignore transient broadcast failures
+    }
+  }
+
+  async broadcastPlaybackSyncRequest(
+    roomId: string,
+    payload: { requesterId: string; requestId?: string }
+  ): Promise<void> {
+    const ch = this.channels.get(roomId);
+    if (!ch || ch.state !== 'joined') return;
+    try {
+      await ch.send({
+        type: 'broadcast',
+        event: 'playback-sync-request',
+        payload: { roomId, ...payload },
+      });
+    } catch {
+      // ignore transient broadcast failures
+    }
+  }
+
   subscribeRoom(
     roomId: string,
     creatorId: string,
@@ -582,6 +657,8 @@ class MusicPavilionService {
       onRoomClosed: () => void;
       onMessage: (msg: MusicPavilionMessage) => void;
       onReconnect?: () => void;
+      onPlaybackSync?: (beacon: PlaybackSyncBeacon) => void;
+      onPlaybackSyncRequest?: (req: { roomId: string; requesterId: string; requestId?: string }) => void;
     }
   ): () => void {
     if (!isSupabaseConfigured || !roomId) return () => {};
@@ -617,7 +694,7 @@ class MusicPavilionService {
 
     const presenceKey = `${initialPersona.userId}:${initialPersona.personaId}`;
     const channel = supabase.channel(`music-pavilion:${roomId}`, {
-      config: { presence: { key: presenceKey } },
+      config: { presence: { key: presenceKey }, broadcast: { self: false } },
     });
 
     const emitState = () => {
@@ -629,6 +706,34 @@ class MusicPavilionService {
     channel
       .on('broadcast', { event: 'room-closed' }, () => {
         handlers.onRoomClosed();
+      })
+      .on('broadcast', { event: 'playback-sync' }, ({ payload }) => {
+        if (!payload || typeof payload !== 'object' || !handlers.onPlaybackSync) return;
+        const raw = payload as Record<string, unknown>;
+        const positionSec = typeof raw.positionSec === 'number' ? raw.positionSec : Number(raw.positionSec);
+        const currentIndex = typeof raw.currentIndex === 'number' ? raw.currentIndex : Number(raw.currentIndex);
+        if (!Number.isFinite(positionSec) || !Number.isFinite(currentIndex)) return;
+        handlers.onPlaybackSync({
+          roomId: String(raw.roomId || ''),
+          senderId: String(raw.senderId || ''),
+          isFromHost: Boolean(raw.isFromHost),
+          currentIndex,
+          trackId: String(raw.trackId || ''),
+          isPlaying: Boolean(raw.isPlaying),
+          positionSec,
+          playbackUpdatedAt: Number(raw.playbackUpdatedAt) || 0,
+          stateVersion: Number(raw.stateVersion) || 0,
+          receivedAtMs: Date.now(),
+        });
+      })
+      .on('broadcast', { event: 'playback-sync-request' }, ({ payload }) => {
+        if (!payload || typeof payload !== 'object' || !handlers.onPlaybackSyncRequest) return;
+        const raw = payload as Record<string, unknown>;
+        handlers.onPlaybackSyncRequest({
+          roomId: String(raw.roomId || ''),
+          requesterId: String(raw.requesterId || ''),
+          requestId: typeof raw.requestId === 'string' ? raw.requestId : undefined,
+        });
       })
       .on(
         'postgres_changes',

@@ -3,12 +3,17 @@ import { useState, useCallback, useEffect } from 'react';
 import { PERSONA_EXP_UPDATED_EVENT, statsApi, type UserStats } from '../services/statsApi';
 import type { PersonaExpSettlementResult } from '../utils/expHelpers';
 
-export function useUserStats(personaId?: string) {
+export function useUserStats(personaId?: string, options?: { enabled?: boolean }) {
+  const enabled = options?.enabled !== false;
   const [stats, setStats] = useState<UserStats | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
 
   const fetchStats = useCallback(async () => {
+    if (!enabled) {
+      setLoading(false);
+      return null;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -24,9 +29,12 @@ export function useUserStats(personaId?: string) {
     } finally {
       setLoading(false);
     }
-  }, [personaId]);
+  }, [enabled, personaId]);
 
   useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
     let active = true;
     void Promise.resolve().then(() => {
       if (active) {
@@ -36,11 +44,14 @@ export function useUserStats(personaId?: string) {
     return () => {
       active = false;
     };
-  }, [fetchStats]);
+  }, [enabled, fetchStats]);
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const handleExpUpdated = (event: Event) => {
-      const detail = (event as CustomEvent<Partial<PersonaExpSettlementResult> & { personaId?: string }>).detail;
+      const detail = (
+        event as CustomEvent<Partial<PersonaExpSettlementResult> & { personaId?: string }>
+      ).detail;
       if (!detail?.personaId) return;
       if (personaId && detail.personaId !== personaId) return;
       setStats((prev) => {
@@ -56,12 +67,19 @@ export function useUserStats(personaId?: string) {
           title: detail.title ?? prev.title,
           statDate: detail.statDate ?? prev.statDate,
           chatMessageCount: detail.chatMessageCount ?? prev.chatMessageCount,
-          chatMessagesUntilNextExp: detail.chatMessagesUntilNextExp ?? prev.chatMessagesUntilNextExp,
+          chatMessagesUntilNextExp:
+            detail.chatMessagesUntilNextExp ?? prev.chatMessagesUntilNextExp,
           chatExpGained: detail.chatExpGained ?? prev.chatExpGained,
           chatDailyLimit: detail.chatDailyLimit ?? prev.chatDailyLimit,
           checkedIn: detail.checkedIn ?? prev.checkedIn,
           checkedInAt: detail.checkedInAt !== undefined ? detail.checkedInAt : prev.checkedInAt,
           checkinExpGained: detail.checkinExpGained ?? prev.checkinExpGained,
+          postCount: detail.postCount ?? prev.postCount,
+          postExpGained: detail.postExpGained ?? prev.postExpGained,
+          postDailyLimit: detail.postDailyLimit ?? prev.postDailyLimit,
+          giftCount: detail.giftCount ?? prev.giftCount,
+          giftExpGained: detail.giftExpGained ?? prev.giftExpGained,
+          giftDailyLimit: detail.giftDailyLimit ?? prev.giftDailyLimit,
           otherExpGained: detail.otherExpGained ?? prev.otherExpGained,
           dailyExpGained: detail.dailyExpGained ?? prev.dailyExpGained,
           dailyTotalLimit: detail.dailyTotalLimit ?? prev.dailyTotalLimit,
@@ -72,7 +90,12 @@ export function useUserStats(personaId?: string) {
     return () => {
       window.removeEventListener(PERSONA_EXP_UPDATED_EVENT, handleExpUpdated);
     };
-  }, [personaId]);
+  }, [enabled, personaId]);
 
-  return { stats, loading, error, refetch: fetchStats };
+  return {
+    stats: enabled ? stats : null,
+    loading: enabled ? loading : false,
+    error: enabled ? error : null,
+    refetch: fetchStats,
+  };
 }

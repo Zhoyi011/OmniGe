@@ -13,6 +13,7 @@ import {
 } from '../utils/adminErrorHelpers';
 import { recordClientLog } from './clientLogService';
 import { dispatchPersonaReviewFcmPush } from './fcmPushDispatch';
+import { statsApi } from './statsApi';
 
 export type { Persona };
 
@@ -808,13 +809,24 @@ export const personaApi = {
 
   addPost: async (personaId: string, content: string, images?: string[]) => {
     const userId = await getCurrentUserId();
-    const { error } = await supabase.from('posts').insert({
-      user_id: userId,
-      persona_id: personaId,
-      content: content.trim(),
-      images: images || [],
-    });
+    const { data: inserted, error } = await supabase
+      .from('posts')
+      .insert({
+        user_id: userId,
+        persona_id: personaId,
+        content: content.trim(),
+        images: images || [],
+      })
+      .select('id')
+      .single();
     if (error) throw error;
+
+    if (inserted?.id) {
+      statsApi.settlePostExp({
+        personaId,
+        postId: String(inserted.id),
+      });
+    }
 
     const res = await personaApi.getPosts(personaId, 1);
     return {

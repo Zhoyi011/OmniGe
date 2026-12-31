@@ -14,6 +14,8 @@ import {
   hasVolumeDelta,
   shouldCleanupGlobalMusicForRoom,
 } from '../../utils/voiceRoomHelpers';
+import { computeAuthoritativePlaybackTime } from '../../utils/musicPavilionHelpers';
+import { voiceRealtimeService } from '../../services/voiceRealtimeService';
 
 interface VoiceMusicBarProps {
   roomId: string;
@@ -62,6 +64,7 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
   const [localMuted, setLocalMuted] = useState(false);
   const lastSyncSigRef = useRef<string>('');
   const lastAppliedVolumeRef = useRef<number | null>(null);
+  const seekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const permissionDeniedMsg = MUSIC_CONTROL_MODE_DESCRIPTIONS[musicControlMode];
   const effectiveMuted = localMuted || globalMuted;
 
@@ -91,6 +94,10 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
     const currentKey = currentTrack ? getTrackKey(currentTrack) : null;
 
     if (currentKey !== targetKey) {
+      // 房间共享音乐处于暂停状态时，不主动调用 playTrack 自动开播以免造成静音/暂停却响起
+      if (!sharedMusic.isPlaying) {
+        return;
+      }
       playTrack(
         {
           id: sharedMusic.track.id,
@@ -108,12 +115,22 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
           type: 'other',
         }
       );
-      const elapsed = sharedMusic.isPlaying
-        ? Math.max(0, (Date.now() - (sharedMusic.updatedAt || Date.now())) / 1000)
-        : 0;
-      const targetPos = Number(sharedMusic.baseTime || 0) + elapsed;
+      const targetPos = computeAuthoritativePlaybackTime({
+        baseTime: Number(sharedMusic.baseTime || 0),
+        updatedAt: Number(sharedMusic.updatedAt || 0),
+        isPlaying: true,
+        nowMs: Date.now(),
+        clockOffsetMs: voiceRealtimeService.getServerClockOffsetMs(),
+      });
+      if (seekTimerRef.current) {
+        clearTimeout(seekTimerRef.current);
+        seekTimerRef.current = null;
+      }
       if (targetPos > 2) {
-        setTimeout(() => seekTo(targetPos), 450);
+        seekTimerRef.current = setTimeout(() => {
+          seekTimerRef.current = null;
+          seekTo(targetPos);
+        }, 450);
       }
     } else if (sharedMusic.isPlaying !== localIsPlaying) {
       togglePlayPause();
@@ -131,6 +148,16 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
     sharedMusic,
     togglePlayPause,
   ]);
+
+  // 仅在组件卸载时清理待执行的进度校准定时器，避免 localIsPlaying 变化误取消 seek
+  useEffect(() => {
+    return () => {
+      if (seekTimerRef.current) {
+        clearTimeout(seekTimerRef.current);
+        seekTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 统一音量 + 人声闪避（Ducking）：仅在音量发生真实变化时写入 audio.volume
   useEffect(() => {
@@ -200,21 +227,26 @@ export const VoiceMusicBar: React.FC<VoiceMusicBarProps> = ({
       await onRequestStopWatchParty();
       toast('已退出同步观影并恢复音乐播放', { icon: '🎵' });
     }
-    const elapsed = sharedMusic.isPlaying
-      ? Math.max(0, (Date.now() - (sharedMusic.updatedAt || Date.now())) / 1000)
-      : 0;
+    const calibratedBaseTime = computeAuthoritativePlaybackTime({
+      baseTime: Number(sharedMusic.baseTime || 0),
+      updatedAt: Number(sharedMusic.updatedAt || 0),
+      isPlaying: Boolean(sharedMusic.isPlaying),
+      nowMs: Date.now(),
+      clockOffsetMs: voiceRealtimeService.getServerClockOffsetMs(),
+    });
     await onUpdateSharedMusic({
       ...sharedMusic,
       isPlaying: willPlay,
-      baseTime: Number(sharedMusic.baseTime || 0) + elapsed,
+      baseTime: calibratedBaseTime,
       updatedAt: Date.now(),
       updatedBy: {
         userId: currentUserId,
         personaName: currentPersonaName,
       },
-    }).catch((err: unknown) =>
-      toast.error(err instanceof Error ? err.message : '操作失败')
-    );
+    }).catch((err: unknown) => {
+      lastSyncSigRef.current = '';
+      toast.error(err instanceof Error ? err.message : '操作失败');
+    });
   };
 
   const handleClearMusic = async () => {

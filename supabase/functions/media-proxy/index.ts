@@ -1434,6 +1434,586 @@ async function fetchLinkPreview(rawUrl: string) {
 }
 
 // =========================================================================
+// Playlist Import Helpers (YouTube + Spotify / Apple Music -> YouTube MV)
+// =========================================================================
+const PLAYLIST_MAX_YOUTUBE = 50;
+const PLAYLIST_MAX_MAP_TO_YT = 25;
+
+interface PlaylistMetaEntry {
+  title: string;
+  artist: string;
+  durationSeconds?: number;
+}
+
+interface PlaylistResolveOutput {
+  platform: 'youtube' | 'spotify' | 'apple_music';
+  playlistTitle: string;
+  totalFound: number;
+  tracks: NormalizedMusicItem[];
+  unmatched: Array<{ title: string; artist: string; reason?: string }>;
+  skipped: number;
+  warnings: string[];
+}
+
+function parseYouTubePlaylistIdServer(raw: string): string | null {
+  const input = String(raw || '').trim();
+  if (!input) return null;
+  if (/^(?:PL|UU|OLAK5uy_|RD|FL|LL)[A-Za-z0-9_-]{8,120}$/.test(input)) {
+    return input;
+  }
+  try {
+    const parsed = new URL(input);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtu.be'
+    ) {
+      const listId = parsed.searchParams.get('list')?.trim() || '';
+      if (/^[A-Za-z0-9_-]{10,128}$/.test(listId)) return listId;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+function parseSpotifyPlaylistIdServer(raw: string): string | null {
+  const input = String(raw || '').trim();
+  if (!input) return null;
+  const uriMatch = input.match(/^spotify:playlist:([A-Za-z0-9]{16,40})$/i);
+  if (uriMatch?.[1]) return uriMatch[1];
+  try {
+    const parsed = new URL(input);
+    if (parsed.hostname.toLowerCase() === 'open.spotify.com') {
+      const m = parsed.pathname.match(
+        /^(?:\/intl-[a-z-]+)?\/playlist\/([A-Za-z0-9]{16,40})(?:\/.*)?$/i
+      );
+      if (m?.[1]) return m[1];
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function parseAppleMusicPlaylistUrlServer(raw: string): string | null {
+  const input = String(raw || '').trim();
+  if (!input) return null;
+  try {
+    const parsed = new URL(input);
+    if (parsed.hostname.toLowerCase() !== 'music.apple.com') return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!/\/playlist\/[^/]+\/pl\.[A-Za-z0-9.-]+/i.test(parsed.pathname)) return null;
+    return `https://music.apple.com${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeMatchText(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[()[\]{}【】（）「」『』·•.,!?;:'"`~@#$%^&*+=|\\/<>_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreYtCandidateForMv(
+  cand: NormalizedMusicItem,
+  expectedTitle: string,
+  expectedArtist = ''
+): number {
+  const candTitleRaw = String(cand.title || '').toLowerCase();
+  const candArtistRaw = String(cand.artist || cand.channelName || '').toLowerCase();
+  const combined = normalizeMatchText(`${candTitleRaw} ${candArtistRaw}`);
+  const expTitle = normalizeMatchText(expectedTitle);
+  const expArtist = normalizeMatchText(expectedArtist);
+  if (!expTitle) return -100;
+
+  let score = 0;
+  if (combined.includes(expTitle)) {
+    score += 40;
+  } else {
+    const tokens = expTitle.split(' ').filter(Boolean);
+    if (tokens.length > 0) {
+      const hits = tokens.filter((t) => combined.includes(t)).length;
+      if (hits === 0) return -50;
+      score += Math.round((hits / tokens.length) * 32);
+    }
+  }
+  if (expArtist) {
+    if (combined.includes(expArtist)) {
+      score += 24;
+    } else {
+      const tokens = expArtist.split(' ').filter(Boolean);
+      if (tokens.length > 0) {
+        const hits = tokens.filter((t) => combined.includes(t)).length;
+        score += Math.round((hits / tokens.length) * 18);
+      }
+    }
+  }
+
+  if (/\bofficial\s+music\s+video\b|\bofficial\s+mv\b|\bmusic\s+video\b|\b官方\s*mv\b|\b公式\s*mv\b/i.test(candTitleRaw)) {
+    score += 26;
+  } else if (/\bmv\b|\bm\/v\b|\bofficial\s+video\b/i.test(candTitleRaw)) {
+    score += 18;
+  } else if (/\bofficial\s+audio\b|\blyric\s+video\b|\blyrics\b/i.test(candTitleRaw)) {
+    score += 6;
+  }
+  if (/\bvevo\b|\bofficial\b/i.test(candArtistRaw)) score += 8;
+
+  const penalties: Array<[RegExp, RegExp, number]> = [
+    [/\bcover\b|翻唱/i, /\bcover\b|翻唱/i, 28],
+    [/\bkaraoke\b|伴奏|\binstrumental\b|纯音乐/i, /\bkaraoke\b|伴奏|\binstrumental\b|纯音乐/i, 30],
+    [/\breaction\b/i, /\breaction\b/i, 36],
+    [/\bnightcore\b|\bslowed\b|\bsped\s+up\b|\b8d\s+audio\b/i, /\bnightcore\b|\bslowed\b|\bsped\s+up\b|\b8d\s+audio\b/i, 24],
+    [/\b1\s*hour\b|\bloop\b/i, /\b1\s*hour\b|\bloop\b/i, 28],
+    [/\bremix\b/i, /\bremix\b/i, 14],
+  ];
+  for (const [pat, expPat, pen] of penalties) {
+    if (pat.test(candTitleRaw) && !expPat.test(expectedTitle)) score -= pen;
+  }
+
+  if (typeof cand.durationSeconds === 'number' && cand.durationSeconds > 0) {
+    if (cand.durationSeconds >= 90 && cand.durationSeconds <= 480) score += 6;
+    else if (cand.durationSeconds < 45) score -= 22;
+    else if (cand.durationSeconds > 900) score -= 20;
+  }
+  return score;
+}
+
+function collectYouTubePlaylistRenderers(
+  node: any,
+  out: NormalizedMusicItem[],
+  seen: Set<string>,
+  maxItems: number
+): void {
+  if (!node || typeof node !== 'object' || out.length >= maxItems) return;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      collectYouTubePlaylistRenderers(child, out, seen, maxItems);
+      if (out.length >= maxItems) return;
+    }
+    return;
+  }
+  const renderer = node.playlistVideoRenderer;
+  if (renderer && typeof renderer === 'object') {
+    const videoId = String(renderer.videoId || '').trim();
+    const title =
+      renderer.title?.runs?.map((r: any) => r?.text || '').join('').trim() ||
+      String(renderer.title?.simpleText || '').trim();
+    const artist =
+      renderer.shortBylineText?.runs?.map((r: any) => r?.text || '').join('').trim() ||
+      'YouTube';
+    const durText = String(renderer.lengthText?.simpleText || '').trim();
+    const durSec =
+      Number(renderer.lengthSeconds) || parseDurationToSeconds(durText) || 0;
+    const thumbs = renderer.thumbnail?.thumbnails;
+    const coverUrl =
+      (Array.isArray(thumbs) && thumbs.length > 0
+        ? String(thumbs[thumbs.length - 1]?.url || '')
+        : '') || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '');
+
+    if (videoId && title && !seen.has(videoId)) {
+      const lowerTitle = title.toLowerCase();
+      if (lowerTitle !== '[deleted video]' && lowerTitle !== '[private video]') {
+        seen.add(videoId);
+        out.push({
+          id: videoId,
+          title,
+          artist,
+          channelName: artist,
+          coverUrl,
+          videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
+          platform: 'youtube',
+          duration: durText || undefined,
+          durationSeconds: durSec > 0 ? durSec : undefined,
+        });
+      }
+    }
+    return;
+  }
+  for (const val of Object.values(node)) {
+    if (val && typeof val === 'object') {
+      collectYouTubePlaylistRenderers(val, out, seen, maxItems);
+      if (out.length >= maxItems) return;
+    }
+  }
+}
+
+async function resolveYouTubePlaylist(playlistId: string): Promise<PlaylistResolveOutput> {
+  const warnings: string[] = [];
+  let playlistTitle = 'YouTube 播放列表';
+  const tracks: NormalizedMusicItem[] = [];
+  const seen = new Set<string>();
+
+  const extractTitle = (data: any): string => {
+    const t1 = data?.metadata?.playlistMetadataRenderer?.title;
+    if (typeof t1 === 'string' && t1.trim()) return t1.trim();
+    const t2 = data?.header?.playlistHeaderRenderer?.title?.simpleText;
+    if (typeof t2 === 'string' && t2.trim()) return t2.trim();
+    const t3 = data?.header?.pageHeaderRenderer?.pageTitle;
+    if (typeof t3 === 'string' && t3.trim()) return t3.trim();
+    return '';
+  };
+
+  try {
+    const res = await fetchWithTimeout(
+      'https://www.youtube.com/youtubei/v1/browse?prettyPrint=false',
+      {
+        method: 'POST',
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Content-Type': 'application/json',
+          Origin: 'https://www.youtube.com',
+          Referer: 'https://www.youtube.com/',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB',
+              clientVersion: '2.20241126.01.00',
+              hl: 'zh-CN',
+              gl: 'US',
+            },
+          },
+          browseId: `VL${playlistId}`,
+        }),
+      },
+      9000
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const foundTitle = extractTitle(data);
+      if (foundTitle) playlistTitle = foundTitle;
+      collectYouTubePlaylistRenderers(data, tracks, seen, PLAYLIST_MAX_YOUTUBE);
+    }
+  } catch {
+    warnings.push('YouTube 接口解析异常，已尝试网页备用解析');
+  }
+
+  if (tracks.length === 0) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`,
+        {
+          headers: {
+            'User-Agent': USER_AGENT,
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+            Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+678; SOCS=CAI',
+          },
+        },
+        9500
+      );
+      if (res.ok) {
+        const html = await readTextLimited(res, 1536 * 1024);
+        const ogTitle = extractMetaContent(html, 'property', 'og:title');
+        if (ogTitle) playlistTitle = ogTitle;
+        const m =
+          html.match(/var\s+ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/) ||
+          html.match(/window\["ytInitialData"\]\s*=\s*(\{[\s\S]*?\});/);
+        if (m?.[1]) {
+          const parsed = JSON.parse(m[1]);
+          const foundTitle = extractTitle(parsed);
+          if (foundTitle) playlistTitle = foundTitle;
+          collectYouTubePlaylistRenderers(parsed, tracks, seen, PLAYLIST_MAX_YOUTUBE);
+        }
+      }
+    } catch {
+      warnings.push('YouTube 歌单网页解析失败');
+    }
+  }
+
+  if (tracks.length >= PLAYLIST_MAX_YOUTUBE) {
+    warnings.push(`单次导入上限为 ${PLAYLIST_MAX_YOUTUBE} 首，已截取前 ${PLAYLIST_MAX_YOUTUBE} 首`);
+  }
+
+  return {
+    platform: 'youtube',
+    playlistTitle,
+    totalFound: tracks.length,
+    tracks,
+    unmatched: [],
+    skipped: 0,
+    warnings,
+  };
+}
+
+async function fetchSpotifyPlaylistTracks(playlistId: string): Promise<{
+  playlistTitle: string;
+  entries: PlaylistMetaEntry[];
+  warnings: string[];
+}> {
+  const warnings: string[] = [];
+  let playlistTitle = 'Spotify 歌单';
+  const entries: PlaylistMetaEntry[] = [];
+
+  const embedUrl = `https://open.spotify.com/embed/playlist/${encodeURIComponent(playlistId)}`;
+  try {
+    const res = await fetchWithTimeout(
+      embedUrl,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
+        },
+      },
+      9500
+    );
+    if (!res.ok) {
+      throw new Error(`Spotify HTTP ${res.status}`);
+    }
+    const html = await readTextLimited(res, 1536 * 1024);
+    const nextMatch = html.match(
+      /<script\s+id="__NEXT_DATA__"\s+type="application\/json">([\s\S]*?)<\/script>/i
+    );
+    if (nextMatch?.[1]) {
+      const nextData = JSON.parse(nextMatch[1]);
+      const entity = nextData?.props?.pageProps?.state?.data?.entity;
+      if (typeof entity?.name === 'string' && entity.name.trim()) {
+        playlistTitle = entity.name.trim();
+      }
+      const list = Array.isArray(entity?.trackList) ? entity.trackList : [];
+      for (const item of list) {
+        const title = String(item?.title || item?.name || '').trim();
+        const artist = String(item?.subtitle || '').replace(/\u00a0/g, ' ').trim();
+        const durMs = Number(item?.duration);
+        if (title) {
+          entries.push({
+            title,
+            artist,
+            durationSeconds: Number.isFinite(durMs) && durMs > 0 ? Math.round(durMs / 1000) : undefined,
+          });
+        }
+      }
+    } else {
+      warnings.push('Spotify 嵌入式页面未返回曲目列表（可能是私密歌单或区域限制）');
+    }
+  } catch (err: any) {
+    warnings.push(err?.message || '抓取 Spotify 歌单失败');
+  }
+
+  return { playlistTitle, entries, warnings };
+}
+
+function collectAppleTracksFromJsonLd(node: any, out: PlaylistMetaEntry[], seen: Set<string>): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectAppleTracksFromJsonLd(item, out, seen);
+    return;
+  }
+  const type = String(node['@type'] || '');
+  if ((type === 'MusicRecording' || node.kind === 'song') && typeof node.name === 'string') {
+    const title = node.name.trim();
+    let artist = '';
+    if (typeof node.byArtist === 'string') artist = node.byArtist.trim();
+    else if (node.byArtist && typeof node.byArtist.name === 'string') artist = node.byArtist.name.trim();
+    else if (Array.isArray(node.byArtist)) {
+      artist = node.byArtist
+        .map((a: any) => (typeof a?.name === 'string' ? a.name.trim() : ''))
+        .filter(Boolean)
+        .join(', ');
+    } else if (typeof node.artistName === 'string') {
+      artist = node.artistName.trim();
+    }
+    const key = `${title.toLowerCase()}|${artist.toLowerCase()}`;
+    if (title && !seen.has(key)) {
+      seen.add(key);
+      out.push({ title, artist });
+    }
+    return;
+  }
+  if (Array.isArray(node.track)) {
+    collectAppleTracksFromJsonLd(node.track, out, seen);
+  }
+  if (Array.isArray(node.itemListElement)) {
+    for (const el of node.itemListElement) {
+      collectAppleTracksFromJsonLd(el?.item || el, out, seen);
+    }
+  }
+}
+
+function collectAppleTracksFromSerializedData(node: any, out: PlaylistMetaEntry[], seen: Set<string>): void {
+  if (!node || typeof node !== 'object' || out.length >= 100) return;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      collectAppleTracksFromSerializedData(child, out, seen);
+      if (out.length >= 100) return;
+    }
+    return;
+  }
+  if (
+    typeof node.title === 'string' &&
+    typeof node.subtitleLinks === 'object' &&
+    Array.isArray(node.subtitleLinks) &&
+    node.contentDescriptor?.kind === 'song'
+  ) {
+    const title = node.title.trim();
+    const artist = node.subtitleLinks
+      .map((s: any) => (typeof s?.title === 'string' ? s.title.trim() : ''))
+      .filter(Boolean)
+      .join(', ');
+    const key = `${title.toLowerCase()}|${artist.toLowerCase()}`;
+    if (title && !seen.has(key)) {
+      seen.add(key);
+      out.push({ title, artist });
+    }
+    return;
+  }
+  for (const val of Object.values(node)) {
+    if (val && typeof val === 'object') {
+      collectAppleTracksFromSerializedData(val, out, seen);
+      if (out.length >= 100) return;
+    }
+  }
+}
+
+async function fetchAppleMusicPlaylistTracks(playlistUrl: string): Promise<{
+  playlistTitle: string;
+  entries: PlaylistMetaEntry[];
+  warnings: string[];
+}> {
+  const warnings: string[] = [];
+  let playlistTitle = 'Apple Music 歌单';
+  const entries: PlaylistMetaEntry[] = [];
+  const seen = new Set<string>();
+
+  try {
+    const { html } = await safeFetchExternalPage(playlistUrl);
+    const ogTitle = extractMetaContent(html, 'property', 'og:title');
+    if (ogTitle) playlistTitle = ogTitle.replace(/\s*[-–|]\s*Apple\s*Music.*$/i, '').trim() || ogTitle;
+
+    const ldMatches = html.matchAll(
+      /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+    );
+    for (const m of ldMatches) {
+      try {
+        const parsed = JSON.parse(m[1]);
+        collectAppleTracksFromJsonLd(parsed, entries, seen);
+      } catch {
+        // ignore invalid ld+json chunk
+      }
+    }
+
+    if (entries.length === 0) {
+      const serMatch = html.match(
+        /<script[^>]*id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i
+      );
+      if (serMatch?.[1]) {
+        try {
+          const parsed = JSON.parse(serMatch[1]);
+          collectAppleTracksFromSerializedData(parsed, entries, seen);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (entries.length === 0) {
+      warnings.push('Apple Music 页面未公开完整曲目列表（可能是私密歌单或区域限制）');
+    }
+  } catch (err: any) {
+    warnings.push(err?.message || '抓取 Apple Music 歌单失败');
+  }
+
+  return { playlistTitle, entries, warnings };
+}
+
+async function mapMetaEntriesToYouTubeMv(
+  platform: 'spotify' | 'apple_music',
+  playlistTitle: string,
+  entries: PlaylistMetaEntry[],
+  baseWarnings: string[]
+): Promise<PlaylistResolveOutput> {
+  const warnings = [...baseWarnings];
+  const totalFound = entries.length;
+  let skipped = 0;
+  const targetEntries = entries.slice(0, PLAYLIST_MAX_MAP_TO_YT);
+  if (entries.length > PLAYLIST_MAX_MAP_TO_YT) {
+    skipped = entries.length - PLAYLIST_MAX_MAP_TO_YT;
+    warnings.push(
+      `为避免超时，单次最多将 ${PLAYLIST_MAX_MAP_TO_YT} 首曲目匹配为 YouTube MV（超出 ${skipped} 首已跳过）`
+    );
+  }
+
+  const tracks: NormalizedMusicItem[] = [];
+  const unmatched: Array<{ title: string; artist: string; reason?: string }> = [];
+  const seenYtIds = new Set<string>();
+
+  const BATCH_SIZE = 3;
+  for (let i = 0; i < targetEntries.length; i += BATCH_SIZE) {
+    const batch = targetEntries.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async (entry) => {
+        const query = `${entry.title} ${entry.artist} official music video`.trim();
+        try {
+          const candidates = await searchYouTube(query);
+          let best: NormalizedMusicItem | null = null;
+          let bestScore = -Infinity;
+          for (const cand of candidates) {
+            if (!cand?.videoUrl || cand.platform !== 'youtube') continue;
+            const score = scoreYtCandidateForMv(cand, entry.title, entry.artist);
+            if (score > bestScore) {
+              bestScore = score;
+              best = cand;
+            }
+          }
+          if (best && bestScore >= 15) {
+            return { entry, best };
+          }
+          return { entry, best: null, reason: '未找到高匹配度的 YouTube MV' };
+        } catch {
+          return { entry, best: null, reason: '搜索超时或网络异常' };
+        }
+      })
+    );
+
+    for (const r of results) {
+      if (r.best) {
+        if (!seenYtIds.has(r.best.id)) {
+          seenYtIds.add(r.best.id);
+          tracks.push(r.best);
+        } else {
+          skipped += 1;
+        }
+      } else {
+        unmatched.push({ title: r.entry.title, artist: r.entry.artist, reason: r.reason });
+      }
+    }
+  }
+
+  return {
+    platform,
+    playlistTitle,
+    totalFound,
+    tracks,
+    unmatched,
+    skipped,
+    warnings,
+  };
+}
+
+async function resolvePlaylistByInput(rawInput: string): Promise<PlaylistResolveOutput> {
+  const ytId = parseYouTubePlaylistIdServer(rawInput);
+  if (ytId) {
+    return resolveYouTubePlaylist(ytId);
+  }
+  const spId = parseSpotifyPlaylistIdServer(rawInput);
+  if (spId) {
+    const meta = await fetchSpotifyPlaylistTracks(spId);
+    return mapMetaEntriesToYouTubeMv('spotify', meta.playlistTitle, meta.entries, meta.warnings);
+  }
+  const appleUrl = parseAppleMusicPlaylistUrlServer(rawInput);
+  if (appleUrl) {
+    const meta = await fetchAppleMusicPlaylistTracks(appleUrl);
+    return mapMetaEntriesToYouTubeMv('apple_music', meta.playlistTitle, meta.entries, meta.warnings);
+  }
+  throw new Error('暂不支持该歌单链接，请粘贴公开的 YouTube、Spotify 或 Apple Music 歌单链接（或 YouTube 歌单 ID）');
+}
+
+// =========================================================================
 // Main Request Handler
 // =========================================================================
 Deno.serve(async (req) => {
@@ -1514,6 +2094,20 @@ Deno.serve(async (req) => {
       return jsonResponse({ item }, 200, corsHeaders);
     }
 
+    if (action === 'resolve_playlist') {
+      const targetInput =
+        typeof body?.url === 'string'
+          ? body.url.trim()
+          : typeof body?.input === 'string'
+            ? body.input.trim()
+            : '';
+      if (!targetInput) {
+        return jsonResponse({ error: '缺少歌单链接或 YouTube 歌单 ID' }, 400, corsHeaders);
+      }
+      const playlist = await resolvePlaylistByInput(targetInput);
+      return jsonResponse(playlist, 200, corsHeaders);
+    }
+
     if (action === 'link_preview') {
       const targetUrl = typeof body?.url === 'string' ? body.url.trim() : '';
       if (!targetUrl) {
@@ -1533,3 +2127,4 @@ Deno.serve(async (req) => {
     );
   }
 });
+

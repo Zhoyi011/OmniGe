@@ -43,6 +43,9 @@ export interface ActiveRoomSession {
   onlineCount?: number;
   isOnSeat?: boolean;
   isMuted?: boolean;
+  isMutedByHost?: boolean;
+  isRemoteMuted?: boolean;
+  isWatchPartyActive?: boolean;
   canToggleMute?: boolean;
 }
 
@@ -70,7 +73,13 @@ interface ActiveRoomContextValue {
     handler: () => Promise<void> | void,
     options?: { persistOnMinimize?: boolean }
   ) => () => void;
+  registerSpeakerMuteHandler: (
+    roomId: string,
+    handler: () => Promise<void> | void,
+    options?: { persistOnMinimize?: boolean }
+  ) => () => void;
   toggleActiveRoomMute: () => Promise<void>;
+  toggleActiveRoomSpeakerMute: () => Promise<void>;
   isRoomMinimizing: (roomId: string) => boolean;
   minimizeActiveRoom: (fallbackPath?: string) => void;
   expandActiveRoom: () => void;
@@ -97,6 +106,7 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const minimizingRoomIdRef = useRef<string | null>(null);
   const leaveHandlersRef = useRef<Map<string, () => Promise<boolean | void> | boolean | void>>(new Map());
   const muteHandlersRef = useRef<Map<string, () => Promise<void> | void>>(new Map());
+  const speakerMuteHandlersRef = useRef<Map<string, () => Promise<void> | void>>(new Map());
 
   useEffect(() => {
     activeRoomRef.current = activeRoom;
@@ -140,6 +150,25 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     []
   );
 
+  const registerSpeakerMuteHandler = useCallback(
+    (
+      roomId: string,
+      handler: () => Promise<void> | void,
+      options?: { persistOnMinimize?: boolean }
+    ) => {
+      speakerMuteHandlersRef.current.set(roomId, handler);
+      return () => {
+        if (options?.persistOnMinimize && minimizingRoomIdRef.current === roomId) {
+          return;
+        }
+        if (speakerMuteHandlersRef.current.get(roomId) === handler) {
+          speakerMuteHandlersRef.current.delete(roomId);
+        }
+      };
+    },
+    []
+  );
+
   const toggleActiveRoomMute = useCallback(async () => {
     const current = activeRoomRef.current;
     if (!current) return;
@@ -152,6 +181,21 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       await Promise.resolve(handler());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '切换静音状态失败');
+    }
+  }, []);
+
+  const toggleActiveRoomSpeakerMute = useCallback(async () => {
+    const current = activeRoomRef.current;
+    if (!current) return;
+    const handler = speakerMuteHandlersRef.current.get(current.roomId);
+    if (!handler) {
+      toast('请在房间内切换收听音量', { duration: 2000 });
+      return;
+    }
+    try {
+      await Promise.resolve(handler());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '切换收听静音失败');
     }
   }, []);
 
@@ -223,9 +267,11 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (roomId) {
       leaveHandlersRef.current.delete(roomId);
       muteHandlersRef.current.delete(roomId);
+      speakerMuteHandlersRef.current.delete(roomId);
     } else {
       leaveHandlersRef.current.clear();
       muteHandlersRef.current.clear();
+      speakerMuteHandlersRef.current.clear();
     }
     if (!current) return;
     if (roomId && current.roomId !== roomId) return;
@@ -482,7 +528,9 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       updateActiveRoomMeta,
       registerLeaveHandler,
       registerMuteHandler,
+      registerSpeakerMuteHandler,
       toggleActiveRoomMute,
+      toggleActiveRoomSpeakerMute,
       isRoomMinimizing,
       minimizeActiveRoom,
       expandActiveRoom,
@@ -504,9 +552,11 @@ export const ActiveRoomProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       registerActiveRoom,
       registerLeaveHandler,
       registerMuteHandler,
+      registerSpeakerMuteHandler,
       requestEnterRoom,
       roomTransitionIntent,
       toggleActiveRoomMute,
+      toggleActiveRoomSpeakerMute,
       updateActiveRoomMeta,
     ]
   );

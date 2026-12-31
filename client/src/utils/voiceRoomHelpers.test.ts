@@ -117,6 +117,49 @@ describe('voiceRoomHelpers - mic mute sync', () => {
     assert.equal(resolveEffectiveMicMuted({ isOnSeat: true, seatMuted: true, isMutedByHost: false }), true);
     assert.equal(resolveEffectiveMicMuted({ isOnSeat: true, seatMuted: false, isMutedByHost: false }), false);
   });
+
+  it('resolves account mic target across host, intimacy, and regular seats', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+
+    assert.deepEqual(
+      mod.resolveAccountMicTarget({
+        userId: 'u1',
+        hostSeat: null,
+        intimacySeat: null,
+        seats: [{ userId: 'u2', persona: { _id: 'p2' }, muted: false }],
+      }),
+      { isOnSeat: false, targetMuted: true, isMutedByHost: false }
+    );
+
+    assert.deepEqual(
+      mod.resolveAccountMicTarget({
+        userId: 'u1',
+        seats: [{ userId: 'u1', persona: { _id: 'p1' }, muted: false, isMutedByHost: true }],
+      }),
+      { isOnSeat: true, targetMuted: true, isMutedByHost: true }
+    );
+
+    assert.deepEqual(
+      mod.resolveAccountMicTarget({
+        userId: 'u1',
+        hostSeat: { userId: 'u1', persona: { _id: 'p1' }, muted: false },
+      }),
+      { isOnSeat: true, targetMuted: false, isMutedByHost: false }
+    );
+
+    assert.deepEqual(
+      mod.resolveAccountMicTarget({
+        userId: 'u1',
+        intimacySeat: { userId: 'u1', persona: { _id: 'p1' }, muted: true },
+      }),
+      { isOnSeat: true, targetMuted: true, isMutedByHost: false }
+    );
+
+    assert.deepEqual(
+      mod.resolveAccountMicTarget({ userId: '', seats: [] }),
+      { isOnSeat: false, targetMuted: true, isMutedByHost: false }
+    );
+  });
 });
 
 describe('voiceRoomHelpers - music card & autoplay detection', () => {
@@ -172,3 +215,455 @@ describe('voiceRoomHelpers - music card & autoplay detection', () => {
   });
 });
 
+describe('voiceRoomHelpers - seat exclusivity & mute control', () => {
+  it('blocks host and already-seated users from applying for intimacy seat', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    assert.equal(
+      mod.canApplyIntimacySeat({
+        userId: 'host-1',
+        isCreator: true,
+        hostSeatUserId: 'host-1',
+        intimacySeatEnabled: true,
+        intimacySeatUserId: null,
+        seats: [],
+        applicants: [],
+      }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canApplyIntimacySeat({
+        userId: 'guest-1',
+        isCreator: false,
+        hostSeatUserId: 'host-1',
+        intimacySeatEnabled: true,
+        intimacySeatUserId: null,
+        seats: [{ userId: 'guest-1', persona: { _id: 'p1' } }],
+        applicants: [],
+      }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canApplyIntimacySeat({
+        userId: 'guest-2',
+        isCreator: false,
+        hostSeatUserId: 'host-1',
+        intimacySeatEnabled: true,
+        intimacySeatUserId: null,
+        seats: [],
+        applicants: [{ userId: 'guest-2', personaId: 'p2' }],
+        currentPersonaId: 'p2',
+      }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canApplyIntimacySeat({
+        userId: 'guest-3',
+        isCreator: false,
+        hostSeatUserId: 'host-1',
+        intimacySeatEnabled: true,
+        intimacySeatUserId: null,
+        seats: [],
+        applicants: [],
+        currentPersonaId: 'p3',
+      }).allowed,
+      true
+    );
+  });
+
+  it('blocks host and intimacy occupant from sitting on regular seats', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    assert.equal(
+      mod.canSitRegularSeat({
+        userId: 'host-1',
+        isCreator: true,
+        hostSeatUserId: 'host-1',
+        intimacySeatUserId: null,
+        seats: [],
+      }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canSitRegularSeat({
+        userId: 'guest-1',
+        isCreator: false,
+        hostSeatUserId: 'host-1',
+        intimacySeatUserId: 'guest-1',
+        seats: [],
+      }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canSitRegularSeat({
+        userId: 'guest-2',
+        isCreator: false,
+        hostSeatUserId: 'host-1',
+        intimacySeatUserId: 'guest-1',
+        seats: [],
+      }).allowed,
+      true
+    );
+  });
+
+  it('enforces seat mute ownership and host-mute lock', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    assert.equal(
+      mod.canControlSeatMute({ userId: 'u1', seatOwnerUserId: 'u2', targetMuted: false }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canControlSeatMute({
+        userId: 'u1',
+        seatOwnerUserId: 'u1',
+        targetMuted: false,
+        isMutedByHost: true,
+      }).allowed,
+      false
+    );
+    assert.equal(
+      mod.canControlSeatMute({
+        userId: 'u1',
+        seatOwnerUserId: 'u1',
+        targetMuted: true,
+        isMutedByHost: true,
+      }).allowed,
+      true
+    );
+    assert.equal(
+      mod.canControlSeatMute({
+        userId: 'u1',
+        seatOwnerUserId: 'u1',
+        targetMuted: false,
+        isMutedByHost: false,
+      }).allowed,
+      true
+    );
+  });
+});
+
+describe('voiceRoomHelpers - watch party drift calibration', () => {
+  it('applies threshold and cooldown before auto-seeking', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    const smallDrift = mod.evaluateWatchPartySync({
+      localTime: 100,
+      targetTime: 101.5,
+      nowMs: 10000,
+      lastAutoSeekAtMs: 0,
+    });
+    assert.equal(smallDrift.shouldSeek, false);
+
+    const cooledBlocked = mod.evaluateWatchPartySync({
+      localTime: 100,
+      targetTime: 104,
+      nowMs: 3000,
+      lastAutoSeekAtMs: 1000,
+    });
+    assert.equal(cooledBlocked.shouldSeek, false);
+
+    const shouldSeek = mod.evaluateWatchPartySync({
+      localTime: 100,
+      targetTime: 104,
+      nowMs: 6000,
+      lastAutoSeekAtMs: 1000,
+    });
+    assert.equal(shouldSeek.shouldSeek, true);
+  });
+});
+
+describe('voiceRoomHelpers - realtime lifecycle & minimized card guards', () => {
+  it('only allows attaching realtime callbacks on a closed channel', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    assert.equal(mod.canAttachRealtimeCallbacks('closed'), true);
+    assert.equal(mod.canAttachRealtimeCallbacks(undefined), true);
+    assert.equal(mod.canAttachRealtimeCallbacks('joining'), false);
+    assert.equal(mod.canAttachRealtimeCallbacks('joined'), false);
+    assert.equal(mod.canAttachRealtimeCallbacks('leaving'), false);
+    assert.equal(mod.canAttachRealtimeCallbacks('errored'), false);
+  });
+
+  it('reuses healthy subscription for same room and creator without tearing down', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+    assert.equal(
+      mod.shouldReuseVoiceRoomSubscription({
+        existingRoomId: 'r1',
+        incomingRoomId: 'r1',
+        existingCreatorId: 'u1',
+        incomingCreatorId: 'u1',
+        channelState: 'joined',
+        isExited: false,
+      }),
+      true
+    );
+    assert.equal(
+      mod.shouldReuseVoiceRoomSubscription({
+        existingRoomId: 'r1',
+        incomingRoomId: 'r1',
+        existingCreatorId: 'u1',
+        incomingCreatorId: 'u1',
+        channelState: 'joining',
+        isExited: false,
+      }),
+      true
+    );
+    assert.equal(
+      mod.shouldReuseVoiceRoomSubscription({
+        existingRoomId: 'r1',
+        incomingRoomId: 'r1',
+        existingCreatorId: 'u1',
+        incomingCreatorId: 'u1',
+        channelState: 'closed',
+        isExited: false,
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldReuseVoiceRoomSubscription({
+        existingRoomId: 'r1',
+        incomingRoomId: 'r1',
+        existingCreatorId: 'u1',
+        incomingCreatorId: 'u1',
+        channelState: 'errored',
+        isExited: false,
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldReuseVoiceRoomSubscription({
+        existingRoomId: 'r1',
+        incomingRoomId: 'r1',
+        existingCreatorId: 'u1',
+        incomingCreatorId: 'u1',
+        channelState: 'joined',
+        isExited: true,
+      }),
+      false
+    );
+    assert.equal(
+      mod.shouldReuseVoiceRoomSubscription({
+        existingRoomId: 'r1',
+        incomingRoomId: 'r2',
+        existingCreatorId: 'u1',
+        incomingCreatorId: 'u1',
+        channelState: 'joined',
+        isExited: false,
+      }),
+      false
+    );
+  });
+
+  it('derives accurate minimized voice card controls across all seat and mute states', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+
+    const offSeat = mod.getMinimizedVoiceCardControls({
+      isOnSeat: false,
+      isMuted: true,
+      isMutedByHost: false,
+      isRemoteMuted: false,
+    });
+    assert.equal(offSeat.statusLabel, '后台收听中');
+    assert.equal(offSeat.micLabel, '未上麦');
+    assert.equal(offSeat.micDisabled, true);
+    assert.equal(offSeat.micTone, 'off_seat');
+    assert.equal(offSeat.speakerLabel, '静音');
+
+    const mutedOnSeat = mod.getMinimizedVoiceCardControls({
+      isOnSeat: true,
+      isMuted: true,
+      isMutedByHost: false,
+      isRemoteMuted: false,
+    });
+    assert.equal(mutedOnSeat.statusLabel, '麦上静音');
+    assert.equal(mutedOnSeat.micLabel, '开麦');
+    assert.equal(mutedOnSeat.micDisabled, false);
+    assert.equal(mutedOnSeat.micTone, 'muted');
+
+    const liveOnSeat = mod.getMinimizedVoiceCardControls({
+      isOnSeat: true,
+      isMuted: false,
+      isMutedByHost: false,
+      isRemoteMuted: false,
+    });
+    assert.equal(liveOnSeat.statusLabel, '连麦发言中');
+    assert.equal(liveOnSeat.micLabel, '关麦');
+    assert.equal(liveOnSeat.micDisabled, false);
+    assert.equal(liveOnSeat.micTone, 'live');
+
+    const hostMuted = mod.getMinimizedVoiceCardControls({
+      isOnSeat: true,
+      isMuted: false,
+      isMutedByHost: true,
+      isRemoteMuted: true,
+    });
+    assert.equal(hostMuted.statusLabel, '已静音收听');
+    assert.equal(hostMuted.micLabel, '禁言中');
+    assert.equal(hostMuted.micTone, 'muted_host');
+    assert.equal(hostMuted.speakerLabel, '恢复声音');
+    assert.equal(hostMuted.isRemoteMuted, true);
+  });
+});
+
+describe('voiceRoomHelpers - host seat auth, single-mic cap & unified roster', () => {
+  it('enforces strict same-account single-mic limit with persona name hint', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+
+    const dupRegular = mod.canSitRegularSeat({
+      userId: 'guest-1',
+      isCreator: false,
+      hostSeatUserId: 'host-1',
+      intimacySeatUserId: null,
+      seats: [{ userId: 'guest-1', persona: { _id: 'gp1', displayName: '白露' } }],
+    });
+    assert.equal(dupRegular.allowed, false);
+    assert.ok(dupRegular.reason?.includes('白露'));
+    assert.ok(dupRegular.reason?.includes('同账号最多同时 1 个角色上麦'));
+
+    const creatorNoSeat = mod.canSitRegularSeat({
+      userId: 'host-1',
+      isCreator: true,
+      hostSeatUserId: null,
+      intimacySeatUserId: null,
+      seats: [],
+    });
+    assert.equal(creatorNoSeat.allowed, false);
+    assert.ok(creatorNoSeat.reason?.includes('房主主麦'));
+
+    const creatorWithHostSeat = mod.canSitRegularSeat({
+      userId: 'host-1',
+      isCreator: true,
+      hostSeatUserId: 'host-1',
+      hostSeatPersonaName: '未明',
+      intimacySeatUserId: null,
+      seats: [],
+    });
+    assert.equal(creatorWithHostSeat.allowed, false);
+    assert.ok(creatorWithHostSeat.reason?.includes('未明'));
+  });
+
+  it('guards host main mic against non-creators and duplicate seats', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+
+    const nonCreator = mod.canSitHostSeat({
+      userId: 'guest-1',
+      isCreator: false,
+      hostSeatUserId: null,
+      seats: [],
+      currentPersonaId: 'gp1',
+    });
+    assert.equal(nonCreator.allowed, false);
+    assert.equal(nonCreator.code, 'not_creator');
+
+    const creatorEmpty = mod.canSitHostSeat({
+      userId: 'host-1',
+      isCreator: true,
+      hostSeatUserId: null,
+      seats: [],
+      currentPersonaId: 'hp1',
+    });
+    assert.equal(creatorEmpty.allowed, true);
+
+    const creatorOtherPersonaSeated = mod.canSitHostSeat({
+      userId: 'host-1',
+      isCreator: true,
+      hostSeatUserId: 'host-1',
+      hostSeatPersonaId: 'hp1',
+      hostSeatPersonaName: '未明',
+      seats: [],
+      currentPersonaId: 'hp2',
+    });
+    assert.equal(creatorOtherPersonaSeated.allowed, false);
+    assert.equal(creatorOtherPersonaSeated.code, 'host_occupied_other');
+    assert.ok(creatorOtherPersonaSeated.reason?.includes('未明'));
+
+    const creatorSamePersona = mod.canSitHostSeat({
+      userId: 'host-1',
+      isCreator: true,
+      hostSeatUserId: 'host-1',
+      hostSeatPersonaId: 'hp1',
+      seats: [],
+      currentPersonaId: 'hp1',
+    });
+    assert.equal(creatorSamePersona.allowed, true);
+
+    const creatorOnRegularSeat = mod.canSitHostSeat({
+      userId: 'host-1',
+      isCreator: true,
+      hostSeatUserId: null,
+      seats: [{ userId: 'host-1', persona: { _id: 'hp2' } }],
+      currentPersonaId: 'hp1',
+    });
+    assert.equal(creatorOnRegularSeat.allowed, false);
+    assert.equal(creatorOnRegularSeat.code, 'other_seat_occupied');
+  });
+
+  it('deduplicates accounts vs personas and derives unified roster sorting', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+
+    const summary = mod.computeVoiceRoomRoster({
+      creatorId: 'host-u1',
+      currentUserId: 'host-u1',
+      admins: ['guest-p1'],
+      hostSeat: {
+        userId: 'host-u1',
+        muted: false,
+        persona: { _id: 'host-p1', displayName: '未明', name: '未明' },
+      },
+      seats: [
+        {
+          index: 0,
+          userId: 'guest-u1',
+          muted: true,
+          persona: { _id: 'guest-p1', displayName: '清风', name: '清风' },
+        },
+      ],
+      activePersonas: [
+        { userId: 'host-u1', personaId: 'host-p1', displayName: '未明' },
+        { userId: 'host-u1', personaId: 'host-p2', displayName: '星岚' },
+        { userId: 'guest-u1', personaId: 'guest-p1', displayName: '清风' },
+      ],
+      members: [
+        { userId: 'host-u1', _id: 'host-p2', displayName: '星岚' },
+        { userId: 'listener-u2', _id: 'listener-p1', displayName: '晚照' },
+      ],
+    });
+
+    assert.equal(summary.uniqueAccountCount, 3);
+    assert.equal(summary.totalPersonaCount, 4);
+    assert.equal(summary.myAccountPersonaCount, 2);
+    assert.equal(summary.myActiveSeat?.index, -1);
+    assert.equal(summary.myActiveSeat?.personaId, 'host-p1');
+    assert.equal(summary.rosterPersonas[0]?.personaId, 'host-p1');
+    assert.equal(summary.rosterPersonas[0]?.seatLabel, '房主主麦');
+    assert.equal(summary.rosterPersonas[1]?.personaId, 'host-p2');
+    assert.equal(summary.rosterPersonas[2]?.personaId, 'guest-p1');
+    assert.equal(summary.rosterPersonas[2]?.seatLabel, '1号麦');
+    assert.equal(summary.rosterPersonas[2]?.isAdmin, true);
+    assert.equal(summary.rosterPersonas[3]?.personaId, 'listener-p1');
+  });
+
+  it('enforces host mute state on intimacy seats in hardware mic target and mute control checks', async () => {
+    const mod = await import('./voiceRoomHelpers.ts');
+
+    const target = mod.resolveAccountMicTarget({
+      userId: 'guest-u1',
+      hostSeat: null,
+      intimacySeat: {
+        userId: 'guest-u1',
+        persona: { _id: 'gp1', displayName: '白露' },
+        muted: false,
+        isMutedByHost: true,
+      },
+      seats: [],
+    });
+
+    assert.equal(target.isOnSeat, true);
+    assert.equal(target.targetMuted, true);
+    assert.equal(target.isMutedByHost, true);
+
+    const unmuteBlocked = mod.canControlSeatMute({
+      userId: 'guest-u1',
+      seatOwnerUserId: 'guest-u1',
+      targetMuted: false,
+      isMutedByHost: true,
+    });
+    assert.equal(unmuteBlocked.allowed, false);
+  });
+});

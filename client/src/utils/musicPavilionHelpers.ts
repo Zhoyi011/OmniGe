@@ -256,8 +256,8 @@ export interface VoiceSeatLayoutSnapshot {
 
 /**
  * 星海语音房：多角色进房/切换规则判定
- * - 单账号最多占 1 个麦位，添加角色或切换当前发言角色时，绝不顶掉或静音已有麦位
- * - 房主切换角色时不允许下座，直接原地替换主麦角色信息并保持原静音状态
+ * - 单账号最多占 1 个麦位，添加角色或切换当前发言角色时，绝不顶掉、改写或静音已有麦位
+ * - 房主切换当前发言角色时同样保留原主麦角色在麦上，绝不自动顶替或改写房主主麦
  */
 export function resolveVoicePersonaSwitch(params: {
   layout: VoiceSeatLayoutSnapshot;
@@ -274,7 +274,7 @@ export function resolveVoicePersonaSwitch(params: {
 
   if (isCreator && layout.hostSeat && layout.hostSeat.userId === userId) {
     return {
-      action: 'swap_host_seat',
+      action: 'keep_existing_seat',
       shouldMuteExistingSeat: false,
       shouldLeaveHostSeat: false,
       occupiedSeatIndex: -1,
@@ -321,7 +321,7 @@ export function canExitSingleVoicePersona(params: {
       return {
         allowed: false,
         releaseSeatIndex: null,
-        reason: '房主角色正在主麦上，请先切换为其他角色替换主麦后再退出该角色',
+        reason: '该角色正在房主主麦上，请先下麦后再退出该角色',
       };
     }
     return { allowed: true, releaseSeatIndex: -1 };
@@ -725,4 +725,289 @@ export function isRoomNotFoundOrClosedError(err: unknown): boolean {
   return /已关闭|不存在|destroyed|not found/i.test(msg);
 }
 
+/**
+ * 进度条单调平滑保护：稳态播放期间忽略小于 maxBackwardJitterSec 的微小倒退抖动，
+ * 同时放行真实拖动 seek、曲目切换归零与明显校准跳变。
+ */
+export function smoothPlaybackTimeTick(params: {
+  previousTime: number;
+  incomingTime: number;
+  isPlaying: boolean;
+  duration?: number;
+  maxBackwardJitterSec?: number;
+}): number {
+  const prev = Number.isFinite(params.previousTime) ? Math.max(0, params.previousTime) : 0;
+  const rawIncoming = Number.isFinite(params.incomingTime) ? Math.max(0, params.incomingTime) : 0;
+  const maxDur =
+    typeof params.duration === 'number' && Number.isFinite(params.duration) && params.duration > 0
+      ? params.duration
+      : 0;
+  const incoming = maxDur > 0 ? Math.min(maxDur, rawIncoming) : rawIncoming;
+  if (!params.isPlaying) return incoming;
+  if (incoming >= prev) return incoming;
+  const backwardDelta = prev - incoming;
+  const maxJitter = Math.max(0.2, params.maxBackwardJitterSec ?? 1.8);
+  // 若回到起点或大幅后退，视为真实切歌/重播/seek，立即放行
+  if (incoming < 0.6 || backwardDelta > maxJitter) {
+    return incoming;
+  }
+  return prev;
+}
+
+/**
+ * 后台切歌兜底判定：用于无原生 ended 事件的 iframe（如 B站）或被浏览器节流的后台标签页。
+ */
+export function shouldTriggerFallbackAutoAdvance(params: {
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  currentToken: string;
+  lastAdvanceToken: string;
+  graceSec?: number;
+}): boolean {
+  if (!params.isPlaying) return false;
+  if (!Number.isFinite(params.duration) || params.duration <= 5) return false;
+  if (!Number.isFinite(params.currentTime) || params.currentTime <= 0) return false;
+  if (!params.currentToken || params.currentToken === params.lastAdvanceToken) return false;
+  const grace = Math.max(0.1, params.graceSec ?? 0.6);
+  return params.currentTime >= params.duration - grace;
+}
+
+const CLOCK_CALIBRATION_MUTATING_ACTIONS = new Set([
+  'update_playback',
+  'seek_playback',
+  'set_unified_volume',
+  'set_loop_mode',
+  'queue_add',
+  'queue_remove',
+  'queue_reorder',
+  'queue_play_index',
+  'load_playlist',
+  'set_music_control_mode',
+  'set_volume_control_mode',
+  'set_progress_control_mode',
+  'leave_persona',
+  'leave_account',
+  'toggle_admin',
+]);
+
+/**
+ * 判定本次 RPC 返回的 updatedAt 是否确实由 Postgres 刚盖章生成，可用于安全校准时钟偏差。
+ * 防止 join_persona（角色已在房内无变更）或无变更 no-op 操作返回旧时间戳污染 serverClockOffsetMs。
+ */
+export function shouldCalibrateClockFromAction(params: {
+  action: string;
+  previousUpdatedAt: number;
+  nextUpdatedAt: number;
+  previousVersion: number;
+  nextVersion: number;
+  sentAtMs: number;
+  receivedAtMs: number;
+  maxAbsOffsetMs?: number;
+}): boolean {
+  const {
+    action,
+    previousUpdatedAt,
+    nextUpdatedAt,
+    previousVersion,
+    nextVersion,
+    sentAtMs,
+    receivedAtMs,
+    maxAbsOffsetMs = 15 * 60 * 1000,
+  } = params;
+  if (!Number.isFinite(nextUpdatedAt) || nextUpdatedAt <= 0) return false;
+  if (!Number.isFinite(sentAtMs) || !Number.isFinite(receivedAtMs) || receivedAtMs < sentAtMs) {
+    return false;
+  }
+  if (receivedAtMs - sentAtMs > 5000) return false;
+
+  const versionAdvanced = previousVersion > 0 ? nextVersion > previousVersion : nextVersion > 0;
+  const timestampAdvanced = previousUpdatedAt > 0 ? nextUpdatedAt > previousUpdatedAt : true;
+
+  if (action === 'join_persona') {
+    // 只有新角色真正入房导致版本与时间戳同时递增时，updatedAt 才是本次 Postgres NOW()
+    if (!versionAdvanced || !timestampAdvanced) return false;
+  } else if (CLOCK_CALIBRATION_MUTATING_ACTIONS.has(action)) {
+    // 对于变更类 RPC，若我们已有历史版本/时间戳且未递增，说明本次是 no-op，绝不校准
+    if (previousVersion > 0 && nextVersion <= previousVersion) return false;
+    if (previousUpdatedAt > 0 && nextUpdatedAt <= previousUpdatedAt) return false;
+  } else {
+    return false;
+  }
+
+  const midpoint = Math.round((sentAtMs + receivedAtMs) / 2);
+  if (Math.abs(midpoint - nextUpdatedAt) > maxAbsOffsetMs) {
+    return false;
+  }
+  return true;
+}
+
+export interface PlaybackSyncBeacon {
+  roomId: string;
+  senderId: string;
+  isFromHost: boolean;
+  currentIndex: number;
+  trackId: string;
+  isPlaying: boolean;
+  positionSec: number;
+  playbackUpdatedAt: number;
+  stateVersion: number;
+  receivedAtMs: number;
+}
+
+/**
+ * 判定收到的实时播控信标是否可作为权威参考（同房、同曲、版本匹配、房主优先且未过期）
+ */
+export function shouldAcceptPlaybackBeacon(params: {
+  beacon: PlaybackSyncBeacon;
+  roomId: string;
+  currentIndex: number;
+  trackId: string;
+  isPlaying: boolean;
+  playbackUpdatedAt: number;
+  stateVersion: number;
+  existingBeacon: PlaybackSyncBeacon | null;
+  nowMs: number;
+  hostPriorityWindowMs?: number;
+}): boolean {
+  const {
+    beacon,
+    roomId,
+    currentIndex,
+    trackId,
+    isPlaying,
+    playbackUpdatedAt,
+    stateVersion,
+    existingBeacon,
+    nowMs,
+    hostPriorityWindowMs = 12_000,
+  } = params;
+
+  if (!beacon || beacon.roomId !== roomId) return false;
+  if (!Number.isFinite(beacon.positionSec) || beacon.positionSec < 0) return false;
+  if (!Number.isFinite(beacon.receivedAtMs) || beacon.receivedAtMs <= 0) return false;
+  if (beacon.currentIndex !== currentIndex) return false;
+  if (trackId && beacon.trackId && beacon.trackId !== trackId) return false;
+  if (beacon.isPlaying !== isPlaying) return false;
+
+  // 若服务端版本或播控时间戳明显落后，丢弃过期信标
+  if (stateVersion > 0 && beacon.stateVersion > 0 && beacon.stateVersion < stateVersion) {
+    return false;
+  }
+  if (
+    playbackUpdatedAt > 0 &&
+    beacon.playbackUpdatedAt > 0 &&
+    Math.abs(beacon.playbackUpdatedAt - playbackUpdatedAt) > 2000
+  ) {
+    return false;
+  }
+
+  // 若最近刚收到房主信标，不让普通成员信标覆盖
+  if (
+    existingBeacon &&
+    existingBeacon.roomId === roomId &&
+    existingBeacon.isFromHost &&
+    !beacon.isFromHost &&
+    existingBeacon.currentIndex === currentIndex &&
+    existingBeacon.isPlaying === isPlaying &&
+    nowMs - existingBeacon.receivedAtMs < hostPriorityWindowMs
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * 基于接收方本地单调时间外推信标当前位置，彻底规避跨设备系统时钟偏差
+ */
+export function computeBeaconTargetTime(params: {
+  beacon: PlaybackSyncBeacon;
+  nowMs: number;
+  maxDuration?: number;
+  maxAgeMs?: number;
+}): number | null {
+  const { beacon, nowMs, maxDuration = 0, maxAgeMs = 15_000 } = params;
+  if (!beacon || !Number.isFinite(beacon.positionSec) || beacon.positionSec < 0) return null;
+  const ageMs = nowMs - beacon.receivedAtMs;
+  if (!Number.isFinite(ageMs) || ageMs < -1000 || ageMs > maxAgeMs) return null;
+  if (!beacon.isPlaying) {
+    return clampSeekTime(beacon.positionSec, maxDuration);
+  }
+  const elapsedSec = Math.max(0, ageMs / 1000);
+  return clampSeekTime(beacon.positionSec + elapsedSec, maxDuration);
+}
+
+/**
+ * 综合数据库权威时间与实时房主信标，优先使用与当前状态匹配的新鲜信标以消除跨端时钟漂移
+ */
+export function resolvePreferredSyncTarget(params: {
+  roomId: string;
+  currentIndex: number;
+  trackId: string;
+  baseTime: number;
+  playbackUpdatedAt: number;
+  stateVersion: number;
+  isPlaying: boolean;
+  nowMs: number;
+  maxDuration: number;
+  clockOffsetMs: number;
+  beacon: PlaybackSyncBeacon | null;
+}): { targetTime: number; source: 'beacon' | 'server_state' } {
+  const {
+    roomId,
+    currentIndex,
+    trackId,
+    baseTime,
+    playbackUpdatedAt,
+    stateVersion,
+    isPlaying,
+    nowMs,
+    maxDuration,
+    clockOffsetMs,
+    beacon,
+  } = params;
+
+  if (
+    beacon &&
+    beacon.roomId === roomId &&
+    beacon.currentIndex === currentIndex &&
+    (!trackId || !beacon.trackId || beacon.trackId === trackId) &&
+    beacon.isPlaying === isPlaying &&
+    (playbackUpdatedAt <= 0 ||
+      beacon.playbackUpdatedAt <= 0 ||
+      Math.abs(beacon.playbackUpdatedAt - playbackUpdatedAt) <= 2000) &&
+    (stateVersion <= 0 || beacon.stateVersion <= 0 || beacon.stateVersion >= stateVersion)
+  ) {
+    const beaconTarget = computeBeaconTargetTime({ beacon, nowMs, maxDuration });
+    if (beaconTarget !== null) {
+      return { targetTime: beaconTarget, source: 'beacon' };
+    }
+  }
+
+  return {
+    targetTime: computeAuthoritativePlaybackTime({
+      baseTime,
+      updatedAt: playbackUpdatedAt,
+      isPlaying,
+      nowMs,
+      maxDuration,
+      clockOffsetMs,
+    }),
+    source: 'server_state',
+  };
+}
+
+/**
+ * 将秒数格式化为 mm:ss（超过 1 小时为 h:mm:ss）用于同步提示文案
+ */
+export function formatSyncTimeLabel(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) return `${hrs}:${pad(mins)}:${pad(secs)}`;
+  return `${pad(mins)}:${pad(secs)}`;
+}
 

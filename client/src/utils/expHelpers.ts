@@ -1,10 +1,15 @@
 // client/src/utils/expHelpers.ts
-// 角色经验值、等级、每日聊天上限与签到结算单一真源（纯函数，与 SQL RPC 严格对齐）
+// 角色经验值、等级、每日各渠道上限、签到结算与日志格式化单一真源（纯函数，与 SQL RPC 严格对齐）
 
 export const DAILY_CHAT_EXP_LIMIT = 10;
 export const CHAT_MESSAGES_PER_EXP = 5;
 export const DAILY_CHECKIN_EXP = 5;
-export const DAILY_TOTAL_EXP_LIMIT = DAILY_CHAT_EXP_LIMIT + DAILY_CHECKIN_EXP;
+export const DAILY_POST_EXP = 2;
+export const DAILY_POST_EXP_LIMIT = 6;
+export const DAILY_GIFT_EXP = 2;
+export const DAILY_GIFT_EXP_LIMIT = 4;
+export const DAILY_TOTAL_EXP_LIMIT =
+  DAILY_CHAT_EXP_LIMIT + DAILY_CHECKIN_EXP + DAILY_POST_EXP_LIMIT + DAILY_GIFT_EXP_LIMIT;
 export const MAX_PERSONA_LEVEL = 100;
 export const EXP_DAILY_TIMEZONE = 'Asia/Shanghai';
 
@@ -20,7 +25,7 @@ export type ExpSource =
 export interface ExpSourceRule {
   source: ExpSource;
   labelKey: string;
-  bucket: 'chat' | 'checkin' | 'other';
+  bucket: 'chat' | 'checkin' | 'post' | 'gift' | 'other';
   enabled: boolean;
   messagesPerExp: number;
   expPerGrant: number;
@@ -31,7 +36,9 @@ export interface ExpSourceRule {
  * 统一经验渠道配置表：
  * - chat_group / chat_dm：共享角色每日「聊天池」（每满 5 条有效消息 +1 XP，每日上限 10 XP）
  * - daily_checkin：角色每日签到（+5 XP，每日限领 1 次）
- * - post / voice_room / music_pavilion / gift：已预留并收敛至统一入口，默认关闭（0 经验），便于后续扩展
+ * - post：角色发布动态（每条 +2 XP，每日上限 6 XP）
+ * - gift：礼物互动（每次有效非己方送礼 +2 XP，每日上限 4 XP）
+ * - voice_room / music_pavilion：暂缺乏低频防刷的完成态结算事件，继续保持预留关闭（0 XP）
  */
 export const EXP_SOURCE_RULES: Record<ExpSource, ExpSourceRule> = {
   chat_group: {
@@ -64,11 +71,20 @@ export const EXP_SOURCE_RULES: Record<ExpSource, ExpSourceRule> = {
   post: {
     source: 'post',
     labelKey: 'exp.sourcePost',
-    bucket: 'other',
-    enabled: false,
+    bucket: 'post',
+    enabled: true,
     messagesPerExp: 1,
-    expPerGrant: 0,
-    dailyExpCap: 0,
+    expPerGrant: DAILY_POST_EXP,
+    dailyExpCap: DAILY_POST_EXP_LIMIT,
+  },
+  gift: {
+    source: 'gift',
+    labelKey: 'exp.sourceGift',
+    bucket: 'gift',
+    enabled: true,
+    messagesPerExp: 1,
+    expPerGrant: DAILY_GIFT_EXP,
+    dailyExpCap: DAILY_GIFT_EXP_LIMIT,
   },
   voice_room: {
     source: 'voice_room',
@@ -82,15 +98,6 @@ export const EXP_SOURCE_RULES: Record<ExpSource, ExpSourceRule> = {
   music_pavilion: {
     source: 'music_pavilion',
     labelKey: 'exp.sourceMusicPavilion',
-    bucket: 'other',
-    enabled: false,
-    messagesPerExp: 1,
-    expPerGrant: 0,
-    dailyExpCap: 0,
-  },
-  gift: {
-    source: 'gift',
-    labelKey: 'exp.sourceGift',
     bucket: 'other',
     enabled: false,
     messagesPerExp: 1,
@@ -126,6 +133,12 @@ export interface PersonaDailyExpState {
   checkedIn: boolean;
   checkedInAt: string | null;
   checkinExpGained: number;
+  postCount: number;
+  postExpGained: number;
+  postDailyLimit: number;
+  giftCount: number;
+  giftExpGained: number;
+  giftDailyLimit: number;
   otherExpGained: number;
   dailyExpGained: number;
   dailyTotalLimit: number;
@@ -145,6 +158,19 @@ export interface PersonaExpSettlementResult extends PersonaDailyExpState {
   capReached: boolean;
   source: ExpSource;
   reason?: 'ok' | 'duplicate' | 'already_checked_in' | 'daily_cap_reached' | 'counting' | 'source_disabled' | 'invalid_input';
+}
+
+export interface PersonaExpLogItem {
+  id: string;
+  personaId: string;
+  statDate: string;
+  source: ExpSource;
+  eventKey: string;
+  expDelta: number;
+  levelBefore: number;
+  levelAfter: number;
+  createdAt: string;
+  meta?: Record<string, unknown>;
 }
 
 const DEFAULT_TITLE_TIERS: ReadonlyArray<{ minLevel: number; title: string }> = [
@@ -298,6 +324,12 @@ export function createEmptyDailyExpState(
     checkedIn: false,
     checkedInAt: null,
     checkinExpGained: 0,
+    postCount: 0,
+    postExpGained: 0,
+    postDailyLimit: DAILY_POST_EXP_LIMIT,
+    giftCount: 0,
+    giftExpGained: 0,
+    giftDailyLimit: DAILY_GIFT_EXP_LIMIT,
     otherExpGained: 0,
     dailyExpGained: 0,
     dailyTotalLimit: DAILY_TOTAL_EXP_LIMIT,
@@ -315,6 +347,10 @@ export function ensureDailyExpDate(
   if (!state || state.personaId !== personaId || state.statDate !== todayKey) {
     return createEmptyDailyExpState(personaId, todayKey);
   }
+  const otherExpGained = Math.max(
+    state.otherExpGained,
+    state.postExpGained + state.giftExpGained
+  );
   return {
     ...state,
     chatMessagesUntilNextExp: computeChatMessagesUntilNextExp(
@@ -322,8 +358,15 @@ export function ensureDailyExpDate(
       state.chatExpGained
     ),
     chatDailyLimit: DAILY_CHAT_EXP_LIMIT,
+    postDailyLimit: DAILY_POST_EXP_LIMIT,
+    giftDailyLimit: DAILY_GIFT_EXP_LIMIT,
+    otherExpGained,
     dailyTotalLimit: DAILY_TOTAL_EXP_LIMIT,
-    dailyExpGained: state.chatExpGained + state.checkinExpGained + state.otherExpGained,
+    dailyExpGained:
+      state.chatExpGained +
+      state.checkinExpGained +
+      state.postExpGained +
+      state.giftExpGained,
   };
 }
 
@@ -344,6 +387,24 @@ export function isEligibleChatMessageForExp(params: {
     return false;
   }
   if (params.isTemporary || params.failed || params.isRecalled) return false;
+  return true;
+}
+
+/**
+ * 判断礼物互动是否允许结算经验（排除无 ID、0 星钻免费礼物及自己送给自己当前角色）
+ */
+export function isEligibleGiftForExp(params: {
+  senderPersonaId?: string | null;
+  targetPersonaId?: string | null;
+  giftRecordId?: string | null;
+  diamondCost?: number;
+}): boolean {
+  const senderId = typeof params.senderPersonaId === 'string' ? params.senderPersonaId.trim() : '';
+  const targetId = typeof params.targetPersonaId === 'string' ? params.targetPersonaId.trim() : '';
+  const giftId = typeof params.giftRecordId === 'string' ? params.giftRecordId.trim() : '';
+  if (!senderId || !giftId) return false;
+  if (targetId && senderId === targetId) return false;
+  if (params.diamondCost !== undefined && Number(params.diamondCost) <= 0) return false;
   return true;
 }
 
@@ -392,6 +453,10 @@ export function settlePersonaExpPure(
 
   const dedupeToken = `${input.personaId}:${input.source}:${cleanKey}`;
   if (input.processedEventKeys.has(dedupeToken)) {
+    const capReachedOnDup =
+      (rule.bucket === 'chat' && daily.chatExpGained >= DAILY_CHAT_EXP_LIMIT) ||
+      (rule.bucket === 'post' && daily.postExpGained >= DAILY_POST_EXP_LIMIT) ||
+      (rule.bucket === 'gift' && daily.giftExpGained >= DAILY_GIFT_EXP_LIMIT);
     return {
       ...daily,
       level: baseProgress.level,
@@ -404,7 +469,7 @@ export function settlePersonaExpPure(
       leveledUp: false,
       duplicate: true,
       alreadyCheckedIn: daily.checkedIn,
-      capReached: rule.bucket === 'chat' && daily.chatExpGained >= DAILY_CHAT_EXP_LIMIT,
+      capReached: capReachedOnDup,
       source: input.source,
       reason: 'duplicate',
     };
@@ -469,10 +534,38 @@ export function settlePersonaExpPure(
       };
       reason = 'ok';
     }
+  } else if (rule.bucket === 'post') {
+    input.processedEventKeys.add(dedupeToken);
+    nextDaily.postCount += 1;
+    if (nextDaily.postExpGained >= DAILY_POST_EXP_LIMIT) {
+      capReached = true;
+      reason = 'daily_cap_reached';
+    } else {
+      expDelta = Math.min(rule.expPerGrant, DAILY_POST_EXP_LIMIT - nextDaily.postExpGained);
+      nextDaily.postExpGained += expDelta;
+      capReached = nextDaily.postExpGained >= DAILY_POST_EXP_LIMIT;
+      reason = 'ok';
+    }
+  } else if (rule.bucket === 'gift') {
+    input.processedEventKeys.add(dedupeToken);
+    nextDaily.giftCount += 1;
+    if (nextDaily.giftExpGained >= DAILY_GIFT_EXP_LIMIT) {
+      capReached = true;
+      reason = 'daily_cap_reached';
+    } else {
+      expDelta = Math.min(rule.expPerGrant, DAILY_GIFT_EXP_LIMIT - nextDaily.giftExpGained);
+      nextDaily.giftExpGained += expDelta;
+      capReached = nextDaily.giftExpGained >= DAILY_GIFT_EXP_LIMIT;
+      reason = 'ok';
+    }
   }
 
+  nextDaily.otherExpGained = nextDaily.postExpGained + nextDaily.giftExpGained;
   nextDaily.dailyExpGained =
-    nextDaily.chatExpGained + nextDaily.checkinExpGained + nextDaily.otherExpGained;
+    nextDaily.chatExpGained +
+    nextDaily.checkinExpGained +
+    nextDaily.postExpGained +
+    nextDaily.giftExpGained;
 
   const afterProgress = normalizeLevelAndExp(
     baseProgress.level,
@@ -498,6 +591,58 @@ export function settlePersonaExpPure(
   };
 }
 
+export interface DailyChannelSummary {
+  key: 'chat' | 'daily_checkin' | 'post' | 'gift';
+  gained: number;
+  limit: number;
+  percent: number;
+  completed: boolean;
+}
+
+/**
+ * 汇总当前角色今日各已启用渠道的进度，供详情页今日进度面板渲染
+ */
+export function buildDailyChannelSummaries(state: PersonaDailyExpState): DailyChannelSummary[] {
+  const clampPercent = (gained: number, limit: number) =>
+    limit > 0 ? Math.max(0, Math.min(100, (gained / limit) * 100)) : 0;
+
+  return [
+    {
+      key: 'chat',
+      gained: state.chatExpGained,
+      limit: state.chatDailyLimit || DAILY_CHAT_EXP_LIMIT,
+      percent: clampPercent(state.chatExpGained, state.chatDailyLimit || DAILY_CHAT_EXP_LIMIT),
+      completed: state.chatExpGained >= (state.chatDailyLimit || DAILY_CHAT_EXP_LIMIT),
+    },
+    {
+      key: 'daily_checkin',
+      gained: state.checkinExpGained,
+      limit: DAILY_CHECKIN_EXP,
+      percent: clampPercent(state.checkinExpGained, DAILY_CHECKIN_EXP),
+      completed: state.checkedIn || state.checkinExpGained >= DAILY_CHECKIN_EXP,
+    },
+    {
+      key: 'post',
+      gained: state.postExpGained,
+      limit: state.postDailyLimit || DAILY_POST_EXP_LIMIT,
+      percent: clampPercent(state.postExpGained, state.postDailyLimit || DAILY_POST_EXP_LIMIT),
+      completed: state.postExpGained >= (state.postDailyLimit || DAILY_POST_EXP_LIMIT),
+    },
+    {
+      key: 'gift',
+      gained: state.giftExpGained,
+      limit: state.giftDailyLimit || DAILY_GIFT_EXP_LIMIT,
+      percent: clampPercent(state.giftExpGained, state.giftDailyLimit || DAILY_GIFT_EXP_LIMIT),
+      completed: state.giftExpGained >= (state.giftDailyLimit || DAILY_GIFT_EXP_LIMIT),
+    },
+  ];
+}
+
+export function isDailyAllChannelsCompleted(state: PersonaDailyExpState): boolean {
+  const totalLimit = state.dailyTotalLimit || DAILY_TOTAL_EXP_LIMIT;
+  return state.dailyExpGained >= totalLimit;
+}
+
 /**
  * 判断两个经验状态更新事件是否应同步到当前角色
  */
@@ -507,6 +652,51 @@ export function buildCheckinEventKey(dateKey: string = getExpDateKey()): string 
 
 export function buildChatMessageEventKey(messageId: string): string {
   return `msg:${messageId.trim()}`;
+}
+
+export function buildPostEventKey(postId: string): string {
+  return `post:${postId.trim()}`;
+}
+
+export function buildGiftEventKey(giftRecordId: string): string {
+  return `gift:${giftRecordId.trim()}`;
+}
+
+/**
+ * 格式化近期经验流水时间（按 Asia/Shanghai 自然日对比显示 今天/昨天 或 月/日 HH:mm）
+ */
+export function formatExpLogTime(
+  isoDate: string,
+  options?: {
+    now?: Date;
+    todayLabel?: string;
+    yesterdayLabel?: string;
+  }
+): string {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return '--';
+  const now = options?.now || new Date();
+  const todayKey = getExpDateKey(now);
+  const yesterdayDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const yesterdayKey = getExpDateKey(yesterdayDate);
+  const targetKey = getExpDateKey(parsed);
+
+  const timeFormatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: EXP_DAILY_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const hm = timeFormatter.format(parsed);
+
+  if (targetKey === todayKey) {
+    return `${options?.todayLabel || '今天'} ${hm}`;
+  }
+  if (targetKey === yesterdayKey) {
+    return `${options?.yesterdayLabel || '昨天'} ${hm}`;
+  }
+  const monthDay = targetKey.slice(5).replace('-', '/');
+  return `${monthDay} ${hm}`;
 }
 
 /**

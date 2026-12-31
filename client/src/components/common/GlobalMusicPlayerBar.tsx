@@ -24,6 +24,8 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Search,
+  AudioLines,
 } from 'lucide-react';
 import { isCapacitorNative } from '../../lib/supabase';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
@@ -196,6 +198,8 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     canPlayPrevious,
     volume,
     isMuted,
+    fadeSeconds,
+    canFadeCurrentSource,
     clearPlaybackError,
     iframeRef,
     playNext,
@@ -203,6 +207,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     togglePlayPause,
     seekTo,
     setVolume,
+    setFadeSeconds,
     toggleMute,
     stopAndClose,
     setLyricsOpen,
@@ -212,6 +217,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
     cyclePipTierPreference,
     enterPipMode,
     exitPipMode,
+    retryLyrics,
     findAndSaveLyricsWithAi,
     returnToOrigin,
     notifyIframeLoaded,
@@ -1037,6 +1043,34 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 : 'hidden'
             }
           >
+            {lyricsState.status === 'idle' && (
+              <div className="py-6 text-center space-y-2.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 px-2">
+                  已关闭自动查词，点击下方按钮手动查找当前曲目歌词
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isRequestingLyrics}
+                    onClick={() => retryLyrics()}
+                    className="min-h-[36px] px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-xs font-medium text-white shadow-sm inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>手动查找歌词</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRequestingLyrics}
+                    onClick={() => void handleFindLyricsWithAi(false)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isRequestingLyrics ? 'AI 查找中...' : 'AI 找歌词'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {lyricsState.status === 'loading' && (
               <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <Loader2 className="w-5 h-5 animate-spin text-sky-500" />
@@ -1170,6 +1204,39 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                 {Math.round((isMuted ? 0 : volume) * 100)}%
               </span>
             </div>
+            <div className="flex items-center gap-2 pt-0.5">
+              <span
+                className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 shrink-0 whitespace-nowrap"
+                title="播放/暂停/切歌及曲尾淡入淡出时长（0–12秒）"
+              >
+                <AudioLines className="w-3 h-3 text-sky-500" />
+                淡入淡出
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={12}
+                step={0.5}
+                value={fadeSeconds}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  setFadeSeconds(parseFloat(e.target.value));
+                }}
+                aria-label="音频淡入淡出时长（秒）"
+                className="flex-1 h-1.5 accent-cyan-500 cursor-pointer"
+              />
+              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums w-8 text-right shrink-0">
+                {fadeSeconds > 0 ? `${fadeSeconds}s` : '关'}
+              </span>
+            </div>
+            {!canFadeCurrentSource && fadeSeconds > 0 && (
+              <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-tight">
+                当前外链播放器不支持程序化音量渐变，淡入淡出已自动降级
+              </p>
+            )}
           </div>
 
           {/* Adaptive Picture-in-Picture Body & Controls (minimal / compact / full) */}

@@ -47,6 +47,9 @@ import {
   Edit3,
   Check,
   Link2,
+  AudioLines,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppData } from '../../contexts/appDataContextShared';
@@ -65,6 +68,12 @@ import { musicPavilionService } from '../../services/musicPavilionService';
 import { musicApi } from '../../services/musicApi';
 import { lyricsApi, type LrcLine } from '../../services/lyricsApi';
 import { resolveWatchPartyUrl } from '../../utils/watchPartyParser';
+import {
+  deduplicateImportedTracks,
+  detectPlaylistInput,
+  formatPlaylistImportSummary,
+  type PlaylistImportResponse,
+} from '../../utils/playlistImportHelpers';
 import {
   MAX_ROOM_PERSONAS_PER_ACCOUNT,
   buildMusicCardMetadata,
@@ -94,6 +103,8 @@ interface PavilionLyricsStageLayerProps {
   lyricsLines: LrcLine[];
   plainLyrics: string;
   loadingLyrics: boolean;
+  lyricsStatus: 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
+  lyricsError?: string;
   canControlProgress: boolean;
   progressControlMode: RoomPermissionMode;
   onGoToQueue: () => void;
@@ -108,6 +119,8 @@ const PavilionLyricsStageLayer = React.memo<PavilionLyricsStageLayerProps>(
     lyricsLines,
     plainLyrics,
     loadingLyrics,
+    lyricsStatus,
+    lyricsError,
     canControlProgress,
     progressControlMode,
     onGoToQueue,
@@ -162,14 +175,28 @@ const PavilionLyricsStageLayer = React.memo<PavilionLyricsStageLayerProps>(
                 {currentTrack.artist}
               </p>
             </div>
-            {lyricsLines.length > 0 && (
-              <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline-flex items-center gap-1">
-                {!canControlProgress && <Lock className="w-3 h-3" />}
-                {canControlProgress
-                  ? '点击歌词跳转'
-                  : `进度仅限${getPermissionModeLabel(progressControlMode)}`}
-              </span>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {lyricsLines.length > 0 && (
+                <span className="text-[11px] text-indigo-200/70 shrink-0 hidden sm:inline-flex items-center gap-1">
+                  {!canControlProgress && <Lock className="w-3 h-3" />}
+                  {canControlProgress
+                    ? '点击歌词跳转'
+                    : `进度仅限${getPermissionModeLabel(progressControlMode)}`}
+                </span>
+              )}
+              {(lyricsLines.length > 0 || Boolean(plainLyrics)) && (
+                <button
+                  type="button"
+                  disabled={loadingLyrics}
+                  onClick={onRetryLyrics}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-indigo-100 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  title="重新手动查找歌词"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>重查</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -227,15 +254,29 @@ const PavilionLyricsStageLayer = React.memo<PavilionLyricsStageLayerProps>(
               {plainLyrics}
             </p>
           ) : (
-            <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2.5">
-              <p className="text-xs sm:text-sm text-slate-400">暂无匹配歌词</p>
+            <div className="h-full flex flex-col items-center justify-center text-slate-300 gap-2.5 px-4">
+              <Music2 className="w-7 h-7 text-indigo-300/70" />
+              <p className="text-xs sm:text-sm text-slate-300/90">
+                {lyricsStatus === 'error'
+                  ? lyricsError || '查找歌词失败，请稍后重试'
+                  : lyricsStatus === 'empty'
+                    ? '暂未找到匹配歌词'
+                    : '已关闭自动查词，点击按钮手动查找歌词'}
+              </p>
               <button
                 type="button"
+                disabled={loadingLyrics}
                 onClick={onRetryLyrics}
-                className="min-h-[36px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-indigo-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[38px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                重新查找
+                {lyricsStatus === 'idle' ? (
+                  <Search className="w-3.5 h-3.5" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {lyricsStatus === 'idle' ? '手动查找歌词' : '重新查找歌词'}
+                </span>
               </button>
             </div>
           )}
@@ -374,9 +415,12 @@ export const MusicPavilionDetail: React.FC = () => {
     volPref,
     effectiveVolume,
     isLocalMuted,
+    fadeSeconds,
+    canFadeCurrentSource,
     canControlProgress,
     playbackError,
     autoplayBlocked,
+    isResyncing,
     ensureRoomJoined,
     setRoomStateDirect: setRoomState,
     exitRoom,
@@ -388,6 +432,7 @@ export const MusicPavilionDetail: React.FC = () => {
     setPersonalVolume,
     resetToUnifiedVolume,
     toggleLocalMute,
+    setFadeSeconds,
     setScrubbing,
     retryCurrentTrack,
     resyncPlayback,
@@ -414,6 +459,16 @@ export const MusicPavilionDetail: React.FC = () => {
   const [hasSearchedQueue, setHasSearchedQueue] = useState(false);
   const [queueSearchError, setQueueSearchError] = useState<string | null>(null);
   const [directUrlInput, setDirectUrlInput] = useState('');
+  const [isPlaylistImportOpen, setIsPlaylistImportOpen] = useState(false);
+  const [playlistImportInput, setPlaylistImportInput] = useState('');
+  const [importingPlaylist, setImportingPlaylist] = useState(false);
+  const [playlistImportStatus, setPlaylistImportStatus] = useState<{
+    summary: string;
+    playlistTitle: string;
+    warnings: string[];
+    unmatched: PlaylistImportResponse['unmatched'];
+    error?: string;
+  } | null>(null);
 
   // 私有待播列表（严格去标识化，仅 Supabase 云端）
   const [playlists, setPlaylists] = useState<SanitizedPrivatePlaylist[]>([]);
@@ -422,13 +477,18 @@ export const MusicPavilionDetail: React.FC = () => {
   const [editingPlaylistId, setEditingPlaylistId] = useState<string | null>(null);
   const [editingPlaylistTitle, setEditingPlaylistTitle] = useState('');
 
-  // 歌词（按曲目 ID 关联，避免 effect 内同步 reset 状态）
+  // 歌词（仅手动点击「手动查找歌词」触发，内置缓存复用与防连点锁）
   const [lyricsData, setLyricsData] = useState<{
     trackId: string;
+    status: 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
     lines: LrcLine[];
     plain: string;
-  }>({ trackId: '', lines: [], plain: '' });
-  const [lyricsRetryNonce, setLyricsRetryNonce] = useState(0);
+    error?: string;
+  }>({ trackId: '', status: 'idle', lines: [], plain: '' });
+  const lyricsMemoryCacheRef = useRef<
+    Map<string, { status: 'loaded' | 'empty'; lines: LrcLine[]; plain: string }>
+  >(new Map());
+  const lyricsInflightRef = useRef<string | null>(null);
 
   // 弹窗
   const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
@@ -523,58 +583,80 @@ export const MusicPavilionDetail: React.FC = () => {
   const currentTrackDuration = currentTrack?.durationSeconds;
   const currentTrackPlatform = currentTrack?.platform ?? '';
 
+  const isLyricsForCurrent = Boolean(currentTrackId && lyricsData.trackId === currentTrackId);
   const lyricsLines = useMemo(
-    () => (currentTrackId && lyricsData.trackId === currentTrackId ? lyricsData.lines : []),
-    [currentTrackId, lyricsData]
+    () => (isLyricsForCurrent ? lyricsData.lines : []),
+    [isLyricsForCurrent, lyricsData.lines]
   );
-  const plainLyrics =
-    currentTrackId && lyricsData.trackId === currentTrackId ? lyricsData.plain : '';
-  const loadingLyrics = Boolean(currentTrackId && lyricsData.trackId !== currentTrackId);
+  const plainLyrics = isLyricsForCurrent ? lyricsData.plain : '';
+  const lyricsStatus: 'idle' | 'loading' | 'loaded' | 'empty' | 'error' = isLyricsForCurrent
+    ? lyricsData.status
+    : 'idle';
+  const lyricsError = isLyricsForCurrent ? lyricsData.error : undefined;
+  const loadingLyrics = lyricsStatus === 'loading';
 
-  // 拉取当前曲目歌词
-  useEffect(() => {
+  // 手动查找当前曲目歌词（取消切歌/播放/展开歌词面板时的自动请求，保留缓存复用与防连点）
+  const handleManualFetchLyrics = useCallback(async () => {
     if (!currentTrackId) return;
-    let cancelled = false;
-    lyricsApi
-      .getLyrics(
+    if (lyricsInflightRef.current === currentTrackId) return;
+
+    const cached = lyricsMemoryCacheRef.current.get(currentTrackId);
+    if (cached && cached.status === 'loaded') {
+      setLyricsData({
+        trackId: currentTrackId,
+        status: 'loaded',
+        lines: cached.lines,
+        plain: cached.plain,
+      });
+      toast.success('已从缓存加载歌词', { id: 'omnige-mp-lyrics-cache' });
+      return;
+    }
+
+    lyricsInflightRef.current = currentTrackId;
+    const reqTrackId = currentTrackId;
+    setLyricsData({ trackId: reqTrackId, status: 'loading', lines: [], plain: '' });
+
+    try {
+      const res = await lyricsApi.getLyrics(
         currentTrackTitle,
         currentTrackArtist,
         currentTrackDuration,
         undefined,
         currentTrackVideoUrl,
         currentTrackPlatform,
-        currentTrackId
-      )
-      .then((res) => {
-        if (cancelled) return;
-        setLyricsData({
-          trackId: currentTrackId,
-          lines: res?.lines || [],
-          plain: res?.plain || '',
-        });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLyricsData({ trackId: currentTrackId, lines: [], plain: '' });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+        reqTrackId
+      );
+      const lines = res?.lines || [];
+      const plain = res?.plain || '';
+      const hasLyrics = lines.length > 0 || Boolean(plain.trim());
+      if (hasLyrics) {
+        lyricsMemoryCacheRef.current.set(reqTrackId, { status: 'loaded', lines, plain });
+        setLyricsData({ trackId: reqTrackId, status: 'loaded', lines, plain });
+      } else {
+        lyricsMemoryCacheRef.current.set(reqTrackId, { status: 'empty', lines: [], plain: '' });
+        setLyricsData({ trackId: reqTrackId, status: 'empty', lines: [], plain: '' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : '查找歌词失败，请稍后重试';
+      setLyricsData({ trackId: reqTrackId, status: 'error', lines: [], plain: '', error: msg });
+      toast.error(msg);
+    } finally {
+      if (lyricsInflightRef.current === reqTrackId) {
+        lyricsInflightRef.current = null;
+      }
+    }
   }, [
-    currentTrackId,
-    currentTrackTitle,
     currentTrackArtist,
-    currentTrackVideoUrl,
     currentTrackDuration,
+    currentTrackId,
     currentTrackPlatform,
-    lyricsRetryNonce,
+    currentTrackTitle,
+    currentTrackVideoUrl,
   ]);
 
   const handleRetryLyrics = useCallback(() => {
-    setLyricsData({ trackId: '', lines: [], plain: '' });
-    setLyricsRetryNonce((n) => n + 1);
-  }, []);
+    void handleManualFetchLyrics();
+  }, [handleManualFetchLyrics]);
 
   // 媒体播放、切歌推进与进度时钟已上提至全局 MusicPavilionPlaybackProvider 保活
 
@@ -781,6 +863,96 @@ export const MusicPavilionDetail: React.FC = () => {
       true
     );
     setDirectUrlInput('');
+  };
+
+  // 导入外部歌单（YouTube Playlist / Spotify / Apple Music -> YT MV 优先）
+  const handleImportPlaylist = async () => {
+    if (!roomId || !room || !roomState) return;
+    if (!canControlMusic) {
+      toast.error(`当前房间仅限${getPermissionModeLabel(roomState.musicControlMode)}点歌`);
+      return;
+    }
+    const raw = playlistImportInput.trim();
+    if (!raw) {
+      toast.error('请粘贴 YouTube / Spotify / Apple Music 歌单链接或 YouTube 歌单 ID');
+      return;
+    }
+    const detected = detectPlaylistInput(raw);
+    if (!detected) {
+      setPlaylistImportStatus({
+        playlistTitle: '',
+        summary: '',
+        warnings: [],
+        unmatched: [],
+        error: '无法识别该链接，请粘贴公开的 YouTube / Spotify / Apple Music 歌单链接或 YouTube 歌单 ID',
+      });
+      return;
+    }
+
+    setImportingPlaylist(true);
+    setPlaylistImportStatus(null);
+    try {
+      const result = await musicApi.resolvePlaylist(raw);
+      const { toAdd, duplicateCount } = deduplicateImportedTracks(roomState.queue, result.tracks);
+      let addedCount = 0;
+      const shouldStartPlayingFirst = roomState.queue.length === 0;
+      let latestState = roomState;
+
+      for (let i = 0; i < toAdd.length; i += 1) {
+        try {
+          const nextState = await musicPavilionService.performAction(
+            roomId,
+            room.creatorId,
+            'queue_add',
+            {
+              track: toAdd[i],
+              playNow: shouldStartPlayingFirst && i === 0,
+            }
+          );
+          if (nextState) latestState = nextState;
+          addedCount += 1;
+        } catch {
+          // 单首入队失败不阻断其余曲目与现有队列
+        }
+      }
+
+      if (addedCount > 0) {
+        setRoomState(latestState);
+        setPlaylistImportInput('');
+      }
+
+      const summary = formatPlaylistImportSummary({
+        added: addedCount,
+        duplicateSkipped: duplicateCount,
+        sourceSkipped: result.skipped,
+        unmatchedCount: result.unmatched.length,
+      });
+
+      setPlaylistImportStatus({
+        playlistTitle: result.playlistTitle,
+        summary,
+        warnings: result.warnings,
+        unmatched: result.unmatched,
+      });
+
+      if (addedCount > 0) {
+        toast.success(`「${result.playlistTitle}」${summary}`);
+      } else {
+        toast(summary, { icon: 'ℹ️' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导入歌单失败，请稍后重试';
+      setPlaylistImportStatus({
+        playlistTitle: '',
+        summary: '',
+        warnings: [],
+        unmatched: [],
+        error: msg,
+      });
+      toast.error(msg);
+    } finally {
+      setImportingPlaylist(false);
+    }
   };
 
   // 私有待播列表（仅 Supabase 云端，严格去标识化）
@@ -1253,6 +1425,8 @@ export const MusicPavilionDetail: React.FC = () => {
               lyricsLines={lyricsLines}
               plainLyrics={plainLyrics}
               loadingLyrics={loadingLyrics}
+              lyricsStatus={lyricsStatus}
+              lyricsError={lyricsError}
               canControlProgress={canControlProgress}
               progressControlMode={roomState.progressControlMode}
               onGoToQueue={() => setBottomTab('queue')}
@@ -1368,13 +1542,17 @@ export const MusicPavilionDetail: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={isResyncing}
+                aria-busy={isResyncing}
                 onClick={() => void resyncPlayback()}
-                className="min-w-[36px] min-h-[38px] px-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-                title="重新与房间进度同步"
-                aria-label="重新与房间进度同步"
+                className="min-w-[36px] min-h-[38px] px-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-opacity"
+                title={isResyncing ? '正在同步房间进度…' : '重新与房间进度同步'}
+                aria-label={isResyncing ? '正在同步房间进度' : '重新与房间进度同步'}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span className="hidden min-[420px]:inline sm:inline lg:hidden xl:inline">同步</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${isResyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden min-[420px]:inline sm:inline lg:hidden xl:inline">
+                  {isResyncing ? '同步中' : '同步'}
+                </span>
               </button>
             </div>
 
@@ -1466,6 +1644,43 @@ export const MusicPavilionDetail: React.FC = () => {
                 {Math.round(roomState.unifiedVolume * 100)}%
               </span>
             </div>
+          </div>
+
+          {/* 淡入淡出时长调节（0–12秒，本地偏好并同步全局播放器） */}
+          <div className="shrink-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs pt-0.5">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span
+                className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0"
+                title="设置播放、暂停、切歌及曲尾淡入淡出时长（0–12秒）"
+              >
+                <AudioLines className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                淡入淡出
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={12}
+                step={0.5}
+                value={fadeSeconds}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  setFadeSeconds(Number(e.target.value));
+                }}
+                className="flex-1 min-w-0 max-w-[220px] accent-cyan-600 h-1.5 cursor-pointer"
+                aria-label="音频淡入淡出时长（0到12秒）"
+              />
+              <span className="text-[11px] tabular-nums w-10 text-slate-500 dark:text-slate-400 shrink-0">
+                {fadeSeconds > 0 ? `${fadeSeconds}s` : '关闭'}
+              </span>
+            </div>
+            {!canFadeCurrentSource && fadeSeconds > 0 && currentTrack && (
+              <span className="text-[11px] text-amber-600 dark:text-amber-400 leading-tight">
+                当前外链音源（如 B站 iframe）不支持程序化调节音量，已安全降级
+              </span>
+            )}
           </div>
         </section>
 
@@ -1726,6 +1941,94 @@ export const MusicPavilionDetail: React.FC = () => {
                   >
                     解析并播放
                   </button>
+                </div>
+
+                {/* 歌单导入面板（YouTube Playlist / Spotify / Apple Music -> YT MV） */}
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsPlaylistImportOpen((v) => !v)}
+                    aria-expanded={isPlaylistImportOpen}
+                    className="w-full min-h-[42px] px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <ListMusic className="w-4 h-4 text-sky-500 shrink-0" />
+                      <span className="truncate">导入歌单（YouTube / Spotify / Apple Music）</span>
+                    </span>
+                    {isPlaylistImportOpen ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {isPlaylistImportOpen && (
+                    <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        支持公开 YouTube 播放列表链接/ID，或 Spotify / Apple Music 分享歌单（自动在 YouTube 优先匹配官方 MV 加入队列，自动去重且不覆盖现有队列）。
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={playlistImportInput}
+                          onChange={(e) => setPlaylistImportInput(e.target.value)}
+                          placeholder="粘贴歌单链接或 YouTube Playlist ID..."
+                          className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-xs outline-none focus:border-sky-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={importingPlaylist || !playlistImportInput.trim()}
+                          onClick={() => void handleImportPlaylist()}
+                          className="min-h-[40px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          {importingPlaylist ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>解析匹配中...</span>
+                            </>
+                          ) : (
+                            <span>导入到队列</span>
+                          )}
+                        </button>
+                      </div>
+
+                      {playlistImportStatus?.error && (
+                        <div className="rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/60 px-3 py-2 text-[11px] text-rose-600 dark:text-rose-300 flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{playlistImportStatus.error}</span>
+                        </div>
+                      )}
+
+                      {playlistImportStatus && !playlistImportStatus.error && (
+                        <div className="rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800/50 px-3 py-2 space-y-1.5 text-[11px]">
+                          <p className="font-semibold text-sky-800 dark:text-sky-200">
+                            {playlistImportStatus.playlistTitle}：{playlistImportStatus.summary}
+                          </p>
+                          {playlistImportStatus.warnings.map((w, idx) => (
+                            <p key={idx} className="text-amber-700 dark:text-amber-300">
+                              • {w}
+                            </p>
+                          ))}
+                          {playlistImportStatus.unmatched.length > 0 && (
+                            <details className="text-slate-600 dark:text-slate-300">
+                              <summary className="cursor-pointer font-medium">
+                                查看未匹配的 {playlistImportStatus.unmatched.length} 首曲目
+                              </summary>
+                              <ul className="mt-1 space-y-0.5 pl-3 list-disc max-h-28 overflow-y-auto">
+                                {playlistImportStatus.unmatched.map((u, idx) => (
+                                  <li key={idx}>
+                                    {u.title}
+                                    {u.artist ? ` - ${u.artist}` : ''}
+                                    {u.reason ? `（${u.reason}）` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

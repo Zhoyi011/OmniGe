@@ -36,6 +36,7 @@ export interface VoiceIntimacySeat {
   persona: VoiceSeatPersona | null;
   userId: string | null;
   muted: boolean;
+  isMutedByHost?: boolean;
 }
 
 export interface VoiceIntimacyApplicant {

@@ -74,6 +74,15 @@ import {
   writeUnifiedVolume,
 } from '../utils/voiceRoomHelpers';
 import { MAINTENANCE_ACTIVATED_EVENT } from '../utils/maintenanceHelpers';
+import { smoothPlaybackTimeTick } from '../utils/musicPavilionHelpers';
+import {
+  computeFadeOutMultiplier,
+  computeFadeVolumeAtProgress,
+  readAudioFadeSeconds,
+  subscribeAudioFadeSeconds,
+  supportsProgrammaticVolumeFade,
+  writeAudioFadeSeconds,
+} from '../utils/audioFadeHelpers';
 
 export interface GlobalMusicTrack {
   id?: string;
@@ -131,6 +140,8 @@ interface MusicPlayerContextValue {
   canPlayPrevious: boolean;
   volume: number;
   isMuted: boolean;
+  fadeSeconds: number;
+  canFadeCurrentSource: boolean;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   getTrackKey: (track: Pick<GlobalMusicTrack, 'videoUrl' | 'platform' | 'id'>) => string;
@@ -141,6 +152,7 @@ interface MusicPlayerContextValue {
   togglePlayPause: () => void;
   seekTo: (seconds: number) => void;
   setVolume: (nextVolume: number) => void;
+  setFadeSeconds: (seconds: number) => void;
   toggleMute: () => void;
   stopAndClose: () => void;
   setLyricsOpen: (open: boolean) => void;
@@ -244,6 +256,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [origin, setOrigin] = useState<PlaybackOrigin | null>(null);
   const [volume, setVolumeState] = useState<number>(() => readUnifiedVolume());
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [fadeSeconds, setFadeSecondsState] = useState<number>(() => readAudioFadeSeconds());
   const [isInputFocused, setIsInputFocused] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -398,8 +411,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   }, [currentTrack]);
 
-  // 播放时严格优先读取本地 IndexedDB 与共享云端存储，均未命中时不自动消耗 AI 额度
+  const manualLookupLockRef = useRef<Set<string>>(new Set());
+
+  // 仅在用户主动点击「手动查找歌词」时调用（带防连点锁），绝不随切歌/播放自动请求
   const loadLyricsForTrack = useCallback(async (track: GlobalMusicTrack, trackKey: string) => {
+    if (manualLookupLockRef.current.has(trackKey)) return;
+    manualLookupLockRef.current.add(trackKey);
     setLyricsState({
       status: 'loading',
       lines: [],
@@ -432,6 +449,8 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         plainText: '',
         error: '读取歌词缓存失败，可尝试让 AI 查找并保存',
       });
+    } finally {
+      manualLookupLockRef.current.delete(trackKey);
     }
   }, []);
 
@@ -563,6 +582,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const originRef = useRef(origin);
   const volumeRef = useRef(volume);
   const isMutedRef = useRef(isMuted);
+  const fadeSecondsRef = useRef(fadeSeconds);
+  const fadeTimerRef = useRef<number | null>(null);
+  const fadeActiveVolRef = useRef(volume);
+  const pauseFadeInFlightRef = useRef(false);
   useEffect(() => {
     currentTrackRef.current = currentTrack;
   }, [currentTrack]);
@@ -578,10 +601,29 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     isMutedRef.current = isMuted;
   }, [isMuted]);
+  useEffect(() => {
+    fadeSecondsRef.current = fadeSeconds;
+  }, [fadeSeconds]);
+  useEffect(() => {
+    return subscribeAudioFadeSeconds((nextSec) => {
+      setFadeSecondsState(nextSec);
+    });
+  }, []);
+
+  const cancelVolumeFade = useCallback(() => {
+    if (fadeTimerRef.current !== null) {
+      window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+    pauseFadeInFlightRef.current = false;
+  }, []);
+
+  useEffect(() => () => cancelVolumeFade(), [cancelVolumeFade]);
 
   const applyVolumeToActiveOutputs = useCallback(
     (rawVol: number, muted: boolean) => {
       const effectiveVol = muted ? 0 : clampVolume(rawVol);
+      fadeActiveVolRef.current = effectiveVol;
       const el = audioRef.current;
       if (el) {
         el.volume = effectiveVol;
@@ -602,24 +644,55 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [postYouTubeCommand]
   );
 
+  const runVolumeFade = useCallback(
+    (startVol: number, targetVol: number, durationSec: number, onComplete?: () => void) => {
+      cancelVolumeFade();
+      const durationMs = Math.max(0, durationSec * 1000);
+      if (durationMs < 60 || isMutedRef.current) {
+        applyVolumeToActiveOutputs(targetVol, isMutedRef.current);
+        onComplete?.();
+        return;
+      }
+      const startAt = Date.now();
+      applyVolumeToActiveOutputs(startVol, false);
+      fadeTimerRef.current = window.setInterval(() => {
+        const progress = Math.min(1, (Date.now() - startAt) / durationMs);
+        const nextVol = computeFadeVolumeAtProgress(startVol, targetVol, progress);
+        applyVolumeToActiveOutputs(nextVol, isMutedRef.current);
+        if (progress >= 1 || isMutedRef.current) {
+          cancelVolumeFade();
+          onComplete?.();
+        }
+      }, 45);
+    },
+    [applyVolumeToActiveOutputs, cancelVolumeFade]
+  );
+
+  const setFadeSeconds = useCallback((nextSeconds: number) => {
+    const clamped = writeAudioFadeSeconds(nextSeconds);
+    setFadeSecondsState(clamped);
+  }, []);
+
   const setVolume = useCallback(
     (nextVolume: number) => {
+      cancelVolumeFade();
       const clamped = writeUnifiedVolume(nextVolume);
       setVolumeState(clamped);
       const nextMuted = clamped <= 0;
       setIsMuted(nextMuted);
       applyVolumeToActiveOutputs(clamped, nextMuted);
     },
-    [applyVolumeToActiveOutputs]
+    [applyVolumeToActiveOutputs, cancelVolumeFade]
   );
 
   const toggleMute = useCallback(() => {
+    cancelVolumeFade();
     setIsMuted((prev) => {
       const next = !prev;
       applyVolumeToActiveOutputs(volumeRef.current, next);
       return next;
     });
-  }, [applyVolumeToActiveOutputs]);
+  }, [applyVolumeToActiveOutputs, cancelVolumeFade]);
 
   // 监听跨组件/跨标签页统一音量变化
   useEffect(() => {
@@ -955,7 +1028,34 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       if (typeof time === 'number' && Number.isFinite(time) && time >= 0) {
-        setCurrentTime(time);
+        const playingNow = typeof playing === 'boolean' ? playing : isPlayingRef.current;
+        const durNow =
+          typeof dur === 'number' && Number.isFinite(dur) && dur > 0 ? dur : duration;
+        const smoothed = smoothPlaybackTimeTick({
+          previousTime: currentTimeRef.current,
+          incomingTime: time,
+          isPlaying: playingNow,
+          duration: durNow,
+        });
+        currentTimeRef.current = smoothed;
+        setCurrentTime(smoothed);
+        if (
+          playingNow &&
+          !isMutedRef.current &&
+          fadeSecondsRef.current > 0 &&
+          fadeTimerRef.current === null &&
+          !pauseFadeInFlightRef.current &&
+          durNow > fadeSecondsRef.current + 1 &&
+          (track?.platform === 'youtube' || embedConfigRef.current?.kind === 'audio')
+        ) {
+          const remaining = durNow - smoothed;
+          if (remaining <= fadeSecondsRef.current && remaining >= 0) {
+            applyVolumeToActiveOutputs(
+              volumeRef.current * computeFadeOutMultiplier(remaining, fadeSecondsRef.current),
+              false
+            );
+          }
+        }
       }
       if (typeof playing === 'boolean') {
         setIsPlaying(playing);
@@ -965,7 +1065,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
     },
-    []
+    [applyVolumeToActiveOutputs, duration]
   );
 
   const reportBuffering = useCallback((buffering: boolean) => {
@@ -1171,12 +1271,26 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
         if (nextPlaying) {
           const seq = ++playRequestSeqRef.current;
+          const fadeSec = fadeSecondsRef.current;
           startDirectAudioPlayback(cfg.src, seq, Boolean(audioRef.current?.ended));
+          if (fadeSec > 0 && !isMutedRef.current) {
+            runVolumeFade(0, volumeRef.current, fadeSec);
+          }
           return;
         }
         playRequestSeqRef.current += 1;
-        if (audioRef.current) {
-          audioRef.current.pause();
+        const fadeSec = fadeSecondsRef.current;
+        if (audioRef.current && !audioRef.current.paused && fadeSec > 0 && !isMutedRef.current) {
+          pauseFadeInFlightRef.current = true;
+          runVolumeFade(fadeActiveVolRef.current, 0, fadeSec, () => {
+            audioRef.current?.pause();
+            applyVolumeToActiveOutputs(volumeRef.current, isMutedRef.current);
+          });
+        } else {
+          cancelVolumeFade();
+          if (audioRef.current) {
+            audioRef.current.pause();
+          }
         }
         setIsPlaying(false);
         setIsBuffering(false);
@@ -1207,12 +1321,25 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             hasConfirmedRemotePlayRef.current = false;
             setHasConfirmedRemotePlay(false);
             postYouTubeCommand('playVideo');
+            if (fadeSecondsRef.current > 0 && !isMutedRef.current) {
+              runVolumeFade(0, volumeRef.current, fadeSecondsRef.current);
+            }
             scheduleYouTubeAutoplayCheck(seq, 3800);
           }
           return;
         }
         clearEmbedTimers();
-        postYouTubeCommand('pauseVideo');
+        const fadeSec = fadeSecondsRef.current;
+        if (fadeSec > 0 && !isMutedRef.current) {
+          pauseFadeInFlightRef.current = true;
+          runVolumeFade(fadeActiveVolRef.current, 0, fadeSec, () => {
+            postYouTubeCommand('pauseVideo');
+            applyVolumeToActiveOutputs(volumeRef.current, isMutedRef.current);
+          });
+        } else {
+          cancelVolumeFade();
+          postYouTubeCommand('pauseVideo');
+        }
         setIsPlaying(false);
         setIsBuffering(false);
         return;
@@ -1235,8 +1362,11 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     },
     [
+      applyVolumeToActiveOutputs,
+      cancelVolumeFade,
       clearEmbedTimers,
       postYouTubeCommand,
+      runVolumeFade,
       scheduleIframeGuards,
       scheduleYouTubeAutoplayCheck,
       startDirectAudioPlayback,
@@ -1982,11 +2112,11 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         scheduleIframeGuards(seq, track.platform);
       }
 
-      void loadLyricsForTrack(track, nextKey);
+      // 按需求取消切歌/播放时自动查找歌词，仅重置为空闲态等待用户手动点击查找
+      setLyricsState(INITIAL_LYRICS_STATE);
     },
     [
       clearEmbedTimers,
-      loadLyricsForTrack,
       location.pathname,
       location.search,
       origin,
@@ -2152,6 +2282,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       canPlayPrevious,
       volume,
       isMuted,
+      fadeSeconds,
+      canFadeCurrentSource: supportsProgrammaticVolumeFade(
+        embedConfig?.kind === 'audio' ? 'audio' : currentTrack?.platform
+      ),
       audioRef,
       iframeRef,
       getTrackKey: buildTrackKey,
@@ -2162,6 +2296,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       togglePlayPause,
       seekTo,
       setVolume,
+      setFadeSeconds,
       toggleMute,
       stopAndClose,
       setLyricsOpen: setIsLyricsOpen,
@@ -2199,6 +2334,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       enqueueTracks,
       enterPipMode,
       exitPipMode,
+      fadeSeconds,
       findAndSaveLyricsWithAi,
       iframeReloadNonce,
       isBuffering,
@@ -2224,6 +2360,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       retryLyrics,
       returnToOrigin,
       seekTo,
+      setFadeSeconds,
       setPipTierPreference,
       setVolume,
       stopAndClose,
@@ -2268,7 +2405,32 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           clearAudioStallTimer();
           const el = e.currentTarget;
           if (Number.isFinite(el.currentTime) && el.currentTime >= 0) {
-            setCurrentTime(el.currentTime);
+            const durVal =
+              Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
+            const smoothed = smoothPlaybackTimeTick({
+              previousTime: currentTimeRef.current,
+              incomingTime: el.currentTime,
+              isPlaying: !el.paused,
+              duration: durVal,
+            });
+            currentTimeRef.current = smoothed;
+            setCurrentTime(smoothed);
+            if (
+              !el.paused &&
+              !isMutedRef.current &&
+              fadeSecondsRef.current > 0 &&
+              fadeTimerRef.current === null &&
+              !pauseFadeInFlightRef.current &&
+              durVal > fadeSecondsRef.current + 1
+            ) {
+              const remaining = durVal - smoothed;
+              if (remaining <= fadeSecondsRef.current && remaining >= 0) {
+                applyVolumeToActiveOutputs(
+                  volumeRef.current * computeFadeOutMultiplier(remaining, fadeSecondsRef.current),
+                  false
+                );
+              }
+            }
           }
           if (Number.isFinite(el.duration) && el.duration > 0) {
             setDuration(el.duration);

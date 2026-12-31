@@ -12,8 +12,16 @@ import {
   type VoiceSeat,
   type WatchControlMode,
 } from './voiceTypes';
-import { normalizeMusicControlMode } from '../utils/voiceRoomHelpers';
-import { shouldAcceptIncomingPavilionState, type ActivePersonaEntry } from '../utils/musicPavilionHelpers';
+import {
+  canAttachRealtimeCallbacks,
+  normalizeMusicControlMode,
+  shouldReuseVoiceRoomSubscription,
+} from '../utils/voiceRoomHelpers';
+import {
+  estimateClockOffsetFromRtt,
+  shouldAcceptIncomingPavilionState,
+  type ActivePersonaEntry,
+} from '../utils/musicPavilionHelpers';
 import { APP_RESUME_EVENT } from './authLifecycleService';
 import {
   DEFAULT_RECOVERY_COOLDOWN_MS,
@@ -75,7 +83,14 @@ export function normalizeVoiceRoomState(
     seats,
     hostSeat: (s.hostSeat as VoiceRoomState['hostSeat']) || null,
     intimacySeatEnabled: Boolean(s.intimacySeatEnabled),
-    intimacySeat: (s.intimacySeat as VoiceRoomState['intimacySeat']) || null,
+    intimacySeat:
+      s.intimacySeat && typeof s.intimacySeat === 'object'
+        ? {
+            ...(s.intimacySeat as NonNullable<VoiceRoomState['intimacySeat']>),
+            muted: Boolean((s.intimacySeat as Record<string, unknown>).muted),
+            isMutedByHost: Boolean((s.intimacySeat as Record<string, unknown>).isMutedByHost),
+          }
+        : null,
     intimacySeatApplicants: Array.isArray(s.intimacySeatApplicants)
       ? (s.intimacySeatApplicants as VoiceRoomState['intimacySeatApplicants'])
       : [],
@@ -166,8 +181,37 @@ class VoiceRealtimeService {
   private memberSnapshots: Map<string, VoiceRoomMember[]> = new Map();
   private rawStateSnapshots: Map<string, { creatorId: string; rawState: unknown }> = new Map();
   private exitedRoomIds: Set<string> = new Set();
+  private channelGenerations: Map<string, number> = new Map();
+  private pendingTeardowns: Map<string, Promise<void>> = new Map();
   private lifecycleAttached = false;
   private lastRecoveryAtMs = 0;
+  private serverClockOffsetMs = 0;
+
+  getServerClockOffsetMs(): number {
+    return this.serverClockOffsetMs;
+  }
+
+  resetServerClockOffset() {
+    this.serverClockOffsetMs = 0;
+  }
+
+  private calibrateClockOffset(
+    previousUpdatedAt: number,
+    nextUpdatedAt: number,
+    sentAtMs: number,
+    receivedAtMs: number
+  ) {
+    if (nextUpdatedAt <= 0 || nextUpdatedAt <= previousUpdatedAt) return;
+    const nextOffset = estimateClockOffsetFromRtt({
+      serverTsMs: nextUpdatedAt,
+      sentAtMs,
+      receivedAtMs,
+      previousOffsetMs: this.serverClockOffsetMs,
+    });
+    if (nextOffset !== null) {
+      this.serverClockOffsetMs = nextOffset;
+    }
+  }
 
   markAccountLeftRoom(roomId: string) {
     if (!roomId) return;
@@ -267,23 +311,45 @@ class VoiceRealtimeService {
       const ch = this.channels.get(roomId);
       if (!ch || ch.state === 'closed' || ch.state === 'errored') {
         record.retryTimer = this.clearTimer(record.retryTimer);
-        this.openRoomChannel(record);
+        void this.openRoomChannel(record, this.nextGeneration(roomId));
       }
     }
   };
 
+  private nextGeneration(roomId: string): number {
+    const next = (this.channelGenerations.get(roomId) || 0) + 1;
+    this.channelGenerations.set(roomId, next);
+    return next;
+  }
+
   async initRoomState(roomId: string, creatorId: string): Promise<VoiceRoomState> {
+    const sentAtMs = Date.now();
     const { data, error } = await supabase.rpc('rpc_voice_room_action', {
       p_room_id: roomId,
       p_action: 'init_state',
       p_payload: {},
     });
+    const receivedAtMs = Date.now();
     if (error) throw error;
-    this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    const prevSnap = this.rawStateSnapshots.get(roomId);
+    const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
+    const nextTs = this.extractUpdatedAt(data);
+    this.calibrateClockOffset(prevTs, nextTs, sentAtMs, receivedAtMs);
+    const acceptIncoming = shouldAcceptIncomingPavilionState({
+      currentUpdatedAt: prevTs,
+      incomingUpdatedAt: nextTs,
+      currentVersion: this.extractStateVersion(prevSnap?.rawState),
+      incomingVersion: this.extractStateVersion(data),
+      sameRoom: true,
+    });
+    const effectiveRaw = acceptIncoming ? data : (prevSnap?.rawState ?? data);
+    if (acceptIncoming) {
+      this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
+    }
     return normalizeVoiceRoomState(
       roomId,
       creatorId,
-      data,
+      effectiveRaw,
       this.memberSnapshots.get(roomId) || []
     );
   }
@@ -294,28 +360,33 @@ class VoiceRealtimeService {
     action: string,
     payload: Record<string, unknown> = {}
   ): Promise<VoiceRoomState> {
+    const sentAtMs = Date.now();
     const { data, error } = await supabase.rpc('rpc_voice_room_action', {
       p_room_id: roomId,
       p_action: action,
       p_payload: payload,
     });
+    const receivedAtMs = Date.now();
     if (error) throw new Error(error.message || '语音房操作失败');
     const prevSnap = this.rawStateSnapshots.get(roomId);
-    if (
-      shouldAcceptIncomingPavilionState({
-        currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
-        incomingUpdatedAt: this.extractUpdatedAt(data),
-        currentVersion: this.extractStateVersion(prevSnap?.rawState),
-        incomingVersion: this.extractStateVersion(data),
-        sameRoom: true,
-      })
-    ) {
+    const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
+    const nextTs = this.extractUpdatedAt(data);
+    this.calibrateClockOffset(prevTs, nextTs, sentAtMs, receivedAtMs);
+    const acceptIncoming = shouldAcceptIncomingPavilionState({
+      currentUpdatedAt: prevTs,
+      incomingUpdatedAt: nextTs,
+      currentVersion: this.extractStateVersion(prevSnap?.rawState),
+      incomingVersion: this.extractStateVersion(data),
+      sameRoom: true,
+    });
+    const effectiveRaw = acceptIncoming ? data : (prevSnap?.rawState ?? data);
+    if (acceptIncoming) {
       this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
     }
     return normalizeVoiceRoomState(
       roomId,
       creatorId,
-      data,
+      effectiveRaw,
       this.memberSnapshots.get(roomId) || []
     );
   }
@@ -326,28 +397,33 @@ class VoiceRealtimeService {
     action: 'join_persona' | 'leave_persona' | 'swap_host_persona' | 'leave_account',
     payload: Record<string, unknown> = {}
   ): Promise<VoiceRoomState> {
+    const sentAtMs = Date.now();
     const { data, error } = await supabase.rpc('rpc_voice_room_multi_persona', {
       p_room_id: roomId,
       p_action: action,
       p_payload: payload,
     });
+    const receivedAtMs = Date.now();
     if (error) throw new Error(error.message || '语音房角色操作失败');
     const prevSnap = this.rawStateSnapshots.get(roomId);
-    if (
-      shouldAcceptIncomingPavilionState({
-        currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
-        incomingUpdatedAt: this.extractUpdatedAt(data),
-        currentVersion: this.extractStateVersion(prevSnap?.rawState),
-        incomingVersion: this.extractStateVersion(data),
-        sameRoom: true,
-      })
-    ) {
+    const prevTs = this.extractUpdatedAt(prevSnap?.rawState);
+    const nextTs = this.extractUpdatedAt(data);
+    this.calibrateClockOffset(prevTs, nextTs, sentAtMs, receivedAtMs);
+    const acceptIncoming = shouldAcceptIncomingPavilionState({
+      currentUpdatedAt: prevTs,
+      incomingUpdatedAt: nextTs,
+      currentVersion: this.extractStateVersion(prevSnap?.rawState),
+      incomingVersion: this.extractStateVersion(data),
+      sameRoom: true,
+    });
+    const effectiveRaw = acceptIncoming ? data : (prevSnap?.rawState ?? data);
+    if (acceptIncoming) {
       this.rawStateSnapshots.set(roomId, { creatorId, rawState: data });
     }
     return normalizeVoiceRoomState(
       roomId,
       creatorId,
-      data,
+      effectiveRaw,
       this.memberSnapshots.get(roomId) || []
     );
   }
@@ -395,11 +471,15 @@ class VoiceRealtimeService {
       record.member = member;
     }
     const ch = this.channels.get(roomId);
-    if (!ch) return;
-    await ch.track({
-      ...member,
-      joinedAt: member.joinedAt || new Date().toISOString(),
-    });
+    if (!ch || ch.state !== 'joined') return;
+    try {
+      await ch.track({
+        ...member,
+        joinedAt: member.joinedAt || new Date().toISOString(),
+      });
+    } catch {
+      // ignore transient track errors while reconnecting
+    }
   }
 
   async broadcastRoomClosed(roomId: string): Promise<void> {
@@ -427,7 +507,33 @@ class VoiceRealtimeService {
     }
 
     this.attachLifecycleListeners();
-    this.unsubscribeRoom(roomId);
+
+    // 若已存在同房间的健康订阅，则原地更新 handlers 与 presence，绝不反复拆建频道触发 postgres_changes 竞态
+    const existingRecord = this.subscriptions.get(roomId);
+    const existingChannel = this.channels.get(roomId);
+    if (
+      existingRecord &&
+      shouldReuseVoiceRoomSubscription({
+        existingRoomId: existingRecord.roomId,
+        incomingRoomId: roomId,
+        existingCreatorId: existingRecord.creatorId,
+        incomingCreatorId: creatorId,
+        channelState: existingChannel?.state,
+        isExited: this.exitedRoomIds.has(roomId),
+      })
+    ) {
+      existingRecord.handlers = handlers;
+      existingRecord.member = initialMember;
+      void this.updatePresencePersona(roomId, initialMember);
+      const gen = this.channelGenerations.get(roomId) || 0;
+      return () => {
+        if (this.subscriptions.get(roomId) === existingRecord && this.channelGenerations.get(roomId) === gen) {
+          this.unsubscribeRoom(roomId);
+        }
+      };
+    }
+
+    this.unsubscribeRoom(roomId, { preserveSnapshots: true });
 
     const record: VoiceSubscriptionRecord = {
       roomId,
@@ -439,37 +545,79 @@ class VoiceRealtimeService {
       retryTimer: null,
     };
     this.subscriptions.set(roomId, record);
-    this.openRoomChannel(record);
+    const generation = this.nextGeneration(roomId);
+    void this.openRoomChannel(record, generation);
 
     return () => {
-      this.unsubscribeRoom(roomId);
+      if (this.subscriptions.get(roomId) === record) {
+        this.unsubscribeRoom(roomId);
+      }
     };
   }
 
-  private openRoomChannel(record: VoiceSubscriptionRecord) {
-    const { roomId, creatorId, handlers } = record;
+  private async evictExistingTopicChannels(topic: string): Promise<void> {
+    const realtimeTopic = `realtime:${topic}`;
+    let matched: RealtimeChannel[] = [];
+    try {
+      matched = supabase.getChannels().filter((c) => c.topic === realtimeTopic);
+    } catch {
+      return;
+    }
+    if (matched.length === 0) return;
+    await Promise.all(matched.map((ch) => this.teardownChannelGracefully(ch)));
+  }
+
+  private async openRoomChannel(record: VoiceSubscriptionRecord, generation: number): Promise<void> {
+    const { roomId, creatorId } = record;
+    const topic = `voice-room:${roomId}`;
+
+    const isStale = () =>
+      this.channelGenerations.get(roomId) !== generation ||
+      this.subscriptions.get(roomId) !== record ||
+      this.exitedRoomIds.has(roomId);
+
     const prevChannel = this.channels.get(roomId);
     if (prevChannel) {
-      try {
-        void prevChannel.untrack();
-      } catch {
-        // ignore
-      }
-      void supabase.removeChannel(prevChannel);
       this.channels.delete(roomId);
+      await this.teardownChannelGracefully(prevChannel);
+      if (isStale()) return;
     }
 
-    const channel = supabase.channel(`voice-room:${roomId}`, {
+    const pending = this.pendingTeardowns.get(roomId);
+    if (pending) {
+      await pending;
+      if (isStale()) return;
+    }
+
+    // 关键修复：Supabase channel(topic) 会复用尚未完全移除的同名频道，必须先确保旧频道彻底移出缓存再创建新实例
+    await this.evictExistingTopicChannels(topic);
+    if (isStale()) return;
+
+    let channel = supabase.channel(topic, {
       config: {
         presence: { key: `${record.member.userId}:${record.member._id}` },
       },
     });
 
+    if (!canAttachRealtimeCallbacks(channel.state)) {
+      await this.teardownChannelGracefully(channel);
+      if (isStale()) return;
+      channel = supabase.channel(topic, {
+        config: {
+          presence: { key: `${record.member.userId}:${record.member._id}` },
+        },
+      });
+    }
+
+    if (isStale() || !canAttachRealtimeCallbacks(channel.state)) {
+      return;
+    }
+
     const emitMerged = () => {
       if (this.exitedRoomIds.has(roomId)) return;
       const snap = this.rawStateSnapshots.get(roomId);
       if (!snap) return;
-      handlers.onStateChange(
+      record.handlers.onStateChange(
         normalizeVoiceRoomState(
           roomId,
           snap.creatorId,
@@ -479,136 +627,156 @@ class VoiceRealtimeService {
       );
     };
 
-    channel
-      .on('broadcast', { event: 'room-closed' }, () => {
-        handlers.onRoomClosed('closed');
-      })
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'voice_rooms',
-          filter: `id=eq.${roomId}`,
-        },
-        (payload) => {
-          if (this.exitedRoomIds.has(roomId)) return;
-          const updated = payload.new as Record<string, unknown>;
-          if (updated.is_active === false) {
-            handlers.onRoomClosed('closed');
+    try {
+      channel
+        .on('broadcast', { event: 'room-closed' }, () => {
+          record.handlers.onRoomClosed('closed');
+        })
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'voice_rooms',
+            filter: `id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (this.exitedRoomIds.has(roomId)) return;
+            const updated = payload.new as Record<string, unknown>;
+            if (updated.is_active === false) {
+              record.handlers.onRoomClosed('closed');
+              return;
+            }
+            const prevSnap = this.rawStateSnapshots.get(roomId);
+            if (
+              !shouldAcceptIncomingPavilionState({
+                currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
+                incomingUpdatedAt: this.extractUpdatedAt(updated.state),
+                currentVersion: this.extractStateVersion(prevSnap?.rawState),
+                incomingVersion: this.extractStateVersion(updated.state),
+                sameRoom: true,
+              })
+            ) {
+              return;
+            }
+            this.rawStateSnapshots.set(roomId, {
+              creatorId: String(updated.creator_user_id || creatorId || ''),
+              rawState: updated.state,
+            });
+            emitMerged();
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'voice_rooms',
+            filter: `id=eq.${roomId}`,
+          },
+          () => {
+            record.handlers.onRoomClosed('closed');
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'voice_room_messages',
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            const msg = mapDbVoiceMessage(payload.new as Record<string, unknown>);
+            record.handlers.onMessageReceived(msg);
+            if (msg.msgType === 'gift' && msg.metadata && record.handlers.onGiftEffect) {
+              record.handlers.onGiftEffect({
+                senderName: msg.sender,
+                targetName: String(msg.metadata.targetName || '全麦嘉宾'),
+                giftName: String(msg.metadata.giftName || '礼物'),
+                giftImage: msg.metadata.giftImage ? String(msg.metadata.giftImage) : undefined,
+                diamondCost: Number(msg.metadata.diamondCost || 0),
+              });
+            }
+          }
+        )
+        .on('presence', { event: 'sync' }, () => {
+          if (this.channels.get(roomId) !== channel || isStale()) {
             return;
           }
-          const prevSnap = this.rawStateSnapshots.get(roomId);
-          if (
-            !shouldAcceptIncomingPavilionState({
-              currentUpdatedAt: this.extractUpdatedAt(prevSnap?.rawState),
-              incomingUpdatedAt: this.extractUpdatedAt(updated.state),
-              currentVersion: this.extractStateVersion(prevSnap?.rawState),
-              incomingVersion: this.extractStateVersion(updated.state),
-              sameRoom: true,
-            })
-          ) {
-            return;
-          }
-          this.rawStateSnapshots.set(roomId, {
-            creatorId: String(updated.creator_user_id || creatorId || ''),
-            rawState: updated.state,
+          const presenceState = channel.presenceState<VoiceRoomMember>();
+          const list: VoiceRoomMember[] = [];
+          const seenKeys = new Set<string>();
+          Object.entries(presenceState).forEach(([, entries]) => {
+            entries.forEach((item) => {
+              if (!item || !item.userId) return;
+              const k = `${item.userId}:${item._id || ''}`;
+              if (seenKeys.has(k)) return;
+              seenKeys.add(k);
+              list.push({
+                _id: String(item._id || ''),
+                userId: String(item.userId),
+                name: String(item.name || '旅人'),
+                displayName: String(item.displayName || item.name || '旅人'),
+                avatar: item.avatar || DEFAULT_AVATAR_URL,
+                avatarFrame: item.avatarFrame,
+                sameNameNumber: item.sameNameNumber,
+                title: item.title,
+                joinedAt: item.joinedAt,
+              });
+            });
           });
+          this.memberSnapshots.set(roomId, list);
           emitMerged();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'DELETE',
-          schema: 'public',
-          table: 'voice_rooms',
-          filter: `id=eq.${roomId}`,
-        },
-        () => {
-          handlers.onRoomClosed('closed');
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'voice_room_messages',
-          filter: `room_id=eq.${roomId}`,
-        },
-        (payload) => {
-          const msg = mapDbVoiceMessage(payload.new as Record<string, unknown>);
-          handlers.onMessageReceived(msg);
-          if (msg.msgType === 'gift' && msg.metadata && handlers.onGiftEffect) {
-            handlers.onGiftEffect({
-              senderName: msg.sender,
-              targetName: String(msg.metadata.targetName || '全麦嘉宾'),
-              giftName: String(msg.metadata.giftName || '礼物'),
-              giftImage: msg.metadata.giftImage ? String(msg.metadata.giftImage) : undefined,
-              diamondCost: Number(msg.metadata.diamondCost || 0),
-            });
-          }
-        }
-      )
-      .on('presence', { event: 'sync' }, () => {
-        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record || this.exitedRoomIds.has(roomId)) {
-          return;
-        }
-        const presenceState = channel.presenceState<VoiceRoomMember>();
-        const list: VoiceRoomMember[] = [];
-        const seenKeys = new Set<string>();
-        Object.entries(presenceState).forEach(([, entries]) => {
-          entries.forEach((item) => {
-            if (!item || !item.userId) return;
-            const k = `${item.userId}:${item._id || ''}`;
-            if (seenKeys.has(k)) return;
-            seenKeys.add(k);
-            list.push({
-              _id: String(item._id || ''),
-              userId: String(item.userId),
-              name: String(item.name || '旅人'),
-              displayName: String(item.displayName || item.name || '旅人'),
-              avatar: item.avatar || DEFAULT_AVATAR_URL,
-              avatarFrame: item.avatarFrame,
-              sameNameNumber: item.sameNameNumber,
-              title: item.title,
-              joinedAt: item.joinedAt,
-            });
-          });
         });
-        this.memberSnapshots.set(roomId, list);
-        emitMerged();
-      })
-      .subscribe(async (status) => {
-        if (this.channels.get(roomId) !== channel || this.subscriptions.get(roomId) !== record || this.exitedRoomIds.has(roomId)) {
-          return;
-        }
-        if (status === 'SUBSCRIBED') {
-          record.retryCount = 0;
-          record.retryTimer = this.clearTimer(record.retryTimer);
+    } catch (err) {
+      console.error('[VoiceRealtime] 绑定频道回调失败，将安全重试:', err);
+      await this.teardownChannelGracefully(channel);
+      if (!isStale() && record.retryTimer === null) {
+        const delay = computeReconnectDelayMs(record.retryCount++);
+        record.retryTimer = setTimeout(() => {
+          record.retryTimer = null;
+          if (!isStale()) {
+            void this.openRoomChannel(record, this.nextGeneration(roomId));
+          }
+        }, delay);
+      }
+      return;
+    }
+
+    this.channels.set(roomId, channel);
+
+    channel.subscribe(async (status) => {
+      if (this.channels.get(roomId) !== channel || isStale()) {
+        return;
+      }
+      if (status === 'SUBSCRIBED') {
+        record.retryCount = 0;
+        record.retryTimer = this.clearTimer(record.retryTimer);
+        try {
           await channel.track({
             ...record.member,
             joinedAt: new Date().toISOString(),
           });
-          if (record.hasSubscribedOnce) {
-            handlers.onReconnect?.();
-          } else {
-            record.hasSubscribedOnce = true;
-          }
-        } else if (shouldReconnectChannel(status)) {
-          if (record.retryTimer !== null) return;
-          const delay = computeReconnectDelayMs(record.retryCount++);
-          record.retryTimer = setTimeout(() => {
-            record.retryTimer = null;
-            if (this.subscriptions.get(roomId) === record && !this.exitedRoomIds.has(roomId)) {
-              this.openRoomChannel(record);
-            }
-          }, delay);
+        } catch {
+          // ignore transient track failure
         }
-      });
-
-    this.channels.set(roomId, channel);
+        if (record.hasSubscribedOnce) {
+          record.handlers.onReconnect?.();
+        } else {
+          record.hasSubscribedOnce = true;
+        }
+      } else if (shouldReconnectChannel(status)) {
+        if (record.retryTimer !== null) return;
+        const delay = computeReconnectDelayMs(record.retryCount++);
+        record.retryTimer = setTimeout(() => {
+          record.retryTimer = null;
+          if (!isStale()) {
+            void this.openRoomChannel(record, this.nextGeneration(roomId));
+          }
+        }, delay);
+      }
+    });
   }
 
   private async teardownChannelGracefully(channel: RealtimeChannel): Promise<void> {
@@ -621,29 +789,60 @@ class VoiceRealtimeService {
       // ignore untrack timeout/errors
     }
     try {
-      await supabase.removeChannel(channel);
+      await Promise.race([
+        supabase.removeChannel(channel),
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]);
     } catch {
       // ignore removeChannel errors
     }
+    // 兜底：若 unsubscribe 返回超时/异常，RealtimeClient.removeChannel 不会自动调用 teardown()，需强制清理避免旧频道残留
+    try {
+      const stillRegistered = supabase.getChannels().includes(channel);
+      if (stillRegistered) {
+        (channel as unknown as { teardown?: () => void }).teardown?.();
+      }
+    } catch {
+      // ignore teardown errors
+    }
   }
 
-  unsubscribeRoomGracefully(roomId: string): Promise<void> {
+  unsubscribeRoomGracefully(
+    roomId: string,
+    options?: { preserveSnapshots?: boolean }
+  ): Promise<void> {
+    this.nextGeneration(roomId);
     const record = this.subscriptions.get(roomId);
     if (record) {
-      this.clearTimer(record.retryTimer);
+      record.retryTimer = this.clearTimer(record.retryTimer);
       this.subscriptions.delete(roomId);
     }
     const ch = this.channels.get(roomId);
     if (ch) {
       this.channels.delete(roomId);
     }
-    this.memberSnapshots.delete(roomId);
-    this.rawStateSnapshots.delete(roomId);
-    return ch ? this.teardownChannelGracefully(ch) : Promise.resolve();
+    if (!options?.preserveSnapshots) {
+      this.memberSnapshots.delete(roomId);
+      this.rawStateSnapshots.delete(roomId);
+    }
+    const teardownPromise = (async () => {
+      if (ch) {
+        await this.teardownChannelGracefully(ch);
+      } else {
+        await this.evictExistingTopicChannels(`voice-room:${roomId}`);
+      }
+    })();
+    this.pendingTeardowns.set(roomId, teardownPromise);
+    void teardownPromise.finally(() => {
+      if (this.pendingTeardowns.get(roomId) === teardownPromise) {
+        this.pendingTeardowns.delete(roomId);
+      }
+    });
+    return teardownPromise;
   }
 
-  unsubscribeRoom(roomId: string) {
-    void this.unsubscribeRoomGracefully(roomId);
+  unsubscribeRoom(roomId: string, options?: { preserveSnapshots?: boolean }) {
+    void this.unsubscribeRoomGracefully(roomId, options);
   }
 
   unsubscribeAll() {

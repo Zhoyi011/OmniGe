@@ -19,6 +19,7 @@ interface VoiceGiftModalProps {
   onClose: () => void;
   targets: VoiceGiftTarget[];
   currentDiamonds: number;
+  senderPersonaId?: string;
   onGiftSent: (payload: {
     targetPersona: VoiceSeatPersona;
     gift: ShopItem;
@@ -31,6 +32,7 @@ export const VoiceGiftModal: React.FC<VoiceGiftModalProps> = ({
   onClose,
   targets,
   currentDiamonds,
+  senderPersonaId,
   onGiftSent,
 }) => {
   const [gifts, setGifts] = useState<ShopItem[]>([]);
@@ -94,6 +96,7 @@ export const VoiceGiftModal: React.FC<VoiceGiftModalProps> = ({
         itemId: giftObj._id,
         quantity: 1,
         message: message.trim() || `在语音房为你送上「${giftObj.name}」`,
+        fromPersonaId: senderPersonaId,
       });
       await onGiftSent({
         targetPersona: targetObj.persona,
@@ -112,7 +115,7 @@ export const VoiceGiftModal: React.FC<VoiceGiftModalProps> = ({
   return (
     <div
       data-unified-ui="true"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm animate-fade-in"
+      className="fixed inset-0 z-[8700] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 backdrop-blur-sm animate-fade-in"
     >
       <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-700 shadow-2xl overflow-hidden safe-bottom">
         {/* 顶栏 */}
@@ -131,6 +134,7 @@ export const VoiceGiftModal: React.FC<VoiceGiftModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="关闭"
             className="min-w-[40px] min-h-[40px] rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -209,7 +213,7 @@ export const VoiceGiftModal: React.FC<VoiceGiftModalProps> = ({
                           : 'bg-slate-50/70 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 hover:border-sky-300'
                       }`}
                     >
-                      {item.image && /^https?:|^data:/i.test(item.image) ? (
+                      {item.image && /^https?:\/\//i.test(item.image) ? (
                         <img
                           src={item.image}
                           alt={item.name}
@@ -241,7 +245,7 @@ export const VoiceGiftModal: React.FC<VoiceGiftModalProps> = ({
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               placeholder="写一句附言祝福（选填）..."
-              className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
+              className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400"
             />
           </div>
         </div>

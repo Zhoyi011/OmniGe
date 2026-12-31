@@ -11,6 +11,7 @@ import {
   type MediaModerationStatus,
   type ModeratedImageItem,
 } from './moderationService';
+import { statsApi } from './statsApi';
 
 export interface PostComment {
   _id: string;
@@ -212,9 +213,14 @@ export const postApi = {
       .single();
 
     if (error) throw error;
+    const post = mapDbPost(data as Record<string, unknown>, user.id);
+    statsApi.settlePostExp({
+      personaId,
+      postId: post._id,
+    });
     return {
       success: true,
-      post: mapDbPost(data as Record<string, unknown>, user.id),
+      post,
     };
   },
 

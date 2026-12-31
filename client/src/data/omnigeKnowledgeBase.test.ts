@@ -54,9 +54,16 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('该图片为高敏感图片……点击查看'));
   assert.ok(full.includes('本地图片与媒体缓存') && full.includes('清理图片缓存'));
   assert.ok(full.includes('星海语音房') && full.includes('乐音阁'));
+  assert.ok(full.includes('导入歌单（YouTube / Spotify / Apple Music）') && full.includes('优先匹配官方 MV'));
+  assert.ok(full.includes('手动查找歌词') && full.includes('0–12 秒'));
   assert.ok(full.includes('搜歌并分享音乐卡片到公屏'));
   assert.ok(full.includes('立即播放') && full.includes('加入待播'));
   assert.ok(full.includes('自动吸附左右安全边缘') && full.includes('退出并解散房间'));
+  assert.ok(full.includes('房主不可申请自己的亲密座位') && full.includes('留待嘉宾'));
+  assert.ok(full.includes('切换当前发言角色不会自动顶替或改写房主主麦') && full.includes('非房主禁止占用房主主麦'));
+  assert.ok(full.includes('最多仅 1 个角色上麦') && full.includes('按去重账号统计真实在房人数'));
+  assert.ok(full.includes('静音收听/恢复声音') && full.includes('房内快捷消息'));
+  assert.ok(full.includes('同步观影与共享音乐在服务端原子互斥'));
   assert.ok(full.includes('奇妙商城') && full.includes('我的背包'));
   assert.ok(full.includes('头像框装扮规则') && full.includes('装扮与头像框'));
   assert.ok(full.includes('使用并解锁到角色') && full.includes('默认防重复发放'));
@@ -71,7 +78,8 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('邮箱验证码激活账号') && full.includes('Email not confirmed'));
   assert.ok(full.includes('角色成长与经验') && full.includes('50 + (level - 1) × 25'));
   assert.ok(full.includes('每发送 5 条有效消息获得 1 XP') && full.includes('每日最多获得 10 XP'));
-  assert.ok(full.includes('签到 +5 XP'));
+  assert.ok(full.includes('每日上限 6 XP') && full.includes('每日上限 4 XP') && full.includes('总上限 25 XP'));
+  assert.ok(full.includes('近期经验记录') && full.includes('仅角色所属账号本人可查看'));
   assert.equal(OMNIGE_KNOWLEDGE_SECTIONS.length, 14);
 });
 

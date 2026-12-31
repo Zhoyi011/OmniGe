@@ -28,6 +28,13 @@ import {
 } from '../../utils/watchPartyParser';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { isTrustedPostMessageOrigin } from '../../utils/originSecurity';
+import {
+  WATCH_PARTY_AUTO_SEEK_COOLDOWN_MS,
+  WATCH_PARTY_DRIFT_THRESHOLD_SECONDS,
+  evaluateWatchPartySync,
+} from '../../utils/voiceRoomHelpers';
+import { computeAuthoritativePlaybackTime } from '../../utils/musicPavilionHelpers';
+import { voiceRealtimeService } from '../../services/voiceRealtimeService';
 import type { VoiceWatchPartyState, WatchControlMode } from '../../services/voiceTypes';
 
 interface WatchPartyErrorBoundaryProps {
@@ -81,7 +88,6 @@ const CONTROL_MODE_LABELS: Record<WatchControlMode, string> = {
   host_admin_speaker: '房主·房管·麦上人可点',
 };
 
-const DRIFT_THRESHOLD_SECONDS = 1.8;
 const REMOTE_SYNC_LOCK_MS = 1400;
 const BILIBILI_LOAD_TIMEOUT_MS = 12000;
 
@@ -137,14 +143,28 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const remoteSyncLockUntilRef = useRef<number>(0);
   const biliTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const safeCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iframeSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastAppliedSigRef = useRef<string>('');
+  const lastInfoDeliveryAtRef = useRef<number>(0);
   const localTimeRef = useRef<number>(0);
+  const lastAutoSeekAtRef = useRef<number>(0);
+  const watchPartyRef = useRef<VoiceWatchPartyState>(watchParty);
+  const mediaReadyRef = useRef<boolean>(mediaReady);
   const isUnmountedRef = useRef<boolean>(false);
 
   useEffect(() => {
     localTimeRef.current = localTime;
   }, [localTime]);
+
+  useEffect(() => {
+    watchPartyRef.current = watchParty;
+  }, [watchParty]);
+
+  useEffect(() => {
+    mediaReadyRef.current = mediaReady;
+  }, [mediaReady]);
 
   useEffect(() => {
     if (watchParty.rawUrl && !resolving) {
@@ -154,16 +174,27 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
   }, [watchParty.rawUrl, resolving]);
 
   const computeTargetPosition = useCallback((state: VoiceWatchPartyState): number => {
-    const base = Number(state.baseTime || 0);
-    if (!state.isPlaying) return Math.max(0, base);
-    const elapsedSec = Math.max(0, (Date.now() - Number(state.updatedAt || Date.now())) / 1000);
-    return Math.max(0, base + elapsedSec);
+    return computeAuthoritativePlaybackTime({
+      baseTime: Number(state.baseTime || 0),
+      updatedAt: Number(state.updatedAt || 0),
+      isPlaying: Boolean(state.isPlaying),
+      nowMs: Date.now(),
+      clockOffsetMs: voiceRealtimeService.getServerClockOffsetMs(),
+    });
   }, []);
 
   const clearAllWatchTimers = useCallback(() => {
     if (biliTimeoutRef.current) {
       clearTimeout(biliTimeoutRef.current);
       biliTimeoutRef.current = null;
+    }
+    if (safeCloseTimerRef.current) {
+      clearTimeout(safeCloseTimerRef.current);
+      safeCloseTimerRef.current = null;
+    }
+    if (iframeSyncTimerRef.current) {
+      clearTimeout(iframeSyncTimerRef.current);
+      iframeSyncTimerRef.current = null;
     }
     if (syncTimerRef.current) {
       clearInterval(syncTimerRef.current);
@@ -172,7 +203,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
   }, []);
 
   /**
-   * B站异常安全熔断与卸载流程：
+   * B站异常安全熔断与卸载流程（仅本地收起，绝不广播关闭全房观影以免弱网成员误杀他人画面）：
    * 1) 立即停止并销毁媒体实例与所有同步定时器
    * 2) 弹出清晰友好的安全提示
    * 3) 安全卸载/收起该观影组件，保障语音连麦与页面其余功能完全不受影响
@@ -192,29 +223,18 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
         }
       }
 
-      const friendlyMsg = `${reason}。为保护房间通话稳定，已安全关闭 B站 播放器，请更换视频链接或改用 YouTube 重试。`;
+      const friendlyMsg = `${reason}。为保护房间通话稳定，已仅在本机安全关闭 B站 播放器，不影响房间内其他成员观看。`;
       setSafeAlertBanner(friendlyMsg);
       toast.error(friendlyMsg, { id: 'bili-safe-teardown', duration: 5000 });
 
-      if (canControl) {
-        void onUpdateWatchParty({
-          enabled: false,
-          platform: null,
-          videoId: '',
-          rawUrl: '',
-          title: '',
-          isPlaying: false,
-          baseTime: 0,
-        }).catch(() => {});
-      }
-
-      setTimeout(() => {
+      safeCloseTimerRef.current = setTimeout(() => {
+        safeCloseTimerRef.current = null;
         if (!isUnmountedRef.current) {
           onSafeCloseLocal();
         }
       }, 2200);
     },
-    [canControl, clearAllWatchTimers, onSafeCloseLocal, onUpdateWatchParty]
+    [clearAllWatchTimers, onSafeCloseLocal]
   );
 
   useEffect(() => {
@@ -279,14 +299,14 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
           func,
           args,
         }),
-        '*'
+        'https://www.youtube.com'
       );
     } catch {
       // ignore cross-origin postMessage errors
     }
   }, []);
 
-  // 应用远端状态到播放器（加远端同步锁 + 仅误差超阈值才跳转校准）
+  // 应用远端状态到播放器（加远端同步锁 + 仅误差超阈值才跳转校准，音量与静音由独立 Effect 控制）
   const applyRemoteSyncToPlayer = useCallback(
     (state: VoiceWatchPartyState, forceSeek = false) => {
       if (!state.enabled || !state.videoId || !state.platform) return;
@@ -296,25 +316,24 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
       remoteSyncLockUntilRef.current = Date.now() + REMOTE_SYNC_LOCK_MS;
 
       if (state.platform === 'youtube') {
-        if (forceSeek || drift > DRIFT_THRESHOLD_SECONDS) {
+        if (!state.isPlaying) {
+          postYouTubeCommand('pauseVideo');
+        }
+        if (forceSeek || drift > WATCH_PARTY_DRIFT_THRESHOLD_SECONDS) {
+          lastAutoSeekAtRef.current = Date.now();
           postYouTubeCommand('seekTo', [targetTime, true]);
           setLocalTime(targetTime);
         }
         postYouTubeCommand(state.isPlaying ? 'playVideo' : 'pauseVideo');
-        if (localMuted) {
-          postYouTubeCommand('mute');
-        } else {
-          postYouTubeCommand('unMute');
-          postYouTubeCommand('setVolume', [Math.round(unifiedVolume * 100)]);
-        }
       } else {
         // B站外链播放器不支持跨域任意 JS 进度命令，通过时钟基线与阈值校准提示保持同步
-        if (forceSeek || drift > DRIFT_THRESHOLD_SECONDS) {
+        if (forceSeek || drift > WATCH_PARTY_DRIFT_THRESHOLD_SECONDS) {
+          lastAutoSeekAtRef.current = Date.now();
           setLocalTime(targetTime);
         }
       }
     },
-    [computeTargetPosition, localMuted, postYouTubeCommand, unifiedVolume]
+    [computeTargetPosition, postYouTubeCommand]
   );
 
   // 实时将统一音量同步至 YouTube 观影播放器
@@ -363,10 +382,14 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
 
           if (data.event === 'infoDelivery' && data.info) {
             if (typeof data.info.currentTime === 'number') {
+              lastInfoDeliveryAtRef.current = Date.now();
               setLocalTime(data.info.currentTime);
             }
             if (typeof data.info.duration === 'number' && data.info.duration > 0) {
               setDuration(data.info.duration);
+            }
+            if (data.info.playerState === 1 && !watchPartyRef.current.isPlaying) {
+              postYouTubeCommand('pauseVideo');
             }
             // 若远端同步锁生效期间，禁止反向触发同步死循环
             if (Date.now() < remoteSyncLockUntilRef.current) return;
@@ -394,17 +417,27 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
     window.addEventListener('message', handleMessage);
 
     syncTimerRef.current = setInterval(() => {
-      if (!watchParty.isPlaying || !watchParty.videoId) return;
-      const targetTime = computeTargetPosition(watchParty);
-      const drift = Math.abs(localTimeRef.current - targetTime);
+      const latest = watchPartyRef.current;
+      if (!latest.isPlaying || !latest.videoId) return;
+      const targetTime = computeTargetPosition(latest);
+      const nowMs = Date.now();
+      const { shouldSeek } = evaluateWatchPartySync({
+        localTime: localTimeRef.current,
+        targetTime,
+        nowMs,
+        lastAutoSeekAtMs: lastAutoSeekAtRef.current,
+        driftThresholdSec: WATCH_PARTY_DRIFT_THRESHOLD_SECONDS,
+        cooldownMs: WATCH_PARTY_AUTO_SEEK_COOLDOWN_MS,
+      });
 
-      if (drift > DRIFT_THRESHOLD_SECONDS) {
-        if (watchParty.platform === 'youtube' && mediaReady) {
-          remoteSyncLockUntilRef.current = Date.now() + REMOTE_SYNC_LOCK_MS;
+      if (shouldSeek) {
+        lastAutoSeekAtRef.current = nowMs;
+        if (latest.platform === 'youtube' && mediaReadyRef.current) {
+          remoteSyncLockUntilRef.current = nowMs + REMOTE_SYNC_LOCK_MS;
           postYouTubeCommand('seekTo', [targetTime, true]);
         }
         setLocalTime(targetTime);
-      } else {
+      } else if (nowMs - lastInfoDeliveryAtRef.current > 1500) {
         setLocalTime((prev) => prev + 1);
       }
     }, 1000);
@@ -418,10 +451,11 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
     };
   }, [
     computeTargetPosition,
-    mediaReady,
     postYouTubeCommand,
     safeTeardownBilibiliAndNotify,
-    watchParty,
+    watchParty.enabled,
+    watchParty.platform,
+    watchParty.videoId,
   ]);
 
   const handleIframeLoad = useCallback(() => {
@@ -441,17 +475,23 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
               id: 'omnige-watch-party',
               channel: 'widget',
             }),
-            '*'
+            'https://www.youtube.com'
           );
         } catch {
           // ignore
         }
       }
-      setTimeout(() => {
-        applyRemoteSyncToPlayer(watchParty, true);
+      if (iframeSyncTimerRef.current) {
+        clearTimeout(iframeSyncTimerRef.current);
+      }
+      iframeSyncTimerRef.current = setTimeout(() => {
+        iframeSyncTimerRef.current = null;
+        if (!isUnmountedRef.current) {
+          applyRemoteSyncToPlayer(watchPartyRef.current, true);
+        }
       }, 220);
     }
-  }, [applyRemoteSyncToPlayer, watchParty]);
+  }, [applyRemoteSyncToPlayer, watchParty.platform]);
 
   const assertCanControl = (): boolean => {
     if (!canControl) {
@@ -673,7 +713,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
                 ? '粘贴 YouTube / B站 视频链接或 BV 号...'
                 : permissionDeniedMessage
             }
-            className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400 disabled:opacity-60"
+            className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-400 disabled:opacity-60"
           />
         </div>
         <button
@@ -801,6 +841,7 @@ export const VoiceWatchParty: React.FC<VoiceWatchPartyProps> = ({
                 }}
                 onMouseUp={(e) => void handleSeekTo(Number((e.target as HTMLInputElement).value))}
                 onTouchEnd={(e) => void handleSeekTo(Number((e.target as HTMLInputElement).value))}
+                onKeyUp={(e) => void handleSeekTo(Number((e.target as HTMLInputElement).value))}
                 className="w-full accent-sky-500 cursor-pointer disabled:cursor-not-allowed"
                 style={{
                   background: `linear-gradient(to right, #0ea5e9 ${progressPct}%, transparent ${progressPct}%)`,

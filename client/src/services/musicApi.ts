@@ -8,6 +8,11 @@ import {
 } from './musicAiService';
 import { batchCheckSavedLyrics } from './lyricsCacheService';
 import { sortMusicSearchItemsByLyrics } from '../utils/musicPlayerHelpers';
+import { normalizePavilionTrack } from '../utils/musicPavilionHelpers';
+import type {
+  PlaylistImportPlatform,
+  PlaylistImportResponse,
+} from '../utils/playlistImportHelpers';
 
 export type MusicPlatform =
   | 'youtube'
@@ -435,6 +440,66 @@ export const musicApi = {
     durationSeconds?: number;
   }): Promise<LyricsResponse> {
     return lyricsApi.lookupCachedTrackLyrics(track);
+  },
+
+  async resolvePlaylist(input: string): Promise<PlaylistImportResponse> {
+    const trimmed = String(input || '').trim();
+    if (!trimmed) {
+      throw new Error('请输入 YouTube / Spotify / Apple Music 歌单链接或 YouTube 歌单 ID');
+    }
+    const { data, error } = await supabase.functions.invoke('media-proxy', {
+      body: {
+        action: 'resolve_playlist',
+        url: trimmed,
+      },
+    });
+    if (error) {
+      throw new Error(error.message || '歌单解析服务暂不可用，请确认已部署最新版 media-proxy');
+    }
+    if (!data || typeof data !== 'object') {
+      throw new Error('歌单解析返回空结果');
+    }
+    if (typeof (data as { error?: unknown }).error === 'string' && (data as { error: string }).error) {
+      throw new Error((data as { error: string }).error);
+    }
+    const payload = data as Record<string, unknown>;
+    const rawTracks = Array.isArray(payload.tracks) ? payload.tracks : [];
+    const tracks = rawTracks
+      .map((item) => normalizePavilionTrack(item))
+      .filter((t): t is NonNullable<typeof t> => t !== null);
+    const rawUnmatched = Array.isArray(payload.unmatched) ? payload.unmatched : [];
+    const unmatched = rawUnmatched
+      .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
+      .map((u) => ({
+        title: String(u.title || '未知曲目'),
+        artist: String(u.artist || ''),
+        reason: typeof u.reason === 'string' ? u.reason : undefined,
+      }));
+    const rawPlatform = String(payload.platform || 'youtube');
+    const platform: PlaylistImportPlatform =
+      rawPlatform === 'spotify' || rawPlatform === 'apple_music' ? rawPlatform : 'youtube';
+    const warnings = Array.isArray(payload.warnings)
+      ? payload.warnings.map((w) => String(w)).filter(Boolean)
+      : [];
+
+    return {
+      platform,
+      playlistTitle:
+        typeof payload.playlistTitle === 'string' && payload.playlistTitle.trim()
+          ? payload.playlistTitle.trim()
+          : '导入歌单',
+      totalFound:
+        typeof payload.totalFound === 'number' && Number.isFinite(payload.totalFound)
+          ? payload.totalFound
+          : tracks.length + unmatched.length,
+      tracks,
+      unmatched,
+      skipped:
+        typeof payload.skipped === 'number' && Number.isFinite(payload.skipped)
+          ? payload.skipped
+          : 0,
+      warnings,
+    };
   },
 
   async findAndSaveLyricsWithAi(

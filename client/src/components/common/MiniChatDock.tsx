@@ -30,6 +30,7 @@ import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
 import { useMaintenance } from '../../contexts/MaintenanceContext';
 import { useByokPrompt } from '../../contexts/byokPromptContextShared';
 import { useResponsive } from '../../hooks/useResponsive';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { roomApi, type Message, type Room } from '../../services/roomApi';
 import {
   friendApi,
@@ -67,6 +68,7 @@ import {
   formatMiniRelativeTime,
   formatPipWindowTitle,
   formatUnreadBadgeText,
+  isVoiceRoomRoute,
   MINI_CHAT_PIP_DEFAULT_HEIGHT,
   MINI_CHAT_PIP_DEFAULT_WIDTH,
   resolveMiniRoomSenderIdentity,
@@ -324,6 +326,7 @@ export const MiniChatDock: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { isDesktop, isTablet } = useResponsive();
+  const { keyboardHeight, isKeyboardOpen } = useKeyboardHeight();
   const { isAuthenticated, userInfo, rooms, personas, currentPersona } = useAppData();
   const { friends, dmUnreadByPersona, lastDmByPersona, markDmConversationRead } = useFriend();
   const { isPipMode } = useMusicPlayer();
@@ -509,12 +512,16 @@ export const MiniChatDock: React.FC = () => {
     [navigate]
   );
 
+  const isInVoiceRoom = isVoiceRoomRoute(location.pathname);
+
   const visible = shouldShowMiniChatDock({
     isAuthenticated,
     pathname: location.pathname,
     isDesktopOrTablet: isDesktop || isTablet,
     isPipMode,
     isMaintenanceBlocked,
+    isOpen,
+    allowVoiceRoomWhenOpen: true,
   });
 
   const conversationData = useMemo(
@@ -1838,7 +1845,9 @@ export const MiniChatDock: React.FC = () => {
                 }}
                 placeholder="输入消息，Enter 发送…"
                 aria-label="快捷消息输入框"
-                className="flex-1 min-h-[36px] max-h-[84px] resize-none px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 leading-snug"
+                className={`flex-1 min-h-[36px] max-h-[84px] resize-none px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 ${
+                  isInVoiceRoom ? 'text-[16px] sm:text-[13px]' : 'text-[13px]'
+                } text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 leading-snug`}
               />
               <button
                 type="submit"
@@ -1884,7 +1893,18 @@ export const MiniChatDock: React.FC = () => {
       <div
         data-unified-ui="true"
         data-mini-chat-dock="true"
-        className="fixed bottom-5 right-5 z-[8400] flex flex-col items-end pointer-events-none"
+        style={
+          isInVoiceRoom && isOpen && isKeyboardOpen
+            ? { bottom: `${Math.max(12, keyboardHeight + 12)}px` }
+            : undefined
+        }
+        className={`fixed flex flex-col items-end pointer-events-none ${
+          isInVoiceRoom
+            ? 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))] right-3 sm:right-5 z-[8500]'
+            : isOpen
+              ? 'bottom-5 right-5 z-[8600]'
+              : 'bottom-5 right-5 z-[8300]'
+        }`}
       >
         <AnimatePresence mode="wait" initial={false}>
           {isPipActive ? (
@@ -1912,6 +1932,7 @@ export const MiniChatDock: React.FC = () => {
               )}
             </motion.button>
           ) : !isOpen ? (
+            isInVoiceRoom ? null : (
             <motion.button
               key="mini-chat-bubble"
               type="button"
@@ -1939,6 +1960,7 @@ export const MiniChatDock: React.FC = () => {
                 </span>
               )}
             </motion.button>
+            )
           ) : (
             <motion.section
               key="mini-chat-panel"
@@ -1949,7 +1971,16 @@ export const MiniChatDock: React.FC = () => {
               role="dialog"
               aria-label={activeTarget ? activeConversation?.title || '快捷会话' : '快捷消息列表'}
               data-testid="mini-chat-dock-panel"
-              className="pointer-events-auto w-[368px] max-w-[calc(100vw-32px)] h-[500px] max-h-[calc(100vh-48px)] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-2xl flex flex-col overflow-hidden"
+              style={
+                isInVoiceRoom && isKeyboardOpen
+                  ? { height: `min(380px, calc(100dvh - ${Math.max(12, keyboardHeight) + 28}px))` }
+                  : undefined
+              }
+              className={`pointer-events-auto w-[368px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-2xl flex flex-col overflow-hidden ${
+                isInVoiceRoom
+                  ? 'max-w-[calc(100vw-24px)] h-[min(480px,calc(100dvh-152px-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)))]'
+                  : 'max-w-[calc(100vw-32px)] h-[500px] max-h-[calc(100vh-48px)]'
+              }`}
             >
               {panelInner}
             </motion.section>
