@@ -72,6 +72,7 @@ import {
   mergeMessagesChronologically,
   shouldThrottleResync,
 } from '../services/socketResilience';
+import { shouldAdvancePavilionFromAuthoritativeClock } from '../utils/lyricsPipHelpers';
 
 export interface YTPlayerHandle {
   playVideo: () => void;
@@ -311,6 +312,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
   const exitingRef = useRef(false);
   const bootstrapSeqRef = useRef(0);
   const lastAutoAdvanceRef = useRef('');
+  const autoAdvanceInFlightRef = useRef(false);
   const locationPathRef = useRef(location.pathname);
   const playbackTimeRef = useRef(playbackTime);
   const durationRef = useRef(duration);
@@ -1545,20 +1547,36 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
         ytPlayerRef.current?.playVideo();
       }
 
+      if (direction === 'auto') {
+        if (autoAdvanceInFlightRef.current) return;
+        autoAdvanceInFlightRef.current = true;
+      }
+
       seekLockUntilRef.current = 0;
-      const nextState = await musicPavilionService
-        .performAction(curRoom._id, curRoom.creatorId, 'update_playback', {
-          currentIndex: nextIdx,
-          baseTime: 0,
-          isPlaying: true,
-        })
-        .catch((err) => {
-          toast.error(err instanceof Error ? err.message : '切歌失败');
-          return null;
-        });
-      if (nextState) {
-        applyIncomingState(nextState);
-        emitPlaybackBeacon({ overrideState: nextState, overridePos: 0, force: true });
+      const attemptToken = `${curState.currentIndex}:${curState.playbackUpdatedAt || curState.updatedAt}`;
+      try {
+        const nextState = await musicPavilionService
+          .performAction(curRoom._id, curRoom.creatorId, 'update_playback', {
+            currentIndex: nextIdx,
+            baseTime: 0,
+            isPlaying: true,
+          })
+          .catch((err) => {
+            // 瞬时网络异常时清空去重标记，确保后台恢复或下一周期可重试自动切歌
+            if (direction === 'auto' && lastAutoAdvanceRef.current === attemptToken) {
+              lastAutoAdvanceRef.current = '';
+            }
+            toast.error(err instanceof Error ? err.message : '切歌失败');
+            return null;
+          });
+        if (nextState) {
+          applyIncomingState(nextState);
+          emitPlaybackBeacon({ overrideState: nextState, overridePos: 0, force: true });
+        }
+      } finally {
+        if (direction === 'auto') {
+          autoAdvanceInFlightRef.current = false;
+        }
       }
     },
     [applyIncomingState, emitPlaybackBeacon]
@@ -1872,8 +1890,50 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
   const lastResumeResyncAtRef = useRef(0);
   useEffect(() => {
     if (!roomHasState) return undefined;
+    const checkAuthoritativeEnd = (stateOverride?: MusicPavilionState | null) => {
+      const targetState = stateOverride ?? roomStateRef.current;
+      const curRoom = roomRef.current;
+      if (!curRoom || !targetState || !targetState.isPlaying) return;
+      const uid = myUserKeyRef.current;
+      const amCreator = Boolean(uid && curRoom.creatorId === uid);
+      const amAdmin = getAccountPersonasInRoom(targetState.activePersonas, uid).some((p) =>
+        targetState.admins.includes(p.personaId)
+      );
+      const canCtrl = canPerformRoomAction({
+        isCreator: amCreator,
+        isAdmin: amAdmin,
+        mode: targetState.musicControlMode,
+      });
+      const activeTrack = targetState.queue[targetState.currentIndex];
+      const dur =
+        durationRef.current > 0
+          ? durationRef.current
+          : activeTrack?.durationSeconds && activeTrack.durationSeconds > 0
+            ? activeTrack.durationSeconds
+            : currentTrackDurationRef.current || 0;
+      const authTime = computeCurrentTarget(targetState, Date.now()).targetTime;
+      const token = `${targetState.currentIndex}:${targetState.playbackUpdatedAt || targetState.updatedAt}`;
+      if (
+        shouldAdvancePavilionFromAuthoritativeClock({
+          isPlaying: Boolean(targetState.isPlaying),
+          canControl: canCtrl,
+          inFlight: autoAdvanceInFlightRef.current,
+          smoothedTime: playbackTimeRef.current,
+          authoritativeTime: authTime,
+          duration: dur,
+          currentToken: token,
+          lastAdvanceToken: lastAutoAdvanceRef.current,
+          graceSec: 0.6,
+        })
+      ) {
+        lastAutoAdvanceRef.current = token;
+        void advanceTrackRef.current('auto');
+      }
+    };
+
     const handleResume = () => {
       if (document.visibilityState === 'hidden') return;
+      checkAuthoritativeEnd();
       syncPlayerToAuthoritativeTime(true);
       if (roomStateRef.current?.isPlaying && audioRef.current && currentIsDirectAudio) {
         void audioRef.current.play().then(() => {
@@ -1907,6 +1967,7 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
             musicPavilionService.seedStateSnapshot(curRoom._id, latest.creatorId, latest.state, true);
             seekLockUntilRef.current = 0;
             applyIncomingState(latest.state, { force: true });
+            checkAuthoritativeEnd(latest.state);
             syncPlayerToAuthoritativeTime(true, {
               overrideState: latest.state,
               enforcePlayState: true,
@@ -1919,17 +1980,20 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       }
     };
     document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
     window.addEventListener('online', handleResume);
     window.addEventListener(APP_RESUME_EVENT, handleResume);
     window.addEventListener('pageshow', handleResume);
     return () => {
       document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
       window.removeEventListener('online', handleResume);
       window.removeEventListener(APP_RESUME_EVENT, handleResume);
       window.removeEventListener('pageshow', handleResume);
     };
   }, [
     applyIncomingState,
+    computeCurrentTarget,
     currentIsDirectAudio,
     navigate,
     notifyRoomClosed,
@@ -2055,15 +2119,18 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
       // 后台/无原生 ended 事件（如 B站 iframe 或被浏览器节流的标签页）自动切歌兜底
       if (cur) {
         const token = `${cur.currentIndex}:${cur.playbackUpdatedAt || cur.updatedAt}`;
+        const authTime = computeCurrentTarget(cur, now).targetTime;
+        const effectiveAdvanceTime = Math.max(smoothedTime, authTime);
         if (
           shouldTriggerFallbackAutoAdvance({
             isPlaying: isPlayingNow,
-            currentTime: smoothedTime,
+            currentTime: effectiveAdvanceTime,
             duration: rawDur,
             currentToken: token,
             lastAdvanceToken: lastAutoAdvanceRef.current,
             graceSec: 0.6,
-          })
+          }) &&
+          !autoAdvanceInFlightRef.current
         ) {
           lastAutoAdvanceRef.current = token;
           void advanceTrackRef.current('auto');
@@ -2438,7 +2505,14 @@ export const MusicPavilionPlaybackProvider: React.FC<{ children: React.ReactNode
               e.currentTarget.pause();
             }
           }}
-          onEnded={() => void advanceTrack('auto')}
+          onEnded={() => {
+            const cur = roomStateRef.current;
+            const token = `${cur?.currentIndex}:${cur?.playbackUpdatedAt || cur?.updatedAt}`;
+            if (lastAutoAdvanceRef.current !== token && !autoAdvanceInFlightRef.current) {
+              lastAutoAdvanceRef.current = token;
+              void advanceTrack('auto');
+            }
+          }}
           onLoadedMetadata={() => {
             setPlaybackErrorEntry(null);
             if (audioRef.current?.duration && Number.isFinite(audioRef.current.duration)) {

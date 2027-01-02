@@ -26,6 +26,7 @@ import {
   Minimize2,
   Music2,
   Pause,
+  PictureInPicture2,
   Play,
   Plus,
   RefreshCw,
@@ -59,6 +60,7 @@ import {
   useMusicPavilionClock,
   useMusicPavilionPlayback,
 } from '../../contexts/MusicPavilionPlaybackContext';
+import { useLyricsPip } from '../../contexts/lyricsPipContextShared';
 import AvatarFrame from '../../components/common/AvatarFrame';
 import SmartBackButton from '../../components/common/SmartBackButton';
 import RoomPersonaSwitcherModal from '../../components/common/RoomPersonaSwitcherModal';
@@ -406,6 +408,7 @@ export const MusicPavilionDetail: React.FC = () => {
   const { roomId } = useParams<{ roomId: string }>();
   const { userInfo, currentPersona, personas: allMyPersonas } = useAppData();
   const { minimizeActiveRoom } = useActiveRoom();
+  const { canUseLyricsPip, isLyricsPipOpen, toggleLyricsPip } = useLyricsPip();
   const {
     room,
     roomState,
@@ -1353,6 +1356,23 @@ export const MusicPavilionDetail: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1.5 min-w-0">
+              {currentTrack && canUseLyricsPip && (
+                <button
+                  type="button"
+                  onClick={() => void toggleLyricsPip()}
+                  aria-pressed={isLyricsPipOpen}
+                  className={`min-h-[36px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap transition ${
+                    isLyricsPipOpen
+                      ? 'bg-sky-500 text-white shadow-sm'
+                      : 'bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-600 dark:text-sky-400'
+                  }`}
+                  title={isLyricsPipOpen ? '关闭画中画歌词小窗' : '画中画歌词 / 挂起小窗'}
+                  aria-label={isLyricsPipOpen ? '关闭画中画歌词小窗' : '画中画歌词 / 挂起小窗'}
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">{isLyricsPipOpen ? '关闭小窗' : '画中画歌词'}</span>
+                </button>
+              )}
               {currentTrack && (
                 <button
                   type="button"

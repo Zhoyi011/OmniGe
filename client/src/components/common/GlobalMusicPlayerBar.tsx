@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { isCapacitorNative } from '../../lib/supabase';
 import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
+import { useLyricsPip } from '../../contexts/lyricsPipContextShared';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { openLink } from '../../utils/openLink';
 import { getOriginBackLabel } from '../../utils/voiceRoomHelpers';
@@ -171,6 +172,7 @@ export const GlobalMusicPlayerBar: React.FC = () => {
 
   const suppressClickUntilRef = useRef<number>(0);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const { canUseLyricsPip, isLyricsPipOpen, toggleLyricsPip } = useLyricsPip();
 
   const {
     currentTrack,
@@ -867,7 +869,22 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   <span>{isVideoOpen ? '收起视频' : '画面'}</span>
                 </button>
               )}
-              {pipSupported && (
+              {canUseLyricsPip && (
+                <button
+                  type="button"
+                  onClick={() => void toggleLyricsPip()}
+                  className={`min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg transition cursor-pointer ${
+                    isLyricsPipOpen
+                      ? 'bg-sky-500 text-white'
+                      : 'text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title={isLyricsPipOpen ? '关闭画中画歌词小窗' : '画中画歌词 / 挂起小窗'}
+                  aria-label={isLyricsPipOpen ? '关闭画中画歌词小窗' : '画中画歌词 / 挂起小窗'}
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {pipSupported && !canUseLyricsPip && (
                 <button
                   type="button"
                   onClick={() => void enterPipMode()}
@@ -1669,7 +1686,24 @@ export const GlobalMusicPlayerBar: React.FC = () => {
                   </button>
                 )}
 
-                {pipSupported && (
+                {canUseLyricsPip && (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    onClick={() => void toggleLyricsPip()}
+                    className={`min-w-[36px] min-h-[40px] flex items-center justify-center rounded-xl transition cursor-pointer ${
+                      isLyricsPipOpen
+                        ? 'bg-sky-500 text-white'
+                        : 'text-slate-500 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title={isLyricsPipOpen ? '关闭画中画歌词小窗' : '画中画歌词 / 挂起小窗'}
+                    aria-label={isLyricsPipOpen ? '关闭画中画歌词小窗' : '画中画歌词 / 挂起小窗'}
+                  >
+                    <PictureInPicture2 className="w-4 h-4" />
+                  </button>
+                )}
+
+                {pipSupported && !canUseLyricsPip && (
                   <button
                     type="button"
                     data-no-drag="true"

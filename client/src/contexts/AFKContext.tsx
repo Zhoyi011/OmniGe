@@ -123,6 +123,7 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
     if (isAFKRef.current) return;
 
+    isAFKRef.current = true;
     setIsAFK(true);
     afkStartTimeRef.current = Date.now();
     
@@ -155,6 +156,7 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
     }
     if (isAFKRef.current) return;
 
+    isAFKRef.current = true;
     setIsAFK(true);
     afkStartTimeRef.current = Date.now();
     
@@ -176,6 +178,7 @@ export const AFKProvider: React.FC<AFKProviderProps> = ({ children, timeoutMs = 
   const exitAFK = useCallback(() => {
     if (!isAFKRef.current) return;
 
+    isAFKRef.current = false;
     setIsAFK(false);
     afkStartTimeRef.current = null;
     setAfkDuration(0);

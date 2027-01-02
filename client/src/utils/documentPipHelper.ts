@@ -215,6 +215,7 @@ export async function openDocumentPipWindow(options?: {
   width?: number;
   height?: number;
   title?: string | null;
+  rawTitle?: string | null;
 }): Promise<Window> {
   const support = detectDocumentPictureInPictureSupport();
   const api = getDocumentPipApi();
@@ -225,7 +226,8 @@ export async function openDocumentPipWindow(options?: {
   const size = resolvePipWindowOptions(options);
   const pipWindow = await api.requestWindow(size);
 
-  pipWindow.document.title = formatPipWindowTitle(options?.title);
+  const explicitTitle = typeof options?.rawTitle === 'string' ? options.rawTitle.trim() : '';
+  pipWindow.document.title = explicitTitle || formatPipWindowTitle(options?.title);
   syncDocumentRootTheme(document, pipWindow.document);
   copyStylesToPipWindow(document, pipWindow.document);
 

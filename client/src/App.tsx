@@ -21,6 +21,7 @@ import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerConte
 import { ActiveRoomProvider, useActiveRoom } from './contexts/ActiveRoomContext';
 import { MiniChatDockProvider } from './contexts/MiniChatDockContext';
 import { MusicPavilionPlaybackProvider } from './contexts/MusicPavilionPlaybackContext';
+import { LyricsPipProvider } from './components/common/LyricsDocumentPipHost';
 import { PermissionProvider, usePermissionContext } from './contexts/PermissionContext';
 import { MaintenanceProvider, useMaintenance } from './contexts/MaintenanceContext';
 import { CosmeticsProvider } from './contexts/CosmeticsContext';
@@ -380,7 +381,7 @@ function AppContent() {
         position="top-center"
         reverseOrder={false}
         gutter={8}
-        containerStyle={{ zIndex: 99999 }}
+        containerStyle={{ zIndex: 13000 }}
         toastOptions={{
           duration: 3500,
         }}
@@ -446,11 +447,13 @@ function App() {
                               <ActiveRoomProvider>
                                 <MiniChatDockProvider>
                                   <MusicPavilionPlaybackProvider>
-                                    <PermissionProvider>
-                                      <CosmeticsProvider>
-                                        <AppContent />
-                                      </CosmeticsProvider>
-                                    </PermissionProvider>
+                                    <LyricsPipProvider>
+                                      <PermissionProvider>
+                                        <CosmeticsProvider>
+                                          <AppContent />
+                                        </CosmeticsProvider>
+                                      </PermissionProvider>
+                                    </LyricsPipProvider>
                                   </MusicPavilionPlaybackProvider>
                                 </MiniChatDockProvider>
                               </ActiveRoomProvider>

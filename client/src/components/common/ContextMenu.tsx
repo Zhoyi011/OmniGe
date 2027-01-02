@@ -135,7 +135,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             position: 'fixed',
             left: adjustedPosition.x,
             top: adjustedPosition.y,
-            zIndex: 99999,
+            zIndex: 13050,
           }}
           className={`
             min-w-[160px] rounded-xl shadow-2xl overflow-hidden

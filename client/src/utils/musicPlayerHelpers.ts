@@ -383,3 +383,52 @@ export function sortMusicSearchItemsByLyrics<
   return [...sortedWithLyrics, ...sortedWithoutLyrics];
 }
 
+/**
+ * 基于锚点时间戳投射当前权威播放进度，用于标签页后台节流或失焦恢复时补偿计时滞后。
+ */
+export function projectAuthoritativePlaybackTime(params: {
+  baseTime: number;
+  anchorAtMs: number;
+  nowMs: number;
+  isPlaying: boolean;
+  duration?: number;
+}): number {
+  const safeBase = Number.isFinite(params.baseTime) ? Math.max(0, params.baseTime) : 0;
+  const maxDur =
+    typeof params.duration === 'number' && Number.isFinite(params.duration) && params.duration > 0
+      ? params.duration
+      : 0;
+  if (!params.isPlaying || !Number.isFinite(params.anchorAtMs) || params.anchorAtMs <= 0) {
+    return maxDur > 0 ? Math.min(maxDur, safeBase) : safeBase;
+  }
+  const elapsedSec = Math.max(0, (params.nowMs - params.anchorAtMs) / 1000);
+  const projected = safeBase + elapsedSec;
+  return maxDur > 0 ? Math.min(maxDur, projected) : projected;
+}
+
+/**
+ * 判断全局播放器/语音房共享音乐在后台或切回前台时是否应当自动切到下一首：
+ * - 严格区分「自然播完」与「主动暂停」（explicitUserPause === true 时绝不自动切歌）
+ * - 队列少于 2 首或已在当前 token 触发过切歌时返回 false，避免重复跳歌
+ */
+export function shouldAutoAdvanceGlobalTrack(params: {
+  queueLength: number;
+  isPlaying: boolean;
+  explicitUserPause: boolean;
+  isSwitchingTrack: boolean;
+  currentTime: number;
+  duration: number;
+  advanceToken: string;
+  lastAdvanceToken: string;
+  graceSec?: number;
+}): boolean {
+  if (params.queueLength <= 1) return false;
+  if (!params.isPlaying || params.explicitUserPause || params.isSwitchingTrack) return false;
+  if (!Number.isFinite(params.duration) || params.duration <= 5) return false;
+  if (!Number.isFinite(params.currentTime) || params.currentTime <= 0) return false;
+  if (!params.advanceToken || params.advanceToken === params.lastAdvanceToken) return false;
+  const grace = Math.max(0.1, params.graceSec ?? 0.6);
+  return params.currentTime >= params.duration - grace;
+}
+
+

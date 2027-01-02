@@ -56,6 +56,7 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('星海语音房') && full.includes('乐音阁'));
   assert.ok(full.includes('导入歌单（YouTube / Spotify / Apple Music）') && full.includes('优先匹配官方 MV'));
   assert.ok(full.includes('手动查找歌词') && full.includes('0–12 秒'));
+  assert.ok(full.includes('画中画歌词') && full.includes('Document Picture-in-Picture') && full.includes('区分自然播完与主动暂停'));
   assert.ok(full.includes('搜歌并分享音乐卡片到公屏'));
   assert.ok(full.includes('立即播放') && full.includes('加入待播'));
   assert.ok(full.includes('自动吸附左右安全边缘') && full.includes('退出并解散房间'));
@@ -74,6 +75,8 @@ test('knowledge base uses exact persona creation path and covers all major OmniG
   assert.ok(full.includes('简繁转换') && full.includes('无需 API 密钥'));
   assert.ok(full.includes('BYOK'));
   assert.ok(full.includes('1234'));
+  assert.ok(full.includes('未开启密码时按 ESC') && full.includes('纯只读毛玻璃音乐展示界面') && full.includes('不触发新检索'));
+  assert.ok(full.includes('默认仅显示自适应背景亮度的半透明毛玻璃锁头按钮') && full.includes('左右各半（50%/50%）对称垂直居中'));
   assert.ok(full.includes('快捷回复') && full.includes('气泡通知'));
   assert.ok(full.includes('邮箱验证码激活账号') && full.includes('Email not confirmed'));
   assert.ok(full.includes('角色成长与经验') && full.includes('50 + (level - 1) × 25'));

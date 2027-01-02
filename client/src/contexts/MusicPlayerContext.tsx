@@ -41,11 +41,13 @@ import {
   classifyPlayRejection,
   describeAudioMediaError,
   describeYouTubeErrorCode,
+  projectAuthoritativePlaybackTime,
   resolveAdjacentTrackIndex,
   resolveToggleIntent,
   resolveTrackEmbedConfig,
   resolveYouTubeRetryStrategy,
   shouldAcceptAudioError,
+  shouldAutoAdvanceGlobalTrack,
   shouldExtendYouTubeAutoplayGrace,
   shouldRunEmbedProgressTimer,
   upsertTrackIntoQueue,
@@ -310,6 +312,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const lastPlayStartedAtRef = useRef<number>(0);
   const lastNativeSyncedSigRef = useRef<string>('');
   const hasPromptedMediaNotifPermRef = useRef<boolean>(false);
+  const playbackAnchorRef = useRef<{ trackKey: string; baseTime: number; anchorAtMs: number }>({
+    trackKey: '',
+    baseTime: 0,
+    anchorAtMs: 0,
+  });
+  const lastAutoAdvanceTokenRef = useRef<string>('');
 
   const syncNativePlaybackDeduped = useCallback(
     (payload: NativeMediaPlaybackPayload, force = false) => {
@@ -1039,6 +1047,11 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         });
         currentTimeRef.current = smoothed;
         setCurrentTime(smoothed);
+        playbackAnchorRef.current = {
+          trackKey: activeTrackKeyRef.current || '',
+          baseTime: smoothed,
+          anchorAtMs: Date.now(),
+        };
         if (
           playingNow &&
           !isMutedRef.current &&
@@ -1166,7 +1179,29 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
               youtubePlayConfirmTimerRef.current = null;
             }
           } else if (stateVal === 0) {
-            explicitPauseRequestedRef.current = true;
+            if (typeof durVal === 'number' && Number.isFinite(durVal) && durVal > 0) {
+              durationRef.current = durVal;
+              setDuration(durVal);
+            }
+            const token = `${activeTrackKeyRef.current || ''}:${playRequestSeqRef.current}`;
+            if (lastAutoAdvanceTokenRef.current !== token && !isSwitchingTrackRef.current) {
+              lastAutoAdvanceTokenRef.current = token;
+              if (durationRef.current > 0) {
+                currentTimeRef.current = durationRef.current;
+                setCurrentTime(durationRef.current);
+              }
+              setIsBuffering(false);
+              if (trackQueueRef.current.length > 1) {
+                explicitPauseRequestedRef.current = false;
+                window.setTimeout(() => {
+                  mediaControlRef.current.playNext();
+                }, 0);
+              } else {
+                explicitPauseRequestedRef.current = true;
+                setIsPlaying(false);
+              }
+            }
+            return;
           } else if (
             stateVal === 2 &&
             (!isCapacitorNative() || Date.now() - lastBackgroundTransitionAtRef.current >= 2500)
@@ -1176,7 +1211,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           reportTimeAndDuration(
             timeVal,
             durVal,
-            stateVal === 1 ? true : stateVal === 2 || stateVal === 0 ? false : undefined
+            stateVal === 1 ? true : stateVal === 2 ? false : undefined
           );
           return;
         }
@@ -1195,14 +1230,18 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
               youtubePlayConfirmTimerRef.current = null;
             }
             lastRemoteTickAtRef.current = Date.now();
+            playbackAnchorRef.current = {
+              trackKey: activeTrackKeyRef.current || '',
+              baseTime: currentTimeRef.current,
+              anchorAtMs: Date.now(),
+            };
             hasConfirmedRemotePlayRef.current = true;
             setHasConfirmedRemotePlay(true);
             setIsPlaying(true);
             setIsBuffering(false);
             setPlaybackError(null);
-          } else if (state === 2 || state === 0) {
+          } else if (state === 2) {
             if (
-              state === 0 ||
               !isCapacitorNative() ||
               Date.now() - lastBackgroundTransitionAtRef.current >= 2500
             ) {
@@ -1210,12 +1249,23 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             }
             setIsPlaying(false);
             setIsBuffering(false);
-            if (state === 0) {
-              if (duration > 0) setCurrentTime(duration);
+          } else if (state === 0) {
+            const token = `${activeTrackKeyRef.current || ''}:${playRequestSeqRef.current}`;
+            if (lastAutoAdvanceTokenRef.current !== token && !isSwitchingTrackRef.current) {
+              lastAutoAdvanceTokenRef.current = token;
+              if (durationRef.current > 0) {
+                currentTimeRef.current = durationRef.current;
+                setCurrentTime(durationRef.current);
+              }
+              setIsBuffering(false);
               if (trackQueueRef.current.length > 1) {
-                setTimeout(() => {
+                explicitPauseRequestedRef.current = false;
+                window.setTimeout(() => {
                   mediaControlRef.current.playNext();
                 }, 0);
+              } else {
+                explicitPauseRequestedRef.current = true;
+                setIsPlaying(false);
               }
             }
           } else if (state === 3) {
@@ -1237,7 +1287,7 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [currentTrack, duration, postYouTubeCommand, reportPlaybackError, reportTimeAndDuration]);
+  }, [currentTrack, postYouTubeCommand, reportPlaybackError, reportTimeAndDuration]);
 
   const setPlaybackPlaying = useCallback(
     (nextPlaying: boolean) => {
@@ -1255,6 +1305,14 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       explicitPauseRequestedRef.current = !nextPlaying;
+      playbackAnchorRef.current = {
+        trackKey: activeTrackKeyRef.current || '',
+        baseTime: currentTimeRef.current,
+        anchorAtMs: Date.now(),
+      };
+      if (nextPlaying && lastAutoAdvanceTokenRef.current) {
+        lastAutoAdvanceTokenRef.current = '';
+      }
 
       if (cfg.kind === 'audio') {
         if (isUsingNativeAudioRef.current) {
@@ -1403,7 +1461,16 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const cfg = embedConfigRef.current;
       if (!track || !cfg) return;
       const clamped = Math.max(0, duration > 0 ? Math.min(seconds, duration) : seconds);
+      currentTimeRef.current = clamped;
       setCurrentTime(clamped);
+      playbackAnchorRef.current = {
+        trackKey: activeTrackKeyRef.current || '',
+        baseTime: clamped,
+        anchorAtMs: Date.now(),
+      };
+      if (duration > 0 && clamped < duration - 2) {
+        lastAutoAdvanceTokenRef.current = '';
+      }
 
       if (cfg.kind === 'audio') {
         if (isUsingNativeAudioRef.current) {
@@ -1835,18 +1902,27 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         case 'seekforward':
           mediaControlRef.current.seekTo(currentTimeRef.current + 10);
           break;
-        case 'ended':
-          setIsPlaying(false);
-          setIsBuffering(false);
-          if (durationRef.current > 0) {
-            setCurrentTime(durationRef.current);
-          }
-          if (trackQueueRef.current.length > 1) {
-            setTimeout(() => {
-              mediaControlRef.current.playNext();
-            }, 0);
+        case 'ended': {
+          const token = `${activeTrackKeyRef.current || ''}:${playRequestSeqRef.current}`;
+          if (lastAutoAdvanceTokenRef.current !== token && !isSwitchingTrackRef.current) {
+            lastAutoAdvanceTokenRef.current = token;
+            setIsBuffering(false);
+            if (durationRef.current > 0) {
+              currentTimeRef.current = durationRef.current;
+              setCurrentTime(durationRef.current);
+            }
+            if (trackQueueRef.current.length > 1) {
+              explicitPauseRequestedRef.current = false;
+              window.setTimeout(() => {
+                mediaControlRef.current.playNext();
+              }, 0);
+            } else {
+              explicitPauseRequestedRef.current = true;
+              setIsPlaying(false);
+            }
           }
           break;
+        }
         default:
           break;
       }
@@ -1965,6 +2041,107 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [syncNativePlaybackDeduped]);
 
+  // 桌面/Web 后台节流兜底：基于权威时间轴锚点判定曲目是否自然播完并自动推进下一首（不与主动暂停混淆）
+  useEffect(() => {
+    if (typeof window === 'undefined' || !currentTrack) return undefined;
+
+    const checkBackgroundAutoAdvance = (syncTimeIfVisible: boolean) => {
+      const track = currentTrackRef.current;
+      if (!track || isSwitchingTrackRef.current) return;
+      const token = `${activeTrackKeyRef.current || ''}:${playRequestSeqRef.current}`;
+      const durNow =
+        embedConfigRef.current?.kind === 'audio' &&
+        audioRef.current &&
+        Number.isFinite(audioRef.current.duration) &&
+        audioRef.current.duration > 0
+          ? audioRef.current.duration
+          : durationRef.current;
+
+      // 优先捕捉直链 audio 已自然结束但因后台节流未及时切歌的情况
+      if (
+        embedConfigRef.current?.kind === 'audio' &&
+        !isUsingNativeAudioRef.current &&
+        audioRef.current?.ended &&
+        !explicitPauseRequestedRef.current &&
+        trackQueueRef.current.length > 1 &&
+        lastAutoAdvanceTokenRef.current !== token
+      ) {
+        lastAutoAdvanceTokenRef.current = token;
+        if (durNow > 0) {
+          currentTimeRef.current = durNow;
+          setCurrentTime(durNow);
+        }
+        setIsBuffering(false);
+        window.setTimeout(() => {
+          mediaControlRef.current.playNext();
+        }, 0);
+        return;
+      }
+
+      if (!isPlayingRef.current || explicitPauseRequestedRef.current) return;
+      const anchor = playbackAnchorRef.current;
+      if (!anchor.anchorAtMs || anchor.trackKey !== activeTrackKeyRef.current) return;
+
+      const projected = projectAuthoritativePlaybackTime({
+        baseTime: anchor.baseTime,
+        anchorAtMs: anchor.anchorAtMs,
+        nowMs: Date.now(),
+        isPlaying: true,
+        duration: durNow,
+      });
+
+      if (
+        shouldAutoAdvanceGlobalTrack({
+          queueLength: trackQueueRef.current.length,
+          isPlaying: isPlayingRef.current,
+          explicitUserPause: explicitPauseRequestedRef.current,
+          isSwitchingTrack: isSwitchingTrackRef.current,
+          currentTime: projected,
+          duration: durNow,
+          advanceToken: token,
+          lastAdvanceToken: lastAutoAdvanceTokenRef.current,
+          graceSec: 0.6,
+        })
+      ) {
+        lastAutoAdvanceTokenRef.current = token;
+        if (durNow > 0) {
+          currentTimeRef.current = durNow;
+          setCurrentTime(durNow);
+        }
+        setIsBuffering(false);
+        window.setTimeout(() => {
+          mediaControlRef.current.playNext();
+        }, 0);
+        return;
+      }
+
+      if (syncTimeIfVisible && projected > currentTimeRef.current + 0.6) {
+        currentTimeRef.current = projected;
+        setCurrentTime(projected);
+      }
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      checkBackgroundAutoAdvance(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    window.addEventListener('pageshow', onVisibilityOrFocus);
+
+    const fallbackInterval = window.setInterval(() => {
+      checkBackgroundAutoAdvance(false);
+    }, 1000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      window.removeEventListener('pageshow', onVisibilityOrFocus);
+      window.clearInterval(fallbackInterval);
+    };
+  }, [currentTrack]);
+
   // Wall-clock interpolation fallback only for confirmed active iframe embeds (never stalls 0:00->0:03 when unconfirmed/buffering)
   useEffect(() => {
     if (!isPlaying || !currentTrack) return;
@@ -1988,8 +2165,10 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setCurrentTime((prev) => {
         const next = prev + 0.25;
         if (duration > 0 && next >= duration) {
+          currentTimeRef.current = duration;
           return duration;
         }
+        currentTimeRef.current = next;
         return next;
       });
     }, 250);
@@ -2038,6 +2217,12 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
       wasNativeSessionPlayingRef.current = false;
       clearEmbedTimers();
       activeTrackKeyRef.current = nextKey;
+      lastAutoAdvanceTokenRef.current = '';
+      playbackAnchorRef.current = {
+        trackKey: nextKey,
+        baseTime: 0,
+        anchorAtMs: Date.now(),
+      };
       lastRemoteTickAtRef.current = 0;
       hasConfirmedRemotePlayRef.current = false;
       ytHandshakeReadyRef.current = false;
@@ -2059,7 +2244,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           : parseDurationString(track.duration);
 
       setCurrentTrack(track);
+      currentTimeRef.current = 0;
       setCurrentTime(0);
+      durationRef.current = initialDuration;
       setDuration(initialDuration);
       setIsVideoOpen(false);
       setMinimized(false);
@@ -2445,12 +2632,22 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         onPlaying={() => {
           if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
           clearAudioStallTimer();
+          playbackAnchorRef.current = {
+            trackKey: activeTrackKeyRef.current || '',
+            baseTime: audioRef.current?.currentTime || currentTimeRef.current,
+            anchorAtMs: Date.now(),
+          };
           setIsPlaying(true);
           setIsBuffering(false);
           setPlaybackError(null);
         }}
         onPlay={() => {
           if (isSwitchingTrackRef.current || embedConfigRef.current?.kind !== 'audio') return;
+          playbackAnchorRef.current = {
+            trackKey: activeTrackKeyRef.current || '',
+            baseTime: audioRef.current?.currentTime || currentTimeRef.current,
+            anchorAtMs: Date.now(),
+          };
           setIsPlaying(true);
           setPlaybackError(null);
         }}
@@ -2479,13 +2676,21 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const el = e.currentTarget;
           const finalDur =
             Number.isFinite(el.duration) && el.duration > 0 ? el.duration : durationRef.current;
+          currentTimeRef.current = finalDur;
           setCurrentTime(finalDur);
-          setIsPlaying(false);
           setIsBuffering(false);
-          if (trackQueueRef.current.length > 1) {
-            setTimeout(() => {
-              mediaControlRef.current.playNext();
-            }, 0);
+          const token = `${activeTrackKeyRef.current || ''}:${playRequestSeqRef.current}`;
+          if (lastAutoAdvanceTokenRef.current !== token) {
+            lastAutoAdvanceTokenRef.current = token;
+            if (trackQueueRef.current.length > 1) {
+              explicitPauseRequestedRef.current = false;
+              window.setTimeout(() => {
+                mediaControlRef.current.playNext();
+              }, 0);
+            } else {
+              explicitPauseRequestedRef.current = true;
+              setIsPlaying(false);
+            }
           }
         }}
         onError={(e) => {

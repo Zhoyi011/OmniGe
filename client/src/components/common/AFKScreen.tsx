@@ -1,10 +1,26 @@
 // client/src/components/common/AFKScreen.tsx
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Variants } from 'framer-motion';
 import { useAFK } from '../../contexts/afkContextShared';
+import { useMusicPlayer } from '../../contexts/MusicPlayerContext';
+import {
+  useMusicPavilionClock,
+  useMusicPavilionPlayback,
+} from '../../contexts/MusicPavilionPlaybackContext';
+import { Pause, Play, Repeat, ShieldCheck, SkipForward } from 'lucide-react';
 import { useResponsive } from '../../hooks/useResponsive';
+import { useI18n } from '../../i18n/i18nContextShared';
+import {
+  AFK_LAYER_Z_INDEX,
+  getAfkGlassSurfaceTokens,
+  resolveAfkEscapeAction,
+  resolveAfkPlayingTrack,
+} from '../../utils/afkHelpers';
 import { DraggableAFKStatus } from './DraggableAFKStatus';
+import { AFKMusicShowcase } from './AFKMusicShowcase';
+import { AfkGlassLockButton } from './AfkGlassLockButton';
 
 interface AFKScreenProps {
   children: React.ReactNode;
@@ -14,12 +30,6 @@ interface AFKScreenProps {
 // 1x1 透明占位海报，彻底阻止 Android WebView 在首帧解码前或退出清理时绘制系统默认巨大播放三角图标
 const TRANSPARENT_VIDEO_POSTER =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-
-// z-index 常量
-const Z_INDEX = {
-  WALLPAPER: 9000,
-  AFK_UI: 9010,
-};
 
 // Cloudinary 视频直链基址（不使用 q_auto,f_auto 动态变换参数，避免触发视频变换额度消耗）
 const CLOUDINARY_BASE = 'https://res.cloudinary.com/dz8luzlsg/video/upload';
@@ -85,14 +95,6 @@ const overlayVariants: Variants = {
   visible: { opacity: 1, transition: { duration: 0.5 } }
 };
 
-const pulseRingVariants: Variants = {
-  animate: {
-    scale: [1, 1.2, 1],
-    opacity: [0.6, 0.2, 0.6],
-    transition: { duration: 2, repeat: Infinity, ease: "easeInOut" }
-  }
-};
-
 const iosPlayButtonVariants: Variants = {
   hidden: { opacity: 0, y: 20 },
   visible: { opacity: 1, y: 0, transition: { delay: 0.2, duration: 0.3 } },
@@ -111,7 +113,11 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     showIOSPlayButton,
     requestIOSPlayback,
   } = useAFK();
+  const { t } = useI18n();
   const { isMobile, isTablet } = useResponsive();
+  const musicPlayer = useMusicPlayer();
+  const pavilionPlayback = useMusicPavilionPlayback();
+  const pavilionClock = useMusicPavilionClock();
   const [password, setPassword] = useState('');
   const [error, setError] = useState(false);
   const [showUI, setShowUI] = useState(false);
@@ -126,10 +132,41 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
   
   const isVideoPausedRef = useRef(false);
   const isInitializedRef = useRef(false);
+  const lockRotateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   const wallpapers = (isMobile && !isTablet) ? MOBILE_WALLPAPERS : DESKTOP_WALLPAPERS;
   const totalCount = wallpapers.length;
   const shouldRenderAFK = Boolean(enabled && isReady && afkEligible && !pipSuppressed && isAFK && totalCount > 0);
+
+  const activeMusicTrack = useMemo(() => {
+    if (!shouldRenderAFK) return null;
+    return resolveAfkPlayingTrack({
+      pavilionTrack: pavilionPlayback.currentTrack,
+      pavilionIsPlaying: Boolean(pavilionPlayback.roomState?.isPlaying),
+      pavilionCurrentTime: pavilionClock.playbackTime,
+      pavilionDuration: pavilionClock.duration,
+      playerTrack: musicPlayer.currentTrack,
+      playerIsPlaying: musicPlayer.isPlaying,
+      playerCurrentTime: musicPlayer.currentTime,
+      playerDuration: musicPlayer.duration,
+      playerLyrics: musicPlayer.lyricsState,
+    });
+  }, [
+    shouldRenderAFK,
+    pavilionPlayback.currentTrack,
+    pavilionPlayback.roomState?.isPlaying,
+    pavilionClock.playbackTime,
+    pavilionClock.duration,
+    musicPlayer.currentTrack,
+    musicPlayer.isPlaying,
+    musicPlayer.currentTime,
+    musicPlayer.duration,
+    musicPlayer.lyricsState,
+  ]);
+  const hasActiveMusic = Boolean(activeMusicTrack);
+  const shouldLoadWallpapers = shouldRenderAFK && !hasActiveMusic;
+  const wallpaperGlassTokens = useMemo(() => getAfkGlassSurfaceTokens('dark'), []);
   
   const [currentIndex, setCurrentIndex] = useState(0);
   const [nextIndex, setNextIndex] = useState(1);
@@ -260,6 +297,16 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     }
   }
 
+  // 进入隐私保护模式时锁定页面背景滚动，退出或卸载时严格恢复，绝不遗留滚动锁
+  useEffect(() => {
+    if (!shouldRenderAFK || typeof document === 'undefined') return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [shouldRenderAFK]);
+
   useEffect(() => {
     if (!shouldRenderAFK) {
       retryCountRef.current = 0;
@@ -379,12 +426,21 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);
     if (healthCheckRef.current) clearInterval(healthCheckRef.current);
     if (mainLoopTimerRef.current) clearInterval(mainLoopTimerRef.current);
+    if (lockRotateTimerRef.current) clearTimeout(lockRotateTimerRef.current);
+    if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
+    transitionTimerRef.current = null;
+    forceTransitionTimerRef.current = null;
+    progressCheckRef.current = null;
+    healthCheckRef.current = null;
+    mainLoopTimerRef.current = null;
+    lockRotateTimerRef.current = null;
+    errorResetTimerRef.current = null;
   }, []);
 
   const forceSwitchVideo = useCallback(() => {
-    if (isTransitioning || !shouldRenderAFK || isRepeating || isVideoPaused) return;
+    if (isTransitioning || !shouldLoadWallpapers || isRepeating || isVideoPaused) return;
     performSmoothTransitionRef.current();
-  }, [isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
+  }, [isTransitioning, shouldLoadWallpapers, isRepeating, isVideoPaused]);
 
   const startMainLoop = useCallback(() => {
     if (mainLoopTimerRef.current) clearInterval(mainLoopTimerRef.current);
@@ -445,11 +501,11 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       if (nextVideoUrl && !isRepeating) loadVideoToLayer(backupLayer, nextVideoUrl);
       setIsTransitioning(false);
       const currentVideo = getVideoByLayer(activeLayerRef.current);
-      if (currentVideo && !currentVideo.paused && shouldRenderAFK && !isVideoPaused) {
+      if (currentVideo && !currentVideo.paused && shouldLoadWallpapers && !isVideoPaused) {
         videoStartTimeRef.current = Date.now();
       }
     }, 500);
-  }, [nextIndex, totalCount, wallpapers, getVideoByLayer, loadVideoToLayer, isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused]);
+  }, [nextIndex, totalCount, wallpapers, getVideoByLayer, loadVideoToLayer, isTransitioning, shouldLoadWallpapers, isRepeating, isVideoPaused]);
 
   useEffect(() => {
     forcePlayVideoRef.current = forcePlayVideo;
@@ -460,7 +516,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);
     if (forceTransitionTimerRef.current) clearTimeout(forceTransitionTimerRef.current);
     forceTransitionTimerRef.current = setTimeout(() => {
-      if (!isTransitioning && shouldRenderAFK && !isRepeating && !isVideoPaused) {
+      if (!isTransitioning && shouldLoadWallpapers && !isRepeating && !isVideoPaused) {
         performSmoothTransition();
       }
     }, 35000);
@@ -475,7 +531,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
       if (remaining <= 3 && remaining > 0 && !isTransitioning && !isRepeating) preloadNextVideo();
       if (remaining <= 0.3 && remaining > -0.5 && !isTransitioning && !isRepeating) performSmoothTransition();
     }, 200);
-  }, [getVideoByLayer, isTransitioning, shouldRenderAFK, isRepeating, isVideoPaused, performSmoothTransition, preloadNextVideo]);
+  }, [getVideoByLayer, isTransitioning, shouldLoadWallpapers, isRepeating, isVideoPaused, performSmoothTransition, preloadNextVideo]);
 
   const stopProgressCheck = useCallback(() => {
     if (progressCheckRef.current) clearInterval(progressCheckRef.current);
@@ -486,7 +542,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     if (healthCheckRef.current) clearInterval(healthCheckRef.current);
     healthCheckRef.current = setInterval(() => {
       const currentVideo = getVideoByLayer(activeLayerRef.current);
-      if (!currentVideo || !shouldRenderAFK || isTransitioning || isVideoPaused) return;
+      if (!currentVideo || !shouldLoadWallpapers || isTransitioning || isVideoPaused) return;
       if (!currentVideo.paused && !currentVideo.ended) {
         if (lastCurrentTimeRef.current === currentVideo.currentTime && currentVideo.currentTime > 0) {
           currentVideo.play().catch(() => {});
@@ -496,7 +552,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
         currentVideo.play().catch(() => {});
       }
     }, 5000);
-  }, [getVideoByLayer, shouldRenderAFK, isTransitioning, isVideoPaused]);
+  }, [getVideoByLayer, shouldLoadWallpapers, isTransitioning, isVideoPaused]);
 
   const stopHealthCheck = useCallback(() => {
     if (healthCheckRef.current) clearInterval(healthCheckRef.current);
@@ -537,7 +593,7 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
   }, [getVideoByLayer, isTransitioning, isRepeating, performSmoothTransition, startProgressCheck, startHealthCheck, stopProgressCheck, stopHealthCheck]);
 
   useEffect(() => {
-    if (shouldRenderAFK) {
+    if (shouldLoadWallpapers) {
       if (isInitializedRef.current) return;
       isInitializedRef.current = true;
       
@@ -559,8 +615,10 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     } else {
       isInitializedRef.current = false;
       clearAllTimers();
+      if (videoASrc.current) videoASrc.current.pause();
+      if (videoBSrc.current) videoBSrc.current.pause();
     }
-  }, [shouldRenderAFK, totalCount, wallpapers, loadVideoToLayer, startMainLoop, clearAllTimers]);
+  }, [shouldLoadWallpapers, totalCount, wallpapers, loadVideoToLayer, startMainLoop, clearAllTimers]);
 
   useEffect(() => {
     return () => clearAllTimers();
@@ -593,209 +651,458 @@ export const AFKScreen: React.FC<AFKScreenProps> = ({ children, enabled = true }
     performSmoothTransition();
   }, [isTransitioning, isRepeating, getVideoByLayer, performSmoothTransition]);
 
-  const handleShowUI = useCallback(() => {
-    setShowUI(true);
-    window.dispatchEvent(new CustomEvent('afkUIShown'));
+  const resetLocalUIState = useCallback(() => {
+    setPassword('');
+    setError(false);
+    setShowPasswordField(false);
+    setShowUI(false);
+    setLockIconRotate(false);
+    window.dispatchEvent(new CustomEvent('afkUIHidden'));
   }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (shouldRenderAFK && e.key === 'Escape') {
-        if (showUI && afkPasswordEnabled) {
-          e.preventDefault();
-          setShowUI(false);
-          setShowPasswordField(false);
-          setPassword('');
-          setError(false);
-          setLockIconRotate(false);
-          window.dispatchEvent(new CustomEvent('afkUIHidden'));
-        } else if (!afkPasswordEnabled && !showUI) {
-          unlockAFK('');
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [shouldRenderAFK, showUI, afkPasswordEnabled, unlockAFK]);
+  const handleToggleUI = useCallback(() => {
+    if (showUI) {
+      resetLocalUIState();
+      return;
+    }
+    setPassword('');
+    setError(false);
+    setShowPasswordField(false);
+    setLockIconRotate(false);
+    setShowUI(true);
+    window.dispatchEvent(new CustomEvent('afkUIShown'));
+  }, [resetLocalUIState, showUI]);
 
-  const handleUnlockLocal = () => {
-    if (afkPasswordEnabled) {
-      if (unlockAFK(password)) {
+  // 统一干净退出逻辑：按 ESC 与点击「退出挂机模式」严格复用此入口，彻底清理状态与定时器
+  const performCleanExit = useCallback(() => {
+    clearAllTimers();
+    resetLocalUIState();
+    setIsVideoPaused(false);
+    setIsRepeating(false);
+    setVideoLoadError(false);
+    unlockAFK('');
+  }, [clearAllTimers, resetLocalUIState, unlockAFK]);
+
+  // 捕获阶段监听 Escape，避免被底层弹窗/输入框/组件的 stopPropagation 吞掉，且无论焦点在何处均生效
+  useEffect(() => {
+    if (!shouldRenderAFK) return undefined;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' && e.code !== 'Escape') return;
+      const action = resolveAfkEscapeAction({
+        shouldRenderAFK,
+        afkPasswordEnabled,
+        showUI,
+        showPasswordField,
+        isMusicMode: hasActiveMusic,
+      });
+      if (action === 'ignore') return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (action === 'exit') {
+        performCleanExit();
+      } else if (action === 'hide_password') {
+        setShowPasswordField(false);
         setPassword('');
         setError(false);
-        setShowPasswordField(false);
-        setShowUI(false);
         setLockIconRotate(false);
+      } else if (action === 'hide_ui') {
+        resetLocalUIState();
+      } else if (action === 'show_unlock_ui') {
+        setShowUI(true);
+        setShowPasswordField(true);
+        setPassword('');
+        setError(false);
+        window.dispatchEvent(new CustomEvent('afkUIShown'));
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [
+    shouldRenderAFK,
+    afkPasswordEnabled,
+    showUI,
+    showPasswordField,
+    hasActiveMusic,
+    performCleanExit,
+    resetLocalUIState,
+  ]);
+
+  const handleUnlockLocal = useCallback(() => {
+    if (afkPasswordEnabled) {
+      if (unlockAFK(password)) {
+        clearAllTimers();
+        resetLocalUIState();
+        setIsVideoPaused(false);
+        setIsRepeating(false);
+        setVideoLoadError(false);
       } else {
         setError(true);
         setLockIconRotate(true);
-        setTimeout(() => setLockIconRotate(false), 500);
-        setTimeout(() => setError(false), 2000);
+        if (lockRotateTimerRef.current) clearTimeout(lockRotateTimerRef.current);
+        if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
+        lockRotateTimerRef.current = setTimeout(() => {
+          lockRotateTimerRef.current = null;
+          setLockIconRotate(false);
+        }, 500);
+        errorResetTimerRef.current = setTimeout(() => {
+          errorResetTimerRef.current = null;
+          setError(false);
+        }, 2000);
       }
     } else {
-      unlockAFK('');
-      setShowUI(false);
+      performCleanExit();
     }
-  };
+  }, [afkPasswordEnabled, clearAllTimers, password, performCleanExit, resetLocalUIState, unlockAFK]);
+
+  const afkPortalContent = (
+    <AnimatePresence onExitComplete={releaseVideoResources}>
+      {shouldRenderAFK && (
+        <motion.div
+          key="omnige-afk-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('afk.privacyTitle', '隐私保护模式')}
+          variants={containerVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="fixed inset-0 bg-slate-950 overflow-hidden"
+          style={{ zIndex: AFK_LAYER_Z_INDEX.OVERLAY }}
+        >
+          {activeMusicTrack ? (
+            <AFKMusicShowcase
+              track={activeMusicTrack}
+              currentTime={activeMusicTrack.currentTime}
+              duration={activeMusicTrack.duration}
+              afkDuration={afkDuration}
+              afkPasswordEnabled={afkPasswordEnabled}
+              showUI={showUI}
+              showPasswordField={showPasswordField}
+              password={password}
+              error={error}
+              lockIconRotate={lockIconRotate}
+              onToggleUI={handleToggleUI}
+              onPasswordChange={(val) => {
+                setPassword(val);
+                if (error) setError(false);
+              }}
+              onOpenPasswordField={() => {
+                setShowPasswordField(true);
+                setError(false);
+              }}
+              onClosePasswordField={() => {
+                setShowPasswordField(false);
+                setPassword('');
+                setError(false);
+              }}
+              onExitOrUnlock={handleUnlockLocal}
+              formatDuration={formatDuration}
+            />
+          ) : (
+            <>
+              {/* 视频元素 - 绑定透明 poster 并在首帧就绪前隐藏，避免 Android WebView 闪现巨大默认播放三角 */}
+              <video
+                ref={videoASrc}
+                poster={TRANSPARENT_VIDEO_POSTER}
+                muted
+                playsInline
+                preload="auto"
+                controls={false}
+                disablePictureInPicture
+                disableRemotePlayback
+                loop={false}
+                className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500 pointer-events-none"
+                style={{
+                  opacity: activeLayer === 'A' && layerReady.A ? 1 : 0,
+                  visibility: (activeLayer === 'A' || isTransitioning) && layerReady.A ? 'visible' : 'hidden',
+                }}
+                onLoadedData={() => setLayerReady(prev => (prev.A ? prev : { ...prev, A: true }))}
+                onPlaying={() => setLayerReady(prev => (prev.A ? prev : { ...prev, A: true }))}
+                onError={handleVideoError}
+              />
+              <video
+                ref={videoBSrc}
+                poster={TRANSPARENT_VIDEO_POSTER}
+                muted
+                playsInline
+                preload="auto"
+                controls={false}
+                disablePictureInPicture
+                disableRemotePlayback
+                loop={false}
+                className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500 pointer-events-none"
+                style={{
+                  opacity: activeLayer === 'B' && layerReady.B ? 1 : 0,
+                  visibility: (activeLayer === 'B' || isTransitioning) && layerReady.B ? 'visible' : 'hidden',
+                }}
+                onLoadedData={() => setLayerReady(prev => (prev.B ? prev : { ...prev, B: true }))}
+                onPlaying={() => setLayerReady(prev => (prev.B ? prev : { ...prev, B: true }))}
+                onError={handleVideoError}
+              />
+              {videoLoadError && (
+                <div className="absolute inset-0 bg-gradient-to-br from-gray-900 to-gray-800" />
+              )}
+              {!videoLoadError && (
+                <motion.div variants={overlayVariants} initial="hidden" animate="visible" className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/20 to-black/40" />
+              )}
+              
+              <AnimatePresence>
+                {showUI && (
+                  <motion.div
+                    variants={contentVariants}
+                    initial="hidden"
+                    animate="visible"
+                    exit="exit"
+                    className="relative flex items-center justify-center w-full h-full px-4 pointer-events-none"
+                    style={{ zIndex: AFK_LAYER_Z_INDEX.CONTENT }}
+                  >
+                    <div
+                      className={`w-full max-w-md rounded-3xl p-6 sm:p-8 text-center pointer-events-auto ${wallpaperGlassTokens.panel}`}
+                    >
+                      <div className="mx-auto mb-5 flex justify-center">
+                        <AfkGlassLockButton
+                          expanded={false}
+                          tone="dark"
+                          size="lg"
+                          errorShake={lockIconRotate}
+                          asStaticVisual
+                          ariaLabel={t('afk.privacyTitle', '隐私保护模式')}
+                        />
+                      </div>
+
+                      <motion.h2
+                        variants={titleVariants}
+                        initial="hidden"
+                        animate="visible"
+                        className="inline-flex items-center justify-center gap-2 text-2xl sm:text-3xl font-bold text-white mb-2 drop-shadow-[0_4px_18px_rgba(0,0,0,0.4)]"
+                      >
+                        <ShieldCheck className="w-6 h-6 text-sky-200 shrink-0" />
+                        <span>{t('afk.privacyTitle', '隐私保护模式')}</span>
+                      </motion.h2>
+                      <motion.p
+                        variants={subtitleVariants}
+                        initial="hidden"
+                        animate="visible"
+                        className={`${wallpaperGlassTokens.mutedText} text-sm sm:text-base mb-5`}
+                      >
+                        {t('afk.screenLocked', '您的屏幕已被锁定')}
+                      </motion.p>
+
+                      <motion.div
+                        variants={durationVariants}
+                        initial="hidden"
+                        animate="visible"
+                        className="inline-flex items-baseline gap-2 rounded-2xl bg-white/10 border border-white/15 px-4 py-2.5 mb-5 backdrop-blur-xl"
+                      >
+                        <span className={`text-xs sm:text-sm ${wallpaperGlassTokens.mutedText}`}>
+                          {t('afk.awayPrefix', '已离开')}
+                        </span>
+                        <span className={`text-xl sm:text-2xl font-bold tabular-nums ${wallpaperGlassTokens.accentText}`}>
+                          {formatDuration(afkDuration)}
+                        </span>
+                      </motion.div>
+
+                      {/* 轻量毛玻璃壁纸控制条（仅无歌壁纸态显示） */}
+                      <div className="flex items-center justify-center gap-2 mb-5">
+                        <button
+                          type="button"
+                          onClick={() => handlePauseToggle(!isVideoPaused)}
+                          title={isVideoPaused ? t('afk.playWallpaper', '播放壁纸') : t('afk.pauseWallpaper', '暂停壁纸')}
+                          aria-label={isVideoPaused ? t('afk.playWallpaper', '播放壁纸') : t('afk.pauseWallpaper', '暂停壁纸')}
+                          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl inline-flex items-center justify-center gap-1.5 text-xs font-medium transition cursor-pointer ${wallpaperGlassTokens.chipButton}`}
+                        >
+                          {isVideoPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                          <span className="hidden sm:inline">
+                            {isVideoPaused ? t('afk.playWallpaper', '播放壁纸') : t('afk.pauseWallpaper', '暂停壁纸')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRepeatToggle(!isRepeating)}
+                          title={isRepeating ? t('afk.cancelRepeat', '取消循环') : t('afk.repeatWallpaper', '循环播放')}
+                          aria-label={isRepeating ? t('afk.cancelRepeat', '取消循环') : t('afk.repeatWallpaper', '循环播放')}
+                          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl inline-flex items-center justify-center gap-1.5 text-xs font-medium transition cursor-pointer ${
+                            isRepeating
+                              ? 'bg-sky-400/28 border border-sky-200/45 text-sky-50 backdrop-blur-xl'
+                              : wallpaperGlassTokens.chipButton
+                          }`}
+                        >
+                          <Repeat className="w-4 h-4" />
+                          <span className="hidden sm:inline">
+                            {isRepeating ? t('afk.cancelRepeat', '取消循环') : t('afk.repeatWallpaper', '循环播放')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSkip}
+                          title={t('afk.skipWallpaper', '切换壁纸')}
+                          aria-label={t('afk.skipWallpaper', '切换壁纸')}
+                          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl inline-flex items-center justify-center gap-1.5 text-xs font-medium transition cursor-pointer ${wallpaperGlassTokens.chipButton}`}
+                        >
+                          <SkipForward className="w-4 h-4" />
+                          <span className="hidden sm:inline">{t('afk.skipWallpaper', '切换壁纸')}</span>
+                        </button>
+                      </div>
+
+                      {/* iOS 播放按钮 - 当视频未自动播放时显示 */}
+                      <AnimatePresence>
+                        {showIOSPlayButton && (
+                          <motion.div
+                            variants={iosPlayButtonVariants}
+                            initial="hidden"
+                            animate="visible"
+                            exit="exit"
+                            className="mb-5"
+                          >
+                            <button
+                              type="button"
+                              onClick={requestIOSPlayback}
+                              className={`min-h-[44px] px-5 py-2.5 rounded-2xl text-sm font-medium inline-flex items-center gap-2 mx-auto transition cursor-pointer ${wallpaperGlassTokens.chipButton}`}
+                            >
+                              <Play className="w-4 h-4 fill-current" />
+                              点击播放动态壁纸
+                            </button>
+                            <p className="text-white/45 text-xs mt-2">iOS 设备需要手动点击播放</p>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      <AnimatePresence mode="wait">
+                        {afkPasswordEnabled && showPasswordField && (
+                          <motion.div
+                            key="password-input"
+                            variants={inputVariants}
+                            initial="hidden"
+                            animate="visible"
+                            exit="exit"
+                            className="space-y-2.5 mb-4"
+                          >
+                            <input
+                              type="password"
+                              value={password}
+                              onChange={(e) => {
+                                setPassword(e.target.value);
+                                if (error) setError(false);
+                              }}
+                              onKeyDown={(e) => e.key === 'Enter' && handleUnlockLocal()}
+                              placeholder={t('afk.enterPasswordPlaceholder', '输入解锁密码')}
+                              aria-label={t('afk.enterPasswordPlaceholder', '输入解锁密码')}
+                              autoFocus
+                              className={`w-full min-h-[44px] px-4 py-2.5 border rounded-2xl text-base sm:text-sm focus:outline-none focus:ring-2 transition ${wallpaperGlassTokens.input}`}
+                            />
+                            {error && (
+                              <motion.p
+                                initial={{ opacity: 0, y: -8 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                className="text-rose-300 text-xs"
+                              >
+                                {t('afk.wrongPassword', '密码错误，请重试')}
+                              </motion.p>
+                            )}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      <motion.div
+                        variants={buttonVariants}
+                        initial="hidden"
+                        animate="visible"
+                        whileHover="hover"
+                        whileTap="tap"
+                        className="space-y-3.5"
+                      >
+                        {!showPasswordField ? (
+                          afkPasswordEnabled ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowPasswordField(true)}
+                              className="w-full min-h-[44px] px-6 py-2.5 rounded-2xl bg-sky-500/30 hover:bg-sky-500/42 border border-sky-200/40 text-sm font-semibold text-white transition shadow-lg cursor-pointer"
+                            >
+                              {t('afk.enterPasswordUnlock', '输入密码解锁')}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleUnlockLocal}
+                              className={`w-full min-h-[44px] px-6 py-2.5 rounded-2xl text-sm font-semibold transition shadow-lg cursor-pointer ${wallpaperGlassTokens.chipButton}`}
+                            >
+                              {t('afk.exitMode', '退出挂机模式')}
+                            </button>
+                          )
+                        ) : (
+                          <div className="flex gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPasswordField(false);
+                                setPassword('');
+                                setError(false);
+                              }}
+                              className={`flex-1 min-h-[44px] px-4 py-2.5 rounded-2xl text-sm font-medium transition cursor-pointer ${wallpaperGlassTokens.chipButton}`}
+                            >
+                              {t('common.cancel', '取消')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleUnlockLocal}
+                              className="flex-1 min-h-[44px] px-4 py-2.5 rounded-2xl bg-sky-500/78 hover:bg-sky-500/92 border border-sky-200/40 text-sm font-semibold text-white transition shadow-lg cursor-pointer"
+                            >
+                              {t('afk.unlock', '解锁')}
+                            </button>
+                          </div>
+                        )}
+
+                        <p className={`text-xs ${wallpaperGlassTokens.mutedText}`}>
+                          {afkPasswordEnabled ? (
+                            <>
+                              {t('afk.escPasswordHintPrefix', '按 ')}{' '}
+                              <kbd className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${wallpaperGlassTokens.kbd}`}>
+                                ESC
+                              </kbd>{' '}
+                              {showPasswordField
+                                ? t('afk.escPasswordHintSuffix', '切换解锁框')
+                                : t('afk.escClosePanelSuffix', '关闭面板')}
+                            </>
+                          ) : (
+                            <>
+                              {t('afk.escExitHintPrefix', '按 ')}{' '}
+                              <kbd className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${wallpaperGlassTokens.kbd}`}>
+                                ESC
+                              </kbd>{' '}
+                              {t('afk.escExitHintSuffix', '退出挂机模式')}
+                            </>
+                          )}
+                        </p>
+                      </motion.div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </>
+          )}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
 
   return (
     <>
       {children}
       
-      <DraggableAFKStatus 
-        enabled={enabled && isReady && afkEligible && !pipSuppressed}
+      <DraggableAFKStatus
+        enabled={enabled && isReady && afkEligible && !pipSuppressed && !hasActiveMusic}
+        isExpanded={showUI}
+        tone="dark"
         size="md"
-        onPauseToggle={handlePauseToggle}
-        onRepeatToggle={handleRepeatToggle}
-        onSkip={handleSkip}
-        onShowUI={handleShowUI}
-        isVideoPaused={isVideoPaused}
-        isRepeating={isRepeating}
+        errorShake={lockIconRotate}
+        onToggleUI={handleToggleUI}
       />
       
-      <AnimatePresence onExitComplete={releaseVideoResources}>
-        {shouldRenderAFK && (
-          <motion.div
-            variants={containerVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="fixed inset-0 bg-slate-950"
-            style={{ zIndex: Z_INDEX.WALLPAPER }}
-          >
-            {/* 视频元素 - 绑定透明 poster 并在首帧就绪前隐藏，避免 Android WebView 闪现巨大默认播放三角 */}
-            <video
-              ref={videoASrc}
-              poster={TRANSPARENT_VIDEO_POSTER}
-              muted
-              playsInline
-              preload="auto"
-              controls={false}
-              disablePictureInPicture
-              disableRemotePlayback
-              loop={false}
-              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500 pointer-events-none"
-              style={{
-                opacity: activeLayer === 'A' && layerReady.A ? 1 : 0,
-                visibility: (activeLayer === 'A' || isTransitioning) && layerReady.A ? 'visible' : 'hidden',
-              }}
-              onLoadedData={() => setLayerReady(prev => (prev.A ? prev : { ...prev, A: true }))}
-              onPlaying={() => setLayerReady(prev => (prev.A ? prev : { ...prev, A: true }))}
-              onError={handleVideoError}
-            />
-            <video
-              ref={videoBSrc}
-              poster={TRANSPARENT_VIDEO_POSTER}
-              muted
-              playsInline
-              preload="auto"
-              controls={false}
-              disablePictureInPicture
-              disableRemotePlayback
-              loop={false}
-              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500 pointer-events-none"
-              style={{
-                opacity: activeLayer === 'B' && layerReady.B ? 1 : 0,
-                visibility: (activeLayer === 'B' || isTransitioning) && layerReady.B ? 'visible' : 'hidden',
-              }}
-              onLoadedData={() => setLayerReady(prev => (prev.B ? prev : { ...prev, B: true }))}
-              onPlaying={() => setLayerReady(prev => (prev.B ? prev : { ...prev, B: true }))}
-              onError={handleVideoError}
-            />
-            {videoLoadError && (
-              <div className="absolute inset-0 bg-gradient-to-br from-gray-900 to-gray-800" />
-            )}
-            {!videoLoadError && (
-              <motion.div variants={overlayVariants} initial="hidden" animate="visible" className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/20 to-black/40" />
-            )}
-            
-            <AnimatePresence>
-              {showUI && (
-                <motion.div
-                  variants={contentVariants}
-                  initial="hidden"
-                  animate="visible"
-                  exit="exit"
-                  className="relative flex items-center justify-center w-full h-full pointer-events-none"
-                  style={{ zIndex: Z_INDEX.AFK_UI }}
-                >
-                  <div className="text-center max-w-md mx-4 pointer-events-auto">
-                    <motion.div variants={pulseRingVariants} animate="animate" className="relative mx-auto mb-6 w-24 h-24">
-                      <motion.div
-                        initial={{ scale: 0, rotate: -180 }}
-                        animate={lockIconRotate ? { rotate: [0, -10, 10, -5, 5, 0] } : { rotate: 0 }}
-                        transition={{ type: "spring", damping: 20, stiffness: 400 }}
-                        className="w-full h-full rounded-full bg-gradient-to-r from-orange-500 to-red-500 flex items-center justify-center shadow-2xl"
-                      >
-                        <svg className="w-12 h-12 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                        </svg>
-                      </motion.div>
-                    </motion.div>
-                    <motion.h2 variants={titleVariants} initial="hidden" animate="visible" className="text-4xl md:text-5xl font-bold text-white mb-3 drop-shadow-[0_4px_20px_rgba(0,0,0,0.5)]">
-                      隐私保护模式
-                    </motion.h2>
-                    <motion.p variants={subtitleVariants} initial="hidden" animate="visible" className="text-white/80 text-lg mb-8 drop-shadow-[0_2px_10px_rgba(0,0,0,0.5)]">
-                      您的屏幕已被锁定
-                    </motion.p>
-                    <motion.div variants={durationVariants} initial="hidden" animate="visible" className="bg-black/40 backdrop-blur-md rounded-2xl p-4 mb-8 inline-block mx-auto border border-white/20">
-                      <p className="text-white/90 text-sm">已离开 <span className="text-orange-400 font-bold text-2xl mx-1">{formatDuration(afkDuration)}</span></p>
-                    </motion.div>
-                    
-                    {/* 🆕 iOS 播放按钮 - 当视频未自动播放时显示 */}
-                    <AnimatePresence>
-                      {showIOSPlayButton && (
-                        <motion.div
-                          variants={iosPlayButtonVariants}
-                          initial="hidden"
-                          animate="visible"
-                          exit="exit"
-                          className="mb-6"
-                        >
-                          <button
-                            onClick={requestIOSPlayback}
-                            className="px-6 py-3 bg-white/20 backdrop-blur-md rounded-full text-white font-medium border border-white/30 hover:bg-white/30 transition-all duration-200 flex items-center gap-2 mx-auto"
-                          >
-                            <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-                              <path d="M8 5v14l11-7z" />
-                            </svg>
-                            点击播放动态壁纸
-                          </button>
-                          <p className="text-white/40 text-xs mt-2">iOS 设备需要手动点击播放</p>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                    
-                    <AnimatePresence mode="wait">
-                      {afkPasswordEnabled && showPasswordField && (
-                        <motion.div key="password-input" variants={inputVariants} initial="hidden" animate="visible" exit="exit" className="space-y-3 mb-4">
-                          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyPress={(e) => e.key === 'Enter' && handleUnlockLocal()} placeholder="输入解锁密码" autoFocus className="w-full px-4 py-3 bg-black/50 backdrop-blur-sm border border-white/30 rounded-xl text-white placeholder-white/50 focus:outline-none focus:ring-2 focus:ring-orange-500 transition-all" />
-                          {error && <motion.p initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="text-red-400 text-sm">密码错误，请重试</motion.p>}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                    <motion.div variants={buttonVariants} initial="hidden" animate="visible" whileHover="hover" whileTap="tap" className="space-y-4">
-                      {!showPasswordField ? (
-                        afkPasswordEnabled ? (
-                          <button onClick={() => setShowPasswordField(true)} className="w-full px-8 py-3 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl font-medium hover:from-orange-600 hover:to-red-600 transition-all duration-200 shadow-lg hover:shadow-xl">输入密码解锁</button>
-                        ) : (
-                          <button onClick={handleUnlockLocal} className="w-full px-8 py-3 bg-gradient-to-r from-green-500 to-emerald-500 text-white rounded-xl font-medium hover:from-green-600 hover:to-emerald-600 transition-all duration-200 shadow-lg hover:shadow-xl">退出挂机模式</button>
-                        )
-                      ) : (
-                        <div className="flex gap-3">
-                          <button onClick={() => { setShowPasswordField(false); setPassword(''); setError(false); }} className="flex-1 px-4 py-2.5 bg-white/20 text-white rounded-xl hover:bg-white/30 transition-all duration-200">取消</button>
-                          <button onClick={handleUnlockLocal} className="flex-1 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl font-medium hover:from-orange-600 hover:to-red-600 transition-all duration-200 shadow-lg">解锁</button>
-                        </div>
-                      )}
-                      <p className="text-xs text-white/50">按 <kbd className="px-2 py-0.5 bg-white/20 rounded-md text-[10px]">ESC</kbd> 关闭面板</p>
-                    </motion.div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {typeof document !== 'undefined' ? createPortal(afkPortalContent, document.body) : null}
     </>
   );
 };
